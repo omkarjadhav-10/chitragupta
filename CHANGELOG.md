@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+- Evidence graph: the summary of a ticket whose pull request has recorded CI check runs no longer fails (`cli graph`, `/cg:graph`, MCP `get_graph`, the dashboard's Evidence graph page and the Companion trace). A CI run on an earlier head counts as stale evidence.
+
 ## [0.6.0] - 2026-11-16
 
 ### Added

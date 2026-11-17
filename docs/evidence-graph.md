@@ -150,14 +150,13 @@ compare against; they are not promises.
 | Peak memory (`tracemalloc`) | — | 24.0 MiB | — |
 | History file | — | 624 KiB at 200 journal entries | — |
 
-Fixture A: 200 tickets, 800 requirements, 5,000 commits over 6 repositories, 2,000 test runs, 400 pull requests,
-40 workflows (14,520 nodes). Fixture B: 120 requirements, 1,500 commits, the 50-test cap, a pull request at the CI
-caps (three heads of 300 check runs), three workflows, a full 200-entry journal (4,502 nodes). Fixture B's reads
-are measured without its CI runs: `summary` fails today for a ticket with recorded CI check runs (a fix is
-planned). The guards held in every run: each
-response at most 64 KiB and 50 items a page, a no-change sync wrote nothing, and reads started no process and
-opened no connection. A single large ticket is not split across background runs, so its build can overrun the
-2-second budget of one run.
+Fixture A: 200 tickets, 800 requirements, 5,000 commits over 6 repositories, 2,000 test runs, 400 pull requests, 40
+workflows (14,520 nodes). Fixture B: 120 requirements, 1,500 commits, the 50-test cap, a pull request at the CI caps
+(three heads of 300 check runs), three workflows, a full 200-entry journal (4,502 nodes). Fixture B's timed reads
+run without its CI runs, as first measured (the summary of a ticket with CI runs failed then; it is fixed and
+checked at the CI caps). The guards held in every run: each response at most 64 KiB and 50 items a page, a no-change
+sync wrote nothing, and reads started no process and opened no connection. A single large ticket is not split across
+background runs, so its build can overrun the 2-second budget of one run.
 
 ## Limits
 

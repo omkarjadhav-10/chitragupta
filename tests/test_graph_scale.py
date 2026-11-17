@@ -197,9 +197,8 @@ class FixtureA(ScaleBase):
 
 
 class FixtureB(ScaleBase):
-    """One large ticket. Its reads are measured without the CI block: with CI runs on a pull request, `summary`
-    raises today (`graphviews._ambiguous` / `_stale_evidence` read a CI run's string `applicability` as a dict;
-    recorded as a follow-up, not fixed here). `test_summary_with_ci_runs_answers` holds that bug."""
+    """One large ticket. Its timed reads run without the CI block (as first measured, so the numbers compare);
+    `test_summary_with_ci_runs_answers` covers the summary at the CI caps."""
 
     def write(self, ci=True):
         fx.write_card(common.home(), BIG, self.texts(BIG, BIG_CRITERIA))
@@ -296,7 +295,6 @@ class FixtureB(ScaleBase):
         for view, (p50, p95) in timings.items():
             report("fixture B (no CI): %-7s p50 %.1f ms, p95 %.1f ms over %d calls" % (view, p50, p95, CALLS))
 
-    @unittest.expectedFailure   # follow-up: a CI run's applicability is a string; summary reads it as a dict
     def test_summary_with_ci_runs_answers(self):
         self.write(ci=True)
         self.build()

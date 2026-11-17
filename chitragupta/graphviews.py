@@ -326,9 +326,18 @@ def _ambiguous(view):
             add("weak repository identity", n["id"])
         if n["type"] == "ticket" and a.get("identity") == "key-only":
             add("key-only ticket identity", n["id"])
-        if n["type"] == "test_run" and (a.get("applicability") or {}).get("state") == "ambiguous":
+        if n["type"] == "test_run" and _run_state(a) == "ambiguous":
             add("run with conflicting references", n["id"])
     return {kind: {"total": len(ids), "ids": sorted(ids)[:CAP]} for kind, ids in sorted(found.items())}
+
+
+def _run_state(attrs):
+    """A test run's applicability state: a local run stores a record ({state, ...}), a CI run the text
+    "current head" / "earlier head"; anything else reads as no state."""
+    app = attrs.get("applicability")
+    if isinstance(app, dict):
+        return app.get("state")
+    return app if isinstance(app, str) else None
 
 
 def _stale_evidence(view):
@@ -336,7 +345,7 @@ def _stale_evidence(view):
     for n in view["nodes"].values():
         a = n.get("attrs") or {}
         if n["lifecycle"] == "source_missing" or (n["type"] == "test_run" and (
-                n["lifecycle"] == "historical" or (a.get("applicability") or {}).get("state") == "different commit")):
+                n["lifecycle"] == "historical" or _run_state(a) == "different commit")):
             ids.append(n["id"])
     for e in view["edges"]:
         if e["type"] == "SUPPORTED_BY" and (e.get("attrs") or {}).get("applicability") == "historical":

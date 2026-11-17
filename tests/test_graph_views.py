@@ -6,7 +6,7 @@ import unittest
 from contextlib import ExitStack
 from unittest import mock
 
-from chitragupta import common, extract, graphstore as gs, graphviews as gv, profile, store
+from chitragupta import common, extract, gitcmd, graphstore as gs, graphviews as gv, hosts, profile, store
 from tests import graphfixture as fx
 from tests.test_graph_store import EXPORT, FILTER, STEPS, SyncBase, everything
 
@@ -61,6 +61,36 @@ class Summary(ViewBase):
         self.assertIsNone(out["next_cursor"])
         self.assertLessEqual(len(json.dumps(out).encode()), gv.cv.MAX_BYTES)
         self.assertEqual(self.read()["snapshot_id"], out["snapshot_id"])
+
+    def test_a_ticket_with_ci_runs_on_a_pull_request(self):
+        """CI runs store their applicability as text ("current head" / "earlier head"), local runs as a record;
+        the summary reads both, and a run on an earlier head counts as stale evidence."""
+        common.write_json(common.hp("data", "git", gitcmd.repo_key("shop"), "repo.json"),
+                          fx.repo_json(os.path.join(common.home(), "clones", "shop")))
+        pr = fx.pull_request(7, head=fx.sha(1))
+        fx.read_ci(dict(pr), [])
+        hosts.ci_record(pr, {"path": "acme/shop"},
+                        {"runs": [fx.check_run(101)], "coverage": "complete", "reason": "", "total": 1},
+                        "2026-01-05T10:05:00+00:00")
+        pr["head"] = fx.sha(2)
+        ci = fx.read_ci(pr, [fx.check_run(201, outcome="failed")], at="2026-01-05T11:00:00+00:00")
+        self.put(A, git={"repos": {"shop": {"repo": "shop", "prs": [pr], "rows": [], "branches": [],
+                                            "ci": {"7": ci}}}})
+        self.sync()
+        con = gs.open_write()
+        try:
+            rows = [(i, json.loads(a)) for i, a in con.execute(
+                "SELECT id, attrs FROM nodes WHERE ticket = ? AND type = 'test_run'", (A,))]
+        finally:
+            con.close()
+        ci = {a["applicability"]: i for i, a in rows if a.get("source") == "ci"}
+        self.assertEqual(sorted(ci), ["current head", "earlier head"])
+        out = self.read()
+        self.assertEqual(out["graph"]["state"], "ok")
+        self.assertLessEqual(len(json.dumps(out).encode()), gv.cv.MAX_BYTES)
+        self.assertIn(ci["earlier head"], out["stale_evidence"]["ids"])
+        self.assertNotIn(ci["current head"], out["stale_evidence"]["ids"])
+        self.assertNotIn("run with conflicting references", out["ambiguous"])
 
     def test_inputs_moved_on_reads_as_behind(self):
         self.sync()
