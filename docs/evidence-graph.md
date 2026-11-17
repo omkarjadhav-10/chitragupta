@@ -131,6 +131,34 @@ same lock other commands use) and prints `skipped: a background run is in progre
 nothing. A history file is never rewritten: an interrupted update is completed at its own sequence number, and a file
 that cannot be read is kept aside and restarted.
 
+## Performance (measured)
+
+Measured once with `CG_SCALE_REPORT=1 python -m unittest tests.test_graph_scale -v` on 2026-11-17: Windows 11
+(10.0.26200), Intel64 Family 6 Model 170, 18 CPUs, Python 3.13.15, synthetic records in a temp home, other work
+running on the machine. One run, so treat the numbers as an order of magnitude. The targets are the design's, to
+compare against; they are not promises.
+
+| Measure | Fixture A: 200 tickets | Fixture B: one large ticket | Target |
+|---|---|---|---|
+| Full rebuild / build | 13.7 s | 17.7 s with the CI caps, 6.8 s without | — |
+| No-change sync | 1,172 ms (missed) | 37 ms | < 100 ms |
+| One-ticket sync | 1,431 ms (missed) | (the build above) | < 200 ms |
+| `summary` p50 / p95 | 14 / 23 ms | 175 / 630 ms (missed) | p95 < 50 ms |
+| `trace` p50 / p95 | 21 / 33 ms | 428 / 485 ms (missed) | p95 < 50 ms |
+| `changes` p50 / p95 | 17 / 27 ms | 149 / 175 ms (missed) | p95 < 50 ms |
+| Index size | 13.4 MiB | 4.1 MiB | — |
+| Peak memory (`tracemalloc`) | — | 24.0 MiB | — |
+| History file | — | 624 KiB at 200 journal entries | — |
+
+Fixture A: 200 tickets, 800 requirements, 5,000 commits over 6 repositories, 2,000 test runs, 400 pull requests,
+40 workflows (14,520 nodes). Fixture B: 120 requirements, 1,500 commits, the 50-test cap, a pull request at the CI
+caps (three heads of 300 check runs), three workflows, a full 200-entry journal (4,502 nodes). Fixture B's reads
+are measured without its CI runs: `summary` fails today for a ticket with recorded CI check runs (a fix is
+planned). The guards held in every run: each
+response at most 64 KiB and 50 items a page, a no-change sync wrote nothing, and reads started no process and
+opened no connection. A single large ticket is not split across background runs, so its build can overrun the
+2-second budget of one run.
+
 ## Limits
 
 - Jira identity is the key; the Jira instance is added when a task or a single configured instance supplies it.
