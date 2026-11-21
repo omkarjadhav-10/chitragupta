@@ -205,14 +205,18 @@ _FIX = {"signed out": " - sign in again with /mcp in Claude Code",
         "unreachable": " - is the server running and reachable? `claude mcp list` shows it"}
 
 
-def _last_job(health, server):
-    """'; last job HH:MM: <state> (<error>)' from health.json mcp.server_state, else ''."""
-    e = (((health or {}).get("mcp") or {}).get("server_state") or {}).get(server or "")
+def _last_job(health, server, source=None):
+    """'; last job HH:MM: <state> (<error>)' from health.json mcp.server_state, else ''. With `source` (the Jira
+    source that resolves now), a failure recorded for another definition of that server is labelled as such."""
+    m = (health or {}).get("mcp") or {}
+    e = (m.get("server_state") or {}).get(server or "")
     if not isinstance(e, dict) or not e.get("state"):
         return ""
     at = common.parse_ts(e.get("at"))
-    return "; last job%s: %s%s" % (" " + at.strftime("%m-%d %H:%M") if at else "", e["state"],
-                                   " (%s)" % e["error"][:160] if e.get("error") else "")
+    rec = (m.get("server_source") or {}).get(server or "") if isinstance(m.get("server_source"), dict) else None
+    old = " (an earlier definition)" if source and rec and rec != source else ""
+    return "; last job%s%s: %s%s" % (" " + at.strftime("%m-%d %H:%M") if at else "", old, e["state"],
+                                     " (%s)" % e["error"][:160] if e.get("error") else "")
 
 
 def mcp_rows(st, cfg=None, health=None):
@@ -227,11 +231,13 @@ def mcp_rows(st, cfg=None, health=None):
             ok = True
         elif status in ("missing", "unsupported"):
             ok = not (key == "database" and r.get("server"))  # a chosen database server that vanished is a failure
+        elif key == "jira" and status in ("ambiguous", "scope"):
+            ok = not r.get("enabled")  # the jobs are on but can't tell (or reach) which existing server to use
         else:
             ok = False  # signed out / unreachable / not listed
         detail = "%s: %s%s%s" % (status, r.get("detail") or "", _err(r), "" if ok else _FIX.get(status, ""))
         if r.get("enabled", True) and r.get("server"):
-            detail += _last_job(health, r["server"])
+            detail += _last_job(health, r["server"], r.get("source") if key == "jira" else None)
         rows.append(_row(label, ok, detail))
     return rows
 

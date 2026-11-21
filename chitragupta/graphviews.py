@@ -370,11 +370,318 @@ def _requirement_source(key, coverage, privacy):
     """The current requirement snapshot as the history file records it (read only)."""
     found, data = graphstore.load_history(key)
     src = ((data or {}).get("requirements") or {}).get("source") or {} if found == "ok" else {}
+    from . import graphbuild
     req = coverage.get("requirements") or {}
-    gaps = [cv.safe(g, 300) for g in src.get("gaps") or []][:CAP]
-    return {"state": req.get("state") or src.get("state") or "unknown",
+    fresh = req.get("reason") in graphbuild.REASONS   # built with reasons: the row's copy is the current one
+    gaps = [cv.safe(g, 300) for g in (req.get("gaps") if fresh else src.get("gaps")) or []][:CAP]
+    state = req.get("state") or src.get("state") or "unknown"
+    reason = req["reason"] if fresh else graphbuild.source_reason(dict(src, state=state)) if state != "unknown" else None
+    error = req.get("error") if fresh else src.get("error")
+    return {"state": state, "reason": reason,
             "completeness": req.get("completeness") or src.get("completeness") or "unknown",
-            "fetched_at": req.get("fetched_at") or src.get("fetched_at"), "gaps": gaps}
+            "fetched_at": req.get("fetched_at") or src.get("fetched_at"), "gaps": gaps,
+            "error": (HIDDEN if privacy else _text(error, False, 200)) if error else None}
+
+
+# ---------------------------------------------------------------- requirement source diagnostics (read only)
+# Why a ticket has no requirements and what would change that, from records already on disk: the stored source reason
+# (graphbuild.REASONS), the cached card file, Chitragupta's health record (job errors, back-off, budget), the Jira server
+# resolution (jiraserver: Claude Code's definitions, read only) and the day files (KBJobs.jira_wanted's rule). No
+# write, process, network or model call; nothing here fetches a card or rebuilds the graph.
+
+REASON_TEXT = {
+    "read": "Jira card read; acceptance criteria found",
+    "empty": "Jira card read; it has no recognizable acceptance criteria",
+    "truncated": "Jira card read in part: the description or a criteria field was cut, later criteria are missing",
+    "partial": "Jira card read with gaps",
+    "read_failed": "the last Jira card read failed",
+    "not_found": "Jira said the issue does not exist",
+    "not_cached": "no Jira card is cached for this ticket yet",
+}
+# The same reasons when a card was cached after the last build: what the graph read then, not what is on disk now.
+BUILD_TEXT = {
+    "not_cached": "no Jira card was cached when the graph was last built",
+    "read_failed": "the Jira card read had failed when the graph was last built",
+}
+REFRESH = "py -3 \"<plugin>/hooks/run.py\" agent jira-card %s"
+REFRESH_NOTE = "a command you run yourself; it makes one model call through the read-only Jira job and caches the card"
+NO_LINK = "ticket-level evidence; not associated with any requirement (no implementation or verification coverage)"
+INVENTORY = (("commits", "commit"), ("code_changes", "code_change"), ("test_runs", "test_run"))
+INVENTORY_CAP = 3
+_FETCH = ("not_cached", "read_failed")
+
+
+def _card_now(key):
+    """The cached card file as it is now (it may be newer than the graph): {cached, fetched_at, found, failed}."""
+    rec = common.read_json(common.hp("data", "jira", key + ".json"), {}) or {}
+    if not isinstance(rec, dict) or not rec:
+        return {"cached": False, "fetched_at": None, "found": None, "failed": False}
+    card = rec.get("card") if isinstance(rec.get("card"), dict) else {}
+    return {"cached": True, "fetched_at": rec.get("fetched_at") or None,
+            "found": card.get("found") if isinstance(card.get("found"), bool) else None,
+            "failed": bool(rec.get("error") or card.get("error"))}
+
+
+def _later(a, b):
+    """`a` is a later time than `b` (either may be missing)."""
+    ta, tb = common.parse_ts(a) if a else None, common.parse_ts(b) if b else None
+    return bool(ta and tb and ta > tb)
+
+
+def _jira_state(key, cfg, card):
+    """The Jira card jobs as they stand for this ticket (cached records only) and dated observations that no longer
+    apply. Never a credential: names, scopes, statuses, times and scrubbed error text."""
+    import copy
+    from . import configstore, jiraserver, kbjobs, mcpjobs
+    health = common.read_json(common.wl("health.json"), {}) or {}
+    health = health if isinstance(health, dict) else {}
+    res = jiraserver.resolve(cfg, full=True)
+    d = jiraserver.diagnostic(cfg, health, key=key, res=res)
+    today = common.workday(common.now(), cfg)
+    try:
+        left = mcpjobs.budget_left(copy.deepcopy(health), cfg, today)
+    except (TypeError, ValueError):
+        left = None
+    jobs_at = (d.get("job") or {}).get("at")
+    ok_after = [t for t in (card.get("fetched_at") if card.get("cached") and not card.get("failed") else None,
+                            d.get("last_ok")) if t]
+    observations = []
+
+    def superseded(at):
+        return any(_later(t, at) for t in ok_after)
+
+    b = d.get("backoff")
+    backoff = None
+    if b:
+        backoff = {"at": b["at"], "applies": bool(b["applies"]) and not superseded(b["at"]),
+                   "why": cv.safe(b.get("why"), 120), "reason": cv.scrub(b.get("reason"), 200)}
+        if not backoff["applies"]:
+            observations.append({"at": b["at"], "text": "Jira jobs skipped: %s (%s; no longer applies)" % (
+                backoff["reason"], "a later read succeeded" if superseded(b["at"]) else backoff["why"])})
+    err = d.get("job_error") if isinstance(d.get("job_error"), dict) else None
+    job_error = None
+    if err and err.get("error"):
+        old = superseded(err.get("at")) or _later(jobs_at, err.get("at"))
+        job_error = {"at": err.get("at"), "error": cv.scrub(err.get("error"), 200), "current": not old}
+        if old:
+            observations.append({"at": err.get("at"), "text": "card job failed: %s (a later run replaced it)"
+                                 % job_error["error"]})
+    st = d.get("server_state")
+    server_state = None
+    if isinstance(st, dict) and st.get("state"):
+        current = bool(st.get("current")) and not superseded(st.get("at"))
+        server_state = {"state": cv.safe(st.get("state"), 40), "at": st.get("at"),
+                        "error": cv.scrub(st.get("error"), 200), "current": current}
+        if not current:
+            observations.append({"at": st.get("at"), "text": "server %s was %s (%s; no longer applies)" % (
+                cv.safe(res.get("server"), 80), server_state["state"],
+                "a later read succeeded" if superseded(st.get("at")) else "recorded for an earlier definition")})
+    queue = kbjobs.card_queue(key, cfg, today)
+    job = d.get("job") if isinstance(d.get("job"), dict) else None
+    return {
+        "status": jiraserver.status_word(res), "server": res.get("server"), "scope": res.get("scope"),
+        "how": res.get("how"), "detail": cv.safe(res.get("reason"), 400),
+        "candidates": sorted({c["server"] for c in res.get("candidates") or [] if c.get("compatible")})[:10],
+        "enabled": bool(d.get("enabled")), "cards": bool(configstore.on(cfg, "mcp.jira.cards")),
+        "budget_left": left, "reserve": kbjobs.EVENING_RESERVE, "queue": queue, "backoff": backoff,
+        "job": {"at": job.get("at"), "rc": job.get("rc"), "calls": job.get("calls")} if job else None,
+        "job_error": job_error, "server_state": server_state, "last_ok": d.get("last_ok"),
+        "observations": sorted(observations, key=lambda o: str(o["at"] or ""), reverse=True)[:5],
+    }
+
+
+def _fetch_action(key, jira):
+    """Why the card isn't (being) fetched, and what would fetch it. Never asks to rename a server."""
+    cmd = "refresh it yourself: `%s` (%s)" % (REFRESH % key, REFRESH_NOTE)
+    if not jira["enabled"]:
+        return "jobs_off", "Jira jobs are off (mcp.jira.enabled is false), so no card is fetched: turn on \"Use the " \
+                           "Jira MCP\" in /cg:setup or the dashboard's settings"
+    if jira["status"] != "resolved":
+        if jira["status"] == "ambiguous":
+            return "select_server", "choose which existing Jira MCP server the jobs use: `setup use-jira <server>` " \
+                                    "(%s); nothing in Claude Code is renamed or changed" % ", ".join(jira["candidates"])
+        if jira["status"] == "scope":
+            return "select_server", "select the existing project-scoped Jira server for background jobs: %s" \
+                % jira["detail"]
+        if jira["status"] == "unsupported":
+            return "server_unsupported", "Jira card jobs need a Claude Code MCP server that runs the mcp-atlassian " \
+                                         "package; only the official Atlassian remote MCP is there: %s" % jira["detail"]
+        return "server_missing", "no Claude Code MCP server runs the mcp-atlassian package, so card jobs can't run: " \
+                                 "add one in Claude Code (any name works; see the install guide): %s" % jira["detail"]
+    if not jira["cards"]:
+        return "cards_off", "Jira card jobs are off (mcp.jira.cards is false): turn on \"Ticket cards\", or %s" % cmd
+    b = jira.get("backoff")
+    if b and b["applies"]:
+        return "backoff", "Jira jobs for server %s are %s after a skip (%s): they retry then, or %s" % (
+            jira["server"], b["why"], b["reason"], cmd)
+    s = jira.get("server_state")
+    if s and s["current"]:
+        return "server_offline", "the Jira server %s was %s at %s (%s): fix it in Claude Code (/mcp), then %s" % (
+            jira["server"], s["state"], s["at"], s["error"], cmd)
+    if jira["budget_left"] is not None and jira["budget_left"] <= jira["reserve"]:
+        return "budget", "today's MCP job budget is used up (%d left, %d kept for the evening worklog): the card is " \
+                         "fetched on a later work day while %s is still active, or %s" % (
+                             jira["budget_left"], jira["reserve"], key, cmd)
+    q = jira["queue"]
+    if q["state"] == "inactive":
+        return "outside_queue", "%s has no recorded activity in the last %d work days, so background card jobs don't " \
+                                "pick it: %s" % (key, q["days"], cmd)
+    if q["state"] == "not_in_jira":
+        return "not_in_jira", "Jira recently said %s does not exist, so card jobs skip it for a week: check the key" % key
+    if q["state"] == "card_current":
+        return "refresh", "a card for %s is cached; %s" % (key, cmd)
+    e = jira.get("job_error")
+    if e and e["current"]:
+        return "retry", "the last card job failed at %s (%s): it is retried by the next background run, or %s" % (
+            e["at"], e["error"], cmd)
+    return "queued", "the card is queued for the next background run (at most 2 cards a run), or %s" % cmd
+
+
+def _source_actions(key, src, graph, card, jira, live):
+    """The next actions when no requirement is read (first = `next_action`), from the actual condition. Index
+    freshness (`behind`) and the source state are independent: both appear when both apply."""
+    actions, reason = [], src.get("reason")
+    newer = card["cached"] and (not src.get("fetched_at") or _later(card["fetched_at"], src.get("fetched_at")))
+    if graph.get("stale") and newer:
+        actions.append(("sync", "a Jira card is cached now (read %s) that the graph hasn't read yet: the next "
+                                "background run syncs the graph (`cli graph rebuild` when you ask for a rebuild)"
+                        % card["fetched_at"]))
+    elif reason == "not_found":
+        actions.append(("check_key", "Jira said %s does not exist (read %s): check the ticket key" % (
+            key, src.get("fetched_at") or "earlier")))
+    elif reason == "empty":
+        actions.append(("add_criteria", "the Jira card (read %s) has no recognizable acceptance criteria: add an "
+                                        "\"Acceptance criteria\" list to the issue or set companion.criteria_fields, "
+                                        "then refresh the card: `%s` (%s)" % (src.get("fetched_at"), REFRESH % key,
+                                                                             REFRESH_NOTE)))
+    elif reason in ("truncated", "partial"):
+        actions.append(("review_gaps", "the Jira card was read in part and no criterion could be taken (%s): fix the "
+                                       "issue's acceptance criteria, then refresh the card: `%s` (%s)" % (
+                                           (src.get("gaps") or ["see the gaps"])[0], REFRESH % key, REFRESH_NOTE)))
+    elif reason in _FETCH and jira is not None:
+        actions.append(_fetch_action(key, jira))
+    if graph.get("stale") and not (actions and actions[0][0] == "sync"):
+        actions.append(("sync", "the graph is behind its inputs: the next background run syncs it (`cli graph "
+                                "rebuild` when you ask for a rebuild)"))
+    if not actions:
+        actions.append(("wait", "no requirements read from Jira yet (source: %s)" % (src.get("state") or "unknown")))
+    return [{"kind": kind, "text": text} for kind, text in actions]
+
+
+_CUT = "[truncated]"
+
+
+def _distinct_commits(rows):
+    """One node per commit. The same commit can be recorded twice: by its full SHA (branch scan) and by the short
+    prefix a session turn saw. A prefix that belongs to exactly one full SHA in the view is that commit; the node kept
+    is the full-SHA one (then the one with a ref, then a current one)."""
+    full = sorted({str(n["attrs"].get("sha") or "").lower() for n in rows
+                   if n["attrs"].get("sha_basis") == "full" and n["attrs"].get("sha")})
+    groups = {}
+    for n in rows:
+        sha = str(n["attrs"].get("sha") or "").lower()
+        if sha and n["attrs"].get("sha_basis") != "full":
+            match = [f for f in full if f.startswith(sha)]
+            sha = match[0] if len(match) == 1 else sha
+        groups.setdefault(sha or n["id"], []).append(n)
+    return [sorted(g, key=lambda n: (n["attrs"].get("sha_basis") != "full", not n["attrs"].get("ref"),
+                                     n["lifecycle"] != "current", n["id"]))[0] for g in groups.values()]
+
+
+def _test_run_label(node):
+    """(label, is_test) for a recorded test run: its status and the part of the command that runs the test runner,
+    not the `cd` / `git` / redirection around it. Commands are kept cut to a couple of hundred characters, so a runner
+    past the cut can't be shown; a complete command with no test runner in it (`mvn test-compile`, recorded before
+    the detector learned that goal) is not a test run."""
+    from . import testruns
+    status = str(node["attrs"].get("status") or "unknown")
+    label = str(node.get("label") or "")
+    command = label[len(status) + 2:] if label.startswith(status + ": ") else label
+    cut = command.rstrip().endswith(_CUT)
+    runner = testruns.runner_part(command.rstrip()[:-len(_CUT)].rstrip(" …") if cut else command)
+    if runner:
+        whole = not cut or not command.rstrip()[:-len(_CUT)].rstrip(" …").endswith(runner)
+        return "%s: %s%s" % (status, _text(runner, False, 160), "" if whole else " …"), True
+    if cut:
+        return "%s: a test command (its runner is past the part of the command that was recorded)" % status, True
+    return "%s: %s" % (status, _text(command, False, 160)), False
+
+
+def _counts_text(counts):
+    c = counts if isinstance(counts, dict) else {}
+    parts = ["%d %s" % (c[k], w) for k, w in (("total", "run"), ("passed", "passed"), ("failed", "failed"),
+                                              ("errors", "errors"), ("skipped", "skipped"))
+             if isinstance(c.get(k), int) and not isinstance(c.get(k), bool)]
+    return ", ".join(parts)
+
+
+def _inventory(view, privacy):
+    """Bounded ticket-level evidence when no requirement is read: counts and the most recent few of each kind, from the
+    filtered view only (profile, workflow and location already applied). Never linked to a requirement. A commit
+    recorded under its full SHA and its short prefix counts once; a recorded command that turns out not to run a test
+    runner is left out of the test runs and counted under `not_tests`."""
+    out, any_ = {"note": NO_LINK, "totals": {}, "recent": {}}, False
+    for name, kind in INVENTORY:
+        rows = [n for n in view["nodes"].values() if n["type"] == kind]
+        labels, not_tests = {}, 0
+        if kind == "commit":
+            rows = _distinct_commits(rows)
+        elif kind == "test_run":
+            kept = []
+            for n in rows:
+                labels[n["id"]], is_test = _test_run_label(n)
+                if is_test:
+                    kept.append(n)
+                else:
+                    not_tests += 1
+            rows = kept
+        current = [n for n in rows if n["lifecycle"] == "current"]
+        out["totals"][name] = {"total": len(rows), "current": len(current)}
+        if kind == "test_run":
+            out["totals"][name]["not_tests"] = not_tests
+        any_ = any_ or bool(rows)
+        recent = sorted(rows, key=lambda n: (n["lifecycle"] == "current", str(n.get("observed_at") or ""), n["id"]),
+                        reverse=True)[:INVENTORY_CAP]
+        items = []
+        for n in recent:
+            item = _node(n, privacy)
+            if kind == "test_run":
+                item["label"] = labels[n["id"]]
+                counts = _counts_text(n["attrs"].get("counts"))
+                if counts:
+                    item["counts"] = counts
+            if privacy:   # only kinds, states and times: no subject, path, command or source text
+                item["attrs"] = {k: v for k, v in item["attrs"].items() if k in ("short", "status", "state", "source")}
+                if kind != "commit":
+                    item["label"], item["source_ref"] = HIDDEN, ""
+            item["at"] = _text(n.get("observed_at"), False, 40) or None
+            items.append(item)
+        out["recent"][name] = items
+    return out if any_ else None
+
+
+def _diagnostic(key, cfg, src, graph, view, live, privacy):
+    """The `source_diagnostic` block. The Jira part (resolution, jobs, back-off, budget, queue) is read only when no
+    requirement is read or the source isn't current; a healthy source costs nothing extra."""
+    card = _card_now(key)
+    reason = src.get("reason")
+    need = not live or src.get("state") != "current"
+    jira = _jira_state(key, cfg, card) if need and (reason in _FETCH or graph.get("stale")) else None
+    # The source is what the last build read. A card cached since then makes it history, not the current state.
+    card_newer = bool(card.get("cached") and (reason == "not_cached" or _later(card.get("fetched_at"),
+                                                                                src.get("fetched_at"))))
+    text = REASON_TEXT.get(reason, "unknown")
+    if card_newer:
+        text = BUILD_TEXT.get(reason, text + " (when the graph was last built)")
+    out = {"state": src.get("state"), "reason": reason, "reason_text": text, "as_of_build": card_newer,
+           "completeness": src.get("completeness"), "fetched_at": src.get("fetched_at"), "gaps": src.get("gaps") or [],
+           "error": src.get("error"), "card": card, "jira": jira,
+           "observations": (jira or {}).get("observations") or [], "actions": []}
+    if jira:
+        jira.pop("observations", None)
+    if not live:
+        out["actions"] = _source_actions(key, src, graph, card, jira, live)
+    return out
 
 
 def summary(args, cfg=None):
@@ -409,6 +716,7 @@ def summary(args, cfg=None):
                     "statuses": r["combined"]} for r in sorted(live, key=lambda r: (
                         r["node"]["attrs"].get("ordinal") is None, r["node"]["attrs"].get("ordinal") or 0, r["id"]))]
     allowed = scope["workflows"]
+    diagnostic = _diagnostic(key, cfg, req_source, graph, view, live, privacy)
     out.update({
         "snapshot": dict(req_source, seq=graph["snapshot"], at=graph["built_at"]),
         "requirements": {"total": len(reqs), "current": sum(1 for r in live if r["node"]["attrs"]["status"] == "current"),
@@ -418,12 +726,16 @@ def summary(args, cfg=None):
         "critical": {"total": len(critical), "ids": critical[:CAP]},
         "ambiguous": _ambiguous(view),
         "stale_evidence": _stale_evidence(view),
-        "source_coverage": {"requirements": {k: req_source[k] for k in ("state", "completeness", "fetched_at")},
+        "source_coverage": {"requirements": {k: req_source[k] for k in ("state", "reason", "completeness",
+                                                                        "fetched_at")},
                             "workflows": len(allowed & set(coverage.get("workflows") or [])),
                             "gaps": [dict(g) for g in coverage.get("gaps") or [] if g.get("workflow") in allowed][:CAP],
                             "unprojected": sum(len(v) for w, v in (coverage.get("unprojected") or {}).items()
                                                if w in allowed)},
-        "next_action": graphmodel.next_action(action_rows, prs, req_source["state"]),
+        "next_action": graphmodel.next_action(action_rows, prs, req_source["state"]) if live
+        else diagnostic["actions"][0]["text"],
+        "source_diagnostic": diagnostic,
+        "evidence": None if live else _inventory(view, privacy),
     })
     ref = _cursor_ref("summary", args)
     offset = cv.read_cursor(args.get("cursor"), "summary", ref, scope["generation"], graph["snapshot"])
@@ -949,6 +1261,67 @@ def _line(value):
     return " ".join(str(value if value is not None else "").split())
 
 
+def _source_lines(d):
+    """The requirement source, its gaps and the Jira card jobs' cached diagnostics, as plain lines."""
+    then = " (last build)" if d.get("as_of_build") else ""
+    lines = ["Source%s: %s (state %s, reason %s, completeness %s%s)" % (
+        then, _line(d.get("reason_text")), d.get("state"), d.get("reason"), d.get("completeness"),
+        ", read %s" % d["fetched_at"] if d.get("fetched_at") else "")]
+    if d.get("as_of_build"):
+        lines.append("Card now: cached%s; the graph hasn't read it yet" % (
+            ", read %s" % d["card"]["fetched_at"] if (d.get("card") or {}).get("fetched_at") else ""))
+    if d.get("error"):
+        lines.append("Source error%s: %s" % (then, _line(d["error"])))
+    for g in (d.get("gaps") or [])[:5]:
+        lines.append("Gap%s: %s" % (then, _line(g)))
+    j = d.get("jira")
+    if j:
+        lines.append("Jira server: %s%s: %s" % (j.get("status"), " %s (%s scope)" % (j["server"], j.get("scope"))
+                                                if j.get("server") else "", _line(j.get("detail"))))
+        q = j.get("queue") or {}
+        lines.append("Jira card jobs: %s, cards %s, budget left today %s, %s%s" % (
+            "on" if j.get("enabled") else "off (mcp.jira.enabled)", "on" if j.get("cards") else "off (mcp.jira.cards)",
+            j.get("budget_left"), {"queued": "in the recent-activity queue", "inactive": "not active in the last %s "
+                                   "work days" % q.get("days"), "card_current": "card current",
+                                   "not_in_jira": "skipped (Jira said the key doesn't exist)",
+                                   "placeholder": "a placeholder key"}.get(q.get("state"), "queue unknown"),
+            ", last active %s" % q["last_active"] if q.get("last_active") else ""))
+        b = j.get("backoff")
+        if b and b.get("applies"):
+            lines.append("Jira back-off: %s (skip at %s: %s)" % (_line(b.get("why")), b.get("at"), _line(b.get("reason"))))
+        e = j.get("job_error")
+        if e and e.get("current"):
+            lines.append("Last card job error (%s): %s" % (e.get("at"), _line(e.get("error"))))
+        s = j.get("server_state")
+        if s and s.get("current"):
+            lines.append("Jira server state (%s): %s %s" % (s.get("at"), s.get("state"), _line(s.get("error"))))
+    for o in d.get("observations") or []:
+        lines.append("Earlier (%s): %s" % (o.get("at"), _line(o.get("text"))))
+    return lines
+
+
+def _evidence_lines(ev):
+    t = ev.get("totals") or {}
+    def count(name):
+        n = (t.get(name) or {}).get("total", 0)
+        return "%d %s" % (n, name.replace("_", " ")[:-1] if n == 1 else name.replace("_", " "))
+    lines = ["Evidence on this ticket: %s. %s" % (", ".join(count(name) for name, _ in INVENTORY),
+                                                 _line(ev.get("note"))[:1].upper() + _line(ev.get("note"))[1:])]
+    skipped = (t.get("test_runs") or {}).get("not_tests") or 0
+    if skipped:
+        lines.append("Not counted as test runs: %d recorded command%s that run%s no test runner (e.g. a test compile)"
+                     % (skipped, "" if skipped == 1 else "s", "s" if skipped == 1 else ""))
+    for name, _ in INVENTORY:
+        for item in (ev.get("recent") or {}).get(name) or []:
+            a = item.get("attrs") or {}
+            extra = a.get("status") or a.get("short") or a.get("state") or ""
+            lines.append("- %s: %s%s%s%s" % (name.replace("_", " ")[:-1], _line(item.get("label")),
+                                            " [%s]" % _line(extra) if extra and extra not in str(item.get("label")) else "",
+                                            " [%s]" % _line(item["counts"]) if item.get("counts") else "",
+                                            " (%s)" % item["at"] if item.get("at") else ""))
+    return lines
+
+
 def render_text(env):
     """Plain text for the CLI and MCP: every value is already inert; nothing here makes a link or markup."""
     op = env.get("operation", "")
@@ -961,7 +1334,12 @@ def render_text(env):
         return "\n".join(l for l in lines if l)
     if op == "graph_summary":
         r = env.get("requirements") or {}
+        d = env.get("source_diagnostic") or {}
         lines.append("Next: %s" % _line(env.get("next_action")))
+        for a in (d.get("actions") or [])[1:]:
+            lines.append("Also: %s" % _line(a.get("text")))
+        if d:
+            lines += _source_lines(d)
         lines.append("Requirements: %s total, %s current, %s unconfirmed, %s removed, %s excluded" % tuple(
             r.get(k, 0) for k in ("total", "current", "unconfirmed", "removed", "excluded")))
         for row in env.get("rows") or []:
@@ -969,6 +1347,8 @@ def render_text(env):
             lines.append("- %s [%s | %s | %s] %s" % (_line(row.get("alias") or row["id"]), c["plan_coverage"]["state"],
                                                      c["implementation"]["state"], c["verification"]["state"],
                                                      _line(row.get("text"))))
+        if env.get("evidence"):
+            lines += _evidence_lines(env["evidence"])
     elif op == "graph_trace":
         req = env.get("requirement") or {}
         lines.append("Requirement %s (%s): %s" % (_line(req.get("alias") or req.get("id")), req.get("status"),

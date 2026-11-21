@@ -38,7 +38,58 @@ def _current(entry):
     return entry["history"][-1]["revision"]
 
 
-def _source(rec, card, rows, gaps, proposed):
+# Why the requirement source is in its state (`source.reason`, additive: `state` keeps its three values and older
+# records without a reason are read through `source_reason`):
+#   not_cached   no card record for the ticket at all (no Jira read has been cached; says nothing about Jira itself)
+#   not_found    the card job's read said the issue doesn't exist (card.found is false)
+#   read_failed  the last read failed (an error is recorded); with earlier card content kept the state is partial
+#   truncated    read, but the description or a criteria field hit its cap, or there were too many criteria
+#   partial      read with other gaps (a configured field not collected, criteria that could not be separated, ...)
+#   empty        read successfully with no extractable acceptance criteria
+#   read         read successfully with criteria and no gap
+REASONS = ("read", "empty", "truncated", "partial", "read_failed", "not_found", "not_cached")
+_CUT = ("Description cut at", "exceeds the", "was cut at", TOO_MANY)
+
+
+def _reason(rec, card, rows, gaps, failed, coverage=None):
+    if not rec and not card:
+        return "not_cached"
+    if (card or {}).get("found") is False:
+        return "not_found"
+    if failed:
+        return "read_failed"
+    cov = coverage or {}
+    if cov.get("description") == "truncated" or "truncated" in (cov.get("fields") or {}).values() \
+            or any(any(cut in str(g) for cut in _CUT) for g in gaps):
+        return "truncated"
+    if gaps:
+        return "partial"
+    return "read" if rows else "empty"
+
+
+def source_reason(source):
+    """The reason of a stored requirement source: its own `reason`, else (an older record) derived from the fields it
+    has. Read only."""
+    source = source if isinstance(source, dict) else {}
+    if source.get("reason") in REASONS:
+        return source["reason"]
+    state, gaps = source.get("state"), [str(g) for g in source.get("gaps") or []]
+    if not state:
+        return None
+    if state == "inaccessible":
+        if any("not cached" in g for g in gaps):
+            return "not_cached"
+        return "read_failed" if source.get("error") else "not_found"
+    if source.get("error") or any("read failed" in g for g in gaps):
+        return "read_failed"
+    if any(any(cut in g for cut in _CUT) for g in gaps):
+        return "truncated"
+    if gaps:
+        return "partial"
+    return "empty" if source.get("completeness") == "unavailable" else "read"
+
+
+def _source(rec, card, rows, gaps, proposed, coverage=None):
     failed = (rec or {}).get("error") or (card or {}).get("error")
     if (not rec and not card) or (card or {}).get("found") is False or (failed and not card):
         state = "inaccessible"
@@ -46,7 +97,8 @@ def _source(rec, card, rows, gaps, proposed):
         state = "partial" if gaps else "current"
     # completeness: the Companion's own rule (companionplanning.propose)
     completeness = "unavailable" if state == "inaccessible" or not rows else "partial" if gaps else "complete"
-    return {"state": state, "fetched_at": (rec or {}).get("fetched_at") or None,
+    return {"state": state, "reason": _reason(rec, card, rows, gaps, failed, coverage),
+            "fetched_at": (rec or {}).get("fetched_at") or None,
             "error": planning.safe(failed, 200) if failed else None, "completeness": completeness,
             "gaps": [planning.safe(g, 300) for g in gaps], "comments_proposed": len(proposed)}
 
@@ -105,7 +157,7 @@ def requirement_snapshot(req_history, rec, card, fields, at, ticket, seq):
         req.setdefault(name, value)
     logical, revisions = req["logical"], req["revisions"]
     change = dict({name: [] for name in EVENTS}, reordered=False, unseen=[], source=None, snapshot=False)
-    found, gaps, _, proposed = planning.extract(rec, card, fields)
+    found, gaps, coverage, proposed = planning.extract(rec, card, fields)
     gaps = list(gaps)
     when = (rec or {}).get("fetched_at") or at
 
@@ -115,7 +167,7 @@ def requirement_snapshot(req_history, rec, card, fields, at, ticket, seq):
         text = str(row["text"])[:MAX_TEXT]
         rows.append({"text": text, "source": row.get("source") or "", "fragment": fragment,
                      "digest": fragment.get("digest") or planning.fingerprint(text)})
-    source = _source(rec, card, rows, gaps, proposed)
+    source = _source(rec, card, rows, gaps, proposed, coverage)
     matched = {}
     if source["state"] != "inaccessible":   # an inaccessible source says nothing about any requirement
         known = {rid: dict(e, text=(revisions.get(_current(e)) or {}).get("text") or "")
@@ -127,7 +179,7 @@ def requirement_snapshot(req_history, rec, card, fields, at, ticket, seq):
             cut = set(new[len(new) - over:])
             rows = [row for i, row in enumerate(rows) if i not in cut]
             gaps.append(TOO_MANY)
-            source = _source(rec, card, rows, gaps, proposed)
+            source = _source(rec, card, rows, gaps, proposed, coverage)
             matched = _match(rows, known)
 
     previous = (req["source"] or {}).get("state")
@@ -1495,7 +1547,10 @@ def ticket_graph(inputs):
     kept = sorted((row for row in edges.values() if row["src"] in have and row["dst"] in have), key=lambda r: r["id"])
     node_rows = sorted(nodes.values(), key=lambda r: r["id"])
     source = req.get("source") or {}
-    coverage = {"requirements": {name: source.get(name) for name in ("state", "completeness", "fetched_at")},
+    # the source as of this build (the history file's copy is rewritten only with a new journal entry)
+    coverage = {"requirements": dict({name: source.get(name) for name in ("state", "reason", "completeness",
+                                                                          "fetched_at", "error")},
+                                     gaps=list(source.get("gaps") or [])[:50]),
                 "workflows": sorted(w["id"] for w in workflows), "dropped_edges": len(edges) - len(kept),
                 "gaps": gaps, "unprojected": unprojected}
     return {"nodes": node_rows, "edges": kept, "statuses": statuses, "requirements": req,

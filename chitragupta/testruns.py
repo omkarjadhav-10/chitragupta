@@ -12,8 +12,8 @@ _RUNNERS = re.compile(
     r"(?:^|[;&|(]\s*|\s)(?:"
     r"py\.?test\b|pytest\b"
     r"|(?:python[0-9.]*|py)(?:\s+-[0-9A-Za-z.]+)*\s+-m\s+(?:pytest|unittest)\b"
-    r"|(?:\./)?mvnw?(?:\.cmd)?\s+(?:[^;&|\n]*\s)?(?:test|verify)\b"
-    r"|(?:\./|\.\\)?gradlew?(?:\.bat)?\s+(?:[^;&|\n]*\s)?test\b"
+    r"|(?:\./)?mvnw?(?:\.cmd)?\s+(?:[^;&|\n]*\s)?(?:test|verify)(?![-\w])"
+    r"|(?:\./|\.\\)?gradlew?(?:\.bat)?\s+(?:[^;&|\n]*\s)?test(?![-\w])"
     r"|(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b"
     r"|npx\s+(?:jest|vitest|mocha)\b|jest\b|vitest\b"
     r"|go\s+test\b|dotnet\s+test\b|cargo\s+test\b|bru\s+run\b)", re.I)
@@ -22,14 +22,27 @@ _ECHO = re.compile(r"^\s*(?:echo|cat|ls|dir|type|grep|rg|find)\b", re.I)
 
 def is_test_command(cmd):
     """True when a shell command runs a test runner (pytest, python -m unittest, mvn test, gradle test, npm test,
-    go test, dotnet test, bru run, …)."""
+    go test, dotnet test, bru run, …). A goal that only builds the tests (`mvn test-compile`, `gradle testClasses`)
+    is not a test run."""
+    return runner_part(cmd) is not None
+
+
+_REDIRECT = re.compile(r"\s+(?:\d?>>?|<)\s*(?:&\d|\"[^\"]*\"|'[^']*'|\S+)")
+
+
+def runner_part(cmd):
+    """The part of a (compound) shell command that runs the test runner, without its redirections and piped
+    filters: `cd repo && git log -2 && mvn test -pl app > out.log 2>&1 | tail` -> `mvn test -pl app`. None when no
+    part runs a test runner."""
     cmd = str(cmd or "")[:2000]
     if not cmd.strip():
-        return False
+        return None
     for part in re.split(r"&&|\|\||;|\n", cmd):
-        if part.strip() and not _ECHO.match(part) and _RUNNERS.search(" " + part.strip()):
-            return True
-    return False
+        part = part.strip()
+        if part and not _ECHO.match(part) and _RUNNERS.search(" " + part):
+            part = part.split("|", 1)[0].strip()  # `mvn test | tail -5`: the runner itself
+            return " ".join(_REDIRECT.sub("", " " + part).split()) or part
+    return None
 
 
 _WORDS = {"passed": "passed", "pass": "passed", "passing": "passed", "ok": "passed", "succeeded": "passed",

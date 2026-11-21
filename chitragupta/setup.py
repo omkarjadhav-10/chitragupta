@@ -11,13 +11,16 @@
     python -m chitragupta setup add-slack [--client-id ID] [--callback-port N]
     python -m chitragupta setup slack-user [email]
     python -m chitragupta setup use-database <server>
+    python -m chitragupta setup use-jira <server> [--project <path>] [--force]
     python -m chitragupta setup use-git-host <server> [--provider azure-devops|github]
     python -m chitragupta setup scheduler [--repair] [--json]
         The background job for this OS (Task Scheduler, launchd, systemd timer or cron): its status, or register it
         again when it is missing or differs from what setup would write.
 
 Slack runs only for background jobs: the server is added in *local* scope of <home>/.worklog/slack-sender/ (its own
-git root), never user scope. Jira jobs are written for the `mcp-atlassian` server. The database MCP is whichever
+git root), never user scope. Jira jobs use the existing Claude Code server that runs the `mcp-atlassian` package,
+whatever its name (jiraserver: picked automatically when there is one, `use-jira` when there are several). The
+database MCP is whichever
 configured server you pick with `use-database`. A Git host's MCP server (Azure DevOps, GitHub) you pick with
 `use-git-host` becomes the read-only PR source for repos on that host when its CLI isn't installed.
 """
@@ -357,27 +360,17 @@ def mcp_status(cfg=None, probe=True, listing=None):
         slack_row["detail"] += "; the claude.ai Slack connector is not used by background jobs"
     slack_row["user_id_stored"] = bool(scfg.get("self_user_id"))
 
-    # Jira: the mcp-atlassian server the v0.1.0 jobs are written for (user scope).
-    jname = mcpjobs.server_name(cfg, "jira")
-    if jname in user:
-        jira_row = problem({"status": live(jname), "server": jname, "detail": "server %r (user scope)" % jname})
-    else:
-        remote = [n for n, s in user.items() if _is_atlassian_remote(n, s)] + \
-                 [n for n in listing if n.lower().startswith("claude.ai") and "atlassian" in n.lower()]
-        if remote:
-            jira_row = {"status": "unsupported", "server": remote[0],
-                        "detail": "the official Atlassian remote MCP (%s) is present but not supported by v0.1.0 jobs; "
-                                  "they need the %r server" % (remote[0], jname)}
-        else:
-            jira_row = {"status": "missing", "server": None, "detail": "no %r server in user scope" % jname}
-    jira_row["enabled"] = bool(((cfg.get("mcp") or {}).get("jira") or {}).get("enabled"))
+    # Jira: the existing server jiraserver resolves (the one resolution path the jobs and the allowlist use).
+    jira_row = jira_status(cfg, cj, listing, live, problem)
+    jname = jira_row.get("server") or mcpjobs.configured_name(cfg, "jira")
 
     # Database: whichever configured server the user picked (mcp.database.server).
     dcfg = ((cfg.get("mcp") or {}).get("database") or {})
     from . import hostmcp
     hosts_found = hostmcp.candidates(user)
     skip = {sl, jname} | {n for n, s in user.items() if _is_slack(n, s) or _is_atlassian_remote(n, s)} | \
-        {c["server"] for c in hosts_found}
+        {c["server"] for c in hosts_found} | \
+        {c["server"] for c in (jira_row.get("resolution") or {}).get("candidates") or [] if c.get("compatible")}
     candidates = sorted(n for n in user if n not in skip)
     dname = dcfg.get("server") or ""
     if dname and dname in user:
@@ -421,6 +414,36 @@ def mcp_status(cfg=None, probe=True, listing=None):
         except OSError:
             pass
     return res
+
+
+from .jiraserver import WORDS as JIRA_STATUS  # noqa: E402  (one wording for setup, doctor and the Evidence Graph)
+
+
+def jira_status(cfg, cj, listing=None, live=None, problem=None):
+    """The Jira row of mcp_status from jiraserver.resolve: status (connected / configured / ... for the resolved
+    server; ambiguous | missing | unsupported | scope otherwise), server, detail, enabled, source and the whole
+    resolution (names, scopes, fingerprints; never a credential)."""
+    from . import jiraserver
+    listing = listing or {}
+    res = jiraserver.resolve(cfg, cj, connectors=list(listing), full=True)
+    if res["status"] == "resolved":
+        name = res["server"]
+        if res["scope"] == "user" and live is not None:
+            st = live(name)
+        else:  # `claude mcp list` runs in the sender folder: another project's scope isn't listed there
+            st = listing.get(name) or "configured"
+        row = {"status": st, "server": name, "detail": res["reason"]}
+        row = problem(row) if problem else row
+    else:
+        row = {"status": JIRA_STATUS.get(res["status"], res["status"]), "server": None, "detail": res["reason"]}
+        if res["status"] == "ambiguous":
+            row["choices"] = ["setup use-jira %s%s" % (c["server"], ' --project "%s"' % c["project"] if c["project"]
+                                                       else "") for c in res["candidates"] if c["compatible"]]
+        elif res["status"] == "incompatible":
+            row["server"] = next((c["server"] for c in res["candidates"] if c["kind"] == jiraserver.REMOTE), None)
+    row.update(enabled=bool(((cfg.get("mcp") or {}).get("jira") or {}).get("enabled")), source=res.get("source"),
+               resolution=res)
+    return row
 
 
 def cached_mcp_status():
@@ -792,6 +815,49 @@ def use_database(server, force=False):
     return {"ok": True, "detail": "mcp.database.server = %s (enabled)" % server}
 
 
+def use_jira(server, project=None, force=False):
+    """Pick which existing Claude Code server the Jira jobs use, when several could (status ambiguous) or one lives in
+    a project's scope: records mcp.jira.server (and mcp.jira.project for a project or local scope server) through the
+    config store. Claude Code's own settings are only read; the server's definition, credentials and name stay as
+    they are. A server that doesn't run the mcp-atlassian package needs --force; the official Atlassian remote MCP is
+    refused (its tools differ)."""
+    from . import configstore, jiraserver, mcpjobs
+    cj = common.read_json(plugin.claude_json_path(), {}) or {}
+    project = os.path.abspath(project) if project else None
+    row = jiraserver.for_selection(server, project, cj)
+    where = "project %s (its local, project or user scope)" % project if project else "Claude Code's user scope"
+    if row is None:
+        hint = ""
+        if not project:
+            other = [c for c in jiraserver.resolve({"mcp": {"jira": {"server": server}}}, cj, full=True)["candidates"]
+                     if c["server"] == server and c.get("project")]
+            if other:
+                hint = '; it exists in the %s scope of %s: add --project "%s"' % (
+                    other[0]["scope"], other[0]["project"], other[0]["project"])
+        return {"ok": False, "detail": "%r is not an MCP server in %s%s" % (server, where, hint)}
+    if row["kind"] == jiraserver.REMOTE:
+        return {"ok": False, "detail": "%r is the official Atlassian remote MCP: the Jira jobs can't use its tools; "
+                                       "pick a server that runs the mcp-atlassian package" % server}
+    if not row["compatible"] and not force:
+        return {"ok": False, "detail": "%r doesn't run the mcp-atlassian package the Jira jobs are written for (use "
+                                       "--force if it does)" % server}
+    raw, err = read_raw_config()
+    if raw is None:
+        return {"ok": False, "detail": err}
+    keep = row["project"] if row["scope"] != "user" else None
+    configstore.update({"mcp.jira.server": server, "mcp.jira.project": keep}, "setup")
+    cfg = common.load_config()
+    res = jiraserver.resolve(cfg, cj)
+    if res["status"] == "resolved" and mcpjobs.configured(cfg):
+        mcpjobs.ensure_files(cfg)  # the allowlist entry under the chosen name
+    on = mcpjobs.enabled(cfg, "jira")
+    return {"ok": res["status"] == "resolved", "server": server, "scope": row["scope"], "project": keep,
+            "resolution": res,
+            "detail": "mcp.jira.server = %s%s: %s%s" % (server, ", mcp.jira.project = %s" % keep if keep else "",
+                                                       res["reason"], "" if on else
+                                                       "; the Jira jobs are off (mcp.jira.enabled)")}
+
+
 def use_git_host(server, provider=None, force=False):
     """Record a Git host's MCP server as the read-only PR source for repos on that host without a CLI:
     mcp.git_host.<provider> = {server, enabled}, and its allow.json entry (role git-host, the provider's classified
@@ -919,6 +985,15 @@ def main(argv):
             print("setup use-database <server>", file=sys.stderr)
             return 2
         res = use_database(pos[0], force="--force" in rest)
+        print(json.dumps(res, indent=1) if as_json else res["detail"])
+        return 0 if res["ok"] else 1
+    if cmd == "use-jira":
+        proj = _opt(rest, "--project")
+        pos = [a for a in rest if not a.startswith("--") and a != proj]
+        if not pos:
+            print("setup use-jira <server> [--project <path>] [--force]", file=sys.stderr)
+            return 2
+        res = use_jira(pos[0], project=proj, force="--force" in rest)
         print(json.dumps(res, indent=1) if as_json else res["detail"])
         return 0 if res["ok"] else 1
     if cmd == "use-git-host":

@@ -21,6 +21,49 @@ OFFLINE_PROBE_S = 2 * 3600  # while a server is known offline, at most one probe
 EVENING_RESERVE = 2  # budget kept for the 20:00 Jira call (and one retry)
 
 
+CARD_DAYS = 7  # Jira card jobs look at tickets active in this many recent work days (KBJobs.jira_wanted)
+
+
+def _card_due(t, d, cfg, since, ticket):
+    """Whether ticket `t`, last active on work day `d`, needs a card job (reads only):
+    ("queued", fetched_at or "") when it has no card or one fetched on an earlier work day; ("card_current", None)
+    when its card is from `d` or later; ("not_in_jira", None) when Jira said on or after `since` that the key doesn't
+    exist. `ticket(key)` returns the ticket record."""
+    rec = common.read_json(common.hp("data", "jira", t + ".json"), {}) or {}
+    rec = rec if isinstance(rec, dict) else {}
+    fetched = rec.get("fetched_at") or "" if rec.get("card") else ""
+    if fetched and common.workday(fetched, cfg) >= d:
+        return "card_current", None  # work days on both sides (a card fetched before day_starts_at belongs to the day before)
+    tk = ticket(t) or {}
+    if tk.get("jira_missing") and common.workday(tk["jira_missing"], cfg) >= since:
+        return "not_in_jira", None
+    return "queued", fetched
+
+
+def card_queue(key, cfg, today=None, days=CARD_DAYS):
+    """Read only (no agent, no store, no write): would the background card jobs pick `key`? KBJobs.jira_wanted's rule
+    for one ticket, from the day files and records on disk.
+    -> {"state": queued | inactive | card_current | not_in_jira | placeholder, "last_active": work day or None,
+        "days": days}"""
+    from . import store as S
+    out = {"state": "inactive", "last_active": None, "days": days}
+    if common.is_placeholder(key):
+        return dict(out, state="placeholder")
+    today = today or common.workday(common.now(), cfg)
+    start = _dt.date.fromisoformat(today)
+    for i in range(days):
+        d = (start - _dt.timedelta(days=i)).isoformat()
+        dd = common.read_json(S.day_path(d), {}) or {}
+        if isinstance(dd, dict) and key in (dd.get("tickets") or {}):
+            out["last_active"] = d
+            break
+    if not out["last_active"]:
+        return out
+    since = (start - _dt.timedelta(days=days)).isoformat()
+    state, _ = _card_due(key, out["last_active"], cfg, since, lambda k: common.read_json(S.ticket_path(k), {}) or {})
+    return dict(out, state=state)
+
+
 class KBJobs:
     def __init__(self, agent):
         self.a = agent
@@ -31,6 +74,12 @@ class KBJobs:
         return self.a.health.setdefault("mcp", {})
 
     def _offline(self, key):
+        """Backing off after a skip of this role. Jira: only while the skip was recorded for the source that resolves
+        now (jiraserver.backoff), so a renamed, re-selected or changed server is tried at once."""
+        if key == "jira":
+            from . import jiraserver
+            b = jiraserver.backoff(self.a.health, self.cfg)
+            return bool(b and b["applies"])
         t = common.parse_ts((self.h.get("skip") or {}).get(key))
         return bool(t and (common.now() - t).total_seconds() < OFFLINE_BACKOFF_S)
 
@@ -40,12 +89,19 @@ class KBJobs:
         srv = mcpjobs.server_name(self.cfg, role)
         if not srv:
             return False
-        if mcpjobs.offline_since(self.a.health, srv):
+        cur = None
+        if role == "jira":  # an offline record of another definition (changed URL, env, scope) doesn't count
+            from . import jiraserver
+            cur = jiraserver.resolve(self.cfg).get("source")
+        rec = (self.h.get("server_source") or {}).get(srv) if isinstance(self.h.get("server_source"), dict) else None
+        if mcpjobs.offline_since(self.a.health, srv) and not (cur and rec and rec != cur):
             return True
         from . import setup
         st = setup.cached_mcp_status() or {}
         row = st.get(role) if isinstance(st.get(role), dict) else {}
         if row.get("server") != srv or row.get("status") not in setup.UNREACHABLE + ("signed out",):
+            return False
+        if cur and row.get("source") and row["source"] != cur:
             return False
         checked = common.parse_ts(row.get("error_at") or st.get("checked"))
         ok = common.parse_ts((self.h.get("last_ok") or {}).get(srv))
@@ -75,6 +131,9 @@ class KBJobs:
     def _skipped(self, key, ex):
         self.h.setdefault("skip", {})[key] = common.now_iso()
         self.h.setdefault("last_skip_reason", {})[key] = str(ex)[:200]
+        if key == "jira":  # the source the skip is about: a different one later isn't held back by it
+            from . import jiraserver
+            self.h.setdefault("skip_source", {})[key] = jiraserver.resolve(self.cfg).get("source")
         common.log("mcp", "%s skipped: %s" % (key, ex))
 
     def tick(self):
@@ -125,14 +184,10 @@ class KBJobs:
         since = (start - _dt.timedelta(days=days)).isoformat()
         out = []
         for t, d in last.items():
-            rec = common.read_json(common.hp("data", "jira", t + ".json"), {}) or {}
-            fetched = rec.get("fetched_at") or "" if rec.get("card") else ""
-            if fetched and common.workday(fetched, self.cfg) >= d:
-                continue  # work days on both sides (a card fetched before day_starts_at belongs to the day before)
-            tk = self.a.store.tickets.get(t) or common.read_json(S.ticket_path(t), {}) or {}
-            if tk.get("jira_missing") and common.workday(tk["jira_missing"], self.cfg) >= since:
-                continue
-            out.append((fetched, d, t))
+            state, fetched = _card_due(t, d, self.cfg, since,
+                                       lambda k: self.a.store.tickets.get(k) or common.read_json(S.ticket_path(k), {}) or {})
+            if state == "queued":
+                out.append((fetched, d, t))
         return [t for _, _, t in sorted(out)]
 
     def jira_cards(self, today, limit=2, force=None):

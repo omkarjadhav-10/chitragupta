@@ -36,6 +36,7 @@ def cases():
         ("SQL SELECT TOP 5", query.sql_reason("SELECT TOP 5 * FROM t")),
         ("write in the data home", paths.allowed(os.path.join(home, "inbox.md"))),
         ("Slack DM to myself", mcp.slack_send_reason("mcp__slack__slack_send_message", {"channel_id": "U0SELFTEST", "message": "x"}, cfg)),
+        ("Jira read on a resolved server name", mcp.mcp_reason("mcp__jira__jira_get_issue", {}, {"servers": {"jira": {"read": ["jira_get_issue"], "write": ["jira_transition_issue"]}}})),
     ]
     return must_block, must_allow
 

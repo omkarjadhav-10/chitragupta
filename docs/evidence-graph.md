@@ -31,6 +31,57 @@ card (`R3`). When two tasks on the ticket both use `ac1`, add `--workflow w_…`
 `More: pass cursor …`; rerun the same command with `--cursor`. `--json` prints the full envelope, `--privacy` hides
 requirement text, commit subjects, PR titles and plan step text (ids, states, counts and short shas remain).
 
+## When a ticket has no requirements
+
+Requirements come only from the cached Jira card (`data/jira/<KEY>.json`, written by the background card job), so
+the summary says exactly why there are none. Its `Source:` line gives the source **state** (`current`, `partial`,
+`inaccessible`, unchanged) and a **reason**:
+
+| Reason | Meaning |
+|---|---|
+| `not_cached` | No card is cached for the ticket yet. This says nothing about Jira itself: no read was made |
+| `not_found` | The card job's read said the issue doesn't exist |
+| `read_failed` | The last read failed (its error is shown); with earlier card content kept, the state is `partial` |
+| `empty` | Read successfully, but the card has no recognizable acceptance criteria (state `current`) |
+| `truncated` | Read, but the description or a criteria field hit its cap (or there were too many criteria) |
+| `partial` | Read with other gaps: a configured criteria field not collected, criteria that couldn't be separated |
+| `read` | Read with criteria and no gap |
+
+The reason is stored beside the state (`requirements.source.reason` in the ticket's history file and in the index's
+source row); tickets built before it existed get one derived from their stored state and gaps, so nothing is rebuilt.
+
+Below it: each source **gap** (`Gap:`), and, when no requirement is read, what the Jira card jobs look like from the
+records already on disk — which existing Claude Code server they resolve to (the same resolver and wording as
+`/cg:setup` and doctor: resolved, ambiguous, scope, unsupported or missing), whether the jobs and card reads are on,
+today's job budget, whether the ticket is in the recent-activity queue (active in the last 7 work days), a back-off
+that applies to the current server, and the last card job's error. A skip or failure recorded for an earlier server
+definition, or before a later successful read, is listed as `Earlier (<time>): …`: a dated observation, never the
+current state.
+
+The **next action** then names the actual condition: choose one of your existing servers (`setup use-jira <server>`,
+with `--project` for a project-scoped one) when several fit or the only one is project-scoped; add a server that runs
+the `mcp-atlassian` package when none does; turn the jobs or card reads on; wait out a back-off (until when, and why)
+or today's spent budget; check the key when Jira said it doesn't exist; add acceptance criteria when the card has
+none; or refresh the card yourself with `py -3 "<plugin>/hooks/run.py" agent jira-card ABC-1001` — a command you run,
+which makes one model call through the read-only Jira job and caches the card (the graph never runs it). It never
+asks you to rename your MCP server. Whether the index is **behind** its inputs is a separate fact: when both apply,
+the summary says both (`Also:`), and a card cached after the last build reads as "sync the graph", not "refresh".
+In that case the source and gap lines describe the last build, not the disk: they read `Source (last build):` and
+`Gap (last build):`, a `Card now:` line gives the cached card's read time, and the JSON sets
+`source_diagnostic.as_of_build`.
+
+When no requirement is read but the ticket has recorded commits, code changes or test runs, the summary adds a bounded
+**evidence inventory** (counts and the three most recent of each, after the profile, task, location and privacy
+filters; with `--privacy` only kinds, states, short shas and times). A commit recorded both by its full SHA and by
+the short prefix a session saw counts once. A test run shows its status, the part of the command that runs the test
+runner (not the `cd`, `git` or redirections around it) and its pass/fail counts; when the runner lies past the part
+of the command that was recorded, it says so. A recorded command that runs no test runner (a `mvn test-compile`
+captured before the detector learned that goal) is not counted as a test run; the summary says how many were left
+out (`evidence.totals.test_runs.not_tests`). It is ticket-level evidence with no requirement
+association: it is not implementation or verification coverage, and neither ticket prose nor a test run ever becomes
+a requirement. The JSON envelope carries all of this as `snapshot.reason`, `source_diagnostic` (`reason`,
+`reason_text`, `gaps`, `error`, `card`, `jira`, `observations`, `actions`) and `evidence`.
+
 ## In Resume
 
 When you pause a Companion task, record a checkpoint or mark changes reviewed, the task notes the ticket's journal

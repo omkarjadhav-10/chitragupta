@@ -61,7 +61,9 @@ changes, PRs raised and merged, completed tickets, each known / zero / partial /
 `get_graph(key, view?, requirement?, since?)` (the ticket's Evidence Graph: `summary` for which requirements are
 planned, implemented and verified and the next action; `trace` with `requirement` (`ac2`, `R3` or a `gr_` id) for
 what supports one requirement; `changes` for what changed — use it for "is ac2 done / tested?", "what is
-left on ABC-1234?", "what changed since …"; keep its three statuses apart and repeat each link's basis). Long
+left on ABC-1234?", "what changed since …"; keep its three statuses apart and repeat each link's basis; with no
+requirements, report its Source reason, gaps and next action as given — not "wait for the next run" unless it says
+so, never "rename your MCP server", and its evidence inventory is ticket-level, not coverage). Long
 answers end with "more: page=N" — pass `page`.
 "Mine" always means the developer profile's confirmed identities (`docs/progress.md` of the plugin): Jira tickets
 assigned to my confirmed account or included by me, commits authored by a confirmed email, PRs authored by my

@@ -59,7 +59,7 @@ class FirstRead(Base):
         revision = self.req["revisions"][first["root"]]
         self.assertEqual((revision["text"], revision["source"], revision["fragment"]["index"]),
                          (FILTER, "Jira description, acceptance criteria item 1", 1))
-        self.assertEqual(self.req["source"], {"state": "current", "fetched_at": fx.FETCHED, "error": None,
+        self.assertEqual(self.req["source"], {"state": "current", "reason": "read", "fetched_at": fx.FETCHED, "error": None,
                                               "completeness": "complete", "gaps": [], "comments_proposed": 0})
         snapshot = self.req["snapshots"][0]
         self.assertEqual((snapshot["seq"], snapshot["at"], snapshot["order"], snapshot["reordered"]),

@@ -39,6 +39,16 @@ Rules:
    cached records and is skipped while a background run is in progress.
 5. Never start coding, edit files, run tests, or create branches or PRs because of a gap the graph shows; report the
    next action it gives.
+6. **No requirements: report the actual diagnostic.** When the summary has zero requirements, repeat its `Source:`
+   line (state and reason: `not_cached`, `not_found`, `read_failed`, `empty`, `truncated`, `partial`), its `Gap:`
+   lines, the `Jira server:` / `Jira card jobs:` lines, and its `Next:` (and any `Also:`) action as given. Do not
+   promise that waiting for the next background run fixes it: say so only when the next action says the card is
+   queued or the graph only needs a sync. "Behind" (the index is older than its inputs) and the source reason are
+   separate; report both when both appear. `Earlier (…)` lines are dated observations that no longer apply: never
+   present them as the current failure. Never suggest renaming the user's MCP server. The card refresh command in
+   the output is one the user runs themselves (it makes a model call); do not run it. The "Evidence on this ticket"
+   inventory is ticket-level: it is not implementation or verification of any requirement, and ticket text or test
+   runs are never requirements.
 
 Never edit files in the data home.
 

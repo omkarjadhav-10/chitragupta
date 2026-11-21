@@ -55,37 +55,102 @@ def _refs(obj):
 # --------------------------------------------------------------------------- server definitions
 
 def claude_json():
-    """Claude Code's ~/.claude.json (read only); $CLAUDE_CONFIG_DIR/.claude.json when that variable is set."""
-    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
-    return common.read_json(os.path.join(base, ".claude.json"), {}) or {}
+    """Claude Code's .claude.json (read only), at the one path every reader uses (plugin.claude_json_path:
+    $CLAUDE_CONFIG_DIR/.claude.json when that variable is set, else ~/.claude.json)."""
+    from . import plugin
+    return common.read_json(plugin.claude_json_path(), {}) or {}
 
 
 _RUNTIME = {}  # credentials read from ~/.claude.json for this process only: passed to the job's env, never written
 
+_SECRET_NAME = re.compile(r"(?i)(token|secret|password|passwd|api[_-]?key|credential|cookie|authorization|"
+                          r"private[_-]?key|session)")
 
-def server_def(name):
-    """User-scope server definition from ~/.claude.json. A literal credential header is replaced by a
-    ${CHITRAGUPTA_RT_...} reference in the per-job file; its value only goes into the job process's environment."""
-    s = (claude_json().get("mcpServers") or {}).get(name)
-    if not s:
-        raise JobError("server %s is not configured" % name, skip=True)
-    s = json.loads(json.dumps(s))
+
+def _rt_var(name, what):
+    return "CHITRAGUPTA_RT_" + re.sub(r"[^A-Z0-9]", "_", ("%s_%s" % (name, what)).upper())
+
+
+def runtime_refs(name, s):
+    """Replace literal credentials in a server definition (a copy) by ${CHITRAGUPTA_RT_...} references: auth headers,
+    env values with a secret-looking name, and the value after a secret-looking --flag in the arguments. The values
+    go only into this process's _RUNTIME and from there into the job process's environment, never into a file."""
     for k, v in list((s.get("headers") or {}).items()):
         if k.lower() in ("authorization", "x-api-key", "cookie") and not _REF.search(str(v)):
-            var = "CHITRAGUPTA_RT_" + re.sub(r"[^A-Z0-9]", "_", ("%s_%s" % (name, k)).upper())
+            var = _rt_var(name, k)
             _RUNTIME[var] = str(v)
             s["headers"][k] = "${%s}" % var
+    env = s.get("env") if isinstance(s.get("env"), dict) else {}
+    for k, v in list(env.items()):
+        if _SECRET_NAME.search(k) and v not in (None, "") and not _REF.search(str(v)):
+            var = _rt_var(name, k)
+            _RUNTIME[var] = str(v)
+            env[k] = "${%s}" % var
+    args = s.get("args") if isinstance(s.get("args"), list) else []
+    for i, a in enumerate(list(args)):
+        if not isinstance(a, str) or not a.startswith("--") or not _SECRET_NAME.search(a.split("=", 1)[0]):
+            continue
+        if "=" in a:
+            flag, v = a.split("=", 1)
+            if v and not _REF.search(v):
+                var = _rt_var(name, flag.lstrip("-"))
+                _RUNTIME[var] = v
+                args[i] = "%s=${%s}" % (flag, var)
+        elif i + 1 < len(args) and isinstance(args[i + 1], str) and args[i + 1] and \
+                not args[i + 1].startswith("-") and not _REF.search(args[i + 1]):
+            var = _rt_var(name, a.lstrip("-"))
+            _RUNTIME[var] = args[i + 1]
+            args[i + 1] = "${%s}" % var
     return s
 
 
+def server_def(name):
+    """User-scope server definition from ~/.claude.json, credentials replaced (runtime_refs). The Jira server comes
+    from jiraserver instead (job_config): it may be resolved from another scope or under another name."""
+    s = (claude_json().get("mcpServers") or {}).get(name)
+    if not s:
+        raise JobError("server %s is not configured" % name, skip=True)
+    return runtime_refs(name, json.loads(json.dumps(s)))
+
+
+_CONTAINER = ("docker", "podman")
+
+
+def _container_env(s, names):
+    """A docker / podman definition passes env to the container only with `-e NAME`: add the narrowing names before
+    the image (the copy in the per-job file only)."""
+    args = s.get("args") if isinstance(s.get("args"), list) else None
+    cmd = os.path.basename(str(s.get("command") or "")).lower()
+    if not args or cmd.rsplit(".", 1)[0] not in _CONTAINER:
+        return
+    img = next((i for i, a in enumerate(args) if isinstance(a, str) and "mcp-atlassian" in a.lower()), None)
+    if img is None:
+        return
+    have = {str(args[i + 1]).split("=", 1)[0] for i in range(len(args) - 1) if args[i] in ("-e", "--env")}
+    add = []
+    for n in names:
+        if n not in have:
+            add += ["-e", n]
+    s["args"] = args[:img] + add + args[img:]
+
+
 def job_config(server, tools, job, cfg=None):
-    s = server_def(server)
-    if server == server_name(cfg or {}, "jira"):  # the server itself enforces read-only and loads only this job's tools
+    from . import jiraserver
+    res, jdef = jiraserver.definition(cfg or {})
+    if res["status"] != "resolved" and server == jiraserver.effective_name(cfg or {}, res):
+        jiraserver.require(cfg or {})  # raises JobError(skip) with the full reason, before any model call
+    if res["status"] == "resolved" and server == res["server"]:
+        # the Jira server: the existing definition the resolver found (any scope, any name), read fresh every job;
+        # the server itself enforces read-only and loads only this job's tools
+        s = runtime_refs(server, jdef)
         env = {k: v for k, v in (s.get("env") or {}).items()
                if not (k.startswith("CONFLUENCE_") and all(t.startswith("jira_") for t in tools))}
         env["READ_ONLY_MODE"] = "true"
         env["ENABLED_TOOLS"] = ",".join(tools)
         s["env"] = env
+        _container_env(s, ["READ_ONLY_MODE", "ENABLED_TOOLS"])
+    else:
+        s = server_def(server)
     _harden_git_host(server, s)
     path = os.path.join(common.wl("cache", "mcp"), job + ".json")
     common.write_json(path, {"mcpServers": {server: s}})
@@ -248,11 +313,18 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
     merged, refs = {"mcpServers": {}}, set()
     if not servers_override and common.env("MCP_OVERRIDE"):  # tests: stand-in servers
         servers_override = common.read_json(common.env("MCP_OVERRIDE"), {})
+    from . import jiraserver
+    jres = jiraserver.resolve(cfg or {})  # re-read every job: the Jira source of this run, if it uses that server
+    jsrc = jres.get("source") if jres.get("status") == "resolved" and jres.get("server") in (servers or {}) else None
     if servers_override:
         merged["mcpServers"] = servers_override
     else:
         for srv, tools in servers.items():
-            path, r = job_config(srv, tools, job + "-" + srv, cfg)
+            try:
+                path, r = job_config(srv, tools, job + "-" + srv, cfg)
+            except JobError as e:  # not configured / not resolved: why this job didn't start
+                job_error(health, job, str(e))
+                raise
             merged["mcpServers"].update(common.read_json(path)["mcpServers"])
             refs |= r
     cfg_path = os.path.join(common.wl("cache", "mcp"), job + ".json")
@@ -268,10 +340,11 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
         err = "missing env %s" % ",".join(sorted(missing))
         job_error(health, job, err)
         for srv in (servers or {}):
-            server_down(health, srv, "signed-out", err)
+            server_down(health, srv, "signed-out", err, source=jsrc if srv == jres.get("server") else None)
         raise JobError("signed out: env %s not set" % ", ".join(sorted(missing)), skip=True)
-    if not os.path.isfile(os.path.join(mcp_dir(), "allow.json")):
-        ensure_files(cfg)  # never run a job without the read allowlist
+    allow = common.read_json(os.path.join(mcp_dir(), "allow.json"), None)
+    if not allow or any(s not in (allow.get("servers") or {}) for s in (servers or {})):
+        ensure_files(cfg)  # never run a job without the read allowlist; a newly resolved Jira server gets its entry
     args = builder.build(claude_exe(cfg), task, "mcp", model, common.prompt_path("mcp_job.md"), allowed=reads,
                          disallowed=writes, mcp_config=cfg_path, json_schema=schema, output="stream-json",
                          max_turns=max_turns, cfg=cfg)
@@ -299,6 +372,8 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
     jl = m.setdefault("jobs", {})
     jl[job] = {"at": common.now_iso(), "in": res["input_tokens"], "out": res["output_tokens"], "cost": round(res["cost"], 4),
                "calls": len(res["calls"]), "servers": srv_state, "rc": rc}
+    if jsrc:
+        jl[job].update(source=jsrc, server=jres["server"])  # which existing Jira definition this run used
     modelbudget.record(health, day, "mcp", res["input_tokens"], res["output_tokens"], res["cost"])
     common.log("mcp", "%s rc=%s servers=%s calls=%s in=%s out=%s $%.4f" % (
         job, rc, srv_state, [c["name"] for c in res["calls"]], res["input_tokens"], res["output_tokens"], res["cost"]))
@@ -312,7 +387,7 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
         for n in bad:
             state = server_state_of(srv_state[n])
             err = srv_error.get(n) or ("%s (%s)" % (srv_state[n], tail) if tail else str(srv_state[n]))
-            server_down(health, n, state, err)
+            server_down(health, n, state, err, source=jsrc if n == jres.get("server") else None)
             why.append("%s %s: %s" % (n, state, err[:160]))
         job_error(health, job, "; ".join(why))
         raise JobError("server " + "; ".join(why), skip=True)
@@ -349,11 +424,15 @@ def _last_line(text):
     return redact(lines[-1], mode="secrets")[:200] if lines else ""
 
 
-def server_down(health, server, state, error=""):
+def server_down(health, server, state, error="", source=None):
+    """`source`: the resolved Jira source identity (jiraserver.source_id) when `server` is the Jira server, kept in
+    mcp.server_source so a changed definition isn't held back by the old one's failure."""
     m = health.setdefault("mcp", {})
     at = common.now_iso()
     m.setdefault("offline", {})[server] = at
     m.setdefault("server_state", {})[server] = {"state": state, "error": str(error or "")[:200], "at": at}
+    if source:
+        m.setdefault("server_source", {})[server] = source
 
 
 def job_error(health, job, error):
@@ -379,9 +458,11 @@ def server_ok(health, server, cfg=None):
         if server in str(k).split(",") or legacy_job:
             del off[k]
     (m.get("server_state") or {}).pop(server, None)
+    (m.get("server_source") or {}).pop(server, None)
     m.setdefault("last_ok", {})[server] = common.now_iso()
     if role:
         (m.get("skip") or {}).pop(role, None)
+        (m.get("skip_source") or {}).pop(role, None)
         lsr = m.get("last_skip_reason")
         if isinstance(lsr, dict):
             lsr.pop(role, None)
@@ -407,8 +488,10 @@ def tool_results(res, tool_suffix):
 
 # --------------------------------------------------------------------------- allowlist
 
-# Allowlist entry for the Jira server, filed under the configured name (mcp.jira.server, default mcp-atlassian) and
-# re-applied from here every day, so a renamed server works and new read tools reach existing installs.
+# Allowlist entry for the Jira server, filed under the name of the server jiraserver resolves (the configured
+# mcp.jira.server when it exists, else the one existing server that runs the mcp-atlassian package) and re-applied
+# from here every day and whenever a job's server has no entry, so a renamed server works and new read tools reach
+# existing installs.
 JIRA_ALLOW_DEFAULT = {
     "read": ["jira_get_issue", "jira_search", "jira_batch_get_changelogs", "jira_get_worklog", "jira_get_user_profile",
              "jira_get_project_versions"],
@@ -573,7 +656,7 @@ def ensure_files(cfg):
             entry.pop("scope_args", None)
         else:
             entry["scopes"], entry["scope_args"] = scopes, scope_args
-    jname = server_name(cfg, "jira")  # under the configured name, from the code: renames and new read tools apply
+    jname = server_name(cfg, "jira")  # under the resolved name, from the code: renames and new read tools apply
     allow.setdefault("servers", {})[jname] = jira_allow_entry(allow["servers"].get(jname))
     from . import hostmcp
     for provider, name in hostmcp.configured(cfg).items():  # re-classified every time: only the provider's reads
@@ -589,9 +672,19 @@ def ensure_files(cfg):
 DEFAULT_SERVERS = {"jira": "mcp-atlassian"}  # the database MCP has no default name: mcp.database.server
 
 
+def configured_name(cfg, key):
+    """The name in the config for "jira" / "database" (mcp.<key>.server), else the default ("" for the database)."""
+    return ((((cfg or {}).get("mcp") or {}).get(key) or {}).get("server")) or DEFAULT_SERVERS.get(key, "")
+
+
 def server_name(cfg, key):
-    """Configured MCP server name for "jira" / "database" ("" when the database server is not configured)."""
-    return (((cfg.get("mcp") or {}).get(key) or {}).get("server")) or DEFAULT_SERVERS.get(key, "")
+    """MCP server name for "jira" / "database" ("" when the database server is not configured). Jira: the server
+    jiraserver resolves from Claude Code's existing definitions (never only the configured name); when nothing
+    resolves, the configured / default name (jobs then skip: jira_server)."""
+    if key == "jira":
+        from . import jiraserver
+        return jiraserver.effective_name(cfg or {})
+    return configured_name(cfg, key)
 
 
 def enabled(cfg, key):
@@ -657,7 +750,7 @@ def card_fields(cfg):
 
 
 def jira_card(key, cfg, health):
-    srv = server_name(cfg, "jira")
+    srv = server_name(cfg, "jira")  # resolved by jiraserver; run() skips with its reason when none resolves
     reads = [mcp_tool(srv, "jira_get_issue")]
     fields = card_fields(cfg)
     task = ("Call jira_get_issue once with issue_key=%s, fields=\"%s\", comment_limit=30. Then return the JSON. "

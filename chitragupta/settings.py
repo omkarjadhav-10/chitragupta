@@ -221,7 +221,9 @@ STATIC = [
     _i("storage.local_backup_dir", "Backup folder", "Set with /cg:setup.", "text", "data", editable=False),
     _i("mcp.database.server", "Database MCP server", "Chosen by /cg:setup, which classifies its tools as read or write.",
        "text", "database", editable=False),
-    _i("mcp.jira.server", "Jira MCP server", "Chosen by /cg:setup.", "text", "jira", editable=False),
+    _i("mcp.jira.server", "Jira MCP server", "Your existing Claude Code server that runs mcp-atlassian is used "
+       "automatically; when there are several, choose one with /cg:setup (setup use-jira).", "text", "jira",
+       editable=False),
     # the database flow's approved scope and connector mapping: validated (check / check_locked), never edited here
     _i("mcp.database.scope", "Approved database scope", "Environments, connections, databases, schemas and "
        "repositories the database flow may read. Set with /cg:setup; production is never in scope.", "db_scope",

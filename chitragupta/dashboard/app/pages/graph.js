@@ -233,7 +233,14 @@ function Summary({ env, ticket, sel, pick, f, setF }) {
   return html`
     <${SourceLine} env=${env} />
     <p class="egx-next"><strong>Next action:</strong> ${env.next_action}</p>
-    ${!r.total ? html`<${Empty} title="No requirements yet">${'No requirements were read from the Jira card yet (' + ((env.snapshot || {}).state || 'unknown') + '). They appear after the card is read and the background run builds the graph.'}</${Empty}>`
+    ${!r.total ? html`<${Empty} title="No requirements yet">${'No requirements were read from the Jira card: '
+        + ((env.source_diagnostic || {}).reason_text || (env.snapshot || {}).state || 'state unknown')
+        + ' (' + ((env.snapshot || {}).reason || (env.snapshot || {}).state || 'unknown') + '). The next action above says what would change that.'}</${Empty}>
+        ${env.evidence ? html`<p class="muted small egx-inventory">${'Recorded on this ticket: '
+          + plural((env.evidence.totals.commits || {}).total || 0, 'commit') + ', '
+          + plural((env.evidence.totals.code_changes || {}).total || 0, 'code change') + ', '
+          + plural((env.evidence.totals.test_runs || {}).total || 0, 'test run')
+          + ' (ticket-level evidence, not associated with any requirement: no implementation or verification coverage).'}</p>` : null}`
       : html`
         ${allVerified ? html`<${Status} kind="ok">Every requirement is verified within its recorded scope</${Status}>` : null}
         <p class="muted small">${plural(r.total, 'requirement')}: ${r.current} confirmed in a task, ${r.unconfirmed} not confirmed, ${r.removed} removed, ${r.excluded} excluded.

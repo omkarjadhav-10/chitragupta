@@ -694,8 +694,8 @@ def connections(cfg, p=None, state=None, now=None):
                 (pr["status"], pr.get("fetched_at") or "", pr.get("error") or pr.get("why") or ""))
     out = {"git": _conn(commits, now), "hosts": {k: _conn(v, now) for k, v in hosts_.items()}}
     h = common.read_json(common.wl("health.json"), {}) or {}
-    srv = mcpjobs.server_name(cfg, "jira")
-    off = ((h.get("mcp") or {}).get("offline") or {}).get(srv)
+    srv = mcpjobs.server_name(cfg, "jira") if mcpjobs.enabled(cfg, "jira") else ""  # the resolved server
+    off = ((h.get("mcp") or {}).get("offline") or {}).get(srv) if srv else None
     ok_at = str((h.get("mcp") or {}).get("jira_auth_ok") or "")
     if not mcpjobs.enabled(cfg, "jira"):
         out["jira"] = {"state": "off", "why": "The Jira MCP is off.", "at": ""}
