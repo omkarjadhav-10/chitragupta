@@ -6,8 +6,9 @@ recorded evidence instead of from memory or conversation history. It works in th
 text through `/cg:plan` and `/cg:resume`, and, optionally, as a native pane inside Claude Code (see
 [Native panes](#native-panes-optional)).
 
-Chitragupta still never writes code, runs tests, creates branches or PRs, or changes Jira. **Execute Plan saves your
-approval and prepares a prompt for you to paste into an ordinary Claude turn** (*Prepared; not submitted*). That turn
+Chitragupta still never writes code, runs tests, creates branches or PRs, or changes Jira. **Prepare coding handoff**
+(formerly Execute Plan) **saves your approval and prepares a prompt for you to paste into an ordinary Claude turn**
+(*Prepared; not submitted*). That turn
 runs under your normal Claude Code permissions; Chitragupta only notices its activity afterwards through capture.
 
 ## The workflow
@@ -24,15 +25,18 @@ runs under your normal Claude Code permissions; Chitragupta only notices its act
    coverage is *unavailable*, never 100%. Comments and your clarifications stay *proposed* until you accept them into a
    new local baseline; Jira is never edited. Criterion IDs survive rewording and reordering, removed criteria stay in
    the baseline history, and a split criterion shares its parent's weight.
-3. **Plan.** Write a plan yourself, paste one Claude drafted, or press **Generate Plan** (a paid, explicit model call;
+3. **Plan.** Write a plan yourself (**Write a plan manually** has the focus on a new task), paste one Claude drafted,
+   or press **Generate with Claude** (a paid, explicit model call;
    see [Budgets](#budgets-and-paid-calls)). A plan has ordered steps with dependencies, proposed files and components
    (cited from recorded evidence, or labelled *proposed new file*), database considerations, the criterion-to-step
    mapping, risks and edge cases, tests with expected outcomes, and verification steps; assumptions and missing
    information are listed apart from confirmed requirements. Every save is a new immutable version with its parent; a
    generated improvement is only a *candidate* until you select it.
-4. **Review.** **Jev Review** shows each criterion as *Covered*, *Partial*, *Missing* or *Unverified* and the coverage
-   score with its numerator and denominator. It always offers both **Improve Plan** (one Claude revision plus one
-   evaluation attempt, never a loop) and **Execute Plan**, with one of them recommended. See [Jev](#jev-evaluation).
+4. **Review.** The **Review** tab (formerly Jev Review) shows each criterion as *Covered*, *Partial*, *Missing* or
+   *Unverified* and the coverage score with its numerator and denominator. It always offers both **Improve with
+   Claude** (one Claude revision plus one evaluation attempt, never a loop) and **Prepare coding handoff**, with one of
+   them recommended. While live Jev is unavailable, no evaluation request is offered; the unavailable reason is shown
+   and **Manual assessment** stays. See [Jev](#jev-evaluation).
 5. **Execute.** Shows the exact version and digest, the baseline, the target repository and location, the findings and
    the unresolved risks; your click saves the approval and a checkpoint first, then prepares the copy packet. The
    approval expires after five minutes and is invalidated by any change to the plan, the baseline, the recorded
@@ -44,14 +48,16 @@ runs under your normal Claude Code permissions; Chitragupta only notices its act
    capture globally). **Resume Task** rebuilds the situation from durable records only — no conversation history — and
    offers only the actions that fit: reopen the saved plan and latest evaluation; continue interrupted development
    with *completed*, *pending*, *uncertain* and *revalidate* steps; finish outstanding tests; or continue an existing
-   PR (never a second one). **Resume Execution** prepares a continuation packet the same way as Execute.
+   PR (never a second one). **Prepare continuation** (formerly Resume Execution) prepares a continuation packet the
+   same way. Nothing is submitted or run.
    Pause, a checkpoint and **Mark changes reviewed** also note where the ticket's [Evidence Graph](evidence-graph.md)
    stood; the Resume tab and `/cg:resume` then add *Evidence graph since your checkpoint*: requirements completed
    since, evidence that no longer holds, new commits, tests and runs (with their outcome and whether they apply),
    pull request and Jira changes, what is still outstanding and the graph's one next action. It only adds to the
    view: when the graph is not built, rebuilding or behind it says *unavailable* and everything else is unchanged,
    and it never changes which resume candidate is offered.
-8. **Verify.** **Verify Requirements** recomputes a requirement-by-requirement ledger: *Verified*, *Partial*,
+8. **Verify.** **Recheck saved evidence** (formerly Verify Requirements; it runs no tests) recomputes a
+   requirement-by-requirement ledger: *Verified*, *Partial*,
    *Missing* or *Unverified*, with the evidence, the revision it applies to and why older evidence stopped applying.
    **Complete** is accepted only with an explicit decision and no open mandatory gap (failing or missing verification,
    an open required PR, UAT still required).
@@ -97,7 +103,9 @@ reopening never marks it read; only **Mark changes reviewed** does.
   requests and tests, other tickets that share them, and the cached database impact results. Each suggestion says why,
   whether the link is *Explicit*, *Historical* or *Inferred*, and a *Proposed check (text only; nothing runs from
   here)*. With nothing recorded it says *No recorded impact links*, never "no impact" or "safe to change".
-- **Attention** (Focus band) shows at most three items first (**Show all**). **Acknowledge** hides an item until its
+- **Updates** (`#/companion?view=updates`; the Focus band shows a one-line summary) pages ten at a time through every
+  recorded alert with *Showing X-Y of N*, an Active / Acknowledged & snoozed filter and, from a native link, a
+  This-ticket filter that never selects that task. **Acknowledge** hides an item until its
   evidence materially changes (a new UAT revision reopens it); **Snooze…** hides it for 1 hour, 1 day or 1 week. Both
   change only what you see: a required item stays in the full list and its delivery or completion gate is unchanged.
   The state is per profile in `data/workflows/.attention.json`.
@@ -160,23 +168,45 @@ stay on this machine: they are not pushed, shared or indexed for search, and the
 (`storage.local_backup_dir`, when set) includes them like the rest of the data home. Plans, approvals and checkpoints
 are kept until you archive a task; archiving keeps its history.
 
-## Native panes (optional)
+## Browser page: tabs, deep links and recovery
+
+The task tabs are **Overview**, **Plan**, **Review**, **Evidence** and **Handoff** (internal `view` names `resume`,
+`plan`, `review`, `verify`, `handoff`). `#/companion?w=<w_…>&view=<name>[&section=…]` opens that tab and places and
+focuses the section; an address without `view` opens Overview, so older links keep working. While a task or the
+new-task form is open, the planner sits behind **Change task**. `#/companion?ticket=KEY` opens the requirement
+baseline form, `…&new_attempt=1` the form for another repository (no attempt is picked for you). Opening or loading a
+route never writes.
+
+**Refresh saved data** rereads the cached projections and resets paged lists (*Saved data reloaded. External sources
+were not checked.*); a failure keeps the earlier view, labelled, with Retry. **Plan → Requirements** shows the
+baseline's criteria, completeness and gaps and the cached proposal; **Save revised requirements** uses the existing
+requirements action (a reason is required; criterion IDs, weights and exclusions are kept, a new criterion never
+reuses an ID from an earlier baseline, and the previous baseline's lineage, coverage and assumptions carry forward).
+Its stage gates show the prerequisite instead: wait for or cancel a planning job, pause active work, resolve a
+handoff outcome, or reopen a completed task. A failed or outcome-unknown plan job can be retried only from its job
+status, with the duplicate-cost acknowledgement and budget shown; a refresh never retries.
+
+## Native pane (optional)
 
 The `companion/` folder is a separate, optional plugin (`cg-companion`) for Claude Code hosts with Mods support. See
-[companion/README.md](../companion/README.md) for activation, the supported host versions and the tested surfaces. It
-only renders projections it reads from its own read-only MCP server; it never writes, never calls a model or provider,
-and never submits a prompt. Without it, everything above works in the dashboard and through `/cg:plan` and
-`/cg:resume`.
+[companion/README.md](../companion/README.md) for activation, the screens, the keyboard and the tested surfaces. One
+pane, **Chitragupta**, has **Task**, **Tasks**, **Updates** and **More**. It renders projections it reads from its own
+MCP server's read-only `companion_read` tool, and opens an exact dashboard page through that server's
+`companion_open_workspace` action only when you press a browser button; it never writes a workflow, never calls a
+model or provider, and never submits a prompt. Without it, everything above works in the dashboard and through
+`/cg:plan` and `/cg:resume`.
 
-The pane's **Evidence** tab opens with a **Requirement trace** for the selected ticket, from one cached
-[Evidence Graph](evidence-graph.md) summary read (`graph_summary`, part of the pane's reads while it is open): one
-requirement's wording, its plan coverage, implementation and verification status with the commit, the run, the
-pull request and the top gap, and the dashboard address of its full trace. It starts on the first critical
-requirement, else the first one not verified. **Previous** and **Next** move within what was read and read nothing.
-It says when every requirement is verified, when none was read from Jira yet, when the graph is not built, and
-"showing 50 of n" beyond one page. Privacy mode hides the wording. The same facts come from `/cg:graph`,
-`cli graph`, the MCP tool `get_graph` and the dashboard's Evidence graph page.
+Selection, suggestion and execution ownership stay separate. The snapshot's `next_action` always concerns the
+selected task (a ticket selected without a workflow gets its own **Set up task**, never another ticket's card) and
+carries a stable `id`, `destination` and `section` beside the older `label` and `kind`. Without a selection, the
+snapshot's `suggestion` names one task from saved, authorized work (an evidenced execution owner, else the top
+unfinished workflow or recorded activity); it is never selected until you press **Use**.
 
+**Updates** reads `attention` (`status` active or quiet, an optional `ticket` filter, ten rows a page, a cursor bound
+to the profile, scope, filter and content). Its `active_total` is the profile-wide badge; `total` is the filtered
+count. **Evidence** shows the attempt's three measures and criteria and the ticket-wide
+[Evidence Graph](evidence-graph.md) trace (*All repository attempts*), selected by stable requirement ID, qualified
+when the graph is behind its inputs, and never showing an unexplained passing run beside a failing combination.
 ## Known limits
 
 - Live Jev is blocked by policy (above); the manual review path is not a Jev evaluation.
@@ -187,5 +217,6 @@ It says when every requirement is verified, when none was read from Jira yet, wh
 - CI checks are read for GitHub only (`gh` on PATH as an executable; a `.cmd` shim is refused by the command guard),
   not for GitLab, Azure DevOps or GitHub Enterprise, and a CI run alone never verifies a criterion (its configuration
   and environment are unknown).
-- Native panes are verified only with Claude Code's offline mod test kit; interactive terminal, Desktop and VS Code
-  walkthroughs are not done (see the companion README).
+- The native pane is verified only with Claude Code's offline mod test kit; interactive terminal, Desktop and VS Code
+  walkthroughs (painting, real focus traversal, resizing, docking, the OS browser launch) are not done (see the
+  companion README). A remote or mobile surface cannot reach this machine's loopback dashboard.

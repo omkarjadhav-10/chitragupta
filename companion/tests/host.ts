@@ -1,5 +1,6 @@
-// Shared synthetic host for the companion's kit tests: a fake read-only backend behind the plugin's own MCP
-// server, the pane/clipboard host ops, and tripwires for everything the mod must never do. Synthetic data only.
+// Shared synthetic host for the companion's kit tests: a fake backend behind the plugin's own MCP server (reads and
+// the one navigation action), the pane/clipboard/focus host ops, and tripwires for everything the mod must never do.
+// Synthetic data only.
 import { expect, mock } from 'claude-code/testing';
 
 export const PLUGIN = 'cg-companion';
@@ -7,12 +8,18 @@ export const SERVER = 'plugin:cg-companion:companion';
 export const W1 = 'w_' + '1'.repeat(64);
 export const W2 = 'w_' + '2'.repeat(64);
 export const W3 = 'w_' + '3'.repeat(64);
+export const W4 = 'w_' + '4'.repeat(64);
 export const P1 = 'p_' + 'a'.repeat(64);
 export const FLOW = 'f_abcdef12';
 export const LOCATION = 'C:\\Users\\dev\\src\\shop-api';
 export const CURSOR = 'eyJwYWdlIjoxfQ.' + '0123456789abcdef'.repeat(2);
-export const OPS = ['snapshot', 'planner', 'detail', 'review', 'plan', 'changes', 'verification', 'jobs', 'handoff', 'database', 'graph_summary'];
+export const OPS = ['snapshot', 'planner', 'detail', 'review', 'plan', 'changes', 'verification', 'jobs', 'handoff', 'database',
+  'graph_summary', 'attention'];
+export const DESTS = ['profile', 'setup', 'health', 'setup_ticket', 'new_attempt', 'task', 'plan', 'review', 'evidence', 'handoff',
+  'updates', 'delivery', 'trace', 'database'];
 const AT = '2026-11-09T10:42:00Z';
+const cursorAt = (n: number) => 'o' + n + '.' + '0'.repeat(32);
+const offsetOf = (c: any) => (typeof c === 'string' && /^o\d+\./.test(c) ? Number(c.slice(1, c.indexOf('.'))) : 0);
 
 export function envelope(operation: string, gen: string, extra: Record<string, unknown> = {}) {
   return { schema_version: 1, operation, profile_id: 'pr_0001', profile_generation: gen, scope_generation: 'sc1',
@@ -29,108 +36,144 @@ function dbContext(args: any) {
     largest_gap: 'Refund not observed in this query scope', next_action: 'Inspect consumer evidence',
     coverage: 'partial', freshness: 'stale', updated_at: AT,
     observations: [{ step: 'Order cancelled', status: 'observed', status_label: 'Observed at 10:42', observed_at: AT },
-      { step: 'Refund issued', status: 'not_checked', status_label: 'Not checked', observed_at: null }],
-    links: { flow: '#/db?flow=' + args.flow, evidence: '#/db?flow=' + args.flow + '&tab=evidence',
-      journey: '#/db?flow=' + args.flow + '&tab=journey' } };
+      { step: 'Refund issued', status: 'not_checked', status_label: 'Not checked', observed_at: null }] };
 }
 
-const CARDS = [
+export const CARDS = [
   { id: 'card:ABC-1001', ticket: 'ABC-1001', title: TITLE, group: 'review_incomplete', group_label: 'Review incomplete',
     stage: 'review_incomplete', workflow: W1, attempts: [{ workflow: W1, stage: 'review_incomplete', repository: 'shop-api' }],
     action: 'Resume Task', why: 'Resumable: review incomplete · Priority High' },
   { id: 'card:ABC-1002', ticket: 'ABC-1002', title: 'Add refund webhook', group: 'new', group_label: 'New', stage: 'new',
     workflow: null, attempts: [], action: 'Generate Plan', why: 'Assigned or included in your profile' },
   { id: 'card:ABC-1003', ticket: 'ABC-1003', title: 'Split invoice export', group: 'paused', group_label: 'Paused',
-    stage: 'paused', workflow: W2, attempts: [{ workflow: W2, stage: 'paused', repository: 'shop-api' },
-      { workflow: W3, stage: 'in_development', repository: 'shop-web' }], action: 'Resume Task', why: 'Resumable: paused' },
+    stage: 'paused', workflow: null, attempts: [{ workflow: W2, stage: 'paused', repository: 'shop-api' },
+      { workflow: W3, stage: 'in_development', repository: 'shop-web' }], action: 'Choose attempt', why: 'Resumable: paused' },
+  ...Array.from({ length: 9 }, (_, i) => ({ id: 'card:ABC-20' + String(i).padStart(2, '0'), ticket: 'ABC-20' + String(i).padStart(2, '0'),
+    title: 'Backlog item ' + i, group: 'new', group_label: 'New', stage: 'new', workflow: null, attempts: [], action: 'Generate Plan',
+    why: 'Assigned or included in your profile' })),
 ];
 
-/** The default synthetic projections, by operation, shaped as stage 3a documents them. */
+const WCTX = { workflow: W1, revision: 3, stage: 'review_incomplete', situation: 'A', situation_label: 'Plan saved; review interrupted',
+  stage_label: 'Plan review unfinished', repository: 'shop-api', summary: 'Discount fix saved; tests remain.',
+  saved_at: '2026-11-17T21:50:00+05:30', has_plan: true, unread: 2, blocking: false,
+  recovery: [{ state: 'stale', label: 'Review changed requirements', blocking: false }] };
+
+/** Alerts: 46 branch alerts across tickets plus 4 required release reminders on ABC-1001. */
+export function alerts(n = 50) {
+  return Array.from({ length: n }, (_, i) => {
+    const release = i < 4;
+    const ticket = release ? 'ABC-1001' : 'ABC-' + (3000 + i);
+    return { id: (release ? 'release:' : 'alert:') + ticket + ':k' + i, generation: 'a'.repeat(15) + (i % 10), kind: release ? 'release' : 'branch',
+      ticket, label: release ? 'Resolve release mapping' : 'Review branch alert', text: 'Synthetic alert ' + i, source: release ? 'release tracking' : 'branch tracking',
+      required: release, presentation: { state: 'active', until: null, changed: false, label: '' } };
+  });
+}
+
+/** The default synthetic projections, by operation, shaped as companionviews returns them. */
 export function backend(): Record<string, (args: any, gen: string) => any> {
+  const all = alerts(50);
   return {
     snapshot: (args, gen) => {
-      const chosen = args.workflow === W1 || args.ticket === 'ABC-1001';
+      const w1 = args.workflow === W1 || args.ticket === 'ABC-1001';
+      const known = ['ABC-1002', 'ABC-1003', ...CARDS.map(c => c.ticket)];
+      let context: any = { state: 'absent', reason: 'No task selected', candidates: [] };
+      let next: any = { label: 'Resume Task ABC-1001', text: 'Resumable: review incomplete', kind: 'planner', evidence: ['card:ABC-1001'],
+        ticket: 'ABC-1001', workflow: W1, id: 'use_suggestion', destination: null, section: null };
+      let suggestion: any = { ticket: 'ABC-1001', workflow: W1, basis: 'Resumable: review incomplete', source: 'planner', legacy: false,
+        attempts: 1, stage: 'review_incomplete', stage_label: 'Plan review unfinished', repository: 'shop-api', saved_at: '2026-11-17T16:20:00Z' };
+      let focus: any = null;
+      let wctx: any = null;
+      if (w1) {
+        context = { state: 'explicit', ticket: 'ABC-1001', workflow: W1, candidates: [] };
+        next = { label: 'Review saved plan', text: 'The plan is saved; its review was interrupted', kind: 'workflow', evidence: ['checkpoint:r3'],
+          ticket: 'ABC-1001', workflow: W1, id: 'review_plan', destination: 'review', section: null };
+        focus = { ticket: 'ABC-1001', title: masked(args, TITLE), repository: 'shop-api', jira_status: 'In Progress' };
+        wctx = WCTX;
+        suggestion = null;
+      } else if (args.workflow === W2 || args.workflow === W3) {
+        const id = args.workflow;
+        context = { state: 'explicit', ticket: 'ABC-1003', workflow: id, candidates: [] };
+        next = { label: 'Review continuation', text: 'Continue', kind: 'workflow', ticket: 'ABC-1003', workflow: id, id: 'review_next_step' };
+        focus = { ticket: 'ABC-1003', title: masked(args, 'Split invoice export'), repository: id === W2 ? 'shop-api' : 'shop-web' };
+        wctx = { ...WCTX, workflow: id, stage: 'paused', stage_label: 'Paused', repository: id === W2 ? 'shop-api' : 'shop-web', unread: 0, recovery: [] };
+        suggestion = null;
+      } else if (args.ticket === 'ABC-1003') {
+        context = { state: 'ambiguous', ticket: 'ABC-1003', workflow: null, reason: 'Several attempts; choose one',
+          candidates: [{ workflow: W2, ticket: 'ABC-1003', stage: 'paused', stage_label: 'Paused', repository: 'shop-api', saved_at: AT },
+            { workflow: W3, ticket: 'ABC-1003', stage: 'in_development', stage_label: 'In development', repository: 'shop-web', saved_at: AT }] };
+        next = { label: 'Choose a task', kind: 'selection', id: 'choose_attempt', ticket: 'ABC-1003', workflow: null };
+        suggestion = null;
+      } else if (args.ticket && known.includes(args.ticket)) {
+        context = { state: 'explicit', ticket: args.ticket, workflow: null, candidates: [] };
+        next = { label: 'Set up task', text: 'No Companion plan saved', kind: 'setup_task', ticket: args.ticket, workflow: null,
+          id: 'setup_task', destination: 'setup_ticket' };
+        focus = { ticket: args.ticket, title: masked(args, (CARDS.find(c => c.ticket === args.ticket) || {}).title || 'Recorded ticket'), repository: null };
+        suggestion = null;
+      } else if (args.ticket) {
+        context = { state: 'absent', reason: 'The selected ticket is unavailable in this profile', candidates: [] };
+        next = null;
+        suggestion = null;
+      }
       return envelope('snapshot', gen, {
-        state: 'ready', empty: null, privacy: Boolean(args.privacy),
-        context: chosen ? { state: 'explicit', ticket: 'ABC-1001', workflow: W1, candidates: [] }
-          : { state: 'absent', reason: 'No task selected', candidates: [] },
-        focus: chosen ? { ticket: 'ABC-1001', title: masked(args, TITLE), repository: 'shop-api',
-          facts: ['Release: November update', 'Stage: Review incomplete', '2 change(s) since your last review'],
-          jira_status: 'In Progress', links: { ticket: '#/tickets/ABC-1001' } } : null,
-        next_action: chosen
-          ? { label: 'Review saved plan', text: 'The plan is saved; its review was interrupted', kind: 'workflow',
-            evidence: ['checkpoint:r3'], ticket: 'ABC-1001', workflow: W1 }
-          : { label: 'Resume Task ABC-1001', text: 'Resumable: review incomplete', kind: 'planner',
-            evidence: ['card:ABC-1001'], ticket: 'ABC-1001', workflow: W1 },
-        workflow_context: chosen ? { workflow: W1, revision: 3, stage: 'review_incomplete', situation: 'A',
-          situation_label: 'Plan saved; review interrupted', unread: 2,
-          recovery: [{ state: 'stale', label: 'Review changed requirements', blocking: false }], blocking: false } : null,
-        attention_summary: { total: 2, more: false, left_out: 1, coverage: 'partial',
-          semantics: 'Counts of recorded alerts; unread or unavailable sources may hide more',
-          items: [{ id: 'release:ABC-1001:1', kind: 'release', ticket: 'ABC-1001', label: 'Resolve release mapping',
-            text: 'No release branch is mapped for shop-api', source: 'release tracking' },
-          { id: 'alert:ABC-1002:1', kind: 'branch', ticket: 'ABC-1002', label: 'Review branch alert',
-            text: 'feature/abc-1002 is behind qa; owner dev@acme.test', source: 'branch tracking' }] },
+        state: 'ready', empty: null, privacy: Boolean(args.privacy), context, focus, next_action: next, workflow_context: wctx, suggestion,
+        attention_summary: { total: all.length, more: true, items: all.slice(0, 10), coverage: 'partial' },
         sources: [
           { id: 'git', label: 'Git commits', state: 'Connected', observed_at: AT, freshness: 'current', recovery: '' },
           { id: 'jira', label: 'Jira', state: 'Stale', observed_at: AT, freshness: 'stale', recovery: 'Open Health to see why the background run is behind' },
           { id: 'jev', label: 'Jev evaluation', state: 'Unavailable', observed_at: null, freshness: 'unknown', recovery: 'Jev evaluation is unavailable' }],
         capabilities: { mutations: { available: false, reason: 'Read-only projection' } },
-        database_context: dbContext(args),
-        items: CARDS.slice(0, 2), more: false, cursor: null,
+        database_context: dbContext(args), items: CARDS.slice(0, 3).map(c => ({ ...c, title: masked(args, c.title) })), more: false, cursor: null,
       });
     },
     planner: (args, gen) => {
-      const pool = (args.group && args.group !== 'all' ? CARDS.filter(c => c.group === args.group) : CARDS)
+      const g = args.group || 'all';
+      const pool = (g === 'all' ? CARDS : CARDS.filter(c => c.group === g || (g === 'plan_review' && ['planned', 'review_incomplete'].includes(c.group))))
         .map(c => ({ ...c, title: masked(args, c.title) }));
-      const first = !args.cursor;
-      return envelope('planner', gen, { state: 'ready', empty: null, privacy: Boolean(args.privacy), group: args.group || 'all',
-        groups: [{ id: 'new', label: 'New', count: 1 }, { id: 'review_incomplete', label: 'Review incomplete', count: 1 },
-          { id: 'paused', label: 'Paused', count: 1 }, { id: 'completed', label: 'Completed', count: 1 }],
-        completed: { collapsed: true, count: 1 }, total: pool.length,
-        items: first ? pool.slice(0, 2) : pool.slice(2), more: first && pool.length > 2, cursor: first && pool.length > 2 ? CURSOR : null });
+      const off = offsetOf(args.cursor);
+      const page = pool.slice(off, off + 10);
+      const more = off + 10 < pool.length;
+      return envelope('planner', gen, { state: 'ready', empty: null, privacy: Boolean(args.privacy), group: g,
+        groups: [], completed: { collapsed: true, count: 1 }, total: pool.length, offset: off,
+        items: page, more, cursor: more ? cursorAt(off + 10) : null });
+    },
+    attention: (args, gen) => {
+      const status = args.status || 'active';
+      const pool = all.filter(a => (status === 'active') && (!args.ticket || a.ticket === args.ticket));
+      const off = offsetOf(args.cursor);
+      const page = pool.slice(off, off + 10);
+      const more = off + 10 < pool.length;
+      return envelope('attention', gen, { status, ticket: args.ticket || null, active_total: all.length, quiet_total: 0, total: pool.length,
+        offset: off, more, cursor: more ? cursorAt(off + 10) : null, items: page, required_quiet: 0, left_out: 1, coverage: 'partial' });
     },
     detail: (args, gen) => envelope('detail', gen, { privacy: Boolean(args.privacy), workflow: args.workflow, ticket: 'ABC-1001',
       title: masked(args, TITLE), repository: 'shop-api', stage: 'review_incomplete', situation: 'A',
-      situation_label: 'Plan saved; review interrupted', next_action: { label: 'Review saved plan', text: 'Review it' },
-      actions: [{ name: 'Pause', available: true, reason: 'Task pause only; capture keeps running' },
-        { name: 'Verify Requirements', available: true, reason: '' }, { name: 'Complete', available: false, reason: 'Gated' }],
-      measures: { plan_coverage: { state: 'unavailable', label: 'Evaluation unavailable', percent: null },
+      measures: { plan_coverage: { state: 'unavailable', label: 'Evaluation unavailable', percent: null, numerator: 0, denominator: 2 },
         implementation_progress: { numerator: 2, denominator: 3, percent: 67 },
         functional_verification: { numerator: 1, denominator: 4, percent: 25, gaps: [] } },
-      changes: { total: 2, first_use: false, label: null, items: [
-        { id: 'commit:1', label: 'Commit abc1234 in shop-api', observed_at: AT },
-        { id: 'test:1', label: 'Tests passed in shop-api', observed_at: AT }] },
-      verification: { rows: [
-        { criterion: 'AC-1', status: 'Verified', applicability: 'Verified by current applicable test evidence' },
-        { criterion: 'AC-2', status: 'Missing', applicability: 'Missing: no current applicable evidence' },
-        { criterion: 'AC-3', status: 'Unverified', applicability: 'Unverified: no current applicable evidence' },
-        { criterion: 'AC-4', status: 'Partial', applicability: 'Partial: earlier evidence no longer applies' }] },
-      delivery: { release: 'November update', reminders: [{ kind: 'mapping', label: 'Resolve release mapping', text: 'Map shop-api' }],
-        guidance: 'Open the ticket\'s delivery details for repository-specific base, PR target, QA and UAT' },
-      prs: [{ id: 'pr:shop-api:41', outcome: 'open', review: 'changes_requested', head: 'abc1234def567',
-        branch: 'feature/abc-1001-discount', label: 'Fix discount rounding' }],
-      decisions: [{ text: 'Round half up, per the finance rule' }],
-      continuation: { requested_changes: ['pr:shop-api:41'], head_gaps: [], ci: 'CI checks unavailable',
-        scope: 'Resume Execution only for explicitly selected requested work' },
-      context: { branch: 'feature/abc-1001-discount', reason: '' },
-      links: { ticket: '#/tickets/ABC-1001' }, database_context: dbContext(args) }),
+      changes: { total: 2, first_use: false, label: null, items: [] },
+      verification: { rows: [{ criterion: 'ac1', status: 'Verified', applicability: 'Verified by current applicable test evidence' }], more: false },
+      delivery: { release: 'November update', reminders: [{ kind: 'mapping', label: 'Resolve release mapping', text: 'Map shop-api' }] },
+      prs: [{ id: 'pr:shop-api:41', outcome: 'open', review: 'changes_requested', head: 'abc1234def567', label: 'Fix discount rounding' }],
+      ci: [], decisions: [{ text: 'Round half up, per the finance rule' }],
+      continuation: { carry_forward: [{ step: 'one' }], remaining: ['two'], revalidate: [], verification: ['check'], criteria: ['ac2'],
+        requested_changes: ['pr:shop-api:41'], head_gaps: [], scope: 'Resume Execution only for explicitly selected requested work' } }),
+    verification: (args, gen) => {
+      const rows = Array.from({ length: 12 }, (_, i) => ({ criterion: 'ac' + (i + 1), status: i % 3 ? 'Unverified' : 'Verified',
+        text: 'Criterion wording ' + (i + 1), applicability: 'Unverified: no current applicable evidence' }));
+      return envelope('verification', gen, { workflow: args.workflow, rows, total: rows.length, offset: 0, more: false, cursor: null,
+        measures: { plan_coverage: { state: 'unavailable', label: 'Evaluation unavailable', numerator: 0, denominator: 2 },
+          implementation_progress: { numerator: 2, denominator: 3, percent: 67 },
+          functional_verification: { numerator: 1, denominator: 4, percent: 25 } } });
+    },
+    changes: (args, gen) => {
+      const items = Array.from({ length: 7 }, (_, i) => ({ id: 'commit:' + i, label: 'Commit ' + i + ' in shop-api', observed_at: AT }));
+      return envelope('changes', gen, { workflow: args.workflow, total: items.length, items, offset: 0, more: false, cursor: null, unprocessed_total: 1 });
+    },
     review: (args, gen) => envelope('review', gen, { workflow: args.workflow, ticket: 'ABC-1001', stage: 'review_incomplete',
       selected_plan: P1, approved_plan: null, versions: [{ id: P1, source: 'claude', selected: true, number: 1 }],
-      evaluation: { state: 'unavailable', label: 'Evaluation unavailable', percent: null,
-        reason: 'Jev evaluation is unavailable under the current safety policy' },
-      assessment: null, assessment_label: 'Developer assessment (yours; never a Jev score)',
-      choices: [
-        { action: 'Improve Plan', available: true, reason: '', recommended: true, why: '2 criteria Missing, Partial or Unverified' },
-        { action: 'Execute Plan', available: true, reason: '', recommended: false,
-          why: 'Advisory coverage is never required to execute; acknowledge remaining risks' }],
-      execute: { plan: P1, digest: 'd'.repeat(64), baseline: 'b_0001', baseline_completeness: 'partial',
-        target: { repository: 'shop-api', location: LOCATION, session: 'A separate ordinary Claude Code turn you start (copy fallback)' },
-        findings: { evaluation: 'Evaluation unavailable', open_criteria: ['AC-2', 'AC-3'] }, risks: ['Rounding edge cases'],
-        acknowledgement: 'I reviewed this exact version and accept the unresolved risks, the unavailable Jev evaluation and the unknown working-tree state.',
-        outcome: 'Prepared; not submitted' },
-      candidates: [], drafts: [], criteria: [] }),
-    jobs: (args, gen) => envelope('jobs', gen, { workflow: args.workflow, active: [], jobs: [], poll_after_s: 15 }),
+      evaluation: { state: 'unavailable', label: 'Evaluation unavailable', percent: null, reason: 'Jev evaluation is unavailable under the current safety policy' },
+      assessment: null }),
+    jobs: (args, gen) => envelope('jobs', gen, { workflow: args.workflow, active: [], jobs: [] }),
     handoff: (args, gen) => envelope('handoff', gen, { workflow: args.workflow, state: 'prepared_not_submitted',
       label: 'Prepared; not submitted', text: 'APPROVED PLAN p_aaaa\n1. Fix rounding\n2. Add tests', cursor: null, plan: P1 }),
     database: (args, gen) => envelope('database', gen, { database_context: dbContext(args) }),
@@ -139,39 +182,38 @@ export function backend(): Record<string, (args: any, gen: string) => any> {
 }
 
 const VERIFIED = 'Verified within recorded scope';
-const st = (state: string, reason = '') => ({ state, basis: 'observed', reason });
+const st = (state: string, basis = 'observed', reason = '') => ({ state, basis, reason });
 
 /** One requirement row of `graph_summary` (graphviews._row): three statuses and the compact trace. */
 export function graphRow(n: number, verification = 'Unverified', extra: Record<string, unknown> = {}) {
-  return { id: 'gr_' + String(n).padStart(24, '0'), alias: 'ac' + n, aliases: { [W1]: 'ac' + n }, ordinal: n,
-    status: 'current', source: 'jira', text: 'Orders over limit ' + n + ' are rejected with a clear message', excluded: false,
-    statuses: { combined: { plan_coverage: st('Covered'), implementation: st('Linked'),
-      verification: st(verification, 'no applicable passing evidence') }, scopes: [] },
+  return { id: 'gr_' + String(n).padStart(24, '0'), alias: 'ac' + n, ordinal: n, status: 'current', source: 'jira',
+    text: 'Orders over limit ' + n + ' are rejected with a clear message', excluded: false,
+    statuses: { combined: { plan_coverage: st('Covered', 'declared'), implementation: st('Linked', 'declared'),
+      verification: st(verification, 'observed', 'no applicable passing evidence') }, scopes: [{}, {}] },
     compact: { plan: 'Plan v3', commit: 'a12bc3d', commits: 1, pr: { number: 214, state: 'open', ci: 'running' },
       run: 'passed; observed at 9f2e1c0', gap: verification === VERIFIED ? null : 'Current-revision verification has not been established' },
     ...extra };
 }
 
-/** `graph_summary` for ABC-1001: four requirements, ac2 critical (Failed); `graph.rows` overrides the rows. */
+/** `graph_summary` for a ticket: four requirements, ac2 critical (Failed). `over` replaces fields. */
 export function graphSummary(args: any, gen: string, over: Record<string, unknown> = {}) {
   const rows = [graphRow(1, VERIFIED), graphRow(2, 'Failed'), graphRow(3), graphRow(4, VERIFIED)]
     .map(r => (args.privacy ? { ...r, text: 'hidden (privacy mode)' } : r));
   return envelope('graph_summary', gen, { privacy: Boolean(args.privacy), ticket: args.ticket,
     graph: { generation: 3, snapshot: 5, built_at: AT, state: 'ok', stale: false },
-    snapshot: { state: 'complete', completeness: 'complete', fetched_at: AT, gaps: [], seq: 5, at: AT },
-    requirements: { total: 4, current: 4, unconfirmed: 0, removed: 0, excluded: 0 },
-    critical: { total: 1, ids: [rows[1].id] }, next_action: 'failed verification: ac2',
-    rows, total: rows.length, offset: 0, next_cursor: null, ...over });
+    critical: { total: 1, ids: [rows[1].id] }, rows, total: rows.length, offset: 0, next_cursor: null, ...over });
 }
 
 type Options = { env?: Record<string, string>; copy?: boolean; placed?: boolean };
 
 /** Hooks beneath the plugin: the host's answers plus counters and tripwires. Call before the first `$` call. */
 export function host(on: any, opts: Options = {}) {
-  const calls = { connect: 0, reads: [] as any[], opens: [] as any[], closes: [] as any[], copies: [] as string[],
-    panes: 0, registered: [] as string[], beneath: [] as string[], prompts: 0, models: 0, processes: 0, fetches: 0 };
+  const calls = { connect: 0, reads: [] as any[], navs: [] as any[], opens: [] as any[], closes: [] as any[], copies: [] as string[],
+    focuses: [] as any[], panes: 0, registered: [] as string[], beneath: [] as string[], prompts: 0, models: 0, processes: 0, fetches: 0 };
   const open = new Set<string>();
-  const state = { gen: 'g1', data: backend(), late: {} as Record<string, number[]>, errors: {} as Record<string, string[]> };
+  const state = { gen: 'g1', data: backend(), late: {} as Record<string, number[]>, errors: {} as Record<string, string[]>,
+    nav: (args: any) => ({ schema_version: 1, operation: 'open_workspace', destination: args.destination, label: 'Page',
+      ticket: args.ticket || (args.workflow === W1 ? 'ABC-1001' : null), state: 'requested', address: 'http://127.0.0.1:7419/#/' + args.destination, reason: null }) as any };
   const clock = mock.clock(on, { now: 1_000_000 });
   mock.env(on, opts.env ?? {});
   on('session.start', ($: any, e: any) => ({ cwd: e.cwd }));
@@ -185,6 +227,12 @@ export function host(on: any, opts: Options = {}) {
     return { value: { isConnected: true, server: SERVER } };
   });
   on('mcp.call', async ($: any, e: any) => {
+    if (e.tool === 'companion_open_workspace') {
+      calls.navs.push({ server: e.server, tool: e.tool, args: e.args });
+      const out = state.nav(e.args);
+      if (typeof out === 'string') return { value: { content: [{ type: 'text', text: out }], isError: true } };
+      return { value: { content: [{ type: 'text', text: JSON.stringify(out) }], isError: false } };
+    }
     calls.reads.push({ server: e.server, tool: e.tool, args: e.args });
     const op = e.args && e.args.operation;
     const failure = (state.errors[op] || []).shift();
@@ -203,6 +251,10 @@ export function host(on: any, opts: Options = {}) {
     calls.closes.push({ ...e });
     open.delete(e.id);
     return { value: undefined };
+  });
+  on('ui.focus', { plugin: '*' }, ($: any, e: any) => {
+    calls.focuses.push({ requestId: e.requestId, element: e.element || e.key, origin: e.origin && e.origin.kind });
+    return { value: {} };
   });
   on('ui.panes', () => {
     calls.panes += 1;
@@ -242,12 +294,12 @@ export function host(on: any, opts: Options = {}) {
 
 export const START = { cwd: 'C:/work/shop', surface: 'terminal' as const, isInteractive: true };
 
-export function paneProps(cols = 80, rows = 24, title = 'Chitragupta') {
-  return { title, isFocused: true, bodyColumns: Math.max(20, cols - 4), placement: 'inline' as const,
+export function paneProps(cols = 44, rows = 24, title = 'Chitragupta') {
+  return { title, isFocused: true, bodyColumns: Math.max(16, cols - 4), placement: 'inline' as const,
     scroll: { offset: 0, bodyRows: Math.max(4, Math.floor(rows / 3)) }, view: {} };
 }
 
-export function mountPane($: any, id: string, surface: any = 'terminal', cols = 80, rows = 24) {
+export function mountPane($: any, id: string, surface: any = 'terminal', cols = 44, rows = 24) {
   return $.ui.mount({ plugin: PLUGIN, component: 'Pane', requestId: id, surface, viewport: { columns: cols, rows },
     props: paneProps(cols, rows) });
 }
@@ -256,12 +308,26 @@ export async function drawn(ui: any) {
   return JSON.stringify(await ui.drawn());
 }
 
-/** The invariants every test ends on: only allowlisted reads of the plugin's own server, nothing else. */
+/** Every Button and Input drawn, in document order, with key, label and autoFocus. */
+export async function controls(ui: any) {
+  const found = [...await ui.findAll({ type: 'Button' }), ...await ui.findAll({ type: 'Input' })];
+  const order = JSON.stringify(await ui.drawn());
+  return found.map((n: any) => ({ type: n.type, key: n.key, label: n.props.label, autoFocus: n.props.autoFocus === true,
+    at: order.indexOf('"key":"' + n.key + '"') }))
+    .sort((a: any, b: any) => a.at - b.at);
+}
+/** The invariants every test ends on: only allowlisted reads and navigation of the plugin's own server, nothing else. */
 export function clean(h: ReturnType<typeof host>) {
   for (const r of h.calls.reads) {
     expect(r.server).toBe(SERVER);
     expect(r.tool).toBe('companion_read');
     expect(OPS).toContain(r.args.operation);
+  }
+  for (const n of h.calls.navs) {
+    expect(n.server).toBe(SERVER);
+    expect(n.tool).toBe('companion_open_workspace');
+    expect(DESTS).toContain(n.args.destination);
+    expect(JSON.stringify(n.args)).not.toMatch(/https?:|\/cg:|[\\]/);
   }
   expect(h.calls.prompts).toBe(0);
   expect(h.calls.models).toBe(0);

@@ -1,37 +1,66 @@
 // NFR-01: render is pure computation over the cache. This drives the render module directly (its own module
-// instance, not the loaded plugin's) with a full cache and a stand-in element table, and measures it.
+// instance, not the loaded plugin's) with a full cache and a stand-in element table: no handler runs while drawing,
+// every screen draws exactly one autoFocus control, the time and measure helpers are honest, and p95 stays low.
 import { expect, test } from 'claude-code/testing';
 import { MODULES } from '../hooks/panes.js';
 import { band, pane } from '../hooks/render.js';
 import { S, readKey } from '../hooks/session.js';
-import { CURSOR, W1, backend, clean, graphRow, graphSummary, host, mountPane } from './host.ts';
-
-const VERIFIED = 'Verified within recorded scope';
+import { fit, measure, when } from '../hooks/text.js';
+import { W1, backend } from './host.ts';
 
 const element = (type: string) => (props: any) => ({ type, props, children: props.children });
 const TABLE: any = Object.fromEntries(['Box', 'Text', 'Button', 'Input', 'Select', 'Link', 'Code', 'Markdown'].map(t => [t, element(t)]));
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+const SCREENS = ['task', 'tasks', 'updates', 'more', 'evidence', 'changes', 'next_step', 'pr_status', 'attempts', 'plan_details',
+  'database', 'sources', 'appearance', 'help'];
 
 function fill() {
   const data = backend();
   S.generation = 'g1';
-  S.snapshot = data.snapshot({ operation: 'snapshot', ticket: 'ABC-1001' }, 'g1');
-  S.reads.set(readKey({ operation: 'detail', workflow: W1 }), data.detail({ operation: 'detail', workflow: W1 }, 'g1'));
-  S.reads.set(readKey({ operation: 'planner' }), data.planner({ operation: 'planner' }, 'g1'));
-  S.views.set('cg-companion', { id: 'cg-companion', kind: 'companion', open: true, placed: true, context: {} });
-  S.views.set('cg-planner', { id: 'cg-planner', kind: 'planner', open: true, placed: true, context: {} });
+  S.select = { ticket: 'ABC-1001', workflow: W1 };
+  S.snapshot = data.snapshot({ operation: 'snapshot', workflow: W1 }, 'g1');
+  const put = (req: any) => S.reads.set(readKey(req), data[req.operation](req, 'g1'));
+  put({ operation: 'detail', workflow: W1 });
+  put({ operation: 'verification', workflow: W1 });
+  put({ operation: 'changes', workflow: W1 });
+  put({ operation: 'graph_summary', ticket: 'ABC-1001' });
+  put({ operation: 'planner' });
+  put({ operation: 'attention' });
+  put({ operation: 'review', workflow: W1 });
+  S.views.set('cg-companion', { id: 'cg-companion', kind: 'companion', open: true, placed: true });
 }
 
-test('render touches no host call: the act table is never invoked while drawing', () => {
+const event = (cols: number) => ({ surface: 'terminal', component: 'Pane', requestId: 'cg-companion', viewport: { columns: cols + 4, rows: 24 },
+  props: { bodyColumns: cols, scroll: { offset: 0, bodyRows: 8 } } }) as any;
+
+function walk(node: any, out: any[] = []) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) { node.forEach(n => walk(n, out)); return out; }
+  if (node.type === 'Button' || node.type === 'Input') out.push(node.props);
+  walk(node.children, out);
+  return out;
+}
+
+const setScreen = (screen: string) => S.local.set('cg-companion', { screen, back: screen === 'task' ? [] : [{ screen: 'task', focus: null }],
+  pages: {}, group: null, status: 'active', filter: 'all', filtersOpen: true, draft: '', filterText: '', message: '', lookup: null,
+  alert: null, attempts: null, dbDraft: '', dbNotice: '', packet: '' });
+
+test('render touches no host call and draws exactly one autoFocus control on every screen, at 40, 28 and 20 columns', () => {
   fill();
   const act = new Proxy({}, { get: () => () => () => { throw new Error('a handler ran during render'); } });
-  const e: any = { surface: 'terminal', component: 'Pane', requestId: 'cg-companion', viewport: { columns: 120, rows: 40 },
-    props: { bodyColumns: 116, scroll: { offset: 0, bodyRows: 13 } } };
-  for (const tab of ['focus', 'evidence', 'attention']) {
-    S.local.set('cg-companion|', { tab, expanded: { ledger: true, changes: true }, draft: '', cursor: null, group: null, pinned: [], menu: true, notice: 'x /cg:dashboard', packet: '', page: 0 });
-    expect(pane(TABLE, e, MODULES.companion, act)).toMatchObject({ type: 'Box' });
+  for (const cols of [40, 28, 20]) {
+    for (const screen of SCREENS) {
+      setScreen(screen);
+      const tree = pane(TABLE, event(cols), MODULES.companion, act);
+      expect(tree).toMatchObject({ type: 'Box' });
+      const controls = walk(tree);
+      expect(controls.filter(c => c.autoFocus).length).toBeLessThanOrEqual(1);
+      if (['task', 'tasks', 'updates', 'more', 'evidence', 'changes', 'plan_details', 'sources', 'help'].includes(screen)) expect(controls.filter(c => c.autoFocus).length).toBe(1);
+      for (const c of controls) expect(String(c.label || '')).not.toContain('…');
+      const keys = controls.map(c => c.key);
+      for (const k of ['nav-task', 'nav-tasks', 'nav-updates', 'more', 'refresh', 'close']) expect(keys).toContain(k);
+    }
   }
-  expect(pane(TABLE, { ...e, requestId: 'cg-planner' }, MODULES.planner, act)).toMatchObject({ type: 'Box' });
   expect(band(TABLE, { props: { bodyColumns: 115 } } as any, null)).toMatchObject({ type: 'Box' });
 });
 
@@ -40,131 +69,31 @@ test('NFR-01: p95 render computation stays far below 50 ms', () => {
   const act = new Proxy({}, { get: () => () => () => undefined });
   const times: number[] = [];
   for (let i = 0; i < 300; i += 1) {
-    const cols = [80, 100, 120, 160][i % 4];
-    const e: any = { surface: 'terminal', component: 'Pane', requestId: 'cg-companion', viewport: { columns: cols, rows: 40 },
-      props: { bodyColumns: cols - 4, scroll: { offset: 0, bodyRows: 13 } } };
-    S.local.set('cg-companion|', { tab: ['focus', 'evidence', 'attention'][i % 3], expanded: {}, draft: '', cursor: null, group: null, pinned: [], menu: false, notice: '', packet: '', page: 0 });
+    setScreen(SCREENS[i % SCREENS.length]);
     const t0 = now();
-    pane(TABLE, e, MODULES.companion, act);
+    pane(TABLE, event([40, 28, 20, 120][i % 4]), MODULES.companion, act);
     times.push(now() - t0);
   }
   times.sort((a, b) => a - b);
-  const p50 = times[Math.floor(times.length * 0.5)];
   const p95 = times[Math.floor(times.length * 0.95)];
-  console.log('render p50 ' + p50.toFixed(3) + ' ms, p95 ' + p95.toFixed(3) + ' ms over ' + times.length + ' renders');
+  console.log('render p50 ' + times[150].toFixed(3) + ' ms, p95 ' + p95.toFixed(3) + ' ms over ' + times.length + ' renders');
   expect(p95).toBeLessThan(50);
 });
 
-// ---------------------------------------------------------------- the Evidence tab's Requirement trace (one graph_summary read)
-
-const strings = (node: any): string[] => {
-  if (node === null || node === undefined || node === false) return [];
-  if (typeof node === 'string') return [node];
-  if (Array.isArray(node)) return node.flatMap(strings);
-  return [...(node.props && typeof node.props.label === 'string' ? [node.props.label] : []), ...strings(node.children)];
-};
-const GRAPH = { operation: 'graph_summary', ticket: 'ABC-1001' };
-const PANE = (cols: number): any => ({ surface: 'terminal', component: 'Pane', requestId: 'cg-companion', viewport: { columns: cols, rows: 40 },
-  props: { bodyColumns: cols - 4, scroll: { offset: 0, bodyRows: 40 } } });
-const LOCAL = (trace: number | null) => ({ tab: 'evidence', expanded: {}, draft: '', cursor: null, group: null, pinned: [],
-  menu: false, notice: '', packet: '', page: 0, trace });
-const summary = (over: Record<string, unknown> = {}, args: any = GRAPH) => graphSummary(args, 'g1', over);
-
-/** The Evidence tab's lines at `cols`, drawn from the cache only; `made` records the handlers created (none run). */
-function evidence(data: any, trace: number | null = null, cols = 80) {
-  fill();
-  S.override = {};
-  if (data) S.reads.set(readKey(GRAPH), data);
-  else S.reads.delete(readKey(GRAPH)); // not read yet
-  S.local.set('cg-companion|', LOCAL(trace));
-  const made: any[] = [];
-  const act = new Proxy({}, { get: (_t, name) => (...args: any[]) => {
-    made.push([name, args[1]]);
-    return () => { throw new Error('a handler ran during render'); };
-  } });
-  const lines = strings(pane(TABLE, PANE(cols), MODULES.companion, act));
-  return { lines, made, find: (start: string) => lines.find(l => l.startsWith(start)) };
-}
-
-test('Requirement trace: the critical requirement first, with ticket, three statuses, commit, PR, gap and the dashboard link', () => {
-  const { lines, find } = evidence(summary());
-  expect(find('Requirement trace')).toBe('Requirement trace · ABC-1001 · ac2 of 4');
-  expect(lines).toContain('Orders over limit 2 are rejected with a clear message');
-  expect(lines).toContain('Plan: Covered · Plan v3');
-  expect(lines).toContain('Implementation: Linked · commit a12bc3d');
-  expect(lines).toContain('Verification: Failed · passed; observed at 9f2e1c0');
-  expect(lines).toContain('PR #214 open · CI running');
-  expect(lines).toContain('Gap: Current-revision verification has not been established');
-  expect(find('Open full evidence')).toBe('Open full evidence: /cg:dashboard then #/graph?ticket=ABC-1001&req=' + graphRow(2).id);
-  for (const l of [find('Requirement trace'), find('Plan:'), find('Implementation:'), find('Verification:'), find('PR #')]) {
-    expect((l as string).length).toBeLessThanOrEqual(76); // 80 columns less the pane frame; longer text wraps
-  }
+test('times are converted to real UTC; a time without a zone is unknown, never labelled UTC', () => {
+  expect(when('2026-11-17T10:00:00+05:30')).toBe('17 Nov, 04:30 UTC');
+  expect(when('2026-11-17T23:30:00-02:00')).toBe('18 Nov, 01:30 UTC');
+  expect(when('2026-11-09T10:42:07Z')).toBe('9 Nov, 10:42 UTC');
+  expect(when('2026-11-09T10:42:07')).toBe('Time unknown');
+  expect(when('yesterday')).toBe('Time unknown');
+  expect(when(null)).toBe('Time unknown');
 });
 
-test('Requirement trace: Previous and Next only change the session selection; the first not verified is next in line', () => {
-  const first = evidence(summary());
-  expect(first.made.filter(m => m[0] === 'trace')).toEqual([['trace', 0], ['trace', 2]]);
-  expect(first.lines).toContain('Previous');
-  const last = evidence(summary(), 3);
-  expect(last.find('Requirement trace')).toBe('Requirement trace · ABC-1001 · ac4 of 4');
-  expect(last.lines).not.toContain('Next');
-  expect(last.made.filter(m => m[0] === 'trace')).toEqual([['trace', 2]]);
-  const rows = [graphRow(1, VERIFIED), graphRow(2), graphRow(3)];
-  expect(evidence(summary({ rows, total: 3, critical: { total: 0, ids: [] } })).find('Requirement trace'))
-    .toBe('Requirement trace · ABC-1001 · ac2 of 3');
-  expect(evidence(summary(), 99).find('Requirement trace')).toBe('Requirement trace · ABC-1001 · ac2 of 4'); // out of range: the default
-});
-
-test('Requirement trace: all verified, no requirements, not built, rebuilding and more than 50 each say so', () => {
-  const all = [1, 2, 3, 4].map(n => graphRow(n, VERIFIED));
-  const v = evidence(summary({ rows: all, total: 4, critical: { total: 0, ids: [] } }));
-  expect(v.lines).toContain('All 4 requirements verified within recorded scope');
-  expect(v.find('Requirement trace')).toBe('Requirement trace · ABC-1001 · ac1 of 4');
-  expect(v.find('Gap:')).toBeUndefined();
-  expect(evidence(summary({ rows: [], total: 0, critical: { total: 0, ids: [] } })).lines)
-    .toContain('No requirements read from Jira yet (source: complete)');
-  const notBuilt = evidence(summary({ graph: { state: 'not_built' } }));
-  expect(notBuilt.lines).toContain('Evidence graph not built yet');
-  expect(notBuilt.find('Plan:')).toBeUndefined();
-  expect(evidence(summary({ graph: { state: 'rebuilding' } })).lines).toContain('Evidence graph rebuilding for the current profile');
-  const many = Array.from({ length: 50 }, (_, i) => graphRow(i + 1));
-  expect(evidence(summary({ rows: many, total: 60, next_cursor: CURSOR })).lines).toContain('Showing 50 of 60; open full evidence');
-  expect(evidence(null).lines).toContain('Reading the evidence graph…');
-});
-
-test('Requirement trace: privacy hides the wording and the plan name; every value is cleaned', () => {
-  fill();
-  S.override = { privacy: true };
-  S.reads.set(readKey(GRAPH), summary({}, { ...GRAPH, privacy: true }));
-  S.local.set('cg-companion|', LOCAL(null));
-  const hidden = strings(pane(TABLE, PANE(80), MODULES.companion, new Proxy({}, { get: () => () => () => undefined })));
-  S.override = {};
-  expect(hidden).toContain('Requirement text hidden (privacy mode)');
-  expect(hidden).toContain('Plan: Covered');
-  expect(hidden.join('\n')).not.toContain('Orders over limit');
-  const evil = graphRow(2, 'Failed\u001b[31m', {
-    text: 'Reject \u001b[2J see https://evil.example/x and C:\\Users\\dev\\secret.txt', alias: 'ac2\u202e',
-    compact: { plan: 'Plan v3 file:///etc/passwd', commit: 'a12bc3d\u0007', commits: 1,
-      pr: { number: 214, state: 'open\nrm -rf', ci: 'running' }, run: 'passed', gap: 'Gap with javascript:alert(1) and dev@acme.test' } });
-  const out = evidence(summary({ rows: [graphRow(1, VERIFIED), evil], total: 2 })).lines.join('\n');
-  for (const bad of ['\u001b', '\u0007', '\u202e', 'https://evil', 'C:\\Users', 'dev@acme.test', 'open\nrm']) expect(out).not.toContain(bad);
-});
-
-test('Requirement trace in the pane: Previous and Next redraw from the cache with no read; time under 15 s reads nothing', async ($, on) => {
-  const h = host(on);
-  await $.command.run({ command: 'cg-panel', args: 'ABC-1001' });
-  expect(h.calls.reads.find(r => r.args.operation === 'graph_summary')?.args).toEqual(GRAPH);
-  const reads = h.calls.reads.length;
-  const ui = await mountPane($, 'cg-companion');
-  await ui.press({ key: 'tab-evidence' });
-  expect((await ui.find({ key: 'trace-head' }))?.text).toBe('Requirement trace · ABC-1001 · ac2 of 4');
-  await ui.press({ key: 'trace-next' });
-  expect((await ui.find({ key: 'trace-head' }))?.text).toBe('Requirement trace · ABC-1001 · ac3 of 4');
-  await ui.press({ key: 'trace-prev' });
-  await ui.press({ key: 'trace-prev' });
-  expect((await ui.find({ key: 'trace-head' }))?.text).toBe('Requirement trace · ABC-1001 · ac1 of 4');
-  await h.clock.advance(10_000);
-  expect(h.calls.reads.length).toBe(reads);
-  await ui.unmount();
-  clean(h);
+test('an unavailable measure is never drawn as 0 of N; labels shorten deliberately, never with an ellipsis', () => {
+  expect(measure({ state: 'unavailable', numerator: 0, denominator: 2, label: 'Evaluation unavailable' }, 'x')).toBe('Evaluation unavailable');
+  expect(measure({ numerator: 0, denominator: 2, percent: 0 }, 'x')).toBe('0 of 2 (0%)');
+  expect(measure(null, 'Not verified yet')).toBe('Not verified yet');
+  expect(fit('Refresh saved data', 'Refresh', 40)).toBe('Refresh saved data');
+  expect(fit('Refresh saved data', 'Refresh', 20)).toBe('Refresh');
+  expect(fit('Copy approved handoff', 'Copy handoff', 20)).toBe('Copy handoff');
 });

@@ -29,8 +29,9 @@ Rules:
 
 1. **This is a task resume brief, not capture.** It does not resume capture: that is `/cg:pause resume`. Never run
    `cli resume` or `cli pause` for this command.
-2. **Never start coding.** Do not edit files, run tests, create branches or PRs, or continue the plan's steps. Resume
-   Execution and Execute Plan are explicit actions in the dashboard Companion page; implementation happens only in a
+2. **Never start coding.** Do not edit files, run tests, create branches or PRs, or continue the plan's steps. Prepare
+   continuation and Prepare coding handoff (formerly Resume Execution and Execute Plan) are explicit actions in the
+   dashboard Companion page; implementation happens only in a
    separate ordinary turn the user starts with the copied handoff.
 3. When the ticket has several task attempts, the output lists them: show the list and ask which one. Never pick.
 4. Report what the output says: the next action, completed / pending / uncertain steps, and the changes since the last

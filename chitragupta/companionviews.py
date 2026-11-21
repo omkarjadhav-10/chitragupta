@@ -24,13 +24,23 @@ INPUT_BYTES = 8192
 TEXT_PAGE = 8000
 PACKET_PAGE = 24000
 OPERATIONS = ("snapshot", "planner", "detail", "review", "plan", "changes", "verification", "jobs", "handoff",
-              "database", "drafts", "graph_summary", "graph_trace", "graph_changes")
+              "database", "drafts", "attention", "graph_summary", "graph_trace", "graph_changes")
 ARGS = {"operation", "workflow", "ticket", "plan", "base", "offset", "cursor", "flow", "investigation", "privacy",
-        "pinned", "group", "requirement", "since"}
+        "pinned", "group", "requirement", "since", "status"}
+ATTENTION_PAGE = 10
+ATTENTION_STATUS = ("active", "quiet")
 _GRAPH_REQ = re.compile(r"^(?:gr_[0-9a-f]{24}|ac\d{1,4}|R\d{1,6})$")
 GROUP_LABELS = {"new": "New", "planned": "Planned", "review_incomplete": "Review incomplete",
                 "in_development": "In development", "paused": "Paused", "awaiting_verification": "Testing",
                 "pr_review": "PR review", "completed": "Completed"}
+# Planner filters that combine existing groups (the native Tasks filter "Plan review"): a listing, never a new stage.
+GROUP_SETS = {"plan_review": ("planned", "review_incomplete")}
+STAGE_LABEL = {"new": "Requirements saved; no plan yet", "planning": "Preparing plan",
+               "planned": "Plan saved; review needed", "review_incomplete": "Plan review unfinished",
+               "plan_reviewed": "Plan review recorded", "approved": "Handoff ready; not submitted",
+               "execution_ready": "Handoff copied; not confirmed", "in_development": "In development",
+               "paused": "Paused", "awaiting_verification": "Checks remain", "pr_review": "PR review",
+               "completed": "Completed", "legacy": "Recorded activity; no saved plan"}
 SITUATIONS = {"new": "New task", "A": "Plan saved; review interrupted", "handoff": "Approved; handoff prepared",
               "B": "Interrupted development", "C": "Implementation done; testing remains", "D": "Existing PR or review",
               "completed": "Completed"}
@@ -454,6 +464,45 @@ def _attention(cfg, rows, idx, pid):
             "coverage": "partial", "snooze": [{"id": k, "label": v} for k, v in att.SNOOZE_LABEL.items()]}
 
 
+def attention(args):
+    """The complete authorized attention set, ten rows a page (Updates). `status` active | quiet (acknowledged or
+    snoozed; required items included), optional `ticket` filter, signed cursor bound to the profile, scope, filter
+    and content generations. Read-only: acknowledging and snoozing stay protected browser actions."""
+    from . import companionattention as att
+    from .dashboard import api
+    cfg = common.load_config()
+    out = _envelope("attention", cfg, _privacy(args, cfg))
+    if not generations(cfg)[4]:
+        raise PermissionError("confirm your identity in setup first")
+    status = args.get("status") or "active"
+    key = args.get("ticket") or None
+    rows = api.tickets(cfg=cfg)["tickets"]
+    raw, left = _attention_items(cfg, rows, index(cfg))
+    shown = att.present(raw, out["profile_id"])
+    order = lambda i: (not i["required"], i["ticket"] or "", i["id"])  # noqa: E731
+    active = sorted((i for i in shown if i["presentation"]["state"] == "active"), key=order)
+    quiet = sorted((i for i in shown if i["presentation"]["state"] != "active"), key=order)
+    pool = [i for i in (active if status == "active" else quiet) if key is None or i["ticket"] == key]
+    content = model.digest([out["scope_generation"], [(i["id"], i["generation"], i["presentation"]["state"],
+                                                       i["presentation"]["until"]) for i in pool]])[:32]
+    view = "attention:%s:%s" % (status, key or "")
+    offset = read_cursor(args.get("cursor"), view, "", out["profile_generation"], content)
+    page = pool[offset:offset + ATTENTION_PAGE]
+    out.update(status=status, ticket=key, active_total=len(active), quiet_total=len(quiet), total=len(pool),
+               offset=offset, more=offset + len(page) < len(pool),
+               items=[dict(i, text=scrub(i["text"], 240), label=safe(i["label"], 80),
+                           links={"manage": "#/companion?view=updates&alert=" + i["id"],
+                                  "ticket": "#/tickets/" + i["ticket"] if i.get("ticket") else None})
+                      for i in page],
+               required_quiet=sum(1 for i in quiet if i["required"]), left_out=left, coverage="partial",
+               semantics="Recorded alerts and reminders across your tasks. Acknowledging or snoozing changes only "
+                         "what is shown, never delivery or test state; some sources may be missing",
+               snooze=[{"id": k, "label": v} for k, v in att.SNOOZE_LABEL.items()])
+    out["cursor"] = make_cursor(view, "", offset + len(page), out["profile_generation"], content) \
+        if out["more"] else None
+    return _finish(out)
+
+
 def _select(args, cfg, idx):
     """Session-local context: explicit > evidenced (an active execution owner) > ambiguous > absent. A ticket-like
     name in a branch is never evidence."""
@@ -471,7 +520,8 @@ def _select(args, cfg, idx):
         if len(recs) > 1:
             return {"state": "ambiguous", "ticket": key, "workflow": None, "reason": "Several attempts; choose one",
                     "candidates": [{"workflow": r["id"], "ticket": key, "stage": r["stage"],
-                                    "repository": _repo(r["binding"]["location"]),
+                                    "stage_label": STAGE_LABEL.get(r["stage"], r["stage"].replace("_", " ")),
+                                    "repository": _repo(r["binding"]["location"]), "saved_at": r.get("updated_at"),
                                     "evidence": "workflow attempt updated %s" % (r.get("updated_at") or "unknown")}
                                    for r in recs][:10]}
         return {"state": "explicit", "ticket": key, "workflow": recs[0]["id"] if recs else None, "candidates": []}
@@ -518,37 +568,112 @@ def _workflow_context(wid):
         "actions": res["available_actions"], "unread": res["unread_total"],
         "recovery": [{"state": r["state"], "label": RECOVERY_LABEL.get(r["state"], "Review"), "blocking": r["blocking"]}
                      for r in res["recovery"]][:5],
-        "blocking": bool(blocking), "unread_limit": evidence.UNREAD_LIMIT}
+        "blocking": bool(blocking), "unread_limit": evidence.UNREAD_LIMIT,
+        "stage_label": STAGE_LABEL.get(rec["stage"], rec["stage"].replace("_", " ")),
+        "repository": _repo(rec["binding"]["location"]), "summary": scrub(rec.get("summary"), 300) or None,
+        "saved_at": rec.get("updated_at"), "has_plan": bool(res.get("plan")),
+        "handoff": {k: (res.get("handoff") or {}).get(k) for k in ("dispatch", "copied", "problem")},
+        "continuation": bool(res.get("continuation"))}
 
 
-def _next_action(sel, res, wctx, cards, attention):
+# Stable action IDs (the UIs route by ID, never by English label) and the browser destination each opens. `label`
+# and `kind` stay for existing CLI and dashboard consumers.
+_RECOVERY_ACTION = {"requirements_changed": ("review_requirements", "plan", "requirements"),
+                    "stale": ("review_requirements", "plan", "requirements"),
+                    "execution_status_unknown": ("review_handoff", "handoff", None)}
+
+
+def stage_action(res):
+    """(action id, browser destination or None, section or None) for a selected workflow's stage, without recovery,
+    release or unread changes: what the Task screen's one primary button does."""
+    stage, sit = res["durable_stage"], res["situation"]
+    h = res.get("handoff") or {}
+    if stage == "new":
+        return "create_plan", "plan", "manual"
+    if stage == "planning":
+        return "plan_progress", "plan", "job"
+    if sit == "A":
+        return ("review_plan", "review", None) if res.get("plan") else ("create_plan", "plan", "manual")
+    if sit == "handoff":
+        if h.get("dispatch") in ("dispatching", "unknown", "rejected", "cancelled") or h.get("problem"):
+            return "review_handoff", "handoff", None
+        return "copy_handoff", None, None
+    if sit == "B":
+        return ("review_next_step", None, None) if res.get("continuation") else ("view_task", "task", "recovery")
+    if sit == "C":
+        return "review_checks", None, None
+    if sit == "D":
+        return "review_pr", None, None
+    if sit == "completed":
+        return "view_completion", None, None
+    return "view_task", "task", None
+
+
+def _act(label, text, kind, evidence, sel, action, destination=None, section=None, **extra):
+    out = {"label": label, "text": text, "kind": kind, "evidence": evidence, "ticket": sel.get("ticket"),
+           "workflow": sel.get("workflow"), "id": action, "destination": destination, "section": section}
+    out.update(extra)
+    return out
+
+
+def _next_action(sel, res, wctx, cards, attention, hint=None):
+    """The one next action for the SELECTED task, never another task's planner card (a ticket explicitly selected
+    without a workflow gets its own setup action). Without a selection: the labelled suggestion, else nothing."""
     if res is not None:
         blocking = [r for r in res["recovery"] if r["blocking"]]
         if blocking:
             r = blocking[0]
-            return {"label": RECOVERY_LABEL.get(r["state"], "Resolve recovery"), "text": safe(r["action"], 300),
-                    "kind": "recovery", "evidence": ["recovery:" + r["state"]], "ticket": sel["ticket"],
-                    "workflow": sel["workflow"]}
+            aid, dest, section = _RECOVERY_ACTION.get(r["state"], ("resolve_recovery", "task", "recovery"))
+            return _act(RECOVERY_LABEL.get(r["state"], "Resolve recovery"), safe(r["action"], 300), "recovery",
+                        ["recovery:" + r["state"]], sel, aid, dest, section)
         rel = [a for a in attention["items"] if a["ticket"] == sel["ticket"] and a["kind"] == "release"
                and a["label"] == "Resolve release mapping"]
         if rel:
-            return {"label": "Resolve release mapping", "text": rel[0]["text"], "kind": "delivery",
-                    "evidence": [rel[0]["id"]], "ticket": sel["ticket"], "workflow": sel["workflow"],
-                    "target": delivery_link(sel["ticket"])}
+            return _act("Resolve release mapping", rel[0]["text"], "delivery", [rel[0]["id"]], sel, "resolve_release",
+                        "delivery", None, target=delivery_link(sel["ticket"]))
         if res["unread_total"] and not res["delta"]["first_use"]:
-            return {"label": "Review Changes", "text": "%d change(s) since your last review" % res["unread_total"],
-                    "kind": "delta", "evidence": ["delta:%d" % res["unread_total"]], "ticket": sel["ticket"],
-                    "workflow": sel["workflow"]}
-        return {"label": NEXT_LABEL.get(res["situation"], "Resume Task"), "text": safe(res["next_action"], 300),
-                "kind": "workflow", "evidence": ["checkpoint:r%d" % wctx["revision"]], "ticket": sel["ticket"],
-                "workflow": sel["workflow"]}
+            return _act("Review Changes", "%d change(s) since your last review" % res["unread_total"], "delta",
+                        ["delta:%d" % res["unread_total"]], sel, "review_changes")
+        aid, dest, section = stage_action(res)
+        return _act(NEXT_LABEL.get(res["situation"], "Resume Task"), safe(res["next_action"], 300), "workflow",
+                    ["checkpoint:r%d" % wctx["revision"]], sel, aid, dest, section)
     if sel.get("state") == "ambiguous":
-        return {"label": "Choose a task", "text": sel.get("reason") or "", "kind": "selection",
-                "evidence": [c["workflow"] for c in sel["candidates"]][:5], "ticket": None, "workflow": None}
-    if cards:
-        c = cards[0]
-        return {"label": "%s %s" % (c["action"], c["ticket"]), "text": scrub(c["why"], 300), "kind": "planner",
-                "evidence": ["card:" + c["ticket"]], "ticket": c["ticket"], "workflow": c["workflow"]}
+        return _act("Choose a task", sel.get("reason") or "", "selection",
+                    [c["workflow"] for c in sel["candidates"]][:5], {"ticket": sel.get("ticket")}, "choose_attempt")
+    if sel.get("state") == "explicit" and sel.get("ticket") and not sel.get("workflow"):
+        return _act("Set up task", "No Companion plan saved for %s; confirm its requirements to set one up"
+                    % sel["ticket"], "setup_task", ["ticket:" + sel["ticket"]], sel, "setup_task", "setup_ticket")
+    if hint and hint.get("source") == "planner":
+        return _act("%s %s" % (hint["action"], hint["ticket"]), scrub(hint["why"], 300), "planner",
+                    ["card:" + hint["ticket"]], {"ticket": hint["ticket"], "workflow": hint.get("workflow")},
+                    "use_suggestion")
+    if hint:
+        return _act("Use this task", hint["basis"], "selection", ["owner:" + hint["workflow"]],
+                    {"ticket": hint["ticket"], "workflow": hint["workflow"]}, "use_suggestion")
+    return None
+
+
+def suggestion(sel, cards, idx):
+    """Without a selection: one labelled suggestion from authorized durable work (an evidenced execution owner, else
+    the top unfinished saved workflow or recorded activity). Never a selection: Use selects it, for viewing only."""
+    if sel.get("state") == "evidenced":
+        r = next((r for recs in idx.values() for r in recs if r["id"] == sel["workflow"]), None)
+        return {"ticket": sel["ticket"], "workflow": sel["workflow"], "basis": safe(sel.get("evidence"), 200),
+                "source": "execution_owner", "legacy": False, "attempts": 1,
+                "stage": r["stage"] if r else None, "stage_label": STAGE_LABEL.get(r["stage"]) if r else None,
+                "repository": _repo(r["binding"]["location"]) if r else None,
+                "saved_at": r.get("updated_at") if r else None}
+    if sel.get("state") != "absent":
+        return None
+    for c in cards:
+        if c["group"] == "completed" or not (c.get("workflow") or c.get("attempts") or c["stage"] == "legacy"):
+            continue
+        r = next((r for r in idx.get(c["ticket"]) or [] if r["id"] == c.get("workflow")), None)
+        return {"ticket": c["ticket"], "workflow": c.get("workflow"), "basis": scrub(c["why"], 200),
+                "source": "planner", "legacy": c["stage"] == "legacy", "attempts": len(c.get("attempts") or []),
+                "stage": c["stage"], "stage_label": STAGE_LABEL.get(c["stage"], c["stage"].replace("_", " ")),
+                "repository": _repo(r["binding"]["location"]) if r else None,
+                "saved_at": r.get("updated_at") if r else None, "action": c["action"], "why": c["why"]}
     return None
 
 
@@ -567,13 +692,14 @@ def snapshot(args=None):
                                   "hidden": {"acknowledged": 0, "snoozed": 0, "total": 0, "listed": 0},
                                   "initial": 3, "left_out": 0, "semantics": "Nothing read",
                                   "coverage": "unavailable", "snooze": []},
-               empty=None, state="ready", reconcile=None)
+               empty=None, state="ready", reconcile=None, suggestion=None)
     if not confirmed:
         out.update(state="identity_unconfirmed", empty="Confirm your identity and scope in Setup. Nothing of yours "
                                                        "is shown until then.",
                    next_action={"label": "Open profile setup", "text": "Confirm your commit email and accounts",
                                 "kind": "setup", "evidence": [], "ticket": None, "workflow": None,
-                                "target": "#/profile?section=identity"})
+                                "target": "#/profile?section=identity", "id": "setup_profile",
+                                "destination": "profile", "section": None})
         return _finish(out)
     idx = index(cfg)
     stale = reconcilable(cfg)
@@ -610,12 +736,15 @@ def snapshot(args=None):
                         "facts": facts[:3], "jira_status": safe(row.get("jira_status"), 60) or "Unavailable",
                         "links": {"ticket": "#/tickets/" + sel["ticket"], "delivery": delivery_link(sel["ticket"]),
                                   "companion": "#/companion?w=%s" % (sel.get("workflow") or "")}}
-    out["next_action"] = _next_action(sel, res, out["workflow_context"], cards, out["attention_summary"])
+    out["suggestion"] = suggestion(sel, cards, idx)
+    out["next_action"] = _next_action(sel, res, out["workflow_context"], cards, out["attention_summary"],
+                                      out["suggestion"])
     if not rows:
         out.update(state="empty", empty="No recorded work yet. Work in a repository in your scope with Claude Code; "
                                         "captured tickets, plans and evidence appear here.",
                    next_action={"label": "Open setup", "text": "Check capture and scope", "kind": "setup",
-                                "evidence": [], "ticket": None, "workflow": None, "target": "#/setup"})
+                                "evidence": [], "ticket": None, "workflow": None, "target": "#/setup",
+                                "id": "choose_task", "destination": None, "section": None})
     return _finish(out, (lambda o: o.update(items=o["items"][:10]),
                          lambda o: o["attention_summary"].update(items=o["attention_summary"]["items"][:3])))
 
@@ -650,11 +779,12 @@ def planner(args=None):
                    cursor=None, empty="Confirm your identity and scope in Setup first.")
         return _finish(out)
     group = args.get("group") or "all"
-    if group != "all" and group not in GROUP_LABELS:
+    if group != "all" and group not in GROUP_LABELS and group not in GROUP_SETS:
         raise ValueError("unknown planner group")
     data, rows = _cards(cfg, index(cfg), _pinned(args))
+    members = GROUP_SETS.get(group, (group,))
     pool = data["items"] + data["completed"]["items"] if group in ("all", "completed") else data["items"]
-    pool = [c for c in pool if group == "all" and c["group"] != "completed" or c["group"] == group]
+    pool = [c for c in pool if group == "all" and c["group"] != "completed" or c["group"] in members]
     gen = _content(out["profile_generation"], group, pool)
     offset = read_cursor(args.get("cursor"), "planner:" + group, "", out["profile_generation"], gen)
     out.update(state="ready" if rows else "empty", group=group, scope=data["scope"],
@@ -1222,8 +1352,12 @@ def _validate(args):
     if pins is not None and (not isinstance(pins, list) or len(pins) > 10
                              or not all(isinstance(p, str) and _KEY.fullmatch(p) for p in pins)):
         raise ValueError("pinned must list at most ten ticket keys")
-    if args.get("group") is not None and args["group"] != "all" and args["group"] not in GROUP_LABELS:
+    if args.get("group") is not None and args["group"] != "all" and args["group"] not in GROUP_LABELS \
+            and args["group"] not in GROUP_SETS:
         raise ValueError("unknown planner group")
+    status = args.get("status")
+    if status is not None and (op != "attention" or status not in ATTENTION_STATUS):
+        raise ValueError("status is active or quiet, for the attention read only")
     off = args.get("offset", 0)
     if isinstance(off, bool) or not isinstance(off, int) or not 0 <= off <= 10 ** 7:
         raise ValueError("invalid offset")
@@ -1256,6 +1390,8 @@ def read(args):
         return planner(args)
     if op == "database":
         return database(args)
+    if op == "attention":
+        return attention(args)
     if op == "detail":
         return detail(args.get("workflow"), args)
     if op == "plan":

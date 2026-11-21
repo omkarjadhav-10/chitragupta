@@ -70,11 +70,13 @@ refreshes or queries anything: impact and comparison results are computed only b
 ## The Companion bridge (optional)
 
 The optional native Companion (`companion/`, a separate plugin) starts its own small server,
-`python -m chitragupta.companion_mcp`, with one read-only tool, `companion_read`: the same bounded projections as the
+`python -m chitragupta.companion_mcp`, with the read-only tool `companion_read`: the same bounded projections as the
 dashboard's Companion page (`snapshot`, `planner`, `detail`, `review`, `plan`, `changes`, `verification`, `jobs`,
-`handoff`, `database`, `drafts`), plus the Evidence Graph's `graph_summary`, `graph_trace` (with `requirement`) and
-`graph_changes` (with `since`), which take a `ticket` and return the same JSON envelope as `cli graph … --json`. It
-has no mutation, no other tool and no forwarding, caps a request at 8 KiB and an answer at
+`handoff`, `database`, `drafts`, and `attention`: the complete alert list ten rows a page with `status` and an
+optional `ticket` filter), plus the Evidence Graph's `graph_summary`, `graph_trace` (with `requirement`) and
+`graph_changes` (with `since`), which take a `ticket` and return the same JSON envelope as `cli graph … --json`. Its one other tool, `companion_open_workspace`, is annotated as an action (not read-only, not idempotent): it
+opens one exact, re-authorized local dashboard page in the browser for an explicit button press and changes no
+record (see [safety.md](safety.md)). The server has no mutation and no forwarding, caps a request at 8 KiB and an answer at
 64 KiB, and is not part of this server's tool list or context cost. See [companion.md](companion.md).
 
 ## How it starts

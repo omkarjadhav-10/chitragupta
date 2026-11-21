@@ -33,8 +33,8 @@ Rules:
 1. Show the planner as it is: the stage groups, each ticket's next action and its "Why" line. Unknown priority,
    due date or requirements stay "Unavailable"; never guess them.
 2. When a ticket has several task attempts the output lists them: show the list and ask which one. Never pick one.
-3. **Generate Plan, Improve Plan, Execute Plan and every other change are separate, explicit actions in the
-   dashboard Companion page** (`/cg:dashboard`, then Companion). Say so; never generate, improve, evaluate or
+3. **Generate with Claude, Improve with Claude, Prepare coding handoff (formerly Generate Plan, Improve Plan,
+   Execute Plan) and every other change are separate, explicit actions in the dashboard Companion page** (`/cg:dashboard`, then Companion). Say so; never generate, improve, evaluate or
    approve a plan from this command, and never write a plan yourself.
 4. Selecting a ticket here changes nothing; it is only what you look at.
 

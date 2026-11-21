@@ -1,8 +1,12 @@
-// Companion: Daily Planner, task resume, plan versions, Jev Review, verification and the copy handoff. Reads come from
-// the shared bounded projections (/api/companion, the same envelopes the CLI, MCP bridge and native mod read); every
-// change is one protected action (/api/actions/companion) under an expected revision. Navigation, refresh and polling
-// never generate, evaluate, acknowledge or start anything. Drafts, focus and scroll survive refresh; a 403 or a
-// profile-generation change revokes everything shown; a 409 keeps the draft. #/companion?w=<w_…>&ticket=&flow=
+// Companion: Daily Planner, task Overview, plan versions, Review, evidence, the copy handoff and Updates (alerts across
+// your tasks). Reads come from the shared bounded projections (/api/companion, the same envelopes the CLI, MCP bridge
+// and native mod read); every change is one protected action (/api/actions/companion) under an expected revision.
+// Navigation, refresh and polling never generate, evaluate, acknowledge or start anything. Drafts, focus and scroll
+// survive refresh; a 403 or a profile-generation change revokes everything shown; a 409 keeps the draft.
+// Routes (the native mod opens exactly these):
+//   #/companion?w=<w_…>[&view=resume|plan|review|verify|handoff][&section=…]   a task view, landing on one section
+//   #/companion?ticket=<KEY>[&new_attempt=1]                                   the new-task / another-repository form
+//   #/companion?view=updates[&filter_ticket=<KEY>][&alert=<id>]                 Updates; the filter never selects a task
 import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { api, runAction, copyText, useStore, route, setParams, fmtTs, plural } from '../lib/core.js';
@@ -17,6 +21,14 @@ const STAGE = { new: 'New', planning: 'Planning', planned: 'Planned', review_inc
   awaiting_verification: 'Testing', pr_review: 'PR review', completed: 'Completed', legacy: 'Earlier work' };
 const ACTIVE = ['in_development', 'awaiting_verification', 'pr_review'];
 const EDITABLE = ['planned', 'review_incomplete', 'plan_reviewed', 'approved'];
+// Visible labels; the IDs are the `view` URL values the native mod opens and stay stable.
+const TABS = [{ id: 'resume', label: 'Overview' }, { id: 'plan', label: 'Plan' }, { id: 'review', label: 'Review' },
+  { id: 'verify', label: 'Evidence' }, { id: 'handoff', label: 'Handoff' }];
+const TAB_IDS = TABS.map((t) => t.id);
+const KEY_RX = /^[A-Z][A-Z0-9]*-\d+$/;
+const ALERT_PAGES = 20;  // Updates pages forward at most this far to find a linked alert
+// Only Connected counts as current; every other state is counted under its own name.
+const SOURCE_ORDER = ['Connected', 'Partial', 'Stale', 'Failing', 'Unavailable', 'Not read yet', 'Not configured', 'Unknown'];
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 const stageLabel = (s) => STAGE[s] || String(s || '').replace(/_/g, ' ');
 function url(operation, workflow, target, cursor) {
@@ -26,7 +38,14 @@ function url(operation, workflow, target, cursor) {
   if (cursor) q.set('cursor', cursor);
   return '/api/companion?' + q.toString();
 }
+function attUrl(status, ticket, cursor) {
+  const q = new URLSearchParams({ operation: 'attention', status });
+  if (ticket) q.set('ticket', ticket);
+  if (cursor) q.set('cursor', cursor);
+  return '/api/companion?' + q.toString();
+}
 const pct = (m) => (!m || m.percent == null ? (m && m.state === 'unavailable' ? 'Unavailable' : 'N/A') : m.percent.toFixed(1) + '% (' + m.numerator + '/' + m.denominator + ')');
+const NOTHING_RUNS = 'Nothing is submitted or run.';
 
 // ------------------------------------------------------------------ small pieces
 function Measures({ m }) {
@@ -40,56 +59,43 @@ function Measures({ m }) {
 function Field({ id, label, children, help }) {
   return html`<div class="fld cmp-fld"><label class="lab" for=${id}>${label}</label>${children}${help ? html`<p class="muted small">${help}</p>` : null}</div>`;
 }
-function ChoiceButton({ c, onClick, busy }) {
+function ChoiceButton({ c, onClick, busy, label }) {
   return html`<div class=${'cmp-choice' + (c.recommended ? ' rec' : '')}>
-    <button type="button" class=${'btn' + (c.recommended ? ' primary' : '')} disabled=${busy || !c.available} onClick=${onClick}>${c.action}</button>
+    <button type="button" class=${'btn' + (c.recommended ? ' primary' : '')} disabled=${busy || !c.available} onClick=${onClick}>${label || c.action}</button>
     <p class="small">${c.recommended ? html`<strong>Recommended. </strong>` : null}${c.available ? (c.why || '') : 'Unavailable: ' + c.reason}</p></div>`;
 }
 
-// ------------------------------------------------------------------ attention (FLOW-07): presentation only
-// Acknowledge hides an item until its evidence changes; Snooze hides it for a bounded time. Required items (delivery,
-// task overlays, job outcomes) stay in the full list, labelled. Neither ever changes delivery or test state.
-function Attention({ att, act, busy }) {
-  const [all, setAll] = useState(false);
-  const items = att.items || [], initial = att.initial || 3;
-  const shown = all ? items : items.slice(0, initial);
-  const hidden = att.hidden || { total: 0, acknowledged: 0, snoozed: 0 };
-  const body = (it, extra) => Object.assign({ item: it.id, generation: it.generation }, extra || {});
-  return html`<section class="cmp-att" aria-labelledby="cmp-att-h">
-    <h3 id="cmp-att-h">Attention: ${att.total} to review</h3>
-    ${hidden.total ? html`<p class="small muted">${hidden.total} hidden (${hidden.acknowledged} acknowledged, ${hidden.snoozed} snoozed). Required items stay listed; delivery and tests are unchanged.</p>` : null}
-    ${att.left_out ? html`<p class="small muted">${att.left_out} assigned to others left out</p>` : null}
-    ${items.length ? html`<ul class="cmp-att-list">${shown.map((a) => {
-      const st = (a.presentation || {}).state || 'active';
-      return html`<li key=${a.id} class=${'cmp-att-item' + (st !== 'active' ? ' quiet' : '')}>
-        <p><strong>${a.label}</strong> · ${a.ticket}${a.required ? html` <span class="muted small">(required)</span>` : null}</p>
-        <p class="small">${a.text}</p>
-        ${a.presentation && a.presentation.changed && st === 'active' ? html`<p class="small"><${Status} kind="warn">${a.presentation.label}</${Status}></p>` : null}
-        <div class="btnline">${st === 'active' ? html`
-          <button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('attention_ack', body(a))}>Acknowledge</button>
-          <select class="cmp-snooze" aria-label=${'Snooze ' + a.label + ' for ' + a.ticket} value="" disabled=${busy}
-            onChange=${(e) => { const v = e.currentTarget.value; e.currentTarget.value = ''; if (v) act('attention_snooze', body(a, { duration: v })); }}>
-            <option value="">Snooze…</option>${(att.snooze || []).map((s) => html`<option key=${s.id} value=${s.id}>${s.label}</option>`)}</select>`
-          : html`<button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('attention_unsnooze', body(a))}>Show again</button>`}</div></li>`; })}</ul>`
-      : html`<p class="small muted">No recorded attention items.</p>`}
-    ${items.length > initial ? html`<button type="button" class="btn quiet" onClick=${() => setAll(!all)}>${all ? 'Show fewer' : 'Show all (' + items.length + ')'}</button>` : null}
-    <p class="muted small">${att.semantics}</p></section>`;
+// ------------------------------------------------------------------ sources: counted by their own state, never as current
+function sourceSummary(sources) {
+  const n = {};
+  (sources || []).forEach((s) => { const k = SOURCE_ORDER.includes(s.state) ? s.state : 'Unknown'; n[k] = (n[k] || 0) + 1; });
+  const parts = SOURCE_ORDER.filter((k) => n[k]).map((k) => n[k] + ' ' + (k === 'Connected' ? 'current' : k.toLowerCase()));
+  return parts.length ? parts.join(' · ') : 'none recorded';
 }
-
-// ------------------------------------------------------------------ focus: next action, sources, attention
 // A collected source that needs attention links to where it is recovered: Setup when it is off, Health otherwise.
 function recovery(s) {
   if (!(s.id === 'git' || s.id === 'jira' || s.id.startsWith('host:')) || s.state === 'Connected') return null;
   const off = s.state === 'Not configured';
   return html` <a href=${off ? '#/setup' : '#/health'} aria-label=${(off ? 'Open Setup for ' : 'Open Health for ') + s.label}>${off ? 'Open Setup' : 'Open Health'}</a>`;
 }
+function SourceList({ sources }) {
+  return html`<ul class="cmp-sources">${(sources || []).map((s) => html`<li key=${s.id}><strong>${s.label}</strong>: ${s.state}${s.success_at ? ' · last success ' + fmtTs(s.success_at) : s.state === 'Connected' ? '' : ' · no recorded success'}${s.recovery ? html`<span class="muted small"> · ${s.recovery}</span>` : null}${recovery(s)}</li>`)}</ul>`;
+}
+function SourceStatus({ snap }) {
+  if (!snap) return html`<${Skeleton} lines=${3} />`;
+  const sources = snap.sources || [];
+  return html`<section class="sec cmp-srcs" aria-labelledby="cmp-src-h"><div class="sec-head"><h2 id="cmp-src-h">Source status</h2><p class="sub">${sourceSummary(sources)}</p></div>
+    <p class="small muted">Only a connected source counts as current. Partial, stale, failing, unavailable, not yet read and unknown sources are counted as such; they are never added to the alert count, and an alert they would raise may be missing.</p>
+    <${SourceList} sources=${sources} /></section>`;
+}
+
+// ------------------------------------------------------------------ focus: next action, sources, updates summary
 function Focus({ snap, onPick, selected, act, busy }) {
   if (!snap) return html`<${Skeleton} lines=${3} />`;
   const n = snap.next_action;
   // One primary action per context (UX-01): with a task open, its own panel holds the primary action.
   const lead = n && !(selected && n.workflow === selected);
-  const failing = (snap.sources || []).filter((s) => s.state !== 'Connected' && s.state !== 'Unavailable');
-  const att = snap.attention_summary || { total: 0, items: [] };
+  const att = snap.attention_summary || { total: 0 };
   return html`<section class="sec cmp-focus" aria-labelledby="cmp-focus-h">
     <div class="sec-head"><h2 id="cmp-focus-h">Focus</h2><p class="sub">${snap.context.state === 'ambiguous' ? 'Several tasks are plausible; choose one' :
       snap.context.state === 'evidenced' ? snap.context.evidence : snap.context.state === 'explicit' ? 'Your selection' : 'No task selected'}</p></div>
@@ -97,7 +103,7 @@ function Focus({ snap, onPick, selected, act, busy }) {
     ${snap.reconcile ? html`<div class="cmp-reconcile"><p><${Status} kind="warn">Profile changed</${Status}> ${snap.reconcile.label}. <span class="small muted">${snap.reconcile.note}.</span></p>
       <button type="button" class="btn" disabled=${busy} onClick=${() => act('reconcile_profile', {})}>Reconcile ${plural(snap.reconcile.count, 'task')} with your profile</button></div>` : null}
     ${snap.focus ? html`<p class="cmp-cur"><span class="tkey">${snap.focus.ticket}</span> ${snap.focus.title}${snap.focus.repository ? html` <span class="muted small">· ${snap.focus.repository}</span>` : null}</p>` : null}
-    ${n ? html`<div class="cmp-next"><p class="small muted">Next action</p>
+    ${n ? html`<div class="cmp-next"><p class="small muted">${n.kind === 'planner' || n.id === 'use_suggestion' ? 'Suggested from saved activity' : 'Next action'}</p>
       ${!lead ? (n.target ? html`<a class="btn" href=${n.target}>${n.label}</a>` : html`<p><strong>${n.label}</strong></p>`)
         : n.target ? html`<a class="btn primary" href=${n.target}>${n.label}</a>`
         : html`<button type="button" class="btn primary" onClick=${() => onPick(n)}>${n.label}</button>`}
@@ -106,9 +112,128 @@ function Focus({ snap, onPick, selected, act, busy }) {
       <button type="button" class="btn" onClick=${() => onPick({ ticket: c.ticket, workflow: c.workflow })}>${c.ticket} · ${stageLabel(c.stage)} · ${c.repository}</button>
       <span class="muted small"> ${c.evidence}</span></li>`)}</ul>` : null}
     ${snap.focus ? html`<ul class="cmp-facts">${snap.focus.facts.map((f, i) => html`<li key=${i}>${f}</li>`)}</ul>` : null}
-    <details class="more"><summary>Sources: ${(snap.sources || []).length - failing.length} current, ${failing.length} need attention</summary>
-      <ul class="cmp-sources">${(snap.sources || []).map((s) => html`<li key=${s.id}><strong>${s.label}</strong>: ${s.state}${s.success_at ? ' · last success ' + fmtTs(s.success_at) : ''}${s.recovery ? html`<span class="muted small"> · ${s.recovery}</span>` : null}${recovery(s)}</li>`)}</ul></details>
-    <${Attention} att=${att} act=${act} busy=${busy} />
+    <details class="more"><summary>Sources: ${sourceSummary(snap.sources)}</summary><${SourceList} sources=${snap.sources} /></details>
+    <section class="cmp-att" aria-labelledby="cmp-att-h"><h3 id="cmp-att-h">Updates</h3>
+      <p class="small">${att.total ? plural(att.total, 'active alert') + ' across your tasks.' : 'No active recorded alerts.'} <a href="#/companion?view=updates">Open Updates</a></p></section>
+  </section>`;
+}
+
+// ------------------------------------------------------------------ Updates: every recorded alert, ten a page
+// Paged through the attention read (signed cursors bound to the filter and content). Acknowledge / Snooze / Show again
+// are the existing protected presentation actions; they never change delivery or test state. The filter ticket is a
+// filter only: it never becomes the selected task.
+function Updates({ params, get, act, busy, revoke, refreshSeq, onBack }) {
+  const fticket = KEY_RX.test(params.filter_ticket || '') ? params.filter_ticket : '';
+  const seekId = params.alert || '';
+  const [scope, setScope] = useState(fticket ? 'ticket' : 'all');
+  const [status, setStatus] = useState('active');
+  const [pages, setPages] = useState([null]);  // the cursor that loads each page seen so far; page 1 needs none
+  const [idx, setIdx] = useState(0);
+  const [data, setData] = useState(null), [err, setErr] = useState(''), [note, setNote] = useState('');
+  const [hl, setHl] = useState('');
+  const seq = useRef(0), focused = useRef(''), headRef = useRef(null), rangeRef = useRef(null), first = useRef(true);
+  const filterKey = scope === 'ticket' ? fticket : '';
+  const fail = (e, n) => {
+    if (e.revoked || n !== seq.current) return;
+    if (e.status === 403) { revoke(); return; }
+    setErr(e.message);
+  };
+  // Page 1, then forward to page `target` (or until `seek` is on the page), at most ALERT_PAGES pages.
+  async function walk(target, seek) {
+    const n = ++seq.current;
+    try {
+      let cursors = [null], i = 0;
+      let page = await get(attUrl(status, filterKey, null));
+      const hit = () => !!seek && page.items.some((it) => it.id === seek);
+      while (page.cursor && i < ALERT_PAGES - 1 && (seek ? !hit() : i < target)) {
+        const c = page.cursor;
+        page = await get(attUrl(status, filterKey, c));
+        if (n !== seq.current) return;
+        cursors.push(c); i++;
+      }
+      if (n !== seq.current) return;
+      if (seek && !hit()) {
+        if (i) { cursors = [null]; i = 0; page = await get(attUrl(status, filterKey, null)); if (n !== seq.current) return; }
+        setNote('That alert is no longer active' + (status === 'active' ? '' : ' in this list') + '. It may have been acknowledged, snoozed or resolved.');
+        setHl('');
+      } else if (seek) setHl(seek);
+      setPages(cursors); setIdx(i); setData(page); setErr('');
+    } catch (e) { fail(e, n); }
+  }
+  async function go(i) {
+    const cursor = i === idx + 1 ? data.cursor : pages[i];
+    const n = ++seq.current;
+    try {
+      const page = await get(attUrl(status, filterKey, cursor));
+      if (n !== seq.current) return;
+      const next = pages.slice(0, i); next[i] = cursor;
+      setPages(next); setIdx(i); setData(page); setNote(''); setErr('');
+      setTimeout(() => rangeRef.current && rangeRef.current.focus(), 0);
+    } catch (e) {
+      if (e.status === 400 && /stale or invalid cursor/.test(e.message)) {
+        await walk(0);
+        setNote('The alert list changed since it was loaded; showing page 1 again.');
+        return;
+      }
+      fail(e, n);
+    }
+  }
+  async function doAct(name, it, extra) {
+    const res = await act(name, Object.assign({ item: it.id, generation: it.generation }, extra || {}));
+    if (res) await walk(idx);  // the same page again, from fresh cursors (the action changed the list)
+  }
+  useEffect(() => {
+    const seek = status === 'active' ? seekId : '';
+    if (!first.current) setNote('');
+    first.current = false;
+    walk(0, seek);
+  }, [scope, status, refreshSeq, seekId]);
+  useEffect(() => () => { seq.current += 1; }, []);
+  useEffect(() => {  // a linked alert: focus its row once; otherwise land on the heading
+    if (!data) return;
+    if (hl && focused.current !== hl) {
+      const row = document.querySelector('[data-alert="' + (window.CSS && CSS.escape ? CSS.escape(hl) : hl) + '"]');
+      if (row) { focused.current = hl; row.scrollIntoView({ block: 'center' }); row.focus({ preventScroll: true }); }
+    } else if (!hl && !focused.current && headRef.current) { focused.current = '-'; headRef.current.focus(); }
+  }, [data, hl]);
+  const items = data ? data.items : [];
+  const from = data && data.total ? data.offset + 1 : 0, to = data ? data.offset + items.length : 0;
+  const quietWord = 'acknowledged or snoozed';
+  return html`<section class="sec cmp-updates" aria-labelledby="cmp-up-h">
+    <div class="sec-head"><h2 id="cmp-up-h" tabindex="-1" ref=${headRef}>Alerts across your tasks</h2><p class="sub">Recorded alerts only; some sources may be missing.</p></div>
+    ${onBack ? html`<p><button type="button" class="btn quiet" onClick=${onBack}>Back to the task</button></p>` : null}
+    ${data ? html`<p class="cmp-up-total"><strong>${plural(data.active_total, 'active alert')}</strong> <span class="muted small">across your profile${data.quiet_total ? ' · ' + data.quiet_total + ' ' + quietWord : ''}</span></p>` : null}
+    <div class="cmp-up-filters">
+      ${fticket ? html`<fieldset class="cmp-radio"><legend>Tasks</legend>
+        <label><input type="radio" name="cmp-up-scope" checked=${scope === 'all'} onChange=${() => setScope('all')} /> All tasks</label>
+        <label><input type="radio" name="cmp-up-scope" checked=${scope === 'ticket'} onChange=${() => setScope('ticket')} /> This ticket (${fticket})</label></fieldset>` : null}
+      <fieldset class="cmp-radio"><legend>Show</legend>
+        <label><input type="radio" name="cmp-up-status" checked=${status === 'active'} onChange=${() => setStatus('active')} /> Active</label>
+        <label><input type="radio" name="cmp-up-status" checked=${status === 'quiet'} onChange=${() => setStatus('quiet')} /> Acknowledged & snoozed</label></fieldset></div>
+    ${data && scope === 'ticket' ? html`<p class="small cmp-up-filtered">${fticket} only: ${data.total} ${status === 'active' ? 'active' : quietWord} (this ticket's count; the total above is across your profile)</p>` : null}
+    ${data && status === 'quiet' && data.required_quiet ? html`<p class="small muted">${plural(data.required_quiet, 'required item')} stay listed here while acknowledged or snoozed.</p>` : null}
+    ${note ? html`<p class="small" role="status"><${Status} kind="warn">${note}</${Status}></p>` : null}
+    ${err ? html`<p role="alert" class="small">${err} <button type="button" class="btn quiet" onClick=${() => walk(idx)}>Retry</button></p>` : null}
+    ${!data ? (err ? null : html`<${Skeleton} lines=${4} />`) : !data.total ? html`<p class="cmp-up-none">${status === 'active' ? 'No active recorded alerts' + (scope === 'ticket' ? ' for ' + fticket : '') : 'No acknowledged or snoozed alerts' + (scope === 'ticket' ? ' for ' + fticket : '')}.</p>`
+      : html`<ul class="cmp-att-list" aria-label=${status === 'active' ? 'Active alerts' : 'Acknowledged and snoozed alerts'}>${items.map((a) => {
+        const st = (a.presentation || {}).state || 'active';
+        return html`<li key=${a.id} data-alert=${a.id} tabindex=${a.id === hl ? '-1' : null} aria-current=${a.id === hl ? 'true' : null}
+          class=${'cmp-att-item' + (st !== 'active' ? ' quiet' : '') + (a.id === hl ? ' hl' : '')}>
+          <p><span class="tkey">${a.ticket}</span> · <strong>${a.label}</strong>${a.required ? html` <span class="muted small">(required)</span>` : null}</p>
+          <p class="small">${a.text}</p>
+          <p class="small muted">${a.source}${st !== 'active' && a.presentation.label ? ' · ' + a.presentation.label : ''}${a.links && a.links.ticket ? html` · <a href=${a.links.ticket}>Open ${a.ticket}</a>` : null}</p>
+          ${a.presentation && a.presentation.changed && st === 'active' ? html`<p class="small"><${Status} kind="warn">${a.presentation.label}</${Status}></p>` : null}
+          <div class="btnline">${st === 'active' ? html`
+            <button type="button" class="btn quiet" disabled=${busy} aria-label=${'Acknowledge ' + a.label + ' for ' + a.ticket} onClick=${() => doAct('attention_ack', a)}>Acknowledge</button>
+            <select class="cmp-snooze" aria-label=${'Snooze ' + a.label + ' for ' + a.ticket} value="" disabled=${busy}
+              onChange=${(e) => { const v = e.currentTarget.value; e.currentTarget.value = ''; if (v) doAct('attention_snooze', a, { duration: v }); }}>
+              <option value="">Snooze…</option>${(data.snooze || []).map((s) => html`<option key=${s.id} value=${s.id}>${s.label}</option>`)}</select>`
+            : html`<button type="button" class="btn quiet" disabled=${busy} aria-label=${'Show again ' + a.label + ' for ' + a.ticket} onClick=${() => doAct('attention_unsnooze', a)}>Show again</button>`}</div></li>`; })}</ul>
+      <div class="cmp-pager"><p class="cmp-range" tabindex="-1" ref=${rangeRef}>Showing ${from}–${to} of ${data.total}</p>
+        <div class="btnline"><button type="button" class="btn" disabled=${idx === 0} onClick=${() => go(idx - 1)}>Previous</button>
+          <button type="button" class="btn" disabled=${!data.more} onClick=${() => go(idx + 1)}>Next</button></div></div>`}
+    ${data && data.left_out ? html`<p class="small muted">${data.left_out} assigned to others left out.</p>` : null}
+    ${data ? html`<p class="muted small">${data.semantics}.</p>` : null}
   </section>`;
 }
 
@@ -124,7 +249,7 @@ function Planner({ data, sel, onSelect, onMore, onGroup, group, filter, setFilte
     <div class="cmp-filters">
       <${Field} id="cmp-group" label="Stage"><select id="cmp-group" value=${group} onChange=${(e) => onGroup(e.currentTarget.value)}>
         <option value="all">All open stages</option>${data.groups.map((g) => html`<option key=${g.id} value=${g.id}>${g.label} (${g.count})</option>`)}</select></${Field}>
-      <${Field} id="cmp-filter" label="Filter"><input id="cmp-filter" type="search" value=${filter} onInput=${(e) => setFilter(e.currentTarget.value)} placeholder="Ticket or title" /></${Field}></div>
+      <${Field} id="cmp-filter" label="Filter loaded tasks"><input id="cmp-filter" type="search" value=${filter} onInput=${(e) => setFilter(e.currentTarget.value)} placeholder="Ticket or title" /></${Field}></div>
     ${data.empty ? html`<${Empty} title=${data.empty} />` : null}
     ${groups.map((g) => html`<section key=${g.id} class="cmp-group" aria-labelledby=${'cmp-g-' + g.id}><h3 id=${'cmp-g-' + g.id}>${g.label} <span class="muted small">(${g.items.length})</span></h3>
       <ul class="cmp-cards">${g.items.map((c) => html`<li key=${c.ticket} class=${'cmp-card' + (sel.ticket === c.ticket ? ' on' : '')}>
@@ -153,9 +278,17 @@ function Chooser({ ctx, onPick, onNew }) {
       <span class="muted small"> ${c.evidence}</span></li>`)}</ul>
     <button type="button" class="btn quiet" onClick=${onNew}>Start an attempt in another repository</button></section>`;
 }
+// The attempts a ticket already has, shown under the another-repository form: viewing one is a separate choice.
+function Existing({ ticket, list, onPick }) {
+  if (!list.length) return null;
+  return html`<section class="sec" aria-labelledby="cmp-exist-h"><h3 id="cmp-exist-h">Existing attempts of ${ticket}</h3>
+    <p class="small">They are unchanged by a new attempt. Viewing one only changes what you look at.</p>
+    <ul class="cmp-cands">${list.map((c) => html`<li key=${c.workflow}><button type="button" class="btn quiet" onClick=${() => onPick(c)}>View the attempt in ${c.repository || 'its repository'}${c.stage ? ' · ' + stageLabel(c.stage) : ''}</button></li>`)}</ul></section>`;
+}
 
 // ------------------------------------------------------------------ new task: proposed baseline -> confirm
-function NewTask({ ticket, act, busy, revoke, gen }) {
+const base = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || '';
+function NewTask({ ticket, act, busy, revoke, gen, another, used, onReady }) {
   const [prop, setProp] = useState(null), [err, setErr] = useState('');
   const [inst, setInst] = useState(0), [repo, setRepo] = useState(''), [keep, setKeep] = useState({}), [extra, setExtra] = useState('');
   useEffect(() => {
@@ -163,10 +296,11 @@ function NewTask({ ticket, act, busy, revoke, gen }) {
     api(url('proposal', '', ticket)).then((d) => {
       if (!live) return;
       if (gen.current && d.profile_generation !== gen.current) { revoke(); return; }
-      setProp(d); setRepo(d.repositories[0] || ''); setKeep({});
+      setProp(d); setRepo((another && d.repositories.find((r) => !used.includes(base(r)))) || d.repositories[0] || ''); setKeep({});
     }, (e) => { if (live) { if (e.status === 403) revoke(); setErr(e.message); } });
     return () => { live = false; };
   }, [ticket]);
+  useEffect(() => { if (prop && onReady) onReady(); }, [prop]);  // the form is shown: a deep link may land on it
   if (err) return html`<p role="alert">${err}</p>`;
   if (!prop) return html`<${Skeleton} lines=${4} />`;
   const p = prop.proposals[inst] || { available: false, reason: 'No confirmed Jira account' };
@@ -179,7 +313,8 @@ function NewTask({ ticket, act, busy, revoke, gen }) {
     act('create', { ticket, location: repo, jira_instance: p.instance || '', criteria: chosen.concat(manual),
       completeness: dropped || !p.available ? 'partial' : p.confirmable.completeness, coverage: p.available ? p.confirmable.coverage : undefined });
   };
-  return html`<section class="sec" aria-labelledby="cmp-new-h"><h2 id="cmp-new-h">${ticket}: confirm the requirement baseline</h2>
+  return html`<section class="sec" aria-labelledby="cmp-new-h"><h2 id="cmp-new-h" tabindex="-1">${another ? ticket + ': start an attempt in another repository' : ticket + ': confirm the requirement baseline'}</h2>
+    ${another ? html`<p class="small">A separate task for the repository you choose below, with its own baseline and plan. Existing attempts are not changed and none is selected.</p>` : null}
     <p class="small">Proposed from the cached Jira card. Nothing is a requirement until you confirm it here; this never changes Jira.</p>
     ${prop.proposals.length > 1 ? html`<${Field} id="cmp-inst" label="Jira instance"><select id="cmp-inst" value=${inst} onChange=${(e) => setInst(+e.currentTarget.value)}>
       ${prop.proposals.map((x, i) => html`<option key=${i} value=${i}>${x.instance || 'Configured account'}</option>`)}</select></${Field}>` : null}
@@ -193,17 +328,130 @@ function NewTask({ ticket, act, busy, revoke, gen }) {
     ${p.available && p.proposed.length ? html`<details class="more"><summary>Jira comments (${p.proposed.length}): proposals only</summary><ul>${p.proposed.map((c) => html`<li key=${c.id}>${c.text} <span class="muted small">${c.label}</span></li>`)}</ul></details>` : null}
     <${Field} id="cmp-extra" label="Add local clarifications (one per line)" help="Kept as local criteria; Jira is not changed."><textarea id="cmp-extra" rows="3" value=${extra} onInput=${(e) => setExtra(e.currentTarget.value)} /></${Field}>
     <${Field} id="cmp-repo" label="Repository"><select id="cmp-repo" value=${repo} onChange=${(e) => setRepo(e.currentTarget.value)}>
-      ${prop.repositories.map((r) => html`<option key=${r} value=${r}>${r}</option>`)}</select></${Field}>
+      ${prop.repositories.map((r) => html`<option key=${r} value=${r}>${r}${another && used.includes(base(r)) ? ' (has an attempt)' : ''}</option>`)}</select></${Field}>
     <button type="button" class="btn primary" disabled=${busy || !repo || (!chosen.length && !extra.trim())} onClick=${confirm}>Confirm baseline</button>
   </section>`;
 }
 
-// ------------------------------------------------------------------ plan versions, generation, editor
-function PlanTab({ d, jobs, rev, act, busy, draft, setDraft, revoke, gen, say }) {
+// ------------------------------------------------------------------ requirements: revise the confirmed baseline
+// Uses the existing `requirements` action: criterion IDs and weights are kept, an excluded criterion stays on record
+// with its reason, cited source lineage (fragment, digest, parent) travels with each row. Stage gates show the
+// prerequisite (never an inert button): nothing pauses, reopens or cancels on its own.
+const KEEP = ['id', 'text', 'weight', 'excluded', 'rationale', 'source', 'fragment', 'digest', 'parent'];
+const nextId = (rows) => 'ac' + (Math.max(0, ...rows.map((r) => +((/^ac(\d+)$/.exec(r.id) || [0, 0])[1]))) + 1);
+const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+// A cached Jira proposal row added to the revision: a new ID, its wording, weight, source and cited fragment kept.
+function fromProposal(c, rows) {
+  const out = { id: nextId(rows), excluded: false, rationale: '' };
+  ['text', 'weight', 'source', 'fragment', 'digest'].forEach((k) => { if (c[k] != null) out[k] = c[k]; });
+  if (!out.weight) out.weight = 1;
+  return out;
+}
+function reqGate(d, jobs) {
+  const active = jobs && jobs.active && jobs.active[0];
+  const dispatch = (d.handoff || {}).dispatch;
+  if (d.archived) return { text: 'This task is archived; its requirements are kept as history.' };
+  if (d.stage === 'planning' || active) return { text: 'A plan job is running. Wait for it to finish, or cancel it explicitly under Job status, before changing the requirements.', go: ['plan', 'job'], label: 'Go to job status' };
+  if (ACTIVE.includes(d.stage)) return { text: 'Development is active. Pause the task explicitly first (capture keeps running), then revise the requirements.', go: ['resume', 'actions'], label: 'Go to Pause task' };
+  if (d.stage === 'execution_ready' || (d.stage === 'approved' && ['dispatching', 'unknown'].includes(dispatch))) return { text: 'A handoff was copied or its outcome is unknown. Record the handoff outcome first.', go: ['handoff', 'outcome'], label: 'Go to the handoff outcome' };
+  if (d.stage === 'completed') return { text: 'This task is completed. Reopen it explicitly first; its completion history is kept.', go: ['resume', 'actions'], label: 'Go to Reopen' };
+  return null;
+}
+function Requirements({ d, jobs, act, busy, goTab, form, setForm, revoke, gen, say, open }) {
+  const f = form || {};
+  const [prop, setProp] = useState(null);
+  const gate = reqGate(d, jobs);
+  const b = d.baseline;
+  const change = (patch) => setForm(Object.assign({}, f, patch, { dirty: true }));
+  const row = (i, patch) => change({ rows: f.rows.map((x, j) => (j === i ? Object.assign({}, x, patch) : x)) });
+  async function start() {
+    if (f.rows && f.dirty) { setForm(Object.assign({}, f, { editing: true })); if (!prop) loadProposal(); return; }
+    try {
+      const ed = await api(url('editor', d.workflow));
+      if (ed.profile_generation !== gen.current) { revoke(); return; }
+      const bl = ed.baseline;
+      setForm({ editing: true, dirty: false, revision: ed.revision, baseline: bl.id, completeness: bl.completeness,
+        rows: bl.criteria.map((c) => Object.assign({}, c)), rationale: '', add: '' });
+      loadProposal();
+    } catch (e) { if (e.status === 403) revoke(); else say(e.message); }
+  }
+  async function loadProposal() {
+    try {
+      const p = await api(url('proposal', '', d.ticket));
+      if (p.profile_generation !== gen.current) { revoke(); return; }
+      setProp(p);
+    } catch (e) { if (e.status === 403) revoke(); else setProp({ error: e.message }); }
+  }
+  async function save() {
+    const criteria = f.rows.map((r) => { const o = {}; KEEP.forEach((k) => { if (r[k] !== undefined && r[k] !== null) o[k] = r[k]; }); return o; });
+    const ok = await act('requirements', { criteria, completeness: f.completeness, rationale: f.rationale }, f.revision);
+    if (ok) setForm({});
+  }
+  const problems = [];
+  if (f.rows) {
+    f.rows.forEach((r) => {
+      if (!String(r.text || '').trim()) problems.push(r.id + ' needs wording');
+      if (r.excluded && !String(r.rationale || '').trim()) problems.push('say why ' + r.id + ' is excluded');
+    });
+    if (!f.dirty) problems.push('change a criterion, its inclusion or the completeness');
+    if (!String(f.rationale || '').trim()) problems.push('write why the requirements change');
+  }
+  const p0 = prop && prop.proposals ? prop.proposals.find((x) => x.available) : null;
+  const known = new Set((f.rows || []).map((r) => norm(r.text)));
+  const offered = p0 ? p0.confirmable.criteria.filter((c) => !known.has(norm(c.text))) : [];
+  const editor = f.rows ? html`<div class="cmp-editor cmp-req-ed">
+    <fieldset class="cmp-crit"><legend>Criteria (IDs and weights are kept)</legend>
+      ${f.rows.map((r, i) => html`<div key=${r.id} class="cmp-req-row">
+        <${Field} id=${'cmp-rq-' + r.id} label=${r.id + ' · weight ' + r.weight}><textarea id=${'cmp-rq-' + r.id} rows="2" value=${r.text} onInput=${(e) => row(i, { text: e.currentTarget.value })} /></${Field}>
+        <label class="cmp-check"><input type="checkbox" checked=${!!r.excluded} onChange=${(e) => row(i, { excluded: e.currentTarget.checked })} /><span>Excluded from ${r.id}'s task: kept on record, not counted as a requirement</span></label>
+        ${r.excluded ? html`<${Field} id=${'cmp-rq-why-' + r.id} label=${'Why ' + r.id + ' is excluded'}><input id=${'cmp-rq-why-' + r.id} value=${r.rationale || ''} onInput=${(e) => row(i, { rationale: e.currentTarget.value })} /></${Field}>` : null}
+        <p class="small muted">Source: ${r.source || 'local clarification'}${r.parent ? ' · split from ' + r.parent : ''}${r.fragment ? ' · cited from the cached ' + (r.fragment.field || 'card') : ''}</p></div>`)}
+    </fieldset>
+    <section class="cmp-req-prop" aria-labelledby="cmp-rq-prop-h"><h4 id="cmp-rq-prop-h" class="small">Cached Jira proposal</h4>
+      ${!prop ? html`<p class="small muted">Reading the cached card…</p>` : prop.error ? html`<p class="small muted">Unavailable: ${prop.error}</p>`
+        : !p0 ? html`<p class="small muted">Unavailable: ${(prop.proposals[0] || {}).reason || 'no confirmed Jira account'}</p>`
+        : html`<p class="small">Completeness ${p0.completeness}${p0.state ? ' · ' + p0.state : ''}${p0.truncated ? ' · the cached description is cut at 3,000 characters' : ''}</p>
+          ${p0.gaps.length ? html`<ul class="small">${p0.gaps.map((g, i) => html`<li key=${i}>${g}</li>`)}</ul>` : null}
+          ${offered.length ? html`<ul class="cmp-plain">${offered.map((c) => html`<li key=${c.id}><span class="small">${c.text} <span class="muted">(${c.source})</span></span>
+            <button type="button" class="btn quiet" onClick=${() => change({ rows: f.rows.concat([fromProposal(c, f.rows)]) })}>Add as ${nextId(f.rows)}</button></li>`)}</ul>`
+            : html`<p class="small muted">Every proposed criterion is already in this baseline.</p>`}`}</section>
+    <${Field} id="cmp-rq-add" label="Add a local criterion"><textarea id="cmp-rq-add" rows="2" value=${f.add || ''} onInput=${(e) => setForm(Object.assign({}, f, { add: e.currentTarget.value }))} /></${Field}>
+    <button type="button" class="btn quiet" disabled=${!(f.add || '').trim()} onClick=${() => change({ rows: f.rows.concat([{ id: nextId(f.rows), text: f.add.trim(), weight: 1, excluded: false, rationale: '', source: 'local clarification' }]), add: '' })}>Add criterion</button>
+    <${Field} id="cmp-rq-comp" label="Completeness"><select id="cmp-rq-comp" value=${f.completeness} onChange=${(e) => change({ completeness: e.currentTarget.value })}>
+      <option value="complete">Complete: every requirement is listed</option><option value="partial">Partial: some may be missing</option><option value="unavailable">Unavailable</option></select></${Field}>
+    <${Field} id="cmp-rq-why" label="Why the requirements change (required)"><textarea id="cmp-rq-why" rows="2" value=${f.rationale || ''} onInput=${(e) => setForm(Object.assign({}, f, { rationale: e.currentTarget.value }))} /></${Field}>
+    <div class="btnline"><button type="button" class="btn primary" disabled=${busy || problems.length > 0} onClick=${save}>Save revised requirements</button>
+      <button type="button" class="btn quiet" onClick=${() => setForm(Object.assign({}, f, { editing: false }))}>Hide editor (keeps your changes)</button>
+      ${f.dirty ? html`<span class="muted small">Not saved yet</span>` : null}</div>
+    <p class="small muted">${problems.length ? 'To save: ' + problems.join('; ') + '.' : 'Saving keeps every earlier baseline and plan version; a plan under review goes back to review against the new baseline, and an approved handoff not yet copied is superseded.'}</p>
+  </div>` : null;
+  return html`<details class="more cmp-reqs" data-section="requirements" open=${!!(open || f.editing)}>
+    <summary>Requirements (${plural(b.criteria_total, 'criterion', 'criteria')} · ${b.completeness})</summary>
+    <p class="small">The confirmed baseline this plan is measured against. Jira is never changed from here.</p>
+    <ul class="cmp-plain small">${b.criteria.map((c) => html`<li key=${c.id}><strong>${c.id}</strong> ${c.text} <span class="muted">· weight ${c.weight}${c.excluded ? ' · excluded' : ''}</span></li>`)}</ul>
+    ${b.criteria_total > b.criteria.length ? html`<p class="small muted">${b.criteria_total - b.criteria.length} more; the editor loads all of them.</p>` : null}
+    ${b.gaps.length ? html`<p class="small"><${Status} kind="warn">Requirements incomplete</${Status}> ${b.gaps.join('; ')}</p>` : null}
+    ${gate ? html`<p class="small"><${Status} kind="warn">Not editable now</${Status}> ${gate.text}</p>
+        ${gate.go ? html`<button type="button" class="btn" onClick=${() => goTab(gate.go[0], gate.go[1])}>${gate.label}</button>` : null}`
+      : f.editing ? editor
+      : html`<button type="button" class="btn" disabled=${busy} onClick=${start}>${f.rows && f.dirty ? 'Continue revising requirements' : 'Revise requirements'}</button>`}
+  </details>`;
+}
+
+// ------------------------------------------------------------------ plan versions, generation, editor, job status
+function PlanTab({ d, jobs, rev, act, busy, draft, setDraft, revoke, gen, say, goTab, form, setForm, reqForm, setReqForm, section }) {
   const [view, setView] = useState(null);
   const caps = rev ? rev.capabilities : null;
   const active = jobs && jobs.active && jobs.active[0];
   const editable = EDITABLE.includes(d.stage) || d.stage === 'new' || (d.stage === 'paused' && d.approved_plan);
+  const f = form || {};
+  const budget = !jobs ? 'Reading the budget…' : jobs.budget && jobs.budget.plan_call_ceiling != null
+    ? 'Up to $' + jobs.budget.plan_call_ceiling + ' for this call · $' + jobs.budget.remaining + ' left today'
+    : (jobs.budget && jobs.budget.plan_reason) || 'Budget unavailable';
+  const last = jobs && (jobs.jobs || []).find((j) => j.kind === 'generate' || j.kind === 'improve');
+  const retryable = !active && last && (last.state === 'failed' || last.state === 'outcome_unknown');
+  const retryCap = caps && last ? (last.kind === 'improve' ? caps.improve_plan : caps.generate_plan) : null;
+  const retryName = last && last.kind === 'improve' ? 'Improve with Claude' : 'Generate with Claude';
   async function open(pid) {
     try {
       let page = await api(url('diff', d.workflow, pid));
@@ -233,30 +481,43 @@ function PlanTab({ d, jobs, rev, act, busy, draft, setDraft, revoke, gen, say })
   }
   const noPlan = !d.selected_plan;
   return html`<div class="cmp-plan">
-    ${noPlan ? html`<section class="sec" aria-labelledby="cmp-gen-h"><h3 id="cmp-gen-h">Generate Plan</h3>
+    ${noPlan ? html`<section class="sec" aria-labelledby="cmp-gen-h" data-section="manual"><h3 id="cmp-gen-h">Create a plan</h3>
+      <p class="small">Writing the plan yourself costs nothing. Generating one with Claude is optional: one paid call within the budget below, run in the background, and you review the result before anything else happens.</p>
       <dl class="kv"><dt>Ticket</dt><dd>${d.ticket}</dd><dt>Repository</dt><dd>${d.repository}</dd>
         <dt>Requirement baseline</dt><dd>${plural(d.baseline.criteria_total, 'criterion', 'criteria')} · ${d.baseline.label} (${d.baseline.completeness})</dd>
         <dt>Context scope</dt><dd>Recorded ticket evidence for ${d.repository}: files, decisions, failed approaches, branches and release reminders; omissions are listed with the job</dd>
-        <dt>Budget</dt><dd>${jobs && jobs.budget ? (jobs.budget.plan_call_ceiling != null ? 'Up to $' + jobs.budget.plan_call_ceiling + ' for this call · $' + jobs.budget.remaining + ' left today' : jobs.budget.plan_reason) : '…'}</dd></dl>
+        <dt>Budget</dt><dd>${budget}</dd></dl>
       ${d.baseline.gaps.length ? html`<p class="small"><${Status} kind="warn">Requirements incomplete</${Status}> ${d.baseline.gaps[0]}</p>` : null}
-      <div class="btnline"><button type="button" class="btn primary" disabled=${busy || !!active || !(caps && caps.generate_plan.available)} onClick=${() => act('generate_plan', {})}>Generate Plan</button>
-        <button type="button" class="btn" disabled=${busy} onClick=${() => edit('')}>Write a plan manually</button></div>
-      ${caps && !caps.generate_plan.available ? html`<p class="small muted">Generate Plan unavailable: ${caps.generate_plan.reason}</p>` : null}
+      <div class="btnline"><button type="button" class="btn primary" data-focus disabled=${busy} onClick=${() => edit('')}>Write a plan manually</button>
+        <button type="button" class="btn" disabled=${busy || !!active || !(caps && caps.generate_plan.available)} onClick=${() => act('generate_plan', {})}>Generate with Claude</button></div>
+      ${caps && !caps.generate_plan.available ? html`<p class="small muted">Generate with Claude unavailable: ${caps.generate_plan.reason}</p>`
+        : active ? html`<p class="small muted">Generate with Claude unavailable: a plan job is already running.</p>` : null}
     </section>` : null}
-    ${active ? html`<section class="sec cmp-job" aria-labelledby="cmp-job-h"><h3 id="cmp-job-h">Plan job: ${active.label}</h3>
-      <p class="small">${cap(active.kind)} · attempt ${active.attempt} · updated ${fmtTs(active.updated_at)}. Checks local job status every 15 seconds while this page is visible; it never restarts the job.</p>
-      <button type="button" class="btn" disabled=${busy} onClick=${() => act('cancel_job', { job: active.id })}>Cancel job</button></section>` : null}
-    ${jobs && jobs.jobs.length && !active ? html`<p class="small muted">Last job: ${jobs.jobs[0].label}${jobs.jobs[0].reason ? ' — ' + jobs.jobs[0].reason : ''}</p>` : null}
-    ${!noPlan ? html`<section class="sec" aria-labelledby="cmp-vers-h"><div class="sec-head"><h3 id="cmp-vers-h">Plan versions</h3><p class="sub">${d.plan_versions_total} saved; versions never change</p></div>
+    <section class="sec cmp-job" aria-labelledby="cmp-job-h" data-section="job"><h3 id="cmp-job-h">${active ? 'Plan job: ' + active.label : 'Job status'}</h3>
+      ${active ? html`<p class="small">${cap(active.kind)} · attempt ${active.attempt} · updated ${fmtTs(active.updated_at)}. Checks local job status every 15 seconds while this page is visible; it never restarts the job.</p>
+        <button type="button" class="btn" disabled=${busy} onClick=${() => act('cancel_job', { job: active.id })}>Cancel job</button>`
+        : html`<p class="small muted">No plan job is running.${jobs && jobs.jobs.length ? ' Last job: ' + jobs.jobs[0].label + (jobs.jobs[0].reason ? ' — ' + jobs.jobs[0].reason : '') : ''}</p>`}
+      ${retryable ? html`<div class="cmp-retry-job">
+        <p class="small"><${Status} kind="warn">${last.label}</${Status}> ${last.state === 'outcome_unknown' ? 'The provider may already have processed this attempt.' : 'This plan job failed.'} Nothing is retried automatically; refreshing never retries.</p>
+        <p class="small">Budget: ${budget}</p>
+        ${retryCap && !retryCap.available ? html`<p class="small muted">Retry unavailable: ${retryCap.reason}</p>` : html`
+          <label class="cmp-check"><input type="checkbox" checked=${!!f.retryAck} onChange=${(e) => setForm(Object.assign({}, f, { retryAck: e.currentTarget.checked }))} />
+            <span>${last.state === 'outcome_unknown' ? 'I understand a retry may duplicate the earlier call and its cost.' : 'I understand a retry makes a new paid Claude call.'}</span></label>
+          <div class="btnline"><button type="button" class="btn" disabled=${busy || !f.retryAck}
+            onClick=${() => act(last.kind === 'improve' ? 'improve_plan' : 'generate_plan', { retry: true }).then((r) => { if (r) setForm(Object.assign({}, f, { retryAck: false })); })}>Retry: ${retryName}</button>
+            ${!f.retryAck ? html`<span class="muted small">Tick the acknowledgement to retry.</span>` : null}</div>`}</div>` : null}
+    </section>
+    ${!noPlan ? html`<section class="sec" aria-labelledby="cmp-vers-h" data-section="versions"><div class="sec-head"><h3 id="cmp-vers-h">Plan versions</h3><p class="sub">${d.plan_versions_total} saved; versions never change</p></div>
       <ul class="cmp-versions">${d.plan_versions.slice().reverse().map((v) => html`<li key=${v.id}>
         <span>Version ${v.number} · ${v.source === 'claude' ? 'Claude suggestion' : 'your edit'}${v.selected ? ' · selected' : ''}${v.approved ? ' · approved' : ''}${v.candidate === 'candidate' ? ' · candidate' : ''}${v.baseline_current ? '' : ' · older baseline'}</span>
         <span class="btnline"><button type="button" class="btn quiet" onClick=${() => open(v.id)}>View version ${v.number}</button>
           ${v.candidate === 'candidate' && EDITABLE.includes(d.stage) && v.baseline_current ? html`<button type="button" class="btn" disabled=${busy} onClick=${() => act('select_candidate', { plan_id: v.id })}>Select candidate</button>` :
             !v.selected && v.baseline_current && EDITABLE.includes(d.stage) ? html`<button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('select_plan', { plan_id: v.id })}>Select for review</button>` : null}</span></li>`)}</ul>
-      <div class="btnline"><button type="button" class="btn" disabled=${busy || !editable} onClick=${() => edit(d.selected_plan)}>Edit a new version</button>
-        <button type="button" class="btn" disabled=${busy || !!active || !(caps && caps.improve_plan.available) || !EDITABLE.includes(d.stage)} onClick=${() => act('improve_plan', {})}>Improve Plan with Claude</button></div>
-      ${caps && !caps.improve_plan.available ? html`<p class="small muted">Improve Plan with Claude unavailable: ${caps.improve_plan.reason}</p>` : null}
+      <div class="btnline" data-section="manual"><button type="button" class="btn" data-focus disabled=${busy || !editable} onClick=${() => edit(d.selected_plan)}>Edit a new version</button>
+        <button type="button" class="btn" disabled=${busy || !!active || !(caps && caps.improve_plan.available) || !EDITABLE.includes(d.stage)} onClick=${() => act('improve_plan', {})}>Improve with Claude</button></div>
+      ${caps && !caps.improve_plan.available ? html`<p class="small muted">Improve with Claude unavailable: ${caps.improve_plan.reason}</p>` : html`<p class="small muted">Improve with Claude: ${budget}. The result is a candidate you select explicitly.</p>`}
     </section>` : null}
+    <${Requirements} d=${d} jobs=${jobs} act=${act} busy=${busy} goTab=${goTab} form=${reqForm} setForm=${setReqForm} revoke=${revoke} gen=${gen} say=${say} open=${section === 'requirements'} />
     ${view ? html`<section class="sec" aria-labelledby="cmp-view-h"><div class="sec-head"><h3 id="cmp-view-h">Plan ${view.plan.slice(0, 14)}</h3><p class="sub">Digest ${view.digest.slice(0, 16)} · exact saved text</p></div>
       <pre class="cmp-pre" tabindex="0" aria-label="Plan text">${view.text}</pre>
       ${view.diff ? html`<details class="more"><summary>Changes from its parent version</summary><pre class="cmp-pre" tabindex="0" aria-label="Plan diff">${view.diff.text || 'No text changes'}</pre></details>` : null}
@@ -271,24 +532,26 @@ function PlanTab({ d, jobs, rev, act, busy, draft, setDraft, revoke, gen, say })
   </div>`;
 }
 
-// ------------------------------------------------------------------ Jev Review: evaluation, assessment, Improve vs Execute
-function ReviewTab({ rev, act, busy, goTab, ack, setAck, assess, setAssess }) {
+// ------------------------------------------------------------------ Review: evaluation, assessment, Improve vs Prepare
+function ReviewTab({ rev, act, busy, goTab, ack, setAck, assess, setAssess, jev, section }) {
   if (!rev) return html`<${Skeleton} lines=${5} />`;
   const ev = rev.evaluation, ex = rev.execute;
   const improve = rev.choices.find((c) => c.action === 'Improve Plan'), execute = rev.choices.find((c) => c.action === 'Execute Plan');
-  if (!rev.selected_plan) return html`<${Empty} title="No plan to review yet">Generate or write a plan first.</${Empty}>`;
+  if (!rev.selected_plan) return html`<${Empty} title="No plan to review yet">Write or generate a plan first.</${Empty}>`;
   const marks = assess.marks || {};
+  const jevOff = !jev || jev.available === false;  // the live evaluator transport is blocked: no actionable request
   return html`<div class="cmp-review">
-    <section class="sec" aria-labelledby="cmp-ev-h"><h3 id="cmp-ev-h">Evaluation</h3>
+    <section class="sec" aria-labelledby="cmp-ev-h"><h3 id="cmp-ev-h">Automated evaluation</h3>
       <p><${Status} kind=${ev.state === 'unavailable' ? 'off' : ev.partial ? 'warn' : 'info'}>${ev.label}${ev.percent != null ? ': ' + pct(ev) : ''}</${Status}>
         <span class="muted small"> ${ev.origin}${ev.reason ? ' · ' + ev.reason : ''}${ev.stale ? ' · requirements changed since' : ''}</span></p>
       ${ev.answers && ev.answers.length ? html`<ul class="small">${ev.answers.map((a) => html`<li key=${a.criterion}>${a.criterion}: ${a.status}${a.confidence != null ? ' · confidence ' + a.confidence : ''} <span class="muted">(${a.origin})</span></li>`)}</ul>` : null}
-      <button type="button" class="btn quiet" disabled=${busy || !EDITABLE.includes(rev.stage)} onClick=${() => act('evaluate_plan', {})}>Request evaluation</button>
+      ${jevOff ? html`<p class="small">Automated evaluation unavailable: ${(jev && jev.reason) || 'the evaluator is not available'}. Your manual assessment below stays available.</p>`
+        : html`<button type="button" class="btn quiet" disabled=${busy || !EDITABLE.includes(rev.stage)} onClick=${() => act('evaluate_plan', {})}>Request evaluation</button>`}
       ${rev.comparison ? html`<p class="small">Compared with the parent version: ${rev.comparison.direction}${rev.comparison.reasons && rev.comparison.reasons.length ? ' (' + rev.comparison.reasons.join('; ') + ')' : ''}. ${rev.comparison.advisory}</p>` : null}
     </section>
-    <section class="sec" aria-labelledby="cmp-as-h"><h3 id="cmp-as-h">${rev.assessment_label}</h3>
+    <section class="sec" aria-labelledby="cmp-as-h" data-section="manual_assessment"><h3 id="cmp-as-h">${rev.assessment_label}</h3>
       ${rev.assessment ? html`<p class="small">Recorded: ${pct(rev.assessment)} · ${fmtTs(rev.assessment.at)}</p>` : html`<p class="small muted">None recorded.</p>`}
-      <details class="more"><summary>Classify the criteria yourself</summary>
+      <details class="more" open=${section === 'manual_assessment'}><summary>Classify the criteria yourself</summary>
         ${rev.criteria.filter((c) => !c.excluded).map((c) => html`<${Field} key=${c.id} id=${'cmp-as-' + c.id} label=${c.id + ': ' + c.text}>
           <select id=${'cmp-as-' + c.id} value=${marks[c.id] || ''} onChange=${(e) => setAssess(Object.assign({}, assess, { marks: Object.assign({}, marks, { [c.id]: e.currentTarget.value }) }))}>
             <option value="">Not classified</option>${STATUSES.map((s) => html`<option key=${s} value=${s}>${s}</option>`)}</select></${Field}>`)}
@@ -296,7 +559,7 @@ function ReviewTab({ rev, act, busy, goTab, ack, setAck, assess, setAssess }) {
         <button type="button" class="btn" disabled=${busy || !Object.values(marks).some(Boolean)} onClick=${() => act('manual_assessment', { plan_id: rev.selected_plan,
           classifications: Object.fromEntries(Object.entries(marks).filter((kv) => kv[1])), note: assess.note || '' })}>Record assessment</button></details>
     </section>
-    <section class="sec cmp-choices" aria-labelledby="cmp-ch-h"><h3 id="cmp-ch-h">Improve or execute</h3>
+    <section class="sec cmp-choices" aria-labelledby="cmp-ch-h" data-section="approval"><h3 id="cmp-ch-h">Improve or prepare a coding handoff</h3>
       ${rev.gaps.length ? html`<p class="small">Open criteria: ${rev.gaps.map((g) => g.criterion + ' ' + g.status).join(', ')}</p>` : null}
       <dl class="kv"><dt>Exact version</dt><dd class="mono">${ex.plan}</dd><dt>Digest</dt><dd class="mono">${ex.digest}</dd>
         <dt>Requirement baseline</dt><dd>${ex.baseline.slice(0, 14)} (${ex.baseline_completeness})</dd>
@@ -307,9 +570,10 @@ function ReviewTab({ rev, act, busy, goTab, ack, setAck, assess, setAssess }) {
       <div class="cmp-two">
         <${ChoiceButton} c=${improve} busy=${busy} onClick=${() => goTab('plan')} />
         <${ChoiceButton} c=${Object.assign({}, execute, { available: execute.available && ack, reason: execute.available ? 'Tick the acknowledgement above first' : execute.reason })} busy=${busy}
+          label="Prepare coding handoff"
           onClick=${() => act('approve', { plan_id: ex.plan, context_digest: ex.context_digest, acknowledged_risks: true, session: 'reviewed-copy' }).then((r) => { if (r) goTab('handoff'); })} />
       </div>
-      <p class="small muted">Execute Plan saves an approval of exactly this version and prepares a copy: Prepared; not submitted. No code runs from this page.</p>
+      <p class="small muted">Prepare coding handoff saves an approval of exactly this version and prepares text for you to copy: Prepared; not submitted. ${NOTHING_RUNS}</p>
     </section>
     ${rev.candidates.length ? html`<section class="sec" aria-labelledby="cmp-cand-h"><h3 id="cmp-cand-h">Candidates</h3>${rev.candidates.map((c) => html`<div key=${c.plan}>
       <p class="small">${c.plan.slice(0, 14)} · ${c.state}${c.selectable ? '' : ' · not selectable'}</p>
@@ -329,7 +593,7 @@ function HandoffTab({ d, ho, act, busy, say, revoke, gen, dr, form, setForm, dbK
       let page = ho, text = ho.text || '';
       for (let i = 0; page.cursor && i < 20; i++) { page = await api(url('handoff', d.workflow, '', page.cursor)); if (page.profile_generation !== gen.current) { revoke(); return; } text += page.text; }
       await copyText(text); setShown(text);
-      say('Approved plan copied. Prepared; not submitted. Paste it into a separate ordinary Claude turn.');
+      say('Approved handoff copied. Prepared; not submitted. Paste it yourself into a separate ordinary Claude turn; copying does not start anything.');
     } catch (e) { if (e.status === 403) revoke(); say(e.message); }
   }
   const unsettled = ho.dispatch === 'dispatching' || ho.dispatch === 'unknown' || (d.handoff && (d.handoff.dispatch === 'unknown' || d.handoff.dispatch === 'dispatching'));
@@ -337,19 +601,22 @@ function HandoffTab({ d, ho, act, busy, say, revoke, gen, dr, form, setForm, dbK
     ${ho.state === 'prepared_not_submitted' ? html`<section class="sec" aria-labelledby="cmp-ho-h"><h3 id="cmp-ho-h">Prepared; not submitted</h3>
       <dl class="kv"><dt>Attempt</dt><dd class="mono">${ho.attempt}</dd><dt>Approved version</dt><dd class="mono">${ho.plan}</dd><dt>Digest</dt><dd class="mono">${ho.plan_digest}</dd>
         <dt>Expires</dt><dd>${fmtTs(ho.expires_at)}</dd></dl>
-      <div class="btnline"><button type="button" class="btn primary" onClick=${copy}>Copy approved plan</button></div>
-      <p class="small">${ho.note}</p>
-      ${shown ? html`<details class="more" open><summary>Copied text</summary><pre class="cmp-pre" tabindex="0" aria-label="Approved plan packet">${shown}</pre></details>` : null}
+      <div class="btnline"><button type="button" class="btn primary" onClick=${copy}>Copy approved handoff</button></div>
+      <ol class="small cmp-steps"><li>Copy puts the complete packet on your clipboard. ${NOTHING_RUNS}</li>
+        <li>Paste it yourself into an ordinary Claude Code turn in ${d.repository}; normal permissions apply.</li>
+        <li>After that session's activity is captured, associate it below. A successful copy is not evidence that work started.</li></ol>
+      <p class="small muted">${ho.note}</p>
+      ${shown ? html`<details class="more" open><summary>Copied text</summary><pre class="cmp-pre" tabindex="0" aria-label="Approved handoff packet">${shown}</pre></details>` : null}
     </section>` : html`<section class="sec"><h3>No current approved handoff</h3><p class="small">${ho.reason}</p></section>`}
-    ${ho.attempt ? html`<section class="sec" aria-labelledby="cmp-out-h"><h3 id="cmp-out-h">Record handoff outcome</h3>
-      <p class="small">Chitragupta never submits or resends anything; record what you did.</p>
-      <div class="btnline">${ho.state === 'prepared_not_submitted' ? html`<button type="button" class="btn" disabled=${busy} onClick=${() => act('record_dispatch', { attempt: ho.attempt, outcome: 'copied' })}>I copied it</button>` : null}
+    ${ho.attempt ? html`<section class="sec" aria-labelledby="cmp-out-h" data-section="outcome"><h3 id="cmp-out-h">Record handoff outcome</h3>
+      <p class="small">Chitragupta never submits or resends anything; record what you did. A recorded outcome is your statement, not observed execution.</p>
+      <div class="btnline">${ho.state === 'prepared_not_submitted' ? html`<button type="button" class="btn" disabled=${busy} onClick=${() => act('record_dispatch', { attempt: ho.attempt, outcome: 'copied' })}>Record as copied</button>` : null}
         <button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('record_dispatch', { attempt: ho.attempt, outcome: 'rejected' })}>Not submitted</button>
         <button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('record_dispatch', { attempt: ho.attempt, outcome: 'unknown' })}>Not sure</button>
         <button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('record_dispatch', { attempt: ho.attempt, outcome: 'cancelled' })}>Cancel handoff</button></div>
       ${unsettled ? html`<p><${Status} kind="warn">Execution status unknown: associate its captured session or mark it not submitted. Nothing is resent.</${Status}></p>` : null}
     </section>` : null}
-    ${['approved', 'execution_ready'].includes(d.stage) ? html`<section class="sec" aria-labelledby="cmp-as-s"><h3 id="cmp-as-s">Associate captured session</h3>
+    ${['approved', 'execution_ready'].includes(d.stage) ? html`<section class="sec" aria-labelledby="cmp-as-s" data-section="sessions"><h3 id="cmp-as-s">Associate captured session</h3>
       <p class="small">After you submit the copy and its activity is captured, link that session. This does not start or complete work.</p>
       ${d.sessions.length ? html`<ul>${d.sessions.map((s) => html`<li key=${s.id}><button type="button" class="btn" disabled=${busy} onClick=${() => act('associate_execution', { session: s.id })}>Associate session ${s.id.slice(0, 8)}</button> <span class="muted small">${fmtTs(s.last_event)}</span></li>`)}</ul>` : html`<p class="small muted">No captured session for this repository yet.</p>`}
       ${d.stage === 'approved' ? html`<button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('review_again', {})}>Review approval again</button>` : null}
@@ -397,7 +664,7 @@ function DraftsSection({ d, dr, act, busy, say, revoke, gen, form, setForm, dbKe
     } catch (e) { if (e.status === 403) revoke(); say(e.message); }
   }
   const genBody = Object.assign({ audience: aud }, dbKey ? { [dbKey.startsWith('f_') ? 'flow' : 'investigation']: dbKey } : {});
-  return html`<section class="sec cmp-drafts" aria-labelledby="cmp-dr-h"><div class="sec-head"><h3 id="cmp-dr-h">Drafts</h3>
+  return html`<section class="sec cmp-drafts" aria-labelledby="cmp-dr-h" data-section="drafts"><div class="sec-head"><h3 id="cmp-dr-h">Drafts</h3>
       <p class="sub">Local text for a PR reviewer, a QA tester or your next session. Nothing is sent.</p></div>
     <${Field} id="cmp-dr-aud" label="Audience"><select id="cmp-dr-aud" value=${aud} onChange=${(e) => setForm(Object.assign({}, f, { audience: e.currentTarget.value }))}>
       ${dr.audiences.map((x) => html`<option key=${x.id} value=${x.id}>${x.label}</option>`)}</select></${Field}>
@@ -423,8 +690,8 @@ function DraftsSection({ d, dr, act, busy, say, revoke, gen, form, setForm, dbKe
     <p class="small muted">${dr.note}</p></section>`;
 }
 
-// ------------------------------------------------------------------ verification ledger
-function VerifyTab({ d, ver, act, busy, more, form, setForm }) {
+// ------------------------------------------------------------------ evidence: the verification ledger
+function VerifyTab({ d, ver, act, busy, more, form, setForm, section }) {
   if (!ver) return html`<${Skeleton} lines=${4} />`;
   const can = ACTIVE.includes(d.stage) || ['paused', 'completed'].includes(d.stage);
   const f = form || {};
@@ -432,9 +699,9 @@ function VerifyTab({ d, ver, act, busy, more, form, setForm }) {
     <section class="sec" aria-labelledby="cmp-vm-h"><h3 id="cmp-vm-h">Three separate measures</h3><${Measures} m=${ver.measures} />
       <ul class="small muted">${Object.entries(ver.definitions).map((kv) => html`<li key=${kv[0]}>${kv[1]}</li>`)}</ul>
       <p class="small">${ver.note}${ver.recorded ? ' Last recorded ' + fmtTs(ver.recorded.at) + '.' : ''}</p>
-      <button type="button" class="btn" disabled=${busy || !can} onClick=${() => act('verify', {})}>Verify Requirements</button>
-      ${!can ? html`<span class="muted small"> Available after development starts</span>` : null}</section>
-    <section class="sec" aria-labelledby="cmp-vl-h"><h3 id="cmp-vl-h">Requirement ledger</h3>
+      <button type="button" class="btn" disabled=${busy || !can} onClick=${() => act('verify', {})}>Recheck saved evidence</button>
+      <p class="small muted">${can ? 'Recomputes the requirement ledger from evidence already recorded. It does not run tests or read any source.' : 'Available after development starts.'}</p></section>
+    <section class="sec" aria-labelledby="cmp-vl-h" data-section="ledger"><h3 id="cmp-vl-h">Requirement ledger</h3>
       <ul class="cmp-ledger">${ver.rows.map((r) => html`<li key=${r.criterion}><p><strong>${r.criterion}</strong> · <${Status} kind=${r.status === 'Verified' ? 'ok' : r.failing ? 'bad' : 'warn'}>${r.status}</${Status}> ${r.text}</p>
         <p class="small">${r.applicability}${r.plan_steps.length ? ' · steps ' + r.plan_steps.join(', ') : ''}</p>
         ${r.evidence_total ? html`<details class="more"><summary>${plural(r.evidence_total, 'source event')}</summary><ul class="small cmp-plain">${r.evidence.map((e) => html`<li key=${e.id}>
@@ -443,7 +710,7 @@ function VerifyTab({ d, ver, act, busy, more, form, setForm }) {
           ${r.evidence_total > r.evidence.length ? html`<li>${r.evidence_total - r.evidence.length} more not shown</li>` : null}</ul></details>` : null}</li>`)}</ul>
       ${ver.more ? html`<button type="button" class="btn" onClick=${more}>More criteria</button>` : null}
       ${d.ticket ? html`<p class="small"><a href=${'#/graph?ticket=' + encodeURIComponent(d.ticket)}>Trace each requirement in the evidence graph</a></p>` : null}</section>
-    ${can ? html`<details class="more"><summary>Record an acceptance observation (self-reported)</summary>
+    ${can ? html`<details class="more" data-section="observation" open=${section === 'observation'}><summary>Record an acceptance observation (self-reported)</summary>
       <${Field} id="cmp-ob-c" label="Criterion"><select id="cmp-ob-c" value=${f.criterion || ''} onChange=${(e) => setForm(Object.assign({}, f, { criterion: e.currentTarget.value }))}>
         <option value="">Choose</option>${ver.rows.map((r) => html`<option key=${r.criterion} value=${r.criterion}>${r.criterion}</option>`)}</select></${Field}>
       <${Field} id="cmp-ob-o" label="What you observed"><select id="cmp-ob-o" value=${f.outcome || 'passed'} onChange=${(e) => setForm(Object.assign({}, f, { outcome: e.currentTarget.value }))}><option value="passed">Passed</option><option value="failed">Failed</option></select></${Field}>
@@ -451,7 +718,8 @@ function VerifyTab({ d, ver, act, busy, more, form, setForm }) {
       <${Field} id="cmp-ob-t" label="Observation"><textarea id="cmp-ob-t" rows="2" value=${f.text || ''} onInput=${(e) => setForm(Object.assign({}, f, { text: e.currentTarget.value }))} /></${Field}>
       <${Field} id="cmp-ob-l" label="Limits"><input id="cmp-ob-l" value=${f.limits || ''} onInput=${(e) => setForm(Object.assign({}, f, { limits: e.currentTarget.value }))} /></${Field}>
       <button type="button" class="btn" disabled=${busy || !f.criterion} onClick=${() => act('record_evidence', { mapping: { criteria: [f.criterion], coverage: 'complete',
-        manual: { kind: 'acceptance', outcome: f.outcome || 'passed', revision: f.revision || '', text: f.text || '', limits: f.limits || '' } } })}>Record observation</button></details>` : null}
+        manual: { kind: 'acceptance', outcome: f.outcome || 'passed', revision: f.revision || '', text: f.text || '', limits: f.limits || '' } } })}>Record observation</button>
+      <p class="small muted">Your observation is recorded as self-reported evidence; nothing runs.</p></details>` : null}
   </div>`;
 }
 
@@ -505,8 +773,8 @@ function GraphDelta({ g, ticket }) {
     <p class="small">${link}</p></section>`;
 }
 
-// ------------------------------------------------------------------ resume view by situation (A-E)
-function ResumeTab({ d, changes, moreChanges, act, busy, goTab, form, setForm, db }) {
+// ------------------------------------------------------------------ Overview by situation (A-E)
+function ResumeTab({ d, changes, moreChanges, act, busy, goTab, form, setForm, db, section }) {
   const f = form || {};
   const set = (k, v) => setForm(Object.assign({}, f, { [k]: v }));
   const names = d.actions.map((a) => a.name);
@@ -514,16 +782,16 @@ function ResumeTab({ d, changes, moreChanges, act, busy, goTab, form, setForm, d
   const cont = d.continuation;
   const resumable = names.includes('Resume Execution');
   const primary = blocking.length ? null : d.situation === 'A' ? html`<button type="button" class="btn primary" onClick=${() => goTab('review')}>Review saved plan</button>`
-    : d.situation === 'new' ? html`<button type="button" class="btn primary" onClick=${() => goTab('plan')}>Generate Plan</button>`
-    : d.situation === 'handoff' ? html`<button type="button" class="btn primary" onClick=${() => goTab('handoff')}>Copy approved plan</button>`
-    : d.situation === 'C' ? html`<button type="button" class="btn primary" onClick=${() => goTab('verify')}>Verify Requirements</button>`
-    : d.situation === 'D' ? html`<a class="btn primary" href=${d.links.delivery}>Open PR Review</a>`
+    : d.situation === 'new' ? html`<button type="button" class="btn primary" onClick=${() => goTab('plan', 'manual')}>Create plan</button>`
+    : d.situation === 'handoff' ? html`<button type="button" class="btn primary" onClick=${() => goTab('handoff')}>Open the handoff</button>`
+    : d.situation === 'C' ? html`<button type="button" class="btn primary" onClick=${() => goTab('verify')}>Review checks</button>`
+    : d.situation === 'D' ? html`<a class="btn primary" href=${d.links.delivery}>Review PR status</a>`
     : d.situation === 'completed' ? html`<button type="button" class="btn primary" onClick=${() => goTab('verify')}>View completion evidence</button>` : null;
   return html`<div class="cmp-resume">
-    <section class="sec" aria-labelledby="cmp-na-h"><h3 id="cmp-na-h">Next action: ${d.next_action.label}</h3><p class="small">${d.next_action.text}</p>
+    <section class="sec" aria-labelledby="cmp-na-h" data-section="recovery"><h3 id="cmp-na-h">Next action: ${d.next_action.label}</h3><p class="small">${d.next_action.text}</p>
       ${blocking.map((r) => html`<p key=${r.state}><${Status} kind="warn">${r.label}</${Status}> ${r.reason} <span class="small">${r.action}</span></p>`)}
       ${primary}</section>
-    <section class="sec" aria-labelledby="cmp-st-h"><h3 id="cmp-st-h">Where it stands</h3>
+    <section class="sec" aria-labelledby="cmp-st-h" data-section="context"><h3 id="cmp-st-h">Where it stands</h3>
       <dl class="kv"><dt>Approved plan</dt><dd>${d.approved_label}</dd><dt>Last session</dt><dd>${d.last_session || 'None recorded'}</dd>
         <dt>Last checkpoint</dt><dd>${fmtTs(d.last_checkpoint)} (revision ${d.revision})</dd>
         <dt>Working tree</dt><dd>${d.context.reason}${d.context.head ? ' · HEAD ' + d.context.head.slice(0, 12) : ''}${d.context.branch ? ' · ' + d.context.branch : ''}</dd>
@@ -531,23 +799,23 @@ function ResumeTab({ d, changes, moreChanges, act, busy, goTab, form, setForm, d
         ${(d.ci || []).length ? html`<dt>CI checks</dt><dd>${d.ci.map((c) => html`<span class="cmp-ci" key=${c.pr}>${c.text}</span>`)}</dd>` : null}</dl>
       <${Measures} m=${d.measures} />
       ${d.rollup && d.rollup.total > 1 ? html`<p class="small">${d.rollup.label}</p>` : null}</section>
-    <section class="sec" aria-labelledby="cmp-cg-h"><div class="sec-head"><h3 id="cmp-cg-h">Since your last review</h3><p class="sub">${changes ? changes.label : ''}</p></div>
+    <section class="sec" aria-labelledby="cmp-cg-h" data-section="changes"><div class="sec-head"><h3 id="cmp-cg-h">Since your last review</h3><p class="sub">${changes ? changes.label : ''}</p></div>
       ${changes && changes.items.length ? html`<ul class="cmp-changes">${changes.items.map((c) => html`<li key=${c.id}>${cap(c.change)} ${c.kind}: ${c.label} <span class="muted small">${c.provenance} · ${c.observed_at ? fmtTs(c.observed_at) : 'time unknown'}${c.state !== 'available' ? ' · ' + c.state : ''}</span></li>`)}</ul>` : null}
       <div class="btnline">${changes && changes.more ? html`<button type="button" class="btn quiet" onClick=${moreChanges}>More changes</button>` : null}
         ${changes && changes.unread.length ? html`<button type="button" class="btn" disabled=${busy} onClick=${() => act('acknowledge', { events: changes.unread })}>Mark changes reviewed</button>` : null}</div></section>
     <${GraphDelta} g=${d.graph} ticket=${d.ticket} />
-    ${cont ? html`<section class="sec" aria-labelledby="cmp-ct-h"><h3 id="cmp-ct-h">Continuation</h3>
+    ${cont ? html`<section class="sec" aria-labelledby="cmp-ct-h" data-section="continuation"><h3 id="cmp-ct-h">Continuation</h3>
       <dl class="kv">${cont.carry_forward && cont.carry_forward.length ? html`<dt>Carry forward</dt><dd>${cont.carry_forward.map((s) => s.step).join(', ')}</dd>` : null}
         ${cont.remaining && cont.remaining.length ? html`<dt>Remaining</dt><dd>${cont.remaining.join(', ')}</dd>` : null}
         ${cont.revalidate && cont.revalidate.length ? html`<dt>Revalidate</dt><dd>${cont.revalidate.join(', ')}</dd>` : null}
         ${cont.criteria && cont.criteria.length ? html`<dt>Unverified criteria</dt><dd>${cont.criteria.join(', ')}</dd>` : null}
         ${cont.scope ? html`<dt>Scope</dt><dd>${cont.scope}</dd>` : null}</dl>
       ${resumable ? html`<label class="cmp-check"><input type="checkbox" checked=${!!f.ack} onChange=${(e) => set('ack', e.currentTarget.checked)} /><span>I reviewed the continuation, repository differences and unresolved risks.</span></label>
-        <button type="button" class="btn" disabled=${busy || !f.ack} onClick=${() => act('resume_execution', { candidate: d.resume_id, acknowledged_risks: true, session: 'reviewed-copy' })}>Resume Execution</button>
-        <p class="small muted">Prepares a continuation copy (Prepared; not submitted); nothing runs from this page.</p>` : null}</section>` : null}
+        <button type="button" class="btn" disabled=${busy || !f.ack} onClick=${() => act('resume_execution', { candidate: d.resume_id, acknowledged_risks: true, session: 'reviewed-copy' })}>Prepare continuation</button>
+        <p class="small muted">Prepares a continuation for you to copy (Prepared; not submitted). ${NOTHING_RUNS}</p>` : null}</section>` : null}
     <${Decisions} k=${d.knowledge} />
     <${Impact} im=${d.impact} />
-    <section class="sec" aria-labelledby="cmp-ac-h"><h3 id="cmp-ac-h">Task actions</h3>
+    <section class="sec" aria-labelledby="cmp-ac-h" data-section="actions"><h3 id="cmp-ac-h">Task actions</h3>
       ${names.includes('Pause') ? html`<${Field} id="cmp-pause" label="Where you stopped (optional)"><input id="cmp-pause" value=${f.summary || ''} onInput=${(e) => set('summary', e.currentTarget.value)} /></${Field}>
         <button type="button" class="btn" disabled=${busy} onClick=${() => act('pause', { summary: f.summary || d.summary || 'Paused' })}>Pause task (capture keeps running)</button>` : null}
       ${d.stage === 'in_development' ? html`<${Field} id="cmp-checks" label="Remaining checks, one per line"><textarea id="cmp-checks" rows="2" value=${f.checks || ''} onInput=${(e) => set('checks', e.currentTarget.value)} /></${Field}>
@@ -556,12 +824,12 @@ function ResumeTab({ d, changes, moreChanges, act, busy, goTab, form, setForm, d
         <${Field} id="cmp-done" label="Completion decision"><textarea id="cmp-done" rows="2" value=${f.decision || ''} onInput=${(e) => set('decision', e.currentTarget.value)} /></${Field}>
         <${Field} id="cmp-nopr" label="Why no PR is required (only if none is)"><input id="cmp-nopr" value=${f.nopr || ''} onInput=${(e) => set('nopr', e.currentTarget.value)} /></${Field}>
         <button type="button" class="btn" disabled=${busy || !(f.decision || '').trim()} onClick=${() => act('complete', { decision: f.decision, pr_not_required: f.nopr || null })}>Complete task</button></details>` : null}
-      ${names.includes('Reopen') ? html`<details class="more"><summary>Reopen</summary>
+      ${names.includes('Reopen') ? html`<details class="more" open=${section === 'actions'}><summary>Reopen</summary>
         <${Field} id="cmp-ro-t" label="Reopen to"><select id="cmp-ro-t" value=${f.target || 'awaiting_verification'} onChange=${(e) => set('target', e.currentTarget.value)}>
           <option value="awaiting_verification">Testing</option><option value="pr_review">PR review</option><option value="paused">Development needed (paused)</option></select></${Field}>
         <${Field} id="cmp-ro-e" label="Why it reopens"><textarea id="cmp-ro-e" rows="2" value=${f.explanation || ''} onInput=${(e) => set('explanation', e.currentTarget.value)} /></${Field}>
         <button type="button" class="btn" disabled=${busy || !(f.explanation || '').trim()} onClick=${() => act('reopen', { target: f.target || 'awaiting_verification', explanation: f.explanation })}>Reopen task</button></details>` : null}
-      <details class="more"><summary>Record current context</summary>
+      <details class="more" open=${section === 'context'}><summary>Record current context</summary>
         <p class="small muted">What you see in your working tree; Chitragupta inspects nothing.</p>
         <${Field} id="cmp-oc-h" label="HEAD commit"><input id="cmp-oc-h" value=${f.head || ''} onInput=${(e) => set('head', e.currentTarget.value)} /></${Field}>
         <${Field} id="cmp-oc-b" label="Branch"><input id="cmp-oc-b" value=${f.branch || ''} onInput=${(e) => set('branch', e.currentTarget.value)} /></${Field}>
@@ -582,18 +850,27 @@ function ResumeTab({ d, changes, moreChanges, act, busy, goTab, form, setForm, d
 // ------------------------------------------------------------------ the page
 export function CompanionPage() {
   const r = useStore(route);
+  const P = r.params;
   const [snap, setSnap] = useState(null), [plan, setPlan] = useState(null), [group, setGroup] = useState('all'), [filter, setFilter] = useState('');
   const [d, setD] = useState(null), [rev, setRev] = useState(null), [jobs, setJobs] = useState(null), [changes, setChanges] = useState(null);
   const [ver, setVer] = useState(null), [ho, setHo] = useState(null), [db, setDb] = useState(null), [dr, setDr] = useState(null);
-  const [tab, setTab] = useState('resume'), [busy, setBusy] = useState(false), [msg, setMsg] = useState(''), [ack, setAck] = useState(false);
-  const [drafts, setDrafts] = useState({}), [forms, setForms] = useState({}), [another, setAnother] = useState({});
+  const [busy, setBusy] = useState(false), [msg, setMsg] = useState(''), [ack, setAck] = useState(false);
+  const [failed, setFailed] = useState(false), [refreshSeq, setRefreshSeq] = useState(0), [showPlanner, setShowPlanner] = useState(false);
+  const [drafts, setDrafts] = useState({}), [forms, setForms] = useState({});
   const gen = useRef(null), token = useRef(0), selRef = useRef({ ticket: '', workflow: '' });
-  const planRef = useRef(null), groupRef = useRef('all'), dbRef = useRef({});
-  const sel = { ticket: r.params.ticket || '', workflow: r.params.w || '' };
+  const planRef = useRef(null), groupRef = useRef('all'), dbRef = useRef({}), refreshing = useRef(false), errRef = useRef('');
+  const view = P.view || '';
+  const updates = view === 'updates';
+  const tab = TAB_IDS.includes(view) ? view : 'resume';
+  const section = P.section || '';
+  const newAttempt = P.new_attempt === '1';
+  // A page opened on a task route lands once on that task (and on `section` when one is named).
+  const deep = useRef(!updates && !!(P.w || P.ticket || view)), landed = useRef('');
+  const sel = { ticket: P.ticket || '', workflow: P.w || '', another: newAttempt };
   selRef.current = sel;
   planRef.current = plan;
   groupRef.current = group;
-  dbRef.current = { flow: r.params.flow || '', investigation: r.params.investigation || '' };
+  dbRef.current = { flow: P.flow || '', investigation: P.investigation || '' };
   const wid = sel.workflow;
   const draft = drafts[wid] || { open: false };
   const setDraft = (x) => setDrafts((all) => Object.assign({}, all, { [wid]: x }));
@@ -604,8 +881,8 @@ export function CompanionPage() {
   function revoke(text) {
     token.current += 1; gen.current = null;
     setSnap(null); setPlan(null); setD(null); setRev(null); setJobs(null); setChanges(null); setVer(null); setHo(null); setDb(null); setDr(null);
-    setDrafts({}); setForms({}); setAck(false);
-    setParams({ w: '', ticket: '' });
+    setDrafts({}); setForms({}); setAck(false); setFailed(false);
+    setParams({ w: '', ticket: '', new_attempt: '', section: '', alert: '', filter_ticket: '' });
     setMsg(text || 'Access changed. Your view was cleared; select your task again.');
   }
   const fresh = (data) => {
@@ -614,41 +891,59 @@ export function CompanionPage() {
     return true;
   };
   async function get(path) { const data = await api(path); if (!fresh(data)) throw Object.assign(new Error('revoked'), { revoked: true }); return data; }
-  async function loadTask(w, n) {
+  // A quiet poll keeps pages you expanded; an explicit refresh starts every paged list again from its first page.
+  const keepPages = (explicit, w) => (cur, next) => (!explicit && cur && cur._w === w && cur.pages > 1 ? cur : Object.assign({}, next, { _w: w, pages: 1 }));
+  async function loadTask(w, n, explicit) {
     const dbSel = dbRef.current;
     const ws = await Promise.all([get(url('detail', w)), get(url('review', w)), get(url('jobs', w)), get(url('changes', w)),
       get(url('verification', w)), get(url('handoff', w)), get(url('drafts', w, dbSel.flow || dbSel.investigation))]);
     if (n !== token.current || selRef.current.workflow !== w) return;
-    setD(ws[0]); setRev(ws[1]); setJobs(ws[2]); setChanges(ws[3]); setVer(ws[4]); setHo(ws[5]); setDr(ws[6]);
+    const keep = keepPages(explicit, w);
+    setD(ws[0]); setRev(ws[1]); setJobs(ws[2]); setChanges((cur) => keep(cur, ws[3])); setVer((cur) => keep(cur, ws[4])); setHo(ws[5]); setDr(ws[6]);
   }
-  async function load(quiet) {
+  // -> true (read), false (failed; earlier sections stay), null (superseded or revoked). Reads only: never a write.
+  async function load(quiet, explicit) {
     const n = token.current, s = selRef.current;
     try {
       const sn = await get(url('snapshot', s.workflow, s.workflow ? '' : s.ticket));
-      if (n !== token.current) return;
+      if (n !== token.current) return null;
       setSnap(sn);
       const c = sn.context || {};
-      if (!s.workflow && s.ticket && c.state === 'explicit' && c.ticket === s.ticket && c.workflow) {
+      if (!s.workflow && s.ticket && !s.another && c.state === 'explicit' && c.ticket === s.ticket && c.workflow) {
         setParams({ w: c.workflow, ticket: '' });  // the ticket has exactly one task: open it, never a second attempt
-        return;
+        return true;
       }
       const shown = planRef.current, g = groupRef.current;
-      if (!shown || !shown.pages || shown.pages === 1) {  // a paged-in planner is kept until an explicit reload
+      if (explicit || !shown || !shown.pages || shown.pages === 1) {  // a paged-in planner is kept until an explicit refresh
         const pl = await get(url('planner', '', g === 'all' ? '' : g));
-        if (n !== token.current) return;
+        if (n !== token.current) return null;
         setPlan(Object.assign({}, pl, { pages: 1 }));
       }
-      if (s.workflow) await loadTask(s.workflow, n);
+      if (s.workflow) await loadTask(s.workflow, n, explicit);
       const dbSel = dbRef.current;
       if (dbSel.flow || dbSel.investigation) {
         const x = await get(url('database', '', dbSel.flow || dbSel.investigation));
         if (n === token.current) setDb(x.database_context);
       }
+      return n === token.current ? true : null;
     } catch (e) {
-      if (e.revoked || n !== token.current) return;
-      if (e.status === 403) { revoke(); return; }
+      if (e.revoked || n !== token.current) return null;
+      if (e.status === 403) { revoke(); return null; }
+      errRef.current = e.message;
       if (!quiet) say(e.message);
+      return false;
     }
+  }
+  async function refresh() {
+    if (refreshing.current) return;  // duplicate presses are ignored while one read runs
+    refreshing.current = true;
+    setFailed(false); setMsg('Reading saved data…'); errRef.current = '';
+    try {
+      const ok = await load(true, true);
+      if (ok === true) { setMsg('Saved data reloaded. External sources were not checked.'); setRefreshSeq((x) => x + 1); }
+      else if (ok === false) { setMsg('Showing an earlier saved view. Could not reload.'); setFailed(true); }
+      else setMsg((m) => (m === 'Reading saved data…' ? '' : m));  // superseded; a revocation keeps its notice
+    } finally { refreshing.current = false; }
   }
   useEffect(() => { document.title = 'Companion · Chitragupta'; }, []);
   useEffect(() => { token.current += 1; load(false); }, [wid, sel.ticket, group]);
@@ -656,24 +951,57 @@ export function CompanionPage() {
     const t = setInterval(() => { if (document.visibilityState === 'visible') load(true); }, POLL_MS);
     return () => { clearInterval(t); token.current += 1; };
   }, [wid, sel.ticket, group]);
+  // Land on the requested task section once its data is shown (placed and focused before the planner).
+  function landForm() {  // a ticket route: the baseline form, the another-repository form or the attempt chooser
+    if (updates || wid || !(deep.current || newAttempt) || !sel.ticket) return;
+    const h = document.getElementById('cmp-new-h') || document.getElementById('cmp-choose-h');
+    const key = 't|' + sel.ticket + '|' + newAttempt;
+    if (!h || landed.current === key) return;
+    landed.current = key; deep.current = false;
+    if (!h.hasAttribute('tabindex')) h.setAttribute('tabindex', '-1');
+    h.scrollIntoView({ block: 'start' }); h.focus({ preventScroll: true });
+  }
+  useEffect(() => {
+    if (updates) return;
+    if (!wid) { landForm(); return; }
+    if (!d || d.workflow !== wid) return;
+    let sec = section;
+    if (!sec && tab === 'plan' && d.stage === 'new' && deep.current) sec = 'manual';
+    if (!sec && !deep.current) return;
+    const key = wid + '|' + tab + '|' + sec;
+    if (landed.current === key) return;
+    const panel = document.getElementById('cmp-panel');
+    if (!panel) return;
+    const el = sec ? panel.querySelector('[data-section="' + sec + '"]') : null;
+    if (sec && !el && (!rev || !jobs || !ver || !ho || !dr || !changes)) return;  // its data is still loading
+    landed.current = key; deep.current = false;
+    let target = el ? (el.matches('[data-focus]') ? el : el.querySelector('[data-focus]') || el.querySelector('summary, h3, h4') || el)
+      : document.getElementById('cmp-task-h');
+    if (sec && !el) say('That part of the task is not shown at its current stage.');
+    if (!target) return;
+    if (!target.matches('button, a, input, select, textarea, summary')) target.setAttribute('tabindex', '-1');
+    target.scrollIntoView({ block: 'start' }); target.focus({ preventScroll: true });
+  });
 
   function select(card, attempt) {
     const w = attempt || card.workflow || '';
     if (drafts[wid] && drafts[wid].dirty && w !== wid && !window.confirm('Keep the unsaved plan draft for later and switch tasks? It stays until you reload the page.')) return;
-    setD(null); setRev(null); setJobs(null); setChanges(null); setVer(null); setHo(null); setDr(null); setAck(false); setMsg('');
-    setTab('resume');
-    setParams({ w, ticket: w ? '' : card.ticket });
+    setD(null); setRev(null); setJobs(null); setChanges(null); setVer(null); setHo(null); setDr(null); setAck(false); setMsg(''); setFailed(false);
+    setShowPlanner(false);
+    setParams({ w, ticket: w ? '' : card.ticket, view: '', section: '', new_attempt: '', alert: '', filter_ticket: '' });
   }
+  const goTab = (id, sec) => setParams({ view: id, section: sec || '' });
   async function act(action, extra, revision) {
     if (busy) return null;
     const n = token.current;
-    setBusy(true); setMsg('');
+    setBusy(true); setMsg(''); setFailed(false);
     try {
       const body = Object.assign({ action, workflow: wid || undefined, revision: revision != null ? revision : d ? d.revision : undefined }, extra || {});
       const res = await runAction('companion', body);
       if (n !== token.current) return null;
-      if (res.workflow && res.workflow !== wid) setParams({ w: res.workflow, ticket: '' });
-      else await load(true);
+      if (res.workflow && res.workflow !== wid) {  // a new task: its Plan view, with the free manual path focused
+        setParams(Object.assign({ w: res.workflow, ticket: '', new_attempt: '' }, action === 'create' ? { view: 'plan', section: 'manual' } : {}));
+      } else await load(true);
       setAck(false);
       say(res.notice || (res.coalesced ? 'Already running: showing the active job.' : res.job ? 'Queued: ' + res.job.label + '. It runs in the background.' : 'Saved.'));
       return res;
@@ -692,47 +1020,64 @@ export function CompanionPage() {
     } catch (e) { if (e.status === 403) revoke(); else say(e.message); }
   }
   async function moreChanges() {
-    try { const c = await get(url('changes', wid, '', changes.cursor)); setChanges(Object.assign({}, c, { items: changes.items.concat(c.items), unread: changes.unread.concat(c.unread) })); }
+    try { const c = await get(url('changes', wid, '', changes.cursor)); setChanges(Object.assign({}, c, { items: changes.items.concat(c.items), unread: changes.unread.concat(c.unread), _w: wid, pages: (changes.pages || 1) + 1 })); }
     catch (e) { if (e.status === 403) revoke(); else say(e.message); }
   }
   async function moreLedger() {
-    try { const v = await get(url('verification', wid, '', ver.cursor)); setVer(Object.assign({}, v, { rows: ver.rows.concat(v.rows) })); }
+    try { const v = await get(url('verification', wid, '', ver.cursor)); setVer(Object.assign({}, v, { rows: ver.rows.concat(v.rows), _w: wid, pages: (ver.pages || 1) + 1 })); }
     catch (e) { if (e.status === 403) revoke(); else say(e.message); }
   }
   const pick = (n) => { if (n.workflow || n.ticket) select({ ticket: n.ticket, workflow: n.workflow }); };
-  const tabs = [{ id: 'resume', label: 'Resume' }, { id: 'plan', label: 'Plan' }, { id: 'review', label: 'Jev Review' },
-    { id: 'verify', label: 'Verification' }, { id: 'handoff', label: 'Handoff' }];
   const taskTitle = d ? d.ticket + ' · ' + d.title : '';
   // the new-task form waits for the snapshot of this ticket: a ticket with several attempts gets the chooser instead
   const ctx = snap && snap.context;
   const ctxReady = !!(ctx && (ctx.ticket === sel.ticket || (ctx.state === 'absent' && /unavailable/.test(ctx.reason || ''))));
-  const choose = !wid && !!sel.ticket && ctxReady && ctx.state === 'ambiguous' && !another[sel.ticket];
+  const choose = !wid && !!sel.ticket && ctxReady && ctx.state === 'ambiguous' && !newAttempt;
+  const existing = !ctxReady || wid ? [] : ctx.state === 'ambiguous' ? ctx.candidates
+    : ctx.workflow ? [{ workflow: ctx.workflow, ticket: ctx.ticket, repository: (snap.workflow_context || {}).repository, stage: (snap.workflow_context || {}).stage }] : [];
+  // A task or the new-task form is open: the planner waits behind "Change task" (the attempt chooser keeps it).
+  const taskOpen = !updates && (!!wid || (!!sel.ticket && ctxReady && !choose));
+  const sideShown = !taskOpen || showPlanner;
+  const activeAlerts = snap && snap.attention_summary ? snap.attention_summary.total : 0;
+  const jev = (snap && snap.capabilities && snap.capabilities.jev) || (rev && rev.capabilities && rev.capabilities.jev) || null;
   return html`<${Desk} className="companion-desk">
     <${PageHead} title="Companion" sub="Plan deliberately. Resume from evidence. You stay in control of execution.">
-      <button type="button" class="btn" disabled=${busy} onClick=${() => load(false)}>Reload cached view</button></${PageHead}>
+      <a class="btn quiet" href="#/companion?view=updates" aria-current=${updates ? 'page' : null}>Updates${activeAlerts ? ' (' + activeAlerts + ')' : ''}</a>
+      <button type="button" class="btn" disabled=${busy} onClick=${refresh}>Refresh saved data</button></${PageHead}>
     <p class="cmp-status" role="status" aria-live="polite">${msg}</p>
-    <div class="cmp-layout">
-      <div class="cmp-side">
+    ${failed ? html`<div class="btnline cmp-retry">${errRef.current ? html`<span class="small muted">${errRef.current}</span>` : null}
+      <button type="button" class="btn" onClick=${refresh}>Retry</button>
+      <button type="button" class="btn quiet" onClick=${() => { setFailed(false); setMsg(''); }}>Hide message</button></div>` : null}
+    ${taskOpen ? html`<div class="cmp-taskbar"><p class="small">${d && wid ? 'Viewing ' + d.ticket + ' · ' + d.repository : 'Viewing ' + (sel.ticket || 'a task')}. Changing the task only changes what you look at.</p>
+      <button type="button" class="btn quiet" aria-expanded=${showPlanner ? 'true' : 'false'} aria-controls="cmp-side" onClick=${() => setShowPlanner(!showPlanner)}>${showPlanner ? 'Hide task list' : 'Change task'}</button></div>` : null}
+    <div class=${'cmp-layout' + (sideShown ? '' : ' solo')}>
+      <div class="cmp-side" id="cmp-side" hidden=${!sideShown}>
         <${Focus} snap=${snap} onPick=${pick} selected=${wid} act=${act} busy=${busy} />
         <${Planner} data=${plan} sel=${sel} onSelect=${select} onMore=${more} busy=${busy}
           onGroup=${(g) => { setPlan(null); setGroup(g); }} group=${group} filter=${filter} setFilter=${setFilter} />
       </div>
       <div class="cmp-main">
-        ${choose ? html`<${Chooser} ctx=${snap.context} onPick=${(c) => select({ ticket: c.ticket }, c.workflow)}
-          onNew=${() => setAnother(Object.assign({}, another, { [sel.ticket]: true }))} />` : null}
-        ${!wid && sel.ticket && !choose && ctxReady && !ctx.workflow ? html`<${NewTask} key=${sel.ticket} ticket=${sel.ticket} act=${act} busy=${busy} revoke=${revoke} gen=${gen} />` : null}
-        ${!wid && sel.ticket && (!ctxReady || (ctx.workflow && !choose)) ? html`<${Skeleton} lines=${4} />` : null}
-        ${!wid && !sel.ticket ? html`<${Empty} title="Select a task from the Daily Planner">Selecting only changes what you look at; nothing is generated or started.</${Empty}>` : null}
-        ${wid && !d ? html`<${Skeleton} lines=${6} />` : null}
-        ${d ? html`<section class="sec cmp-task" aria-labelledby="cmp-task-h">
+        ${updates ? html`<${Updates} key=${(P.filter_ticket || '') + '|' + (P.alert || '')} params=${P} get=${get} act=${act} busy=${busy} revoke=${revoke} refreshSeq=${refreshSeq}
+            onBack=${wid || sel.ticket ? () => setParams({ view: '', alert: '', filter_ticket: '' }) : null} />
+          <${SourceStatus} snap=${snap} />` : null}
+        ${!updates && choose ? html`<${Chooser} ctx=${snap.context} onPick=${(c) => select({ ticket: c.ticket }, c.workflow)}
+          onNew=${() => setParams({ new_attempt: '1' })} />` : null}
+        ${!updates && !wid && sel.ticket && !choose && ctxReady && (newAttempt || !ctx.workflow) ? html`<${NewTask} key=${sel.ticket + '|' + newAttempt} ticket=${sel.ticket} act=${act} busy=${busy} revoke=${revoke} gen=${gen}
+            another=${newAttempt} used=${existing.map((c) => c.repository).filter(Boolean)} onReady=${landForm} />
+          ${newAttempt ? html`<${Existing} ticket=${sel.ticket} list=${existing} onPick=${(c) => select({ ticket: sel.ticket }, c.workflow)} />` : null}` : null}
+        ${!updates && !wid && sel.ticket && (!ctxReady || (ctx.workflow && !choose && !newAttempt)) ? html`<${Skeleton} lines=${4} />` : null}
+        ${!updates && !wid && !sel.ticket ? html`<${Empty} title="Select a task from the Daily Planner">Selecting only changes what you look at; nothing is generated or started.</${Empty}>` : null}
+        ${!updates && wid && !d ? html`<${Skeleton} lines=${6} />` : null}
+        ${!updates && d ? html`<section class="sec cmp-task" aria-labelledby="cmp-task-h">
           <div class="sec-head"><h2 id="cmp-task-h">${taskTitle}</h2><p class="sub">${d.repository} · ${stageLabel(d.stage)} · ${d.situation_label}${d.archived ? ' · archived' : ''}</p></div>
           ${Object.keys(d.overlays).length ? html`<p>${Object.entries(d.overlays).map((kv) => html`<${Status} key=${kv[0]} kind="warn">${kv[1].reason}</${Status}>`)}</p>` : null}
-          <${Tabs} tabs=${tabs} active=${tab} onChange=${setTab} label="Task views" idBase="cmp" />
+          <${Tabs} tabs=${TABS} active=${tab} onChange=${(id) => goTab(id)} label="Task views" idBase="cmp" />
           <${TabPanel} idBase="cmp" active=${tab}>
-            ${tab === 'resume' ? html`<${ResumeTab} d=${d} changes=${changes} moreChanges=${moreChanges} act=${act} busy=${busy} goTab=${setTab} form=${form('resume')} setForm=${setForm('resume')} db=${db} />` : null}
-            ${tab === 'plan' ? html`<${PlanTab} d=${d} jobs=${jobs} rev=${rev} act=${act} busy=${busy} draft=${draft} setDraft=${setDraft} revoke=${revoke} gen=${gen} say=${say} />` : null}
-            ${tab === 'review' ? html`<${ReviewTab} rev=${rev} act=${act} busy=${busy} goTab=${setTab} ack=${ack} setAck=${setAck} assess=${form('assess') || {}} setAssess=${setForm('assess')} />` : null}
-            ${tab === 'verify' ? html`<${VerifyTab} d=${d} ver=${ver} act=${act} busy=${busy} more=${moreLedger} form=${form('observe')} setForm=${setForm('observe')} />` : null}
+            ${tab === 'resume' ? html`<${ResumeTab} d=${d} changes=${changes} moreChanges=${moreChanges} act=${act} busy=${busy} goTab=${goTab} form=${form('resume')} setForm=${setForm('resume')} db=${db} section=${section} />` : null}
+            ${tab === 'plan' ? html`<${PlanTab} d=${d} jobs=${jobs} rev=${rev} act=${act} busy=${busy} draft=${draft} setDraft=${setDraft} revoke=${revoke} gen=${gen} say=${say}
+              goTab=${goTab} form=${form('plan')} setForm=${setForm('plan')} reqForm=${form('requirements')} setReqForm=${setForm('requirements')} section=${section} />` : null}
+            ${tab === 'review' ? html`<${ReviewTab} rev=${rev} act=${act} busy=${busy} goTab=${goTab} ack=${ack} setAck=${setAck} assess=${form('assess') || {}} setAssess=${setForm('assess')} jev=${jev} section=${section} />` : null}
+            ${tab === 'verify' ? html`<${VerifyTab} d=${d} ver=${ver} act=${act} busy=${busy} more=${moreLedger} form=${form('observe')} setForm=${setForm('observe')} section=${section} />` : null}
             ${tab === 'handoff' ? html`<${HandoffTab} d=${d} ho=${ho} act=${act} busy=${busy} say=${say} revoke=${revoke} gen=${gen}
               dr=${dr} form=${form('drafts')} setForm=${setForm('drafts')} dbKey=${dbRef.current.flow || dbRef.current.investigation} />` : null}
           </${TabPanel}></section>` : null}

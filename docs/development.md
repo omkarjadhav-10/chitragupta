@@ -135,7 +135,13 @@ transports only) and the projections, including a two-process save race and a 1,
 p95 timings. `python scripts/ui/companion.py notes/local-tests/companion-review-assets` walks the Companion page at
 390–1440 px in both themes against a synthetic home, with the plan job driven by a stub caller. The optional native
 mod has its own offline tests: `claude plugin test companion` and `claude plugin validate companion`. They run the
-mod's handlers in Claude Code's test kit; they are not a walkthrough of a painted pane.
+mod's handlers in Claude Code's test kit; they are not a walkthrough of a painted pane. The kit does not route a
+plugin's `$.ui.focus` to test hooks and runs one act at a time, so `companion/tests/focus.test.ts` drives the
+coordinator directly with a stand-in host for focus moves and late replies. `tests/test_companion_navigation.py`
+covers the selection-scoped next action, the suggestion, the paged `attention` read, the browser guard
+(`safety/browser.py`) and `companion_open_workspace` with the dashboard lifecycle and the launcher stubbed. The
+browser check (`python scripts/ui/companion.py notes/local-tests/companion-redesign`) also lands every `view` and
+`section` deep link and pages a 50-alert Updates fixture.
 
 ## Scans
 

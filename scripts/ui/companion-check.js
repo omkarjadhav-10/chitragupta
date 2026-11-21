@@ -1,7 +1,10 @@
 // Companion walkthrough on a synthetic home (scripts/ui/companion.py). Never submits a prompt or runs implementation:
 // Generate / Improve run through the backend with a stub caller; the handoff is only copied ("Prepared; not
-// submitted"). Every width and theme: planner stages, task views, no root overflow, axe serious/critical, no console
-// errors, no request leaving 127.0.0.1. Light 1280: the full action walkthrough. Plus a keyboard pass.
+// submitted"). First the routes the native mod opens (every task view and section, the new-task and another-repository
+// forms, Updates with 50 alerts paged ten at a time, its ticket filter and alert links, Refresh and a failed refresh),
+// each with zero write requests. Then every width and theme: planner stages, task views, Updates, no root overflow, axe
+// serious/critical, no console errors, no request leaving 127.0.0.1. Light 1280: the full action walkthrough. Plus a
+// keyboard pass.
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright-core');
@@ -14,13 +17,41 @@ async function axe(page) {
   await page.addScriptTag({ content: fs.readFileSync(path.join(__dirname, 'vendor', 'axe.min.js'), 'utf8') });
   return page.evaluate(async () => (await axe.run()).violations.filter((v) => ['serious', 'critical'].includes(v.impact)).map((v) => v.id + ' (' + v.nodes.length + ')'));
 }
-const status = (page) => page.locator('p.cmp-status');
 async function waitStatus(page, re, ms = 15000) { await page.waitForFunction((src) => new RegExp(src).test(document.querySelector('p.cmp-status').textContent), re.source, { timeout: ms }); }
+async function waitText(page, sel, re, ms = 15000) {
+  await page.waitForFunction(([s, src]) => { const el = document.querySelector(s); return !!el && new RegExp(src).test(el.innerText); }, [sel, re.source], { timeout: ms });
+}
 async function pickTask(page, key) {
-  await page.locator('.cmp-pick', { hasText: key }).first().click();
+  const pick = page.locator('.cmp-pick', { hasText: key }).first();
+  if (!(await pick.isVisible())) await page.getByRole('button', { name: 'Change task', exact: true }).click();
+  await pick.click();
   await page.locator('#cmp-task-h, #cmp-new-h').first().waitFor({ timeout: 15000 });
 }
 async function openTab(page, name) { await page.getByRole('tab', { name, exact: true }).click(); }
+// Where keyboard focus is: inside which data-section, on which element.
+async function focusIn(page, sec) {
+  return page.evaluate((s) => { const el = document.activeElement; return !!el && el !== document.body && !!el.closest('[data-section="' + s + '"]'); }, sec);
+}
+async function waitFocus(page, sec, ms = 15000) {
+  try { await page.waitForFunction((s) => { const el = document.activeElement; return !!el && !!el.closest('[data-section="' + s + '"]'); }, sec, { timeout: ms }); return true; } catch (_) { return false; }
+}
+// A full page load of a route, as when the native mod opens a new browser tab.
+async function open(page, hash) { await page.goto('about:blank'); await page.goto(base + hash); }
+async function newPage(browser, width, theme) {
+  const context = await browser.newContext({ viewport: { width, height: 1000 }, colorScheme: theme, bypassCSP: true });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base.replace(/\/$/, '') });
+  const page = await context.newPage();
+  const log = { errors: [], writes: [], reads: [] };
+  page.on('pageerror', (e) => log.errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') log.errors.push(m.text()); });
+  page.on('request', (r) => {
+    if (!r.url().startsWith(base) && !/^(data|blob|about):/.test(r.url())) external.push(r.url());
+    if (!['GET', 'HEAD'].includes(r.method())) log.writes.push(r.method() + ' ' + r.url());
+    else if (r.url().includes('/api/companion')) log.reads.push(r.url());
+  });
+  return { context, page, log };
+}
+const external = [];
 
 async function main() {
   let browser;
@@ -29,17 +60,11 @@ async function main() {
   }
   if (!browser) throw new Error('No installed Chrome or Edge');
   fs.mkdirSync(shots, { recursive: true });
-  const external = [];
   try {
+    await routes(browser);
     for (const theme of ['light', 'dark']) for (const width of [390, 768, 900, 1280, 1440]) {
       // bypassCSP only so the vendored axe script can be injected; the general check.js runs under the real CSP
-      const context = await browser.newContext({ viewport: { width, height: 1000 }, colorScheme: theme, bypassCSP: true });
-      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base.replace(/\/$/, '') });
-      const page = await context.newPage();
-      const errors = [];
-      page.on('pageerror', (e) => errors.push(e.message));
-      page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-      page.on('request', (r) => { if (!r.url().startsWith(base) && !/^(data|blob):/.test(r.url())) external.push(r.url()); });
+      const { context, page, log } = await newPage(browser, width, theme);
       const tag = theme + ' ' + width;
       await page.goto(base + '#/companion');
       await page.locator('#cmp-planner-h').waitFor();
@@ -48,23 +73,39 @@ async function main() {
       check(['New', 'Planned', 'In development', 'Paused', 'Testing', 'PR review'].every((g) => text.includes(g)), tag + ': planner shows every open stage group');
       check(/Show completed \(1\)/.test(text), tag + ': completed tasks are collapsed');
       check((await page.locator('.cmp-planner').innerText()).includes('Why:'), tag + ': each card says why it is suggested');
-      check(await page.locator('.cmp-att-item').count() === 3 && await page.getByRole('button', { name: 'Show all (4)', exact: true }).count() === 1,
-        tag + ': attention shows at most three items initially');
+      await waitText(page, '.cmp-att', /active alerts? across your tasks|No active recorded alerts/);
+      check(/\d+ active alerts? across your tasks/.test(await page.locator('.cmp-att').innerText()) && await page.locator('.cmp-att').getByRole('link', { name: 'Open Updates' }).count() === 1,
+        tag + ': Focus summarizes Updates with a link instead of listing alerts');
+      const sum = await page.locator('.cmp-focus summary').innerText();
+      const conn = await page.locator('.cmp-focus .cmp-sources li').evaluateAll((els) => els.filter((e) => /: Connected/.test(e.textContent)).length);
+      check(/unavailable/.test(sum) && +((/(\d+) current/.exec(sum) || [0, 0])[1]) === conn, tag + ': the sources summary counts Unavailable as such; only Connected is current');
       await pickTask(page, 'ABC-1001');
-      check(await page.getByRole('tab', { name: 'Jev Review' }).count() === 1, tag + ': task views open');
-      await openTab(page, 'Jev Review');
+      check(await page.getByRole('tab', { name: 'Review', exact: true }).count() === 1 && await page.getByRole('tab', { name: 'Jev Review' }).count() === 0, tag + ': task views open; the tab is Review');
+      check(!(await page.locator('#cmp-side').isVisible()) && await page.getByRole('button', { name: 'Change task', exact: true }).count() === 1, tag + ': the planner collapses behind Change task while a task is open');
+      await openTab(page, 'Review');
       await page.locator('#cmp-ch-h').waitFor();
       const review = await page.locator('.cmp-review').innerText();
       check(review.includes('Evaluation unavailable'), tag + ': honest Evaluation unavailable state');
-      check(await page.getByRole('button', { name: 'Improve Plan', exact: true }).count() === 1 && await page.getByRole('button', { name: 'Execute Plan', exact: true }).count() === 1, tag + ': Improve Plan and Execute Plan both visible');
+      check(await page.getByRole('button', { name: 'Improve Plan', exact: true }).count() === 1 && await page.getByRole('button', { name: 'Prepare coding handoff', exact: true }).count() === 1, tag + ': Improve Plan and Prepare coding handoff both visible');
+      check(await page.getByRole('button', { name: 'Request evaluation' }).count() === 0, tag + ': no actionable Request evaluation while the evaluator is unavailable');
       check(await page.locator('.cmp-choice.rec').count() === 1, tag + ': exactly one recommendation');
       check(!(await overflow(page)), tag + ': no root horizontal overflow');
       const v = await axe(page);
       check(v.length === 0, tag + ': no serious/critical axe violations ' + v.join(', '));
       await page.screenshot({ path: path.join(shots, 'companion-' + theme + '-' + width + '.png'), fullPage: true });
+      // Updates at this width
+      await page.goto(base + '#/companion?view=updates');
+      await page.locator('.cmp-range, .cmp-up-none').first().waitFor({ timeout: 15000 });
+      check(!(await overflow(page)), tag + ': Updates has no root horizontal overflow');
+      const vu = await axe(page);
+      check(vu.length === 0, tag + ': Updates has no serious/critical axe violations ' + vu.join(', '));
+      await page.screenshot({ path: path.join(shots, 'updates-' + theme + '-' + width + '.png'), fullPage: true });
+      check(log.writes.length === 0, tag + ': loading and switching views made no write request ' + log.writes.slice(0, 2).join('; '));
+      await page.goto(base + '#/companion');
+      await page.locator('#cmp-planner-h').waitFor();
       if (theme === 'light' && width === 1280) await walkthrough(page, tag);
       if (theme === 'dark' && width === 390) await keyboard(page, tag);
-      check(errors.length === 0, tag + ': no console errors ' + errors.slice(0, 3).join('; '));
+      check(log.errors.length === 0, tag + ': no console errors ' + log.errors.slice(0, 3).join('; '));
       await context.close();
     }
   } finally { await browser.close(); }
@@ -73,10 +114,167 @@ async function main() {
   if (fail) process.exitCode = 1;
 }
 
+// ------------------------------------------------------------------ the routes the native mod opens (no writes)
+async function routes(browser) {
+  const { context, page, log } = await newPage(browser, 1280, 'light');
+  const tag = 'routes';
+  await page.goto(base + '#/companion');
+  await page.locator('#cmp-planner-h').waitFor();
+  const W = await page.evaluate(async () => {
+    const j = await (await fetch('/api/companion?operation=planner', { headers: { Accept: 'application/json' } })).json();
+    const out = {}; j.items.forEach((c) => { if (c.workflow) out[c.ticket] = c.workflow; }); return out;
+  });
+  check(['ABC-1001', 'ABC-1002', 'ABC-1004', 'ABC-1005', 'ABC-1006'].every((k) => W[k]), tag + ': fixture workflows found');
+  const selected = async (name) => (await page.getByRole('tab', { name, exact: true }).getAttribute('aria-selected')) === 'true';
+  // an old URL without `view` still opens Overview, focused on the task
+  await open(page, '#/companion?w=' + W['ABC-1001']);
+  await page.locator('#cmp-task-h').waitFor({ timeout: 15000 });
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'cmp-task-h', null, { timeout: 15000 }).catch(() => {});
+  check(await selected('Overview'), tag + ': an old task URL opens the Overview tab');
+  check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'cmp-task-h'), tag + ': and focuses the task, not the planner');
+  check(await page.locator('#cmp-side').isHidden(), tag + ': the planner is collapsed behind Change task');
+  check((await page.getByRole('tab').allInnerTexts()).join('|') === 'Overview|Plan|Review|Evidence|Handoff', tag + ': visible tab labels Overview, Plan, Review, Evidence, Handoff');
+  check(await page.getByRole('button', { name: 'Refresh saved data', exact: true }).count() === 1 && await page.getByRole('button', { name: 'Reload cached view' }).count() === 0, tag + ': Refresh saved data replaces Reload cached view');
+  await page.getByRole('button', { name: 'Change task', exact: true }).click();
+  check(await page.locator('#cmp-planner-h').isVisible() && (await page.getByRole('button', { name: 'Hide task list' }).getAttribute('aria-expanded')) === 'true', tag + ': Change task reveals the planner');
+  // every view and section lands focused, without reselecting the task
+  const lands = [
+    ['ABC-1001', 'resume', 'changes', 'Overview'], ['ABC-1001', 'resume', 'context', 'Overview'], ['ABC-1004', 'resume', 'actions', 'Overview'],
+    ['ABC-1001', 'resume', 'recovery', 'Overview'],
+    ['ABC-1001', 'plan', 'requirements', 'Plan'], ['ABC-1001', 'plan', 'versions', 'Plan'], ['ABC-1001', 'plan', 'job', 'Plan'], ['ABC-1001', 'plan', 'manual', 'Plan'],
+    ['ABC-1001', 'review', 'manual_assessment', 'Review'], ['ABC-1001', 'review', 'approval', 'Review'],
+    ['ABC-1001', 'verify', 'ledger', 'Evidence'], ['ABC-1006', 'verify', 'observation', 'Evidence'],
+    ['ABC-1001', 'handoff', 'drafts', 'Handoff'], ['ABC-1001', 'handoff', 'outcome', null]];
+  for (const [key, view, sec, label] of lands) {
+    const before = log.writes.length;
+    await open(page, '#/companion?w=' + W[key] + '&view=' + view + '&section=' + sec);
+    await page.locator('#cmp-task-h').waitFor({ timeout: 15000 });
+    const landed = await waitFocus(page, sec, 8000);
+    if (label) {
+      check(await selected(label), tag + ': view=' + view + ' selects the ' + label + ' tab (' + key + ')');
+      check(landed, tag + ': section=' + sec + ' is focused (' + key + ')');
+    } else {
+      // a section this stage does not show: the tab opens and says so; nothing is invented
+      await waitStatus(page, /not shown at its current stage/).catch(() => {});
+      check(await selected('Handoff') && /not shown at its current stage/.test(await page.locator('p.cmp-status').innerText()), tag + ': a section the stage does not show is reported, not faked (' + sec + ')');
+    }
+    if (sec === 'requirements') check(await page.locator('details[data-section="requirements"]').evaluate((el) => el.open), tag + ': the Requirements disclosure opens');
+    if (sec === 'manual_assessment') check(await page.locator('[data-section="manual_assessment"] details').evaluate((el) => el.open), tag + ': the manual assessment form opens');
+    if (sec === 'observation') check(await page.locator('details[data-section="observation"]').evaluate((el) => el.open), tag + ': the acceptance observation form opens');
+    check(log.writes.length === before, tag + ': landing on ' + view + '/' + sec + ' made no write request');
+  }
+  // a new workflow's Plan view focuses the free manual path; Generate with Claude shows its budget
+  await open(page, '#/companion?w=' + W['ABC-1002'] + '&view=plan');
+  await page.locator('#cmp-gen-h').waitFor({ timeout: 15000 });
+  await page.waitForFunction(() => document.activeElement && document.activeElement.textContent === 'Write a plan manually', null, { timeout: 8000 }).catch(() => {});
+  check(await page.evaluate(() => document.activeElement && document.activeElement.textContent === 'Write a plan manually'), tag + ': a new task\'s Plan view focuses Write a plan manually');
+  const gen = await page.locator('.cmp-plan').innerText();
+  check(await page.getByRole('button', { name: 'Generate with Claude', exact: true }).count() === 1 && /Up to \$/.test(gen), tag + ': Generate with Claude is offered with its budget ceiling');
+  check(await page.getByRole('button', { name: 'Generate Plan' }).count() === 0, tag + ': no Generate Plan label remains');
+  // Review: Prepare coding handoff and the honest evaluator state
+  await open(page, '#/companion?w=' + W['ABC-1001'] + '&view=review');
+  await page.locator('#cmp-ch-h').waitFor({ timeout: 15000 });
+  const rv = await page.locator('.cmp-review').innerText();
+  check(/Automated evaluation unavailable/.test(rv) && /Nothing is submitted or run\./.test(rv), tag + ': Review shows the unavailable reason and says nothing is submitted or run');
+  check(await page.getByRole('button', { name: 'Execute Plan' }).count() === 0, tag + ': no Execute Plan label remains');
+  // the ticket routes: the baseline form, and the another-repository form (never an automatic attempt)
+  await open(page, '#/companion?ticket=ABC-1003');
+  await page.locator('#cmp-new-h').waitFor({ timeout: 15000 });
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'cmp-new-h', null, { timeout: 8000 }).catch(() => {});
+  check(/confirm the requirement baseline/.test(await page.locator('#cmp-new-h').innerText()) && await page.evaluate(() => document.activeElement.id === 'cmp-new-h'), tag + ': ?ticket= lands on the focused baseline form');
+  await open(page, '#/companion?ticket=ABC-1001&new_attempt=1');
+  await page.locator('#cmp-new-h').waitFor({ timeout: 15000 });
+  await page.waitForTimeout(800);
+  check(/another repository/.test(await page.locator('#cmp-new-h').innerText()), tag + ': new_attempt=1 reveals the another-repository form');
+  check(!/[?&]w=/.test(await page.evaluate(() => location.hash)) && await page.locator('#cmp-task-h').count() === 0, tag + ': new_attempt=1 never selects the existing attempt');
+  check(/Existing attempts of ABC-1001/.test(await page.locator('.cmp-main').innerText()), tag + ': the existing attempt is listed, unchanged');
+  check(log.writes.length === 0, tag + ': ticket routes made no write request');
+
+  // Updates: 50 recorded alerts, ten a page
+  await open(page, '#/companion?view=updates');
+  await page.locator('.cmp-range').waitFor({ timeout: 15000 });
+  const up = await page.locator('.cmp-updates').innerText();
+  check(/Alerts across your tasks/.test(up) && /50 active alerts/.test(up) && /Recorded alerts only; some sources may be missing\./.test(up), tag + ': Updates heading, 50 active alerts and the coverage line');
+  check(/Showing 1–10 of 50/.test(up), tag + ': Showing 1–10 of 50');
+  const seen = new Set(); let pagesOk = true;
+  for (let i = 0; i < 5; i++) {
+    const ids = await page.locator('[data-alert]').evaluateAll((els) => els.map((e) => e.getAttribute('data-alert')));
+    if (ids.length !== 10) pagesOk = false;
+    ids.forEach((x) => seen.add(x));
+    check(new RegExp('Showing ' + (i * 10 + 1) + '–' + (i * 10 + 10) + ' of 50').test(await page.locator('.cmp-range').innerText()), tag + ': page ' + (i + 1) + ' shows ' + (i * 10 + 1) + '–' + (i * 10 + 10));
+    if (i < 4) {
+      const want = 'Showing ' + (i * 10 + 11) + '–';
+      await page.getByRole('button', { name: 'Next', exact: true }).click();
+      await page.waitForFunction((w) => document.querySelector('.cmp-range') && document.querySelector('.cmp-range').innerText.startsWith(w), want, { timeout: 15000 });
+    }
+  }
+  check(pagesOk && seen.size === 50, tag + ': every ten-row page is reachable and the 50 rows are unique (' + seen.size + ')');
+  check(await page.getByRole('button', { name: 'Next', exact: true }).isDisabled(), tag + ': Next stops at the last page');
+  await page.getByRole('button', { name: 'Previous', exact: true }).click();
+  await waitText(page, '.cmp-range', /Showing 31–40 of 50/);
+  check(true, tag + ': Previous returns to 31–40');
+  check(!/Everything is fine/i.test(await page.locator('.cmp-main').innerText()), tag + ': no reassurance copy');
+  // source status: below the list, counted by state, never current
+  const src = await page.locator('.cmp-srcs').innerText();
+  const connected = await page.locator('.cmp-srcs .cmp-sources li').evaluateAll((els) => els.filter((e) => /: Connected/.test(e.innerText)).length);
+  const cur = /(\d+) current/.exec(await page.locator('.cmp-srcs .sub').innerText());
+  check(/Source status/.test(src) && /unavailable/.test(await page.locator('.cmp-srcs .sub').innerText()) && (cur ? +cur[1] : 0) === connected, tag + ': Source status counts only Connected as current (' + (cur ? cur[1] : 0) + ' = ' + connected + ')');
+  // the ticket filter is a filter, never the selected task
+  const snapReads = log.reads.length;
+  await open(page, '#/companion?view=updates&filter_ticket=ABC-1002');
+  await page.locator('.cmp-range').waitFor({ timeout: 15000 });
+  const fu = await page.locator('.cmp-updates').innerText();
+  check(/This ticket \(ABC-1002\)/.test(fu) && await page.getByLabel('This ticket (ABC-1002)').isChecked(), tag + ': filter_ticket offers This ticket, selected');
+  check(/ABC-1002 only: 23 active/.test(fu) && /50 active alerts/.test(fu), tag + ': the filtered count is labelled separately from the profile total');
+  check(/Showing 1–10 of 23/.test(fu), tag + ': the filtered list pages its own 23');
+  const reads = log.reads.slice(snapReads).filter((u) => /operation=snapshot/.test(u));
+  check(reads.length > 0 && reads.every((u) => !/ticket=ABC-1002/.test(u)) && !/[?&](w|ticket)=/.test(await page.evaluate(() => location.hash)), tag + ': the filter ticket never becomes the selected task');
+  check(await page.locator('.cmp-card.on').count() === 0 && await page.locator('#cmp-task-h').count() === 0, tag + ': no task is shown as selected');
+  await page.getByLabel('All tasks').check();
+  await waitText(page, '.cmp-range', /Showing 1–10 of 50/);
+  check(true, tag + ': All tasks returns to the full 50');
+  // an alert link pages forward to its row and focuses it; a gone alert says so
+  await open(page, '#/companion?view=updates&alert=alert:ABC-1006:behind:svc-23');
+  await page.locator('.cmp-att-item.hl').waitFor({ timeout: 15000 });
+  await page.waitForTimeout(300);
+  check(await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('data-alert')) === 'alert:ABC-1006:behind:svc-23', tag + ': alert= highlights and focuses its row');
+  check(/Showing 41–50 of 50/.test(await page.locator('.cmp-range').innerText()), tag + ': it paged forward to Showing 41–50 of 50');
+  await open(page, '#/companion?view=updates&alert=alert:ABC-1001:behind:gone');
+  await page.locator('.cmp-range').waitFor({ timeout: 15000 });
+  await waitText(page, '.cmp-updates', /no longer active/);
+  check(/Showing 1–10 of 50/.test(await page.locator('.cmp-range').innerText()), tag + ': a gone alert says it is no longer active and shows page 1');
+  check(log.writes.length === 0, tag + ': Updates loads, paging and filters made no write request');
+  // refresh: a cached read, focus kept; a failed refresh keeps the earlier view and offers Retry
+  await open(page, '#/companion?w=' + W['ABC-1001'] + '&view=plan');
+  await page.locator('#cmp-vers-h').waitFor({ timeout: 15000 });
+  const refreshBtn = page.getByRole('button', { name: 'Refresh saved data', exact: true });
+  await refreshBtn.focus();
+  await page.keyboard.press('Enter');
+  await waitStatus(page, /Saved data reloaded\. External sources were not checked\./);
+  check(await page.evaluate(() => document.activeElement && document.activeElement.textContent === 'Refresh saved data'), tag + ': Refresh keeps keyboard focus');
+  const failing = (u) => u.pathname === '/api/companion' && u.searchParams.get('operation') === 'snapshot';
+  await page.route(failing, (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"synthetic failure"}' }));
+  await refreshBtn.click();
+  await waitStatus(page, /Showing an earlier saved view\. Could not reload\./);
+  check(await page.locator('#cmp-vers-h').isVisible() && await page.getByRole('button', { name: 'Retry', exact: true }).count() === 1, tag + ': a failed refresh keeps the cached sections and offers Retry');
+  await page.unroute(failing);
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await waitStatus(page, /Saved data reloaded/);
+  check(true, tag + ': Retry reloads');
+  check(log.writes.length === 0, tag + ': refreshing made no write request ' + log.writes.slice(0, 2).join('; '));
+  check(log.errors.filter((e) => !/500/.test(e)).length === 0, tag + ': no console errors ' + log.errors.slice(0, 3).join('; '));
+  await context.close();
+}
+
+// ------------------------------------------------------------------ actions (light 1280)
 async function walkthrough(page, tag) {
   const m = page.locator('.cmp-main');
   const shot = (n) => page.screenshot({ path: path.join(shots, 'walk-' + n + '.png'), fullPage: true });
-  // 1. new task: proposed baseline from cached Jira -> confirm
+  const refresh = async () => {  // the snapshot answer arrives after "Reading saved data…" has replaced the last notice
+    await Promise.all([page.waitForResponse((r) => r.url().includes('operation=snapshot')), page.getByRole('button', { name: 'Refresh saved data', exact: true }).click()]);
+    await waitStatus(page, /Saved data reloaded|Could not reload/);
+  };
+  // 1. new task: proposed baseline -> confirm -> its Plan view, Write a plan manually focused
   await pickTask(page, 'ABC-1003');
   await page.locator('#cmp-new-h').waitFor();
   const prop = await page.locator('.cmp-main').innerText();
@@ -85,17 +283,68 @@ async function walkthrough(page, tag) {
   await m.getByRole('button', { name: 'Confirm baseline', exact: true }).click();
   await page.locator('#cmp-task-h').waitFor({ timeout: 15000 });
   check((await page.locator('#cmp-task-h').innerText()).includes('ABC-1003'), tag + ': confirming creates the task workflow');
+  await page.waitForFunction(() => document.activeElement && document.activeElement.textContent === 'Write a plan manually', null, { timeout: 10000 }).catch(() => {});
+  check((await page.getByRole('tab', { name: 'Plan', exact: true }).getAttribute('aria-selected')) === 'true' && await page.evaluate(() => document.activeElement.textContent === 'Write a plan manually'),
+    tag + ': the saved baseline opens Plan with Write a plan manually focused');
+  // 1b. Generate times out once (stub): outcome unknown; a retry needs the acknowledgement and shows the budget
+  await m.getByRole('button', { name: 'Generate with Claude', exact: true }).click();
+  await waitStatus(page, /Queued|Already running/);
+  await page.waitForTimeout(2500);
+  await refresh();
+  await m.locator('.cmp-retry-job').waitFor({ timeout: 15000 });
+  const rj = await m.locator('.cmp-retry-job').innerText();
+  check(/Outcome unknown/.test(rj) && /Budget: /.test(rj) && /Nothing is retried automatically/.test(rj), tag + ': an outcome-unknown job offers an explicit retry with the budget');
+  const retry = m.getByRole('button', { name: 'Retry: Generate with Claude', exact: true });
+  check(await retry.isDisabled(), tag + ': Retry stays disabled until the duplicate-cost acknowledgement is ticked');
+  await refresh();
+  check(await m.locator('.cmp-retry-job').count() === 1 && /No plan job is running/.test(await m.locator('.cmp-job').innerText()), tag + ': refreshing never retries');
+  await m.getByText('I understand a retry may duplicate').click();
+  await retry.click();
+  await waitStatus(page, /Queued|Already running/);
+  check(true, tag + ': the acknowledged retry is queued');
+  await page.waitForTimeout(2500);
+  await refresh();
+  await page.locator('#cmp-vers-h').waitFor({ timeout: 15000 });
+  check((await page.locator('.cmp-versions').innerText()).includes('Claude suggestion'), tag + ': the retried job saved a plan version');
+  await shot('1b-retry');
+  // 1c. revise the requirements: exclude one criterion with its reason; IDs and weights are kept
+  await m.locator('details[data-section="requirements"] > summary').click();
+  await m.getByRole('button', { name: 'Revise requirements', exact: true }).click();
+  await m.locator('.cmp-req-ed').waitFor({ timeout: 15000 });
+  const ids = await m.locator('.cmp-req-row .lab').allInnerTexts();
+  check(ids.length >= 2 && ids.every((t) => /^ac\d+ · weight /.test(t)), tag + ': the editor lists every criterion with its ID and weight');
+  const lastRow = m.locator('.cmp-req-row').last();
+  const lastId = (/^(ac\d+)/.exec(await lastRow.locator('.lab').first().innerText()) || [])[1];
+  await lastRow.locator('input[type=checkbox]').check();
+  check(await m.getByRole('button', { name: 'Save revised requirements', exact: true }).isDisabled(), tag + ': an exclusion without a reason cannot be saved');
+  await lastRow.getByLabel('Why ' + lastId + ' is excluded').fill('Tracked in a separate accessibility task');
+  await m.getByLabel('Why the requirements change (required)').fill('Narrow this task to the visible badge');
+  await m.getByRole('button', { name: 'Save revised requirements', exact: true }).click();
+  await waitStatus(page, /baseline|Saved/);
+  await page.waitForTimeout(500);
+  const reqText = await m.locator('details[data-section="requirements"]').textContent();
+  check(new RegExp(lastId + '[^\\n]*excluded').test(reqText) && ids.every((t) => reqText.includes(t.split(' ')[0])), tag + ': the revised baseline keeps every ID and records ' + lastId + ' as excluded');
+  await shot('1c-requirements');
   // 2. generate (stub runner through the real job code) and poll local job state
   await pickTask(page, 'ABC-1002');
   await openTab(page, 'Plan');
-  await m.getByRole('button', { name: 'Generate Plan', exact: true }).click();
+  await m.getByRole('button', { name: 'Generate with Claude', exact: true }).click();
   await waitStatus(page, /Queued|Already running/);
-  check(true, tag + ': Generate Plan queued a job');
+  check(true, tag + ': Generate with Claude queued a job');
   await shot('2-generate-queued');
   await page.waitForTimeout(2500);
-  await page.getByRole('button', { name: 'Reload cached view', exact: true }).click();
+  await refresh();
   await page.locator('#cmp-vers-h').waitFor({ timeout: 15000 });
   check((await page.locator('.cmp-versions').innerText()).includes('Claude suggestion'), tag + ': generated plan saved as a version');
+  // 2b. a requirements change during active development shows its prerequisite and links to Pause
+  await pickTask(page, 'ABC-1006');
+  await openTab(page, 'Plan');
+  await m.locator('details[data-section="requirements"] > summary').click();
+  check(/Not editable now/.test(await m.locator('details[data-section="requirements"]').innerText()) && await m.getByRole('button', { name: 'Revise requirements' }).count() === 0,
+    tag + ': active development shows the prerequisite instead of an inert editor');
+  await m.getByRole('button', { name: 'Go to Pause task', exact: true }).click();
+  check(await waitFocus(page, 'actions', 8000) && (await page.getByRole('tab', { name: 'Overview', exact: true }).getAttribute('aria-selected')) === 'true', tag + ': Go to Pause task lands on Task actions (nothing paused)');
+  check(/Testing/.test(await page.locator('.cmp-task > .sec-head .sub').innerText()), tag + ': the task stage is unchanged');
   // 3. manual edit -> new immutable version, survives reload
   await pickTask(page, 'ABC-1001');
   await openTab(page, 'Plan');
@@ -105,52 +354,56 @@ async function walkthrough(page, tag) {
   await waitStatus(page, /Saved/);
   await page.reload();
   await page.locator('#cmp-task-h').waitFor({ timeout: 15000 });
-  await openTab(page, 'Plan');
+  check((await page.getByRole('tab', { name: 'Plan', exact: true }).getAttribute('aria-selected')) === 'true', tag + ': a reload keeps the tab (view in the URL)');
   await m.getByRole('button', { name: /View version 2/ }).click();
   check((await page.locator('pre[aria-label="Plan text"]').innerText()).includes('preserve this exact text'), tag + ': manual version kept exactly after reload');
   await shot('3-manual-version');
   // 4. improve once with the stub, then select the candidate explicitly
-  await m.getByRole('button', { name: 'Improve Plan with Claude', exact: true }).click();
+  await m.getByRole('button', { name: 'Improve with Claude', exact: true }).click();
   await waitStatus(page, /Queued|Already running/);
   await page.waitForTimeout(2500);
-  await page.getByRole('button', { name: 'Reload cached view', exact: true }).click();
+  await refresh();
   await m.getByRole('button', { name: 'Select candidate', exact: true }).first().waitFor({ timeout: 15000 });
   check(true, tag + ': improvement is a candidate, not auto-selected');
   await m.getByRole('button', { name: 'Select candidate', exact: true }).first().click();
   await waitStatus(page, /Saved/);
-  // 5. Jev unavailable + developer assessment, then Execute with acknowledgement -> copy, Prepared; not submitted
-  await openTab(page, 'Jev Review');
-  await m.getByRole('button', { name: 'Request evaluation', exact: true }).click();
-  await waitStatus(page, /Saved/);
-  check((await page.locator('.cmp-review').innerText()).includes('Evaluation unavailable'), tag + ': requested evaluation stays unavailable (no false score)');
+  // 5. evaluator unavailable + developer assessment, then Prepare coding handoff with acknowledgement -> copy
+  await openTab(page, 'Review');
+  await page.locator('#cmp-ch-h').waitFor();
+  check(await m.getByRole('button', { name: 'Request evaluation' }).count() === 0 && /Automated evaluation unavailable/.test(await page.locator('.cmp-review').innerText()),
+    tag + ': the evaluator is unavailable: its reason, no request button, manual assessment stays');
   await m.getByText('Classify the criteria yourself').click();
   await m.getByLabel(/^ac1:/).selectOption('Covered');
   await m.getByRole('button', { name: 'Record assessment', exact: true }).click();
   await waitStatus(page, /Saved/);
   check((await page.locator('.cmp-review').innerText()).includes('Developer assessment'), tag + ': developer assessment labelled separately');
   const details = await page.locator('.cmp-choices').innerText();
-  check(/Digest/.test(details) && /Target/.test(details) && /Unresolved risks/.test(details), tag + ': exact version, digest, target and risks shown before Execute');
+  check(/Digest/.test(details) && /Target/.test(details) && /Unresolved risks/.test(details), tag + ': exact version, digest, target and risks shown before Prepare coding handoff');
   await page.locator('.cmp-choices input[type=checkbox]').check();
-  await m.getByRole('button', { name: 'Execute Plan', exact: true }).click();
-  await m.getByRole('button', { name: 'Copy approved plan', exact: true }).waitFor({ timeout: 15000 });
-  await m.getByRole('button', { name: 'Copy approved plan', exact: true }).click();
+  await m.getByRole('button', { name: 'Prepare coding handoff', exact: true }).click();
+  await m.getByRole('button', { name: 'Copy approved handoff', exact: true }).waitFor({ timeout: 15000 });
+  check(/ordinary Claude Code turn/.test(await m.locator('.cmp-handoff').innerText()) && /not evidence that work started/.test(await m.locator('.cmp-handoff').innerText()),
+    tag + ': Handoff says where to paste and that copying is not execution');
+  await m.getByRole('button', { name: 'Copy approved handoff', exact: true }).click();
   await waitStatus(page, /Prepared; not submitted/);
   check(true, tag + ': copy says Prepared; not submitted');
   await shot('5-handoff');
-  // 6. pause (capture keeps running) and resume execution
+  // 6. pause (capture keeps running) and prepare a continuation
   await pickTask(page, 'ABC-1004');
   await m.getByRole('button', { name: 'Pause task (capture keeps running)', exact: true }).click();
   await waitStatus(page, /Saved/);
   check((await page.locator('.cmp-task > .sec-head .sub').innerText()).includes('Paused'), tag + ': task paused');
+  check(/Nothing is submitted or run\./.test(await m.locator('[data-section="continuation"]').innerText()), tag + ': Prepare continuation says nothing is submitted or run');
   await m.getByText('I reviewed the continuation').click();
-  await m.getByRole('button', { name: 'Resume Execution', exact: true }).click();
+  await m.getByRole('button', { name: 'Prepare continuation', exact: true }).click();
   await waitStatus(page, /Saved/);
-  check((await page.locator('.cmp-task > .sec-head .sub').innerText()).includes('Execution ready'), tag + ': Resume Execution prepared a continuation');
+  check((await page.locator('.cmp-task > .sec-head .sub').innerText()).includes('Execution ready'), tag + ': Prepare continuation prepared a continuation');
   await shot('6-resume');
-  // 7. verify requirements: ledger with three separate measures
+  // 7. recheck saved evidence: ledger with three separate measures (no tests run)
   await pickTask(page, 'ABC-1006');
-  await openTab(page, 'Verification');
-  await m.getByRole('button', { name: 'Verify Requirements', exact: true }).click();
+  await openTab(page, 'Evidence');
+  check(/does not run tests/.test(await m.locator('.cmp-verify').innerText()), tag + ': Recheck saved evidence says it does not run tests');
+  await m.getByRole('button', { name: 'Recheck saved evidence', exact: true }).click();
   await waitStatus(page, /Saved/);
   const ver = await page.locator('.cmp-verify').innerText();
   check(/Plan coverage/.test(ver) && /Implementation progress/.test(ver) && /Functional verification/.test(ver), tag + ': three separate measures');
@@ -181,17 +434,41 @@ async function walkthrough(page, tag) {
   const clip = await page.evaluate(() => navigator.clipboard.readText());
   check(clip.includes('QA note (mine)') && !/@|[A-Za-z]:\\/.test(clip), tag + ': copy re-reads the current draft, redacted');
   await shot('8-drafts');
-  // 9. attention: snooze a required delivery reminder (it stays in the full list), then show it again
-  const att = page.locator('.cmp-att');
-  await att.locator('li', { hasText: 'View UAT evidence' }).first().getByRole('combobox').selectOption('1d');
+  // 9. Updates: snooze a required delivery reminder (it stays inspectable in the quiet list), show it again;
+  // acknowledge an item on page 3 and the same page is read again
+  await page.getByRole('link', { name: /^Updates/ }).first().click();
+  await page.locator('.cmp-range').waitFor({ timeout: 15000 });
+  const total0 = +(/(\d+) active alerts?/.exec(await page.locator('.cmp-up-total').innerText()) || [0, 0])[1];
+  check(total0 >= 50, tag + ': Updates lists every active alert (' + total0 + ')');
+  await page.locator('.cmp-att-item', { hasText: 'View UAT evidence' }).first().getByRole('combobox').selectOption('1d');
   await waitStatus(page, /Snoozed for 1 day/);
-  check(/1 hidden \(0 acknowledged, 1 snoozed\)/.test(await att.innerText()), tag + ': a snooze is counted as hidden');
-  await att.getByRole('button', { name: 'Show all (4)', exact: true }).click();
-  check(/Snoozed until/.test(await att.innerText()), tag + ': a snoozed required item stays in the full list');
-  await shot('9-attention');
-  await att.locator('li', { hasText: 'View UAT evidence' }).first().getByRole('button', { name: 'Show again', exact: true }).click();
+  await waitText(page, '.cmp-up-total', new RegExp('^' + (total0 - 1) + ' active alert'));
+  check(true, tag + ': a snooze leaves ' + (total0 - 1) + ' active alerts');
+  await page.getByLabel('Acknowledged & snoozed').check();
+  await page.locator('.cmp-att-item', { hasText: 'View UAT evidence' }).waitFor({ timeout: 15000 });
+  const quiet = await page.locator('.cmp-att-item', { hasText: 'View UAT evidence' }).innerText();
+  check(/\(required\)/.test(quiet) && /Snoozed until/.test(quiet), tag + ': the snoozed required item stays listed and labelled');
+  await shot('9-updates-quiet');
+  await page.locator('.cmp-att-item', { hasText: 'View UAT evidence' }).getByRole('button', { name: /^Show again/ }).click();
   await waitStatus(page, /Shown again/);
-  check(!/hidden \(/.test(await att.innerText()), tag + ': Show again restores it');
+  await page.getByLabel('Active', { exact: true }).check();
+  await waitText(page, '.cmp-range', new RegExp('Showing 1–10 of ' + total0));
+  check(true, tag + ': Show again restores it (' + total0 + ' active)');
+  for (const want of ['Showing 11–', 'Showing 21–']) {
+    await page.getByRole('button', { name: 'Next', exact: true }).click();
+    await page.waitForFunction((w) => document.querySelector('.cmp-range').innerText.startsWith(w), want, { timeout: 15000 });
+  }
+  const acked = await page.locator('[data-alert]').first().getAttribute('data-alert');
+  await page.locator('[data-alert]').first().getByRole('button', { name: /^Acknowledge/ }).click();
+  await waitStatus(page, /Acknowledged/);
+  await waitText(page, '.cmp-range', new RegExp('Showing 21–30 of ' + (total0 - 1)));
+  check(await page.locator('[data-alert="' + acked + '"]').count() === 0, tag + ': acknowledging on page 3 reads page 3 again without that alert');
+  await page.getByLabel('Acknowledged & snoozed').check();
+  await page.locator('[data-alert="' + acked + '"]').waitFor({ timeout: 15000 });
+  await page.locator('[data-alert="' + acked + '"]').getByRole('button', { name: /^Show again/ }).click();
+  await waitStatus(page, /Shown again/);
+  check(true, tag + ': and Show again returns it');
+  await shot('9-updates');
   check(!(await overflow(page)), tag + ': no overflow after the walkthrough');
 }
 
@@ -206,12 +483,20 @@ async function keyboard(page, tag) {
     await tabs.first().focus();
     await page.keyboard.press('ArrowRight');
     await page.waitForTimeout(200);  // Tabs moves focus on the next tick
-    const sel =await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('aria-selected'));
+    const sel = await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('aria-selected'));
     check(sel === 'true', tag + ': arrow keys move between task views');
   }
   for (let i = 0; i < 8; i++) await page.keyboard.press('Tab');
   const visible = await page.evaluate(() => { const el = document.activeElement; if (!el || el === document.body) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
   check(visible, tag + ': keyboard focus stays on a visible control');
+  // Updates by keyboard: Next moves the page and focus stays on the page
+  await page.goto(base + '#/companion?view=updates');
+  await page.locator('.cmp-range').waitFor({ timeout: 15000 });
+  await page.getByRole('button', { name: 'Next', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('.cmp-range').innerText.startsWith('Showing 11–'), null, { timeout: 15000 });
+  await page.waitForTimeout(100);
+  check(await page.evaluate(() => document.activeElement && document.activeElement.classList.contains('cmp-range')), tag + ': paging Updates by keyboard keeps focus on the list position');
 }
 
 main().catch((e) => { console.error(e); process.exitCode = 1; });

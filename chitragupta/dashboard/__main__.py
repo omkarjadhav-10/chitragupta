@@ -98,9 +98,9 @@ def main(argv):
         link = url(port(), route)
         opened = False
         if "--no-browser" not in argv:
-            import webbrowser
+            from ..safety import browser
             try:
-                opened = webbrowser.open(link)
+                opened = browser.open_dashboard(link, port(), "cg:dashboard")
             except Exception:  # noqa: BLE001 — printing the address is enough
                 opened = False
         print("%s: %s" % ("Opened" if opened else "Dashboard", link))

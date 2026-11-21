@@ -1,26 +1,28 @@
-// Chitragupta native companion (optional mod). Hooks are wiring only: commands open owned panes, the
-// coordinator reads cached projections through the bridge, and `ui.render` draws from memory.
-// Never here: $.prompt.submit or any prompt edit, $.command.run, permission/authorize/tool.check hooks,
-// model calls, processes, network, files or settings. Every other mod's panes and events pass through.
+// Chitragupta native companion (optional mod). Hooks are wiring only: commands open owned panes, the coordinator
+// reads cached projections through the bridge, and `ui.render` draws from memory.
+// Never here: $.prompt.submit or any prompt edit, $.command.run, permission/authorize/tool.check hooks, model calls,
+// processes, network, files or settings. The one action beyond reading is `companion_open_workspace`, called only
+// from an explicit button press to open an exact local dashboard page. Every other mod's panes and events pass through.
 import { MODULES, PANES } from './panes.js';
 import { band, pane } from './render.js';
 import {
-  S, appearance, chooseDb, close, closed, configure, copyHandoff, copyText, dismiss, leaveDb, newConversation, open,
-  peekLocal, prefs, refresh, reset, selectWorkflow, setDraft, setLocal, setPlanner, startup, submitTicket,
+  S, appearance, back, chooseDb, close, closed, configure, copyHandoff, copyText, go, hide, leaveDb, localOf,
+  newConversation, noteFocus, open, openBrowser, page, prefs, refreshSaved, reset, retry, select, setDraft, setGroup,
+  setLocal, startup, submitTicket, toTask, trace, updates,
 } from './session.js';
 import { clean, ticketArg } from './text.js';
 
 // Plain names: `$.command.register` takes letters, digits, `_` and `-`, so the core plugin's `/cg:` skills
 // (including the global capture control `/cg:pause resume`) can never collide with these.
 const ABOUT = {
-  'cg-panel': 'Open or focus the Chitragupta companion (Focus, Evidence, Attention); reads only',
-  'cg-plan': 'Open the Chitragupta Daily Planner; reads only and never starts coding',
-  'cg-resume': 'Choose a saved Chitragupta task to resume; reads only, capture is unaffected',
+  'cg-panel': 'Open or focus the Chitragupta companion (Task, Tasks, Updates); reads only',
+  'cg-plan': 'Open Chitragupta Tasks to choose a task; reads only and never starts coding',
+  'cg-resume': 'Select a saved Chitragupta task to view; reads only, capture is unaffected',
 };
 
 const HEADLESS = {
   'cg-panel': 'The Chitragupta companion pane needs a terminal or Desktop surface. Use /cg:resume, /cg:plan or /cg:dashboard.',
-  'cg-plan': 'The Daily Planner pane needs a terminal or Desktop surface. Use /cg:plan, cli companion planner or /cg:dashboard.',
+  'cg-plan': 'The Tasks pane needs a terminal or Desktop surface. Use /cg:plan, cli companion planner or /cg:dashboard.',
   'cg-resume': 'The resume pane needs a terminal or Desktop surface. Use /cg:resume <TICKET> or /cg:dashboard.',
 };
 
@@ -38,47 +40,44 @@ async function internal($) {
 
 /** Button and input handlers. Each is created while drawing and runs only on the person's own act. */
 function actions($) {
-  const notice = text => {
-    S.notice = text;
-    $.ui.invalidate('ui.render');
-  };
   return {
-    tab: (view, tab) => () => setLocal($, view, { tab, menu: false }),
-    menu: view => () => setLocal($, view, { menu: !peekLocal(view).menu }),
-    toggle: (view, name) => () => setLocal($, view, { expanded: { ...peekLocal(view).expanded, [name]: !peekLocal(view).expanded[name] } }),
-    trace: (view, index) => () => setLocal($, view, { trace: index }), // Previous / Next: session state only, no read
-    route: (view, text) => () => setLocal($, view, { notice: text, packet: '' }),
-    clearNotice: view => () => setLocal($, view, { notice: '', packet: '' }),
-    dismiss: () => () => dismiss($),
-    open: (kind, ctx) => async () => {
-      const r = await open($, kind, ctx || {});
-      if (!r.opened) notice(clean(r.reason, 120) + '. ' + MODULES[kind].fallback + '.');
-    },
+    go: (view, screen, from) => () => go($, view, screen, from),
+    back: view => () => back($, view),
+    toTask: view => () => toTask($, view),
     close: view => () => close($, view.id),
-    refresh: () => () => {
-      S.notice = '';
-      return refresh($, 'action');
-    },
-    copyCommand: view => press => copyText($, view, '/cg:dashboard', press && press.surface,
-      'Copied /cg:dashboard. Paste it at the prompt yourself when you are ready.'),
+    select: (target, from) => () => select($, target, { from }),
+    browser: (dest, ctx, label) => () => openBrowser($, dest, ctx, label),
     copyHandoff: (view, workflow) => press => copyHandoff($, view, workflow, press && press.surface),
-    selectWorkflow: (workflow, ticket) => async () => {
-      const r = await selectWorkflow($, workflow, ticket);
-      if (r && !r.opened) notice(clean(r.reason, 120));
+    copyAddress: address => press => copyText($, address, press && press.surface, 'Copied the address. Paste it into your browser yourself.'),
+    refresh: () => () => refreshSaved($),
+    retry: () => () => retry($),
+    hide: () => () => hide($),
+    page: (view, name, dir, data, scope) => () => page($, view, name, dir, data, scope),
+    updates: (view, patch) => () => updates($, view, patch),
+    group: (view, group) => () => setGroup($, view, group),
+    setLocal: (view, patch) => () => setLocal($, view, patch),
+    trace: id => () => trace($, id), // Previous / Next requirement: session state only, by stable ID, no read
+    alert: (view, item, from) => () => {
+      localOf(view).alert = item; // viewing an alert changes nothing else: not the selection, not its state
+      return go($, view, 'alert', from);
     },
     draft: view => value => setDraft(view, value),
     submitTicket: view => value => submitTicket($, view, value),
-    dbDraft: () => value => {
-      S.dbDraft = String(value || '').slice(0, 60);
+    filterText: view => value => {
+      const l = localOf(view);
+      const tasks = l.pages.tasks || { cursors: [], sub: 0 };
+      setLocal($, view, { filterText: String(value || '').slice(0, 60), pages: { ...l.pages, tasks: { ...tasks, sub: 0 } } });
     },
-    chooseDb: () => value => chooseDb($, value),
+    dbDraft: view => value => {
+      localOf(view).dbDraft = String(value || '').slice(0, 60);
+    },
+    chooseDb: view => value => chooseDb($, view, value),
     leaveDb: () => () => leaveDb($),
-    planner: (view, patch) => () => setPlanner($, view, patch),
     appearance: patch => () => appearance($, patch),
   };
 }
 
-/** One explicit command: open or focus an owned pane. Never forwards to another command or the prompt. */
+/** One explicit command: open or focus the pane. Never forwards to another command or the prompt. */
 async function command($, name, args) {
   if (S.internal) return {};
   if (!S.interactive) return { text: HEADLESS[name] };
@@ -90,17 +89,18 @@ async function command($, name, args) {
   }
   if (raw && !ticket) return { text: 'Use /' + name + ' [TICKET], for example /' + name + ' ABC-1001.' };
   let result;
-  if (name === 'cg-plan') {
-    result = await open($, 'planner', {}, { pinned: ticket ? [ticket] : [], reread: Boolean(ticket),
-      notice: ticket ? ticket + ' is pinned to the top for this session.' : undefined });
+  if (ticket && name === 'cg-plan') {
+    // Tasks with the key typed in: Find looks it up; nothing is selected or started by the command itself.
+    result = await open($, 'companion', { screen: 'tasks' });
+    localOf(S.views.get(MODULES.companion.id)).draft = ticket;
   } else if (ticket) {
-    S.select = { ticket };
-    S.notice = '';
-    result = await open($, 'companion', {}, { tab: 'focus', reread: true });
-  } else if (name === 'cg-resume') {
-    result = await open($, 'planner', {}, { notice: 'Choose a task to resume. Resuming never starts coding; capture keeps running.' });
+    // Look the ticket up and select it for viewing only after the read succeeds; nothing starts.
+    result = await open($, 'companion', { screen: 'task' });
+    if (result.opened) await select($, { ticket }, {});
+  } else if (name === 'cg-plan' || name === 'cg-resume') {
+    result = await open($, 'companion', { screen: 'tasks' });
   } else {
-    result = await open($, 'companion', {}, {});
+    result = await open($, 'companion', {});
   }
   if (!result.opened) return { text: clean(result.reason, 160) + '. ' + MODULES.companion.fallback + '.' };
   if (!result.placed) return { text: 'The pane is open but not shown here (' + (result.reason || 'no surface places it') + '). ' + MODULES.companion.fallback + '.' };
@@ -138,6 +138,12 @@ export function register(on, options) {
     return next(e);
   }).catch(($, e, next) => next(e));
 
+  // Where the person moves the focus ring in our panes: a later read leaves it there. Observed only; never moved.
+  on('ui.focus', { component: 'Pane' }, ($, e, next) => {
+    noteFocus(e);
+    return next(e);
+  }).catch(($, e, next) => next(e));
+
   on('ui.render', { component: 'Pane' }, ($, e, next) => {
     const mod = PANES.get(e.requestId);
     if (!mod || S.internal) return next(e);
@@ -155,4 +161,3 @@ export function register(on, options) {
     return band($.ui.resolve(e), e, below);
   });
 }
-

@@ -1,7 +1,7 @@
 {
   "name": "cg-companion",
-  "version": "0.2.0",
-  "description": "Optional Chitragupta native companion: read-only panes over cached projections; requires the adjacent Chitragupta checkout.",
+  "version": "0.3.0",
+  "description": "Optional Chitragupta native companion: one pane over cached projections that opens exact local dashboard pages on request; requires the adjacent Chitragupta checkout.",
   "author": { "name": "Chitragupta contributors" },
   "userConfig": {
     "auto_open": {
@@ -11,7 +11,7 @@
     },
     "prompt_band": {
       "type": "boolean", "title": "Prompt band",
-      "description": "Show one Chitragupta summary line above the prompt, from the last cached read. Off by default.",
+      "description": "Show one line above the prompt: the selected task and its next action, from the last cached read. Off by default.",
       "default": false
     },
     "privacy": {

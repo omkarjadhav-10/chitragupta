@@ -531,7 +531,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(api.setup())
         if path == "/api/companion":
             try:
-                return self.send_json(companion_api.read(q("operation") or "snapshot", q("workflow"), q("ticket"), q("cursor")))
+                return self.send_json(companion_api.read(q("operation") or "snapshot", q("workflow"), q("ticket"), q("cursor"),
+                                                      q("status")))
             except PermissionError as e:
                 return self.send_json({"error": str(e), "revoke": True}, 403)
             except (ValueError, TypeError) as e:

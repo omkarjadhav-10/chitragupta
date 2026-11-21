@@ -11,7 +11,7 @@ SAFETY = os.path.join(PKG, "safety")
 # The dashboard server is the one listener: it binds 127.0.0.1 only (rule 9, tested in test_dashboard).
 LISTENER = os.path.join(PKG, "dashboard", "server.py")
 
-BANNED_MODULES = {"subprocess", "socket", "http.client", "urllib.request", "ctypes", "tempfile"}
+BANNED_MODULES = {"subprocess", "socket", "http.client", "urllib.request", "ctypes", "tempfile", "webbrowser"}
 BANNED_CALLS = {
     ("os", "system"), ("os", "popen"), ("os", "startfile"), ("os", "remove"), ("os", "unlink"), ("os", "rename"),
     ("os", "renames"), ("os", "replace"), ("os", "rmdir"), ("os", "removedirs"), ("os", "makedirs"), ("os", "mkdir"),

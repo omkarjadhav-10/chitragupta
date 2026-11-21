@@ -1,50 +1,78 @@
-// MOD-02A: the registry of Chitragupta workflow modules. The mod opens, focuses, closes and draws only these
-// namespaced pane IDs; any other pane or event belongs to another mod and passes through untouched.
-// Each module declares its pane, title, tabs, applicability, the bounded projection reads it needs while
-// open, and the fallback destination used where the native pane is unavailable.
+// MOD-02A: the registry of Chitragupta's own panes. The mod opens, focuses, closes and draws only these namespaced
+// pane IDs; any other pane or event belongs to another mod and passes through untouched.
+//
+// One main pane, `cg-companion` (title Chitragupta), holds every destination as a replacement body: Task, Tasks,
+// Updates, More and their detail screens. The four older pane IDs stay registered for compatibility (a pane that
+// survived a reload, an old binding); each draws the matching new body for the MAIN selection, never a separate one,
+// and its Back returns to Task. A screen declares the bounded projection reads it needs while it is shown.
 
 const OK = Object.freeze({ ok: true });
 const withPrivacy = (req, prefs) => (prefs.privacy ? { ...req, privacy: true } : req);
 
+export const NAV = ['task', 'tasks', 'updates'];
+export const SCREEN_NAME = {
+  task: 'Task', tasks: 'Tasks', updates: 'Updates', more: 'More', evidence: 'Evidence', changes: 'Changes',
+  next_step: 'Next step', pr_status: 'PR status', alert: 'Alert', attempts: 'Choose an attempt',
+  plan_details: 'Plan details', database: 'Database', sources: 'Source status', appearance: 'Appearance', help: 'Advanced help',
+};
+export const NATIVE_PAGE = 5;     // cards / rows per native page
+export const ALERT_PAGE = 10;     // the attention read's own page
+
+/** The backend cursor of a paged list's current backend page (a stack, so Previous can return). */
+export const pageCursor = (pages, name) => {
+  const p = pages && pages[name];
+  return p && p.cursors.length ? p.cursors[p.cursors.length - 1] : undefined;
+};
+
+/** The reads one screen needs for the committed selection `ctx` ({ workflow, ticket, db }). */
+export function screenReads(screen, ctx, local, task, prefs) {
+  const wf = ctx.workflow || null;
+  const t = ctx.ticket || null;
+  const p = req => withPrivacy(req, prefs);
+  switch (screen) {
+    case 'task':
+    case 'next_step':
+    case 'pr_status':
+      return wf ? [p({ operation: 'detail', workflow: wf })] : [];
+    case 'evidence':
+      return [
+        ...(wf ? [p({ operation: 'detail', workflow: wf }), { operation: 'verification', workflow: wf, cursor: pageCursor(task.pages, 'verification') }] : []),
+        ...(t ? [p({ operation: 'graph_summary', ticket: t, cursor: pageCursor(task.pages, 'graph') })] : []),
+      ];
+    case 'changes':
+      return wf ? [{ operation: 'changes', workflow: wf, cursor: pageCursor(task.pages, 'changes') }] : [];
+    case 'tasks':
+      return [p({ operation: 'planner', group: local.group && local.group !== 'all' ? local.group : undefined,
+        cursor: pageCursor(local.pages, 'tasks') })];
+    case 'updates':
+      return [p({ operation: 'attention', status: local.status === 'quiet' ? 'quiet' : undefined,
+        ticket: local.filter === 'task' && t ? t : undefined, cursor: pageCursor(local.pages, 'updates') })];
+    case 'plan_details':
+      return wf ? [p({ operation: 'review', workflow: wf })] : [];
+    case 'database':
+      return ctx.db && (ctx.db.flow || ctx.db.investigation) ? [p({ operation: 'database', ...ctx.db })] : [];
+    default:
+      return [];
+  }
+}
+
+const reads = (ctx, local, task, prefs) => screenReads(local.screen, ctx, local, task, prefs);
+
 export const MODULES = Object.freeze({
   companion: {
-    kind: 'companion', id: 'cg-companion', title: 'Chitragupta', persistent: true,
-    tabs: ['focus', 'evidence', 'attention'],
-    applicable: () => OK,
-    // the task's detail and, for its ticket, one Evidence Graph summary (the Evidence tab's Requirement trace)
-    reads: (ctx, local, prefs) => [
-      ...(ctx.workflow ? [withPrivacy({ operation: 'detail', workflow: ctx.workflow }, prefs)] : []),
-      ...(ctx.ticket ? [withPrivacy({ operation: 'graph_summary', ticket: ctx.ticket }, prefs)] : []),
-    ],
+    kind: 'companion', id: 'cg-companion', title: 'Chitragupta', persistent: true, home: 'task',
+    applicable: () => OK, reads,
     fallback: 'Text and dashboard: /cg:resume or /cg:plan, or /cg:dashboard then Companion',
   },
-  planner: {
-    kind: 'planner', id: 'cg-planner', title: 'Daily Planner', tabs: [],
-    applicable: () => OK,
-    reads: (ctx, local, prefs) => [withPrivacy({ operation: 'planner', group: local.group || undefined,
-      cursor: local.cursor || undefined, pinned: local.pinned && local.pinned.length ? local.pinned : undefined }, prefs)],
-    fallback: 'Text: /cg:plan or cli companion planner; dashboard: /cg:dashboard then Companion',
-  },
-  review: {
-    kind: 'review', id: 'cg-review', title: 'Jev Review', tabs: [],
-    applicable: ctx => (ctx.workflow ? OK : { ok: false, reason: 'Choose a task with a saved plan first' }),
-    reads: (ctx, local, prefs) => [withPrivacy({ operation: 'review', workflow: ctx.workflow }, prefs),
-      { operation: 'jobs', workflow: ctx.workflow }],
-    fallback: 'Text: cli companion review <task>; dashboard: /cg:dashboard then Companion, Jev Review tab',
-  },
-  database: {
-    kind: 'database', id: 'cg-database', title: 'Database Investigation', tabs: ['focus', 'evidence', 'attention'],
-    applicable: () => OK,
-    reads: (ctx, local, prefs) => (ctx.flow || ctx.investigation
-      ? [withPrivacy({ operation: 'database', flow: ctx.flow, investigation: ctx.investigation }, prefs)] : []),
-    fallback: 'Dashboard: /cg:dashboard then Database (#/db); text: /cg:trace <TICKET> shows the recorded flow',
-  },
-  pr: {
-    kind: 'pr', id: 'cg-pr', title: 'PR Review', tabs: [],
-    applicable: ctx => (ctx.workflow ? OK : { ok: false, reason: 'Choose a task first' }),
-    reads: (ctx, local, prefs) => [withPrivacy({ operation: 'detail', workflow: ctx.workflow }, prefs)],
-    fallback: 'Text: /cg:ticket <TICKET>; dashboard: /cg:dashboard then the ticket\'s Delivery tab',
-  },
+  // Compatibility IDs: the same bodies, bound to the main selection.
+  planner: { kind: 'planner', id: 'cg-planner', title: 'Chitragupta', home: 'tasks', applicable: () => OK, reads,
+    fallback: 'Text: /cg:plan; dashboard: /cg:dashboard then Companion' },
+  review: { kind: 'review', id: 'cg-review', title: 'Chitragupta', home: 'plan_details', applicable: () => OK, reads,
+    fallback: 'Dashboard: /cg:dashboard then Companion, Review' },
+  database: { kind: 'database', id: 'cg-database', title: 'Chitragupta', home: 'database', applicable: () => OK, reads,
+    fallback: 'Dashboard: /cg:dashboard then Database (#/db)' },
+  pr: { kind: 'pr', id: 'cg-pr', title: 'Chitragupta', home: 'pr_status', applicable: () => OK, reads,
+    fallback: 'Dashboard: /cg:dashboard then the ticket\'s Branches & PRs tab' },
 });
 
 /** Own pane ID -> module. Nothing outside this map is ever opened, closed, focused or drawn. */
@@ -52,15 +80,14 @@ export const PANES = new Map(Object.values(MODULES).map(m => [m.id, m]));
 
 export const own = id => PANES.has(id);
 
-/** The session-local UI state of one view (never workflow truth, never persisted). */
+/** The session-local UI state of one pane (never workflow truth, never persisted to disk). */
 export function freshLocal(mod) {
-  return { tab: mod.tabs[0] || 'main', expanded: {}, draft: '', cursor: null, group: null, pinned: [],
-    menu: false, notice: '', packet: '', page: 0, trace: null };   // trace: the selected requirement's row index
+  return { screen: mod.home, back: [], pages: {}, group: null, status: 'active', filter: 'all', filtersOpen: false,
+    draft: '', filterText: '', message: '', lookup: null, alert: null, attempts: null, dbDraft: '', dbNotice: '',
+    packet: '' };
 }
 
-/** The narrow context reference a temporary module is bound to; the key of its UI state. */
-export function contextKey(kind, ctx) {
-  if (kind === 'review' || kind === 'pr') return ctx.workflow || '';
-  if (kind === 'database') return ctx.flow || ctx.investigation || '';
-  return '';
+/** Per-task detail state (requirement by stable ID, paged positions), kept for the session per workflow/ticket. */
+export function freshTask() {
+  return { traceId: null, pages: {} };
 }

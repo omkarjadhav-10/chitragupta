@@ -288,14 +288,19 @@ def _compact(req, view, out_edges, privacy):
         if pr:
             break
     run = None
-    current = req["revision"].get("id")
-    for e in out_edges.get(current, []):
-        target = nodes.get(e["dst"])
-        if e["type"] == "SUPPORTED_BY" and target and target["type"] == "test_run":
-            a = target["attrs"]
-            run = "%s; observed at %s" % (a.get("status"), str(a.get("head") or "unknown")[:7] or "unknown")
-            break
     c, gap = req["combined"], None
+    current = req["revision"].get("id")
+    runs = [nodes[e["dst"]]["attrs"] for e in out_edges.get(current, [])
+            if e["type"] == "SUPPORTED_BY" and nodes.get(e["dst"]) and nodes[e["dst"]]["type"] == "test_run"]
+    if runs:
+        # The excerpt explains the combined state: a failing combination shows a failing run, never an unexplained
+        # first pass. A run that does not explain it is labelled as another recorded result.
+        failing = c["verification"]["state"] == "Failed"
+        bad = [a for a in runs if str(a.get("status") or "").lower() in ("failed", "failure", "error", "fail")]
+        a = bad[0] if failing and bad else runs[0]
+        explains = (a in bad) == failing
+        run = "%s%s; observed at %s" % ("" if explains else "Other recorded result: ", a.get("status"),
+                                        str(a.get("head") or "unknown")[:7] or "unknown")
     if c["verification"]["state"] == "Failed":
         gap = c["verification"]["reason"]
     else:

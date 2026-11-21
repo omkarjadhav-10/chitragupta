@@ -3,9 +3,10 @@
     python scripts/ui/companion.py [SHOTS_DIR]
 
 Builds tasks in every planner stage through the backend's own actions (frozen clock, synthetic ABC-… tickets,
-acme.test), serves the dashboard from this checkout on a free port and runs scripts/ui/companion-check.js. Generate
-Plan and Improve Plan run through the real job code with an injected stub caller in this process: no model, no
-provider, no Jira or database call, and every other process start is a tripwire. Needs scripts/ui/node_modules
+acme.test) plus exactly 50 active recorded alerts for Updates paging, serves the dashboard from this checkout on a free port and runs scripts/ui/companion-check.js. Generate
+Plan and Improve Plan run through the real job code with an injected stub caller in this process (the first
+ABC-1003 call times out once, so the walk can retry it explicitly): no model, no provider, no Jira or database call,
+and every other process start is a tripwire. Needs scripts/ui/node_modules
 (playwright-core driving the installed Chrome or Edge); nothing is installed here.
 """
 import datetime as dt
@@ -23,11 +24,16 @@ from chitragupta import common, companion, companionjobs, store, workflowstore  
 from chitragupta.dashboard import server  # noqa: E402
 
 CALLS = []
+FAIL_ONCE = set()  # ticket keys whose next stub call times out once (outcome unknown), for the explicit-retry walk
 
 
 def stub_caller(prompt, text, cfg, timeout=None):
     """Stands in for the constrained Claude call: a fixed, valid plan output. Counted, never a real call."""
     CALLS.append(prompt)
+    hit = next((k for k in sorted(FAIL_ONCE) if k in (text or "")), None)
+    if hit:
+        FAIL_ONCE.discard(hit)
+        raise TimeoutError("synthetic timeout after possible acceptance")
     out = {"summary": "Filter orders by status and keep the choice.",
            "approach": "Add a status filter to the order list and persist the selection per user.",
            "steps": [{"id": "filter", "text": "Add the status filter to the order list", "criteria": ["ac1"]},
@@ -99,6 +105,16 @@ class Fixture(Base):
         workflowstore.save(rec, rec["revision"], lambda r: None)
         return a
 
+    def alerts50(self):
+        """Updates paging: 46 more branch alerts (23 on ABC-1002, 23 on ABC-1006), so the profile has exactly 50
+        active recorded alerts: five pages of ten."""
+        for key in ("ABC-1002", "ABC-1006"):
+            tk = self.tk(key)
+            tk["git"] = dict(tk.get("git") or {"repos": {}}, alerts=[
+                {"kind": "behind", "text": "feature/%s is behind main in svc-%02d" % (key, i), "repo": "svc-%02d" % i}
+                for i in range(1, 24)])
+            common.write_json(store.ticket_path(key), tk)
+
 
 def main(argv):
     shots = os.path.abspath(argv[0]) if argv else os.path.join(ROOT, "notes", "local-tests", "companion-review-assets")
@@ -106,6 +122,8 @@ def main(argv):
     srv = None
     try:
         fx.build()
+        fx.alerts50()
+        FAIL_ONCE.add("ABC-1003")  # its first Generate times out once: the walk retries it explicitly
         cfg = common.load_config()
 
         def spawn(jid, cfg=None):  # the runner, in this process, with the stub caller

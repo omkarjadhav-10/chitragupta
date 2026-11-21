@@ -121,7 +121,8 @@ validates plans; `companionjobs` queues the explicit paid jobs (reservation in `
 `agent companion-job <job>`); `jev` is the evaluation adapter whose production transport is blocked. `companiondrafts` (deterministic audience drafts and the decision view), `companionimpact` (impact from recorded links and cached database impact) and `companionattention` (per-profile acknowledge / snooze, presentation only) feed the same projections. CI check runs of your open GitHub PRs are read by `hosts.ci_refresh` inside `gittrack`'s PR refresh and kept per head in the ticket's `git.repos.<repo>.ci`. `companionviews`
 is the one bounded projection service for the dashboard (`/api/companion`, `app/pages/companion.js`,
 `dashboard/companion_api.py`), the CLI (`cli companion`, `/cg:plan`, `/cg:resume`) and the optional native mod's
-read-only MCP bridge (`companion_mcp`, packaged in `companion/`).
+MCP bridge (`companion_mcp`, packaged in `companion/`: the read-only `companion_read` plus one navigation action,
+`companion_open_workspace`, served by `companionnav` and opened through `safety/browser.py`).
 
 ## Runtime layout
 
