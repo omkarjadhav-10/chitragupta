@@ -33,6 +33,7 @@ Two layers make this hold:
 ## Chitragupta's own writes — the complete list
 
 - files in the data home and in `%USERPROFILE%\.chitragupta\`
+  - among them the Evidence Graph's own files, in the data home only: the index `.worklog\cache\evidence-graph.sqlite`, the per-ticket history `data\graph\<KEY>.json` (an unreadable one is moved aside as `<KEY>.json.corrupt-<time>`, never deleted) and its lock `.worklog\locks\evidence-graph.lock`. It adds no guard and no exception: it writes through `safety.paths`, and building or reading it starts no process and opens no connection ([evidence-graph.md](evidence-graph.md))
 - `~/.claude/skills/chitragupta/` and the `chitragupta` block in `~/.claude/CLAUDE.md` (plus its one backup, `CLAUDE.md.chitragupta.bak`)
 - Setup, doctor and uninstall may create, repair or remove Chitragupta's own scheduled job only: on Windows the `Chitragupta` task (when Task Scheduler refuses it, the one hidden launcher `Chitragupta.vbs` in your Startup folder), on macOS the LaunchAgent `dev.chitragupta.tick` in `~/Library/LaunchAgents/`, on Linux the user units `chitragupta.service`/`chitragupta.timer` in `~/.config/systemd/user/`, or one crontab line marked `# chitragupta`. `launchctl`, `systemctl --user` and `crontab` may be run only for those. (See [scheduling.md](scheduling.md).)
 - the dashboard's `Chitragupta.url` shortcut in the Start menu (and on the Desktop when you ask for it)

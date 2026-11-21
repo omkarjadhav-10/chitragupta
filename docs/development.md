@@ -143,6 +143,17 @@ covers the selection-scoped next action, the suggestion, the paged `attention` r
 browser check (`python scripts/ui/companion.py notes/local-tests/companion-redesign`) also lands every `view` and
 `section` deep link and pages a 50-alert Updates fixture.
 
+### Evidence Graph
+
+`tests/test_graph_*.py` and `tests/test_observed_head.py` cover the model and its status rules, the builder from
+cached records, the index and history files (publish order, recovery, the lock, rebuild), the three views (bounds,
+paging, scope and privacy, no write, no process or connection on a read), Resume and the dashboard route and page.
+`tests/test_graph_scale.py` builds two synthetic homes (200 tickets, and one ticket at every cap) and asserts only
+the guards; set `CG_SCALE_REPORT=1` to print the timings, peak memory and file sizes recorded in
+[evidence-graph.md](evidence-graph.md#performance-measured). It takes a few minutes. `python scripts/ui/run.py`
+builds the graph of the synthetic tickets (`scripts/ui/graphhome.py`) and walks the `#/graph` page with the other
+browser checks.
+
 ## Scans
 
 ```
