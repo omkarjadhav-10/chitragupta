@@ -449,6 +449,9 @@ class ToolMapTests(Case):
         real_claude_json = self._real_mcp[1]
         old = os.environ.get("CLAUDE_CONFIG_DIR")
         os.environ["CLAUDE_CONFIG_DIR"] = d
+        # the one reader is plugin.claude_json_path: the tests' own Claude folder (CHITRAGUPTA_CLAUDE_DIR) would win;
+        # isolate() restores every CHITRAGUPTA_* variable afterwards
+        os.environ.pop("CHITRAGUPTA_CLAUDE_DIR", None)
         try:
             self.assertIn(DB, real_claude_json()["mcpServers"])
         finally:

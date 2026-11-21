@@ -21,7 +21,14 @@ from chitragupta import (common, companion, companion_mcp, companionevidence as 
 from chitragupta.companionexecution import record_dispatch
 
 READS = ("snapshot", "planner", "detail", "review", "plan", "changes", "verification", "jobs", "handoff", "database",
-         "drafts")
+         "drafts", "attention", "graph_summary", "graph_trace", "graph_changes")
+
+
+def graph_args(op, rec):
+    """The graph operations take a ticket (and a requirement for the trace), not a workflow."""
+    if not op.startswith("graph_"):
+        return {}
+    return dict({"ticket": rec["binding"]["ticket"]}, **({"requirement": "ac1"} if op == "graph_trace" else {}))
 
 
 def tree(*roots):
@@ -99,14 +106,18 @@ class EnvelopeContract(ViewBase):
         for op in READS:
             with self.subTest(op=op):
                 out = self.read(op, workflow=rec["id"]) if op not in ("snapshot", "planner", "database") \
-                    else self.read(op)
+                    and not op.startswith("graph_") else self.read(op, **graph_args(op, rec))
                 self.assertEqual(out["operation"], op)
                 self.assertLessEqual(len(json.dumps(out).encode()), views.MAX_BYTES)
         for bad in ({"operation": "save_plan"}, {"operation": "detail", "workflow": "../../x"},
                     {"operation": "snapshot", "tool": "x"}, {"operation": "plan", "plan": "p_../x"},
                     {"operation": "planner", "group": "everything"}, {"operation": "snapshot", "privacy": "yes"},
                     {"operation": "database", "flow": "f_; DROP"}, {"operation": "snapshot", "pinned": ["x"] * 11},
-                    {"operation": "snapshot", "ticket": "A" * 9000}, "snapshot"):
+                    {"operation": "snapshot", "ticket": "A" * 9000}, "snapshot",
+                    {"operation": "graph_trace", "ticket": "ABC-1001", "requirement": "ac1; x"},
+                    {"operation": "graph_changes", "ticket": "ABC-1001", "since": "1"},
+                    {"operation": "snapshot", "since": 1}, {"operation": "detail", "requirement": "ac1"},
+                    {"operation": "graph_summary"}):
             with self.subTest(bad=str(bad)[:60]):
                 with self.assertRaises(ValueError):
                     views.read(bad)
@@ -137,7 +148,9 @@ class SideEffects(ViewBase):
         with stack:
             for _ in range(10):  # reopening ten times: one view, no growth
                 for op in READS:
-                    if op in ("snapshot", "planner", "database"):
+                    if op.startswith("graph_"):
+                        self.read(op, **graph_args(op, rec))
+                    elif op in ("snapshot", "planner", "database"):
                         self.read(op)
                         self.read(op, workflow=rec["id"]) if op == "snapshot" else None
                     else:
@@ -419,12 +432,13 @@ class Bridge(ViewBase):
         return server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                               "params": {"name": name, "arguments": arguments}})
 
-    def test_bridge_exposes_one_read_only_tool_and_refuses_everything_else(self):
+    def test_bridge_exposes_one_read_tool_one_navigation_action_and_refuses_everything_else(self):
         rec = self.planned()
         server = companion_mcp.Server()
         tools = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
-        self.assertEqual([t["name"] for t in tools], ["companion_read"])
+        self.assertEqual([t["name"] for t in tools], ["companion_read", "companion_open_workspace"])
         self.assertTrue(tools[0]["annotations"]["readOnlyHint"])
+        self.assertFalse(tools[1]["annotations"]["readOnlyHint"], "navigation is labelled truthfully as an action")
         self.assertEqual(tools[0]["inputSchema"]["properties"]["operation"]["enum"], list(views.OPERATIONS))
         ok = self.call(server, "companion_read", {"operation": "detail", "workflow": rec["id"]})["result"]
         self.assertFalse(ok["isError"])

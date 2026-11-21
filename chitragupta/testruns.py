@@ -3,6 +3,7 @@
 The hook keeps only numbers from the tool's output (status, exit code, pass/fail counts: hook._outcome "test"); the
 agent records one `test` per call on the turn's ticket (tk["tests"][id]). The ticket brief cites them as test:<id>.
 """
+import os
 import re
 
 from . import common
@@ -11,8 +12,8 @@ _RUNNERS = re.compile(
     r"(?:^|[;&|(]\s*|\s)(?:"
     r"py\.?test\b|pytest\b"
     r"|(?:python[0-9.]*|py)(?:\s+-[0-9A-Za-z.]+)*\s+-m\s+(?:pytest|unittest)\b"
-    r"|(?:\./)?mvnw?(?:\.cmd)?\s+(?:[^;&|\n]*\s)?(?:test|verify)\b"
-    r"|(?:\./|\.\\)?gradlew?(?:\.bat)?\s+(?:[^;&|\n]*\s)?test\b"
+    r"|(?:\./)?mvnw?(?:\.cmd)?\s+(?:[^;&|\n]*\s)?(?:test|verify)(?![-\w])"
+    r"|(?:\./|\.\\)?gradlew?(?:\.bat)?\s+(?:[^;&|\n]*\s)?test(?![-\w])"
     r"|(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b"
     r"|npx\s+(?:jest|vitest|mocha)\b|jest\b|vitest\b"
     r"|go\s+test\b|dotnet\s+test\b|cargo\s+test\b|bru\s+run\b)", re.I)
@@ -21,14 +22,27 @@ _ECHO = re.compile(r"^\s*(?:echo|cat|ls|dir|type|grep|rg|find)\b", re.I)
 
 def is_test_command(cmd):
     """True when a shell command runs a test runner (pytest, python -m unittest, mvn test, gradle test, npm test,
-    go test, dotnet test, bru run, …)."""
+    go test, dotnet test, bru run, …). A goal that only builds the tests (`mvn test-compile`, `gradle testClasses`)
+    is not a test run."""
+    return runner_part(cmd) is not None
+
+
+_REDIRECT = re.compile(r"\s+(?:\d?>>?|<)\s*(?:&\d|\"[^\"]*\"|'[^']*'|\S+)")
+
+
+def runner_part(cmd):
+    """The part of a (compound) shell command that runs the test runner, without its redirections and piped
+    filters: `cd repo && git log -2 && mvn test -pl app > out.log 2>&1 | tail` -> `mvn test -pl app`. None when no
+    part runs a test runner."""
     cmd = str(cmd or "")[:2000]
     if not cmd.strip():
-        return False
+        return None
     for part in re.split(r"&&|\|\||;|\n", cmd):
-        if part.strip() and not _ECHO.match(part) and _RUNNERS.search(" " + part.strip()):
-            return True
-    return False
+        part = part.strip()
+        if part and not _ECHO.match(part) and _RUNNERS.search(" " + part):
+            part = part.split("|", 1)[0].strip()  # `mvn test | tail -5`: the runner itself
+            return " ".join(_REDIRECT.sub("", " " + part).split()) or part
+    return None
 
 
 _WORDS = {"passed": "passed", "pass": "passed", "passing": "passed", "ok": "passed", "succeeded": "passed",
@@ -111,6 +125,39 @@ def outcome(resp):
 
 
 KEEP = 50  # newest test records kept per ticket
+HEAD_BASIS = "observed after run"
+_CHDIR = re.compile(r"(?i)(?:^|[\s;&|(){}`])(?:cd|chdir|pushd|popd|set-location)(?=[\s;&|)]|$)")
+_ELSEWHERE = re.compile(r"(?:^|\s)-C(?=[\s=]|$)|--git-dir|--work-tree")
+_MOVES_HEAD = re.compile(r"(?i)(?:^|[\s;&|(){}`])git(?:\.exe)?\s[^;&|\n]*?(?<=\s)"
+                         r"(?:checkout|switch|reset|rebase|merge|pull|commit|cherry-pick|revert|stash|worktree|bisect|am)"
+                         r"(?=[\s;&|)]|$)")
+_HEAD_ID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+
+
+def simple_command(cmd):
+    """True when the HEAD seen after this command can be read as an observation about it: the command line neither
+    changes directory (cd, pushd, Set-Location, -C <dir>, --git-dir, --work-tree) nor can move HEAD (git checkout,
+    switch, reset, rebase, merge, pull, commit, cherry-pick, revert, stash, worktree, bisect, am)."""
+    cmd = str(cmd or "")[:2000]
+    return bool(cmd.strip()) and not (_CHDIR.search(cmd) or _ELSEWHERE.search(cmd) or _MOVES_HEAD.search(cmd))
+
+
+def _context(ev, head):
+    """{head, location[, repo_id]} for a test record: the location the hook was in, and the repository's canonical
+    id only when an activity ledger for that very location already records it."""
+    root = ev.get("repo_root")
+    if not isinstance(head, str) or not _HEAD_ID.match(head) or not isinstance(root, str) or not root:
+        return None
+    location = os.path.realpath(root)
+    ctx = {"head": head, "location": location}
+    try:
+        from . import activity
+        repo_id = ((activity.load(location) or {}).get("repo") or {}).get("id")
+        if isinstance(repo_id, str) and repo_id:
+            ctx["repo_id"] = repo_id
+    except Exception:  # noqa: BLE001  (the id is optional; the record is not)
+        pass
+    return ctx
 
 
 def record(store, t, ev, day, sid):
@@ -132,6 +179,9 @@ def record(store, t, ev, day, sid):
         rec["exit"] = oc["exit"]
     if oc.get("counts"):
         rec["counts"] = oc["counts"]
+    ctx = _context(ev, oc.get("head"))
+    if ctx:   # what the hook saw after the command returned: an observation, not the revision the test ran against
+        rec["context"], rec["head_basis"] = ctx, HEAD_BASIS
     from .store import raw_ref
     ref = raw_ref(day, sid, ev.get("_ln"))
     if ref:

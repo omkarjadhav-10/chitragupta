@@ -187,10 +187,11 @@ def enabled(cfg):
     return ((cfg.get("dashboard") or {}).get("autostart", True)) is not False
 
 
-def ensure(cfg=None, timeout=0.15, wait=0.0):
+def ensure(cfg=None, timeout=0.15, wait=0.0, replace=True):
     """Make sure our dashboard (this version or newer) answers on the configured port.
-    -> {"status": started|running|replaced|other|disabled|failed, "url", "port", "version"?, "pid"?, "detail"?}.
-    `wait` > 0 polls that long for a freshly spawned server to answer."""
+    -> {"status": started|running|replaced|older|other|disabled|failed, "url", "port", "version"?, "pid"?, "detail"?}.
+    `wait` > 0 polls that long for a freshly spawned server to answer. `replace=False` never stops an older running
+    dashboard of ours: it reports `older` and leaves it alone (the Companion's browser buttons use this)."""
     try:
         cfg = cfg if cfg is not None else common.load_config()
         p = port(cfg)
@@ -208,6 +209,9 @@ def ensure(cfg=None, timeout=0.15, wait=0.0):
                             detail="a Chitragupta dashboard for another data home (%s) holds the port" % h.get("home"))
             if vtuple(h["version"]) >= vtuple(VERSION):
                 return dict(out, status="running", version=h["version"], pid=h["pid"])
+            if not replace:
+                return dict(out, status="older", version=h["version"], pid=h["pid"],
+                            detail="an older dashboard %s is running; it was left alone" % h["version"])
             r = stop(p, max(timeout, 1.5))
             if not r["stopped"]:
                 return dict(out, status="other", version=h["version"], pid=h["pid"],

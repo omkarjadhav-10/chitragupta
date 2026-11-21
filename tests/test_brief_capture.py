@@ -134,9 +134,26 @@ class TestRuns(Isolated, unittest.TestCase):
         yes = ["pytest -q tests/test_cancel.py", "py -3 -m unittest tests.test_cancel", "python -m pytest -x",
                "mvn -q test -Dtest=CancelTest", "./gradlew test", "npm test", "npm run test -- cancel", "go test ./...",
                "dotnet test Shop.sln", "bru run --env QA", "cd shop && pytest"]
-        no = ["git status", "cat test.txt", "npm install", "echo pytest is great > notes.txt", "ls tests"]
+        no = ["git status", "cat test.txt", "npm install", "echo pytest is great > notes.txt", "ls tests",
+              "mvn -pl shop test-compile > /tmp/tc.log 2>&1", "./gradlew testClasses", "mvn -q test-jar:test-jar"]
         self.assertEqual([c for c in yes if not testruns.is_test_command(c)], [])
         self.assertEqual([c for c in no if testruns.is_test_command(c)], [])
+
+    def test_runner_part(self):
+        """The part of a compound command that runs the tests, without the cd / git / redirections around it."""
+        from chitragupta import testruns
+        cases = {
+            'cd /src/shop && git log -2 && mvn -B -pl shop test "-Dtest=Cancel*" > "$TMPDIR/t.log" 2>&1; echo $?':
+                'mvn -B -pl shop test "-Dtest=Cancel*"',
+            "pytest -q tests/test_cancel.py 2>&1 | tail -5": "pytest -q tests/test_cancel.py",
+            "npm test": "npm test",
+            "cd shop && mvn test-compile && mvn test -Dtest=CancelTest": "mvn test -Dtest=CancelTest",
+        }
+        for cmd, want in cases.items():
+            with self.subTest(cmd=cmd):
+                self.assertEqual(testruns.runner_part(cmd), want)
+        for cmd in ("git status && git log -2", "mvn test-compile", ""):
+            self.assertIsNone(testruns.runner_part(cmd))
 
     def test_counts(self):
         from chitragupta import testruns

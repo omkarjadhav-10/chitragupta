@@ -1,6 +1,7 @@
-// ARCH-02 bridge: one server, one read-only tool, allowlisted operations and arguments, bounded both ways.
+// ARCH-02 bridge: one server, the read-only tool plus the one navigation action, allowlisted operations, destinations
+// and arguments, bounded both ways.
 import { expect, test } from 'claude-code/testing';
-import { BridgeError, OPERATIONS, check, classify, read } from '../hooks/bridge.js';
+import { BridgeError, DESTINATIONS, OPERATIONS, check, checkNav, classify, navigate, read } from '../hooks/bridge.js';
 import { CURSOR, FLOW, P1, SERVER, W1, clean, envelope, host } from './host.ts';
 
 /** A stand-in `$` with only the two calls the bridge may make; anything else would throw. */
@@ -14,8 +15,57 @@ function fake(reply: any, conn: any = { isConnected: true, server: SERVER }) {
 }
 const text = (data: unknown, isError = false) => ({ content: [{ type: 'text', text: typeof data === 'string' ? data : JSON.stringify(data) }], isError });
 
-test('the operation allowlist is exactly stage 3a\'s ten projections', () => {
-  expect(Object.keys(OPERATIONS)).toEqual(['snapshot', 'planner', 'detail', 'review', 'plan', 'changes', 'verification', 'jobs', 'handoff', 'database']);
+test('the operation allowlist is the ten projections, the graph summary and the paged attention list', () => {
+  expect(Object.keys(OPERATIONS)).toEqual(['snapshot', 'planner', 'detail', 'review', 'plan', 'changes', 'verification', 'jobs', 'handoff', 'database', 'graph_summary', 'attention']);
+  expect(OPERATIONS.graph_summary).toEqual(['ticket', 'cursor', 'privacy']);
+  expect(OPERATIONS.attention).toEqual(['status', 'ticket', 'cursor', 'privacy']);
+  expect(check({ operation: 'attention', status: 'quiet', ticket: 'ABC-1001', cursor: CURSOR }))
+    .toEqual({ operation: 'attention', status: 'quiet', ticket: 'ABC-1001', cursor: CURSOR });
+  expect(() => check({ operation: 'attention', status: 'all' })).toThrow(BridgeError);
+  expect(() => check({ operation: 'snapshot', status: 'active' })).toThrow(BridgeError);
+  expect(check({ operation: 'planner', group: 'plan_review' })).toEqual({ operation: 'planner', group: 'plan_review' });
+});
+
+test('navigation takes a destination name and validated IDs only; URLs, paths, commands and extras are refused before IPC', () => {
+  expect(Object.keys(DESTINATIONS).sort()).toEqual(['database', 'delivery', 'evidence', 'handoff', 'health', 'new_attempt', 'plan',
+    'profile', 'review', 'setup', 'setup_ticket', 'task', 'trace', 'updates']);
+  expect(checkNav({ destination: 'plan', workflow: W1, section: 'manual', profile_generation: 'g1' }))
+    .toEqual({ destination: 'plan', workflow: W1, section: 'manual', profile_generation: 'g1' });
+  expect(checkNav({ destination: 'trace', ticket: 'ABC-1001', requirement: 'gr_' + '0'.repeat(24) })).toMatchObject({ requirement: 'gr_' + '0'.repeat(24) });
+  expect(checkNav({ destination: 'updates', alert: 'release:ABC-1001:mapping' })).toMatchObject({ alert: 'release:ABC-1001:mapping' });
+  const bad = [null, [], 'profile', { destination: 'url', url: 'http://evil.test' }, { destination: 'profile', url: 'http://127.0.0.1:7419/' },
+    { destination: 'profile', workflow: W1 }, { destination: 'plan', workflow: 'w_../../x' }, { destination: 'plan', workflow: W1, section: '../x' },
+    { destination: 'setup_ticket', ticket: 'abc-1; rm' }, { destination: 'trace', ticket: 'ABC-1001', requirement: 'javascript:1' },
+    { destination: 'database', flow: "f_1' OR 1" }, { destination: 'setup', command: '/cg:dashboard' }, { destination: 'health', path: 'C:/x' },
+    { destination: 'constructor' }, { destination: 'updates', alert: 'http://x' }];
+  for (const args of bad) expect(() => checkNav(args)).toThrow(BridgeError);
+});
+
+test('navigate calls only companion_open_workspace on the own server and returns a sanitized result', async () => {
+  const ok = { schema_version: 1, operation: 'open_workspace', destination: 'plan', label: 'Plan', ticket: 'ABC-1001', state: 'requested',
+    address: 'http://127.0.0.1:7419/#/companion?w=' + W1 + '&view=plan', reason: null, token: 'secret' };
+  const { $, seen } = fake(text(ok));
+  const r = await navigate($, { destination: 'plan', workflow: W1 });
+  expect(seen.call).toEqual([{ server: SERVER, tool: 'companion_open_workspace', args: { destination: 'plan', workflow: W1 } }]);
+  expect(r).toEqual({ state: 'requested', address: ok.address, label: 'Plan', ticket: 'ABC-1001', reason: '', coalesced: false });
+  for (const address of ['http://evil.test/', 'file:///C:/x', 'http://127.0.0.1:7419/api/shutdown']) {
+    const { $: $2 } = fake(text({ ...ok, state: 'launch_failed', address }));
+    expect((await navigate($2, { destination: 'plan', workflow: W1 })).address).toBe(null);
+  }
+  const { $: $3 } = fake(text({ ...ok, destination: 'health' }));
+  await expect(navigate($3, { destination: 'plan', workflow: W1 })).rejects.toThrow('Unsupported navigation reply');
+  const { $: $4, seen: s4 } = fake(text(ok));
+  await expect(navigate($4, { destination: 'plan', url: 'x' })).rejects.toThrow(BridgeError);
+  expect(s4.call).toEqual([]);
+});
+test('graph_summary takes a ticket, a cursor and privacy only, and needs no task', () => {
+  expect(check({ operation: 'graph_summary', ticket: 'ABC-1001', privacy: true }))
+    .toEqual({ operation: 'graph_summary', ticket: 'ABC-1001', privacy: true });
+  expect(check({ operation: 'graph_summary', ticket: 'ABC-1001', cursor: CURSOR })).toMatchObject({ cursor: CURSOR });
+  for (const bad of [{ operation: 'graph_summary', ticket: 'abc-1' }, { operation: 'graph_summary', ticket: 'ABC-1001', workflow: W1 },
+    { operation: 'graph_summary', ticket: 'ABC-1001', requirement: 'ac2' }, { operation: 'graph_trace', ticket: 'ABC-1001' }]) {
+    expect(() => check(bad)).toThrow(BridgeError);
+  }
 });
 
 test('valid requests pass through unchanged', () => {

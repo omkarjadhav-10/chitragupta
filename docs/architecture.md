@@ -6,7 +6,7 @@ Chitragupta has five parts:
 2. **The tick** is a background job that turns those events into notes. It runs from the OS's scheduler (`chitragupta/scheduler.py`: Task Scheduler, launchd, a systemd user timer or cron; see [scheduling.md](scheduling.md)) and uses a stable copy of the engine.
 3. **The data home** holds what the tick writes: plain Markdown and JSON.
 4. **The dashboard** is a local server over the data home. It reads with GET, and writes only through a short allowlist of protected routes (settings and a few actions).
-5. **The MCP server** (`chitragupta/mcpserver.py`) lets Claude Code sessions query the data home through 9 read-only tools. Claude Code starts it over stdio from `bin/cg-mcp`. See [mcp.md](mcp.md).
+5. **The MCP server** (`chitragupta/mcpserver.py`) lets Claude Code sessions query the data home through 14 read-only tools. Claude Code starts it over stdio from `bin/cg-mcp`. See [mcp.md](mcp.md).
 
 Everything is Python standard library code in one package, `chitragupta`. A few modules every part shares:
 
@@ -19,6 +19,7 @@ Everything is Python standard library code in one package, `chitragupta`. A few 
 | `relations.py` | how a repo's base branches relate, and their read-only detection |
 | `hostmcp.py` | PR data through a Git host's read-only MCP server |
 | `share.py`, `scanlib.py` | team sharing and the deny-list / secret scan it gates on ([sharing.md](sharing.md)) |
+| `graphmodel.py`, `graphbuild.py`, `graphstore.py`, `graphviews.py` | the Evidence Graph: its vocabulary and status rules, the builder from cached records, the index and history files, the three read views ([evidence-graph.md](evidence-graph.md)) |
 
 ## Data flow
 
@@ -68,7 +69,7 @@ The `Chitragupta` scheduled task runs `agent tick --from-task` through the stabl
 1. **Ingests** new raw events, plus the transcript safety net: Claude Code transcripts from the last 48 hours whose hooks didn't fire. It applies the hooks' rules (`common.capture_mode`: time-only in the data home and the home folder itself, nothing outside the scope, in an ignored folder or in Chitragupta's folders) to each message's folder, and recovers full content only inside a git repo or an include path. The same rules are checked again whenever raw events are read (ingest, minutes, extraction, fallbacks, backfill; `Agent._captured`, once per folder per run): events from a folder that has since become ignored or out of scope are dropped, and events from a now time-only folder keep only their time and the ticket named.
 2. **Reads extra sources:** your commits in watched repos, Bruno request edits, SQL scripts, `inbox.md` lines and files in `_drop/`; then **branch tracking** (read-only git and the host CLI, no model): events, branches, parents, PRs and each active ticket's delivery check (see [branch-tracking.md](branch-tracking.md)). With release tracking on, `release.py` runs around that check: before it, each ticket's Jira release and per-repo release branch are resolved and pinned; after it, the stages, flags, next steps and reminders are evaluated (see [releases.md](releases.md)). Then the **developer profile** step (`profile.py`) refreshes local identity suggestions daily, reconciles records after an identity or scope change (backed up first) and caches the session-start profile line, and the **activity** step (`activity.py`) updates your per-repository ledger of authored commits and PRs (see [progress.md](progress.md)).
 3. **Extracts.** Once a session has enough new text and is idle, ended or 20 minutes old, it makes one `claude -p` call per chunk. Each call gets a redacted digest, with a `=== TURN ticket=<KEY> (<src>) ===` line where each turn starts; chunks split at turn boundaries, and an item the model leaves without a ticket goes to its turn's ticket (items keep `src`). It returns structured JSON: findings, queries, APIs, tables, request calls, DB-flow steps and worklog lines. If the call fails, it backs off and writes a deterministic fallback summary.
-4. **Merges** the results into `data/` with stable hash ids, so re-running never duplicates anything.
+4. **Merges** the results into `data/` with stable hash ids, so re-running never duplicates anything. After the save, three steps derive records from what was saved, with no model, Git or provider call: `dbingest` (the database graph), `companion` (task evidence checkpoints) and `evidence_graph` (the [Evidence Graph](evidence-graph.md) index; at most 25 tickets or about 2 seconds a run).
 5. **Renders** the changed Markdown. Your `My notes` sections survive every re-render.
 6. **Runs per-ticket features.** It curates the replayable request set (Bruno files, `requests.md`, `replay.sh`; steps that change a shared record are flagged and gated behind `--yes`, see [privacy.md](privacy.md#redaction)) and builds the DB-flow view and artifacts.
 7. **Closes days** after `day_starts_at`. Closing consolidates the summary, the standup and the TODOs, closes TODOs the branch and PR data shows done, and makes one supersession call per ticket that got new items that day (see [Current items](#current-items)).
@@ -121,7 +122,24 @@ validates plans; `companionjobs` queues the explicit paid jobs (reservation in `
 `agent companion-job <job>`); `jev` is the evaluation adapter whose production transport is blocked. `companiondrafts` (deterministic audience drafts and the decision view), `companionimpact` (impact from recorded links and cached database impact) and `companionattention` (per-profile acknowledge / snooze, presentation only) feed the same projections. CI check runs of your open GitHub PRs are read by `hosts.ci_refresh` inside `gittrack`'s PR refresh and kept per head in the ticket's `git.repos.<repo>.ci`. `companionviews`
 is the one bounded projection service for the dashboard (`/api/companion`, `app/pages/companion.js`,
 `dashboard/companion_api.py`), the CLI (`cli companion`, `/cg:plan`, `/cg:resume`) and the optional native mod's
-read-only MCP bridge (`companion_mcp`, packaged in `companion/`).
+MCP bridge (`companion_mcp`, packaged in `companion/`: the read-only `companion_read` plus one navigation action,
+`companion_open_workspace`, served by `companionnav` and opened through `safety/browser.py`).
+
+### 7. Evidence Graph
+
+The [Evidence Graph](evidence-graph.md) traces each requirement on a ticket's cached Jira card to plan steps, code
+changes, commits, test runs, pull requests and release evidence, every link labelled observed, declared, inferred or
+unknown. `graphmodel` is pure (node and edge types, stable ids, the three status rules and the next action);
+`graphbuild` reads canonical records only (`load_inputs`: the ticket record, the cached card, Companion workflow
+records, branch, PR and CI records, activity ledgers) and assembles one ticket's graph without side effects
+(`ticket_graph`); `graphstore` keeps the derived SQLite index (`.worklog/cache/evidence-graph.sqlite`) and the
+per-ticket history file (`data/graph/<KEY>.json`, the one part a rebuild cannot recreate), publishes the history
+first and the index second, recovers an interrupted publish before anything else, and runs the tick step
+`evidence_graph` under its own lock. `graphviews` answers `summary`, `trace` and `changes` (bounded, paged, scope
+checked against the current profile, statuses recombined from the visible workflows at read time) for `cli graph`,
+`/cg:graph`, the MCP tool `get_graph`, `/api/graph` and the dashboard's `#/graph` page, the Companion bridge
+(`graph_summary`, `graph_trace`, `graph_changes`) and Resume. Reads never write, start a process or open a
+connection; verification is always the Companion's ledger, never more.
 
 ## Runtime layout
 
@@ -179,11 +197,14 @@ The default data home is `%USERPROFILE%\Chitragupta`. The file formats are stabl
   data\workflows\<w_…>\                     Companion tasks: checkpoints\<sha256>.json, head.json, jobs\, quarantine\
                                              (local only; see companion.md); .budget.json the paid-call ledger,
                                              .attention.json acknowledged / snoozed attention items
+  data\graph\<KEY>.json                      Evidence Graph: requirement wording over time and the change journal
+                                             (local only; see evidence-graph.md)
   .worklog\
     config.json  state.json  health.json  README.md
     raw\<day>\<session>.jsonl  raw\<day>\time\<session>.jsonl
     cache\  logs\  locks\  backups\  sandbox\  prompts\ (optional overrides)
     cache\profile-candidates.json  cache\profile-context.md   identity suggestions; the session-start profile line
+    cache\evidence-graph.sqlite              the Evidence Graph index (derived; rebuilt by `cli graph rebuild`)
     logs\ticks.jsonl                         the last 50 background runs: ok, error, skipped-busy, skipped-upgrade
     cache\condense\YYYY-MM-DD.json           condensed worklog lines (14 days), shared by the sender and the preview
     resend_requests.json                     ids of recent Resend requests (2-minute double-click window)
@@ -241,7 +262,7 @@ A ticket's `title` comes only from its Jira card or from you (`title_source` `ji
 
 Extraction digests start each activity line with its raw line number (`[10:02 L57]`), and an item the model ties to a line keeps it as `ref: "raw/<day>/<session>.jsonl:<line>"`. An item the model gives no line gets the line of the turn it happened in (the turn's prompt, found by the item's time); an item without a time gets none. An item's time is stored as `HH:MM` even when the model wrote a date with it. An update (`updates: <id>`) from a session older than the item's current version (by day and time, as when a failed session is retried after later days) never replaces its title, detail or confidence: it joins the item's `history` and adds its evidence; a newer one replaces the text as before. How-it-works items carry `phase` (`before` the ticket's fix, `after` it, or `both`); the item kind `risk` holds a regression, side effect or open concern the session showed. Fix items have `state`: `proposed` until a file they name (its repo path, or its file name as a whole word) is changed by an Edit/Write tool call or a commit, then `applied` (with `applied_by` edit or commit, `applied_file`, `applied_at`); nothing turns it back. All of these are optional fields: older items simply have none (a fix without `state` reads as proposed).
 
-A shell call that runs a test runner (pytest, `python -m unittest`, `mvn test`, `gradle test`, `npm test`, `go test`, `dotnet test`, `bru run`, …) becomes a `tests` record on the turn's ticket: `{id, at, day, session, command (redacted, ≤ 200 chars), status passed|failed|interrupted|unknown, exit?, counts?, ref}`. The hook keeps only the status, exit code and counts from the tool's output (`chitragupta/testruns.py`); no model is involved, and the newest 50 per ticket are kept. A failing call that Claude Code reports as a tool error never reaches the PostToolUse hook, so a missing run is not proof that none failed.
+A shell call that runs a test runner (pytest, `python -m unittest`, `mvn test`, `gradle test`, `npm test`, `go test`, `dotnet test`, `bru run`, …) becomes a `tests` record on the turn's ticket: `{id, at, day, session, command (redacted, ≤ 200 chars), status passed|failed|interrupted|unknown, exit?, counts?, ref, context?, head_basis?}`. The hook keeps only the status, exit code and counts from the tool's output (`chitragupta/testruns.py`); no model is involved, and the newest 50 per ticket are kept. The optional `context: {head, location, repo_id?}` with `head_basis: "observed after run"` is the commit HEAD named when the command returned: `common.read_head` reads it from the repository's `.git` files (no process; bounded reads; a linked worktree's own HEAD with the shared refs; unknown for anything malformed, oversized or moving), and only for a command that neither changes directory (`cd`, `pushd`, `Set-Location`, `-C <dir>`, `--git-dir`, `--work-tree`) nor can move HEAD (`git checkout|switch|reset|rebase|merge|pull|commit|cherry-pick|revert|stash|worktree|bisect|am`). `repo_id` comes only from an activity ledger already kept for that location. It states what was checked out after the run, not what the test ran against; working tree, configuration and environment stay unknown, so such a run can be historical or unknown for a task, never current on its own. Records written before this have no `context`. A failing call that Claude Code reports as a tool error never reaches the PostToolUse hook, so a missing run is not proof that none failed.
 
 The Jira card (`data/jira/<KEY>.json` → `card`) keeps the issue's description (≤ 3000 chars) and its last 10 comments (`{id, at, text}`, ≤ 500 chars each, no author), both redacted, taken from the `jira_get_issue` result without a model. They stay local, like the rest of `data/`, and the brief uses them as Recorded sources (`jira:<KEY>`).
 

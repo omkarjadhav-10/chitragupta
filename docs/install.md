@@ -107,7 +107,19 @@ The claude.ai Slack connector and any Slack server in your user scope are **not*
 
 ## Connecting Jira (optional)
 
-The Jira jobs are written for the **`mcp-atlassian`** server, configured in your Claude Code user scope. Turn the jobs on with `mcp.jira.enabled: true`; the server name comes from `mcp.jira.server`. With Jira connected:
+The Jira jobs are written for the **`mcp-atlassian`** package. They use the server you already have in Claude Code, whatever you named it: Chitragupta reads Claude Code's server definitions (never changes them) and picks the one that runs `mcp-atlassian` (`uvx mcp-atlassian`, `pipx run mcp-atlassian`, `python -m mcp_atlassian`, an `mcp-atlassian` executable or the `ghcr.io/sooperset/mcp-atlassian` image). Turn the jobs on with `mcp.jira.enabled: true`.
+
+- **One such server** in your user scope: it is used automatically, even if `mcp.jira.server` still says `mcp-atlassian`. Nothing to rename or repair.
+- **A server named in `mcp.jira.server`** that exists is kept as your choice.
+- **Several** (or several Jira instances): `/cg:setup` reports *ambiguous* and asks which one; nothing runs until you choose:
+
+  ```
+  py -3 "$env:USERPROFILE\.chitragupta\runtime\run.py" setup use-jira <server>
+  ```
+
+- **Only in one project** (that project's local scope or its approved `.mcp.json`): background jobs run in Chitragupta's own folder, so such a server isn't used on its own. Choose it with `setup use-jira <server> --project "<folder>"`; that project's local > project > user precedence then applies.
+
+`setup mcp-status` (and doctor) shows the server in use, its scope and why it was chosen. Definitions are read again for every job, so a renamed or changed server is picked up at once. With Jira connected:
 
 - Ticket titles and summaries come from the Jira card, fetched once per ticket and at most once a day.
 - The evening summary subtracts time you already logged in Jira and mentions your comments and status changes.

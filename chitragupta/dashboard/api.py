@@ -1061,7 +1061,16 @@ def _mcp(h, cfg, today_day):
     configured = []
     for name in ("jira", "database"):
         c = mc.get(name) or {}
-        configured.append({"role": name, "enabled": bool(c.get("enabled")), "server": c.get("server") or ""})
+        row = {"role": name, "enabled": bool(c.get("enabled")), "server": c.get("server") or ""}
+        if name == "jira":  # the existing Claude Code server the jobs resolve to (read only; never a credential)
+            try:
+                from .. import jiraserver
+                res = jiraserver.resolve(cfg)
+                row.update(server=res.get("server") or row["server"], resolution={
+                    k: res.get(k) for k in ("status", "how", "scope", "project", "reason", "configured")})
+            except Exception:  # noqa: BLE001 - a read view never fails on Claude Code's file
+                pass
+        configured.append(row)
     return {"servers": sorted(servers.values(), key=lambda s: s["server"]), "configured": configured,
             "calls_today": int(((m.get("calls") or {}).get(today_day)) or 0), "job_tool_calls_today": calls,
             "tokens_in_today": tokens_in, "tokens_out_today": tokens_out, "cost_today": round(cost, 4),
@@ -1327,6 +1336,7 @@ def _watch_paths(cfg):
     # the profile and progress pages: settings (identity, scope), suggestions, the evening Jira facts
     yield common.wl("config.json")
     yield common.wl("cache", "profile-candidates.json")
+    yield common.wl("cache", "evidence-graph.sqlite")   # the Evidence Graph page refreshes when the index changes
     yield common.hp("data", "jira", "_evening", day + ".json")
     for d in (common.hp("data", "tickets"), common.hp("data", "timesheets"), common.hp("data", "qa-trace"),
               common.hp("data", "days", day[:4]), common.wl("raw", day), common.wl("raw", day, "time"),

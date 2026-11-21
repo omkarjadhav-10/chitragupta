@@ -1,7 +1,7 @@
 """Dashboard adapter for the Companion: GET reads through the shared projections, one protected POST action.
 
-GET /api/companion?operation=&workflow=&ticket=&cursor= — `ticket` is the operation's one target argument: a ticket
-key (snapshot selection, options, proposal), a plan ID (plan, diff, editor), a draft version ID (draft_version), a
+GET /api/companion?operation=&workflow=&ticket=&cursor=&status= — `ticket` is the operation's one target argument: a
+ticket key (snapshot selection, options, proposal, the attention filter; `status` active|quiet is the attention list), a plan ID (plan, diff, editor), a draft version ID (draft_version), a
 planner group, or a database flow or investigation ID (database, drafts). Reads never write, enqueue or acknowledge. POST /api/actions/companion runs the allowlisted
 companion.action under the dashboard's Origin/token checks; the core MCP stays read-only.
 """
@@ -15,15 +15,17 @@ _DID = re.compile(r"^d_[a-f0-9]{64}$")
 _KEY = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
 
 
-def _view_args(operation, workflow, key, cursor):
+def _view_args(operation, workflow, key, cursor, status=""):
     args = {"operation": operation}
+    if status:
+        args["status"] = status
     if workflow:
         args["workflow"] = workflow
     if cursor:
         args["cursor"] = cursor
     if not key:
         return args
-    if operation == "snapshot":
+    if operation in ("snapshot", "attention"):
         args["ticket"] = key
     elif operation == "planner":
         args["group"] = key
@@ -57,7 +59,7 @@ def _proposal(key):
     return out
 
 
-def read(operation, workflow="", key="", cursor=""):
+def read(operation, workflow="", key="", cursor="", status=""):
     if operation in {"planning_prompt", "improvement_prompt"}:
         from .. import companionexecution
         return {"text": companionexecution.planning_prompt(workflow, operation == "improvement_prompt")}
@@ -97,7 +99,7 @@ def read(operation, workflow="", key="", cursor=""):
         args = _view_args("plan", workflow, key, cursor)
         args["base"] = "parent"
         return companionviews.read(args)
-    return companionviews.read(_view_args(operation, workflow, key, cursor))
+    return companionviews.read(_view_args(operation, workflow, key, cursor, status))
 
 
 @action("companion", cap=256 * 1024)

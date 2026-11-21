@@ -55,3 +55,25 @@
 .cmp-impact .mono { overflow-wrap: anywhere; }
 .cmp-drafts .cmp-pre { max-height: 22rem; }
 .cmp-drafts .cmp-versions li { align-items: center; }
+/* Task routes: the task first, the planner behind "Change task"; Updates paging; requirements revision. */
+.cmp-layout.solo { grid-template-columns: minmax(0, 1fr); }
+.cmp-taskbar { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); align-items: center; justify-content: space-between; margin: 0 0 var(--s3); }
+.cmp-taskbar p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.cmp-retry { flex-wrap: wrap; align-items: center; margin: 0 0 var(--s3); }
+.cmp-up-total { margin: var(--s2) 0; }
+.cmp-up-filters { display: flex; flex-wrap: wrap; gap: var(--s3); margin: var(--s2) 0 var(--s3); }
+.cmp-radio { border: 1px solid var(--rule); border-radius: var(--r-card); padding: var(--s2) var(--s3); margin: 0; min-width: 0; }
+.cmp-radio legend { font-size: var(--fs-s); padding: 0 4px; }
+.cmp-radio label { display: inline-flex; gap: 6px; align-items: center; margin: 2px var(--s3) 2px 0; min-height: 24px; }
+.cmp-att-item.hl { border-left: 3px solid var(--accent); padding-left: var(--s2); background: var(--sunk); }
+.cmp-att-item.hl.quiet { border-left-color: var(--accent); }
+.cmp-pager { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); align-items: center; justify-content: space-between; margin: var(--s3) 0; }
+.cmp-pager .cmp-range { margin: 0; }
+.cmp-steps { margin: var(--s2) 0; padding-left: 1.4em; }
+.cmp-steps li { padding: 2px 0; }
+.cmp-reqs > summary { cursor: pointer; }
+.cmp-req-row { border-bottom: 1px solid var(--rule); padding: var(--s2) 0; }
+.cmp-req-row:last-child { border-bottom: 0; }
+.cmp-req-prop { margin: var(--s3) 0; }
+.cmp-req-prop .cmp-plain li { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: baseline; justify-content: space-between; }
+.cmp-retry-job { margin-top: var(--s3); }

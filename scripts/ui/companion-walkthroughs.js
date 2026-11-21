@@ -76,7 +76,13 @@ async function waitStatus(page, re, ms = 15000) {
   await page.waitForFunction((src) => { const el = document.querySelector('p.cmp-status'); return el && new RegExp(src).test(el.textContent); }, re.source, { timeout: ms });
   return text(page, 'p.cmp-status');
 }
+// With a task open the planner sits behind "Change task": reveal it before using the planner or Focus.
+async function showSide(page) {
+  const b = page.getByRole('button', { name: 'Change task', exact: true });
+  if (await b.count() && await b.isVisible()) { await b.click(); await page.waitForTimeout(150); }
+}
 async function pickTask(page, key) {
+  await showSide(page);
   await page.locator('.cmp-pick', { hasText: key }).first().click();
   await page.locator('#cmp-task-h, #cmp-new-h, #cmp-choose-h').first().waitFor({ timeout: 15000 });
   await page.waitForTimeout(200);
@@ -96,7 +102,7 @@ async function navTo(page, id) {
 async function openTab(page, name) { await page.getByRole('tab', { name, exact: true }).click(); await page.waitForTimeout(250); }
 const main = (page) => page.locator('.cmp-main');
 const btn = (scope, name) => scope.getByRole('button', { name, exact: true });
-async function reloadView(page) { await btn(page, 'Reload cached view').click(); await page.waitForTimeout(800); }
+async function reloadView(page) { await btn(page, 'Refresh saved data').click(); await page.waitForTimeout(800); }
 async function tabTo(page, locator, max = 60) {
   const target = await locator.elementHandle();
   for (let i = 0; i < max; i++) {
@@ -272,6 +278,7 @@ async function ux04_2(w) {
   await page.locator('#cmp-task-h').waitFor();
   w.go('reload');
   w.check(await page.locator('.cmp-changes li').count() === 0 && await btn(main(page), 'Mark changes reviewed').count() === 0, 'after reload they stay acknowledged');
+  await showSide(page);
   const focus2 = await text(page, '.cmp-focus');
   w.check(!/Review Changes/.test(focus2), 'Focus no longer asks to review those changes');
   w.after = await ctl('inspect', { workflow: info.w1 });
@@ -316,6 +323,7 @@ async function ux04_3(w) {
   await open(page, '#/companion');
   await pickTask(page, 'ABC-1002');
   w.go('back → Daily Planner → ABC-1002');
+  await showSide(page);
   const f2 = page.locator('.cmp-focus');
   const offer = f2.getByRole('link', { name: 'Resolve release mapping' });
   w.check(await offer.count() === 1, 'Focus offers Resolve release mapping as a link');
@@ -377,7 +385,7 @@ async function ux04_5(w) {
   const page = await newPage(w, 1440, 'light');
   w.before = await ctl('inspect', { workflow: info.w1 });
   await openTask(page, info.w1);
-  await page.getByRole('tab', { name: 'Resume', exact: true }).focus();
+  await page.getByRole('tab', { name: 'Overview', exact: true }).focus();
   for (let i = 0; i < 3; i++) { await page.keyboard.press('ArrowRight'); await page.waitForTimeout(150); }
   w.key('ArrowRight ×3 from the Resume tab to Verification');
   await page.locator('#cmp-vm-h').waitFor();
@@ -400,13 +408,13 @@ async function ux04_5(w) {
     const det = await page.locator('.cmp-ledger > li').nth(1).innerText();
     w.check(/historical/i.test(det) && /9e8d7c6/.test(det), 'ac2\'s source event shows its revision and that it is historical: ' + det.replace(/\n/g, ' ').slice(0, 200));
   } else w.check(false, 'a ledger row opens its source events');
-  await btn(main(page), 'Verify Requirements').click();
+  await btn(main(page), 'Recheck saved evidence').click();
   await waitStatus(page, /Saved/);
-  w.did('Verify Requirements (recomputed; no model call)');
+  w.did('Recheck saved evidence (recomputed; no model call)');
   w.after = await ctl('inspect', { workflow: info.w1 });
   w.check(w.after.revision === w.before.revision + 1 && w.after.evaluations === w.before.evaluations, 'one ledger checkpoint, no evaluation (' + w.before.revision + ' → ' + w.after.revision + ')');
   w.actual = rows.map((r) => r.split('\n').slice(0, 2).join(' ')).join(' | ').slice(0, 600);
-  await finalViews(w, page, '#/companion?w=' + info.w1, async (p) => { await openTab(p, 'Verification'); });
+  await finalViews(w, page, '#/companion?w=' + info.w1, async (p) => { await openTab(p, 'Evidence'); });
 }
 
 async function ux04_7(w) {
@@ -417,12 +425,12 @@ async function ux04_7(w) {
   w.before = Object.fromEntries(before.body.sources.map((s) => [s.label, s.state]));
   const items0 = (before.body.items || []).length;
   w.did('synthetic outage: ' + JSON.stringify(await ctl('mutate', { kind: 'disconnect' })));
-  const reload = btn(page, 'Reload cached view');
+  const reload = btn(page, 'Refresh saved data');
   await reload.focus();
   await page.keyboard.press('Enter');
-  w.key('Enter on Reload cached view');
+  w.key('Enter on Refresh saved data');
   await page.waitForTimeout(1000);
-  w.go('#/companion → Reload cached view');
+  w.go('#/companion → Refresh saved data');
   const sum = page.locator('.cmp-focus details.more summary').first();
   await sum.focus();
   await page.keyboard.press('Enter');
@@ -493,7 +501,7 @@ async function ux04_6(w) {
   w.did('saved: shop-api leaves the scope');
   await page.bringToFront();
   await reloadView(page);
-  w.go('first tab: Reload cached view');
+  w.go('first tab: Refresh saved data');
   const status = await text(page, 'p.cmp-status');
   const all = await body(page);
   w.check(/cleared/i.test(status), 'the open task is cleared: ' + status);
@@ -549,14 +557,14 @@ async function ux06_1(w) {
   w.key('Tab ×' + n + ' to the first card, Enter');
   await page.locator('#cmp-task-h, #cmp-new-h').first().waitFor();
   for (const k of keys) {
-    if (k === 'ABC-1008') { await btn(page, 'Show completed (1)').click(); await page.waitForTimeout(500); }
+    if (k === 'ABC-1008') { await showSide(page); await btn(page, 'Show completed (1)').click(); await page.waitForTimeout(500); }
     await pickTask(page, k);
     const st = (await ctl('inspect', { workflow: info[k] })).stage;
     const na = await text(page, '#cmp-na-h');
     w.check(na === 'Next action: ' + NEXT[st], k + ' (' + st + '): ' + na);
     w.go(k);
   }
-  await page.getByRole('tab', { name: 'Resume', exact: true }).focus();
+  await page.getByRole('tab', { name: 'Overview', exact: true }).focus();
   await page.keyboard.press('ArrowRight');
   await page.waitForTimeout(200);
   w.check(await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('aria-selected') === 'true'), 'ArrowRight moves between task views');
@@ -577,9 +585,9 @@ async function ux06_2(w) {
   w.go('#/companion?w=<ABC-1002> · Plan');
   const gen = await text(page, '.cmp-plan');
   w.check(/Requirement baseline/.test(gen) && /2 criteria/.test(gen), 'the Generate section names the confirmed baseline');
-  await btn(main(page), 'Generate Plan').click();
+  await btn(main(page), 'Generate with Claude').click();
   await waitStatus(page, /Queued|Already running/);
-  w.did('Generate Plan');
+  w.did('Generate with Claude');
   await page.waitForTimeout(2500);
   await reloadView(page);
   await page.locator('#cmp-vers-h').waitFor();
@@ -588,11 +596,9 @@ async function ux06_2(w) {
   const v1 = await text(page, 'pre[aria-label="Plan text"]');
   w.check(/ac1/.test(v1) && /ac2/.test(v1), 'the plan maps the confirmed criteria (ac1, ac2)');
   w.check(/Assumption/i.test(v1) && /Status names are stable/.test(v1), 'assumptions are listed apart from the confirmed requirements');
-  await openTab(page, 'Jev Review');
-  await btn(main(page), 'Request evaluation').click();
-  await waitStatus(page, /Saved/);
-  w.did('Request evaluation');
+  await openTab(page, 'Review');
   const ev = await text(page, '.cmp-review');
+  w.check(await btn(main(page), 'Request evaluation').count() === 0 && /Automated evaluation unavailable/.test(ev), 'no actionable Request evaluation while the evaluator is unavailable; its reason is shown');
   w.check(/Evaluation unavailable/.test(ev) && !/Evaluation unavailable: \d/.test(ev), 'Jev unavailable is shown honestly, without a score');
   await main(page).getByText('Classify the criteria yourself').click();
   await main(page).getByLabel(/^ac1:/).selectOption('Covered');
@@ -613,7 +619,7 @@ async function ux06_2(w) {
   w.did('manual edit saved as version 2');
   const vl2 = await text(page, '.cmp-versions');
   w.check(/Version 2 · your edit · selected/.test(vl2), 'version 2 is your edit and selected: ' + vl2.replace(/\n/g, ' | ').slice(0, 200));
-  await btn(main(page), 'Improve Plan with Claude').click();
+  await btn(main(page), 'Improve with Claude').click();
   await waitStatus(page, /Queued|Already running/);
   w.did('Improve Plan with Claude');
   await page.waitForTimeout(2500);
@@ -621,7 +627,7 @@ async function ux06_2(w) {
   await btn(main(page), 'Select candidate').first().waitFor();
   const vl3 = await text(page, '.cmp-versions');
   w.check(/Version 3 · Claude suggestion · candidate/.test(vl3), 'the improvement is a candidate, not selected: ' + vl3.replace(/\n/g, ' | ').slice(0, 200));
-  await openTab(page, 'Jev Review');
+  await openTab(page, 'Review');
   w.check(await page.locator('pre[aria-label="Candidate diff"]').count() >= 1, 'the candidate shows its diff');
   await btn(main(page), 'Select candidate').first().click();
   await waitStatus(page, /Saved/);
@@ -643,15 +649,15 @@ async function ux06_2(w) {
   w.key('Space ticks the risk acknowledgement');
   const choices = await text(page, '.cmp-choices');
   w.check(/Digest/.test(choices) && /Unresolved risks/.test(choices) && /Saved filters from older sessions/.test(choices), 'the exact version, digest and the remaining risk are shown before Execute');
-  const exec = btn(main(page), 'Execute Plan');
+  const exec = btn(main(page), 'Prepare coding handoff');
   await exec.focus();
   await page.keyboard.press('Enter');
-  w.key('Enter on Execute Plan');
-  await btn(main(page), 'Copy approved plan').waitFor();
-  w.did('Execute Plan (approval saved)');
-  await btn(main(page), 'Copy approved plan').click();
+  w.key('Enter on Prepare coding handoff');
+  await btn(main(page), 'Copy approved handoff').waitFor();
+  w.did('Prepare coding handoff (approval saved)');
+  await btn(main(page), 'Copy approved handoff').click();
   await waitStatus(page, /Prepared; not submitted/);
-  w.did('Copy approved plan');
+  w.did('Copy approved handoff');
   const clip = await page.evaluate(() => navigator.clipboard.readText());
   w.after = await ctl('inspect', { workflow: wid });
   w.check(clip.includes(w.after.selected_digest.slice(0, 16)) || clip.includes(w.after.approved_plan), 'the copy carries the exact approved version');
@@ -669,7 +675,7 @@ async function ux06_3(w) {
   w.before = await ctl('inspect', { workflow: wid });
   await openTask(page, wid, 'Plan');
   await ctl('mutate', { kind: 'jobs', interrupt: true });
-  await btn(main(page), 'Improve Plan with Claude').click();
+  await btn(main(page), 'Improve with Claude').click();
   await waitStatus(page, /Queued|Already running/);
   w.did('Improve Plan with Claude (runner set to stop after its plan commit)');
   await page.waitForTimeout(3000);
@@ -705,7 +711,7 @@ async function ux06_3(w) {
   w.check(w.after.evaluations === mid.evaluations && w.after.approvals.length === mid.approvals.length && w.after.revision === mid.revision, 'zero automatic evaluation, approval or checkpoint (revision ' + mid.revision + ' → ' + w.after.revision + ')');
   const plans = await apiGet(page2, 'operation=plan&workflow=' + wid + '&ticket=' + cand);
   w.check(plans.body.digest === view.body.digest, 'the same exact plan text before and after (digest ' + (plans.body.digest || '').slice(0, 16) + ')');
-  await openTab(page2, 'Jev Review');
+  await openTab(page2, 'Review');
   w.check(/Evaluation unavailable|None recorded|Unavailable/.test(await text(page2, '.cmp-review')), 'no evaluation result is invented for the interrupted job');
   w.actual = 'Before restart: job ' + JSON.stringify(mid.jobs) + '; after: ' + job.split('\n')[0] + '; plans ' + w.after.plans + ', evaluations ' + w.after.evaluations + '.';
   await finalViews(w, page2, '#/companion?w=' + wid, async (p) => { await openTab(p, 'Plan'); });
@@ -740,14 +746,14 @@ async function ux06_4(w) {
   w.check(/Revalidate\s*one, two/.test(st2) && /Remaining\s*three/.test(st2), 'continuation: remaining three; revalidate one, two');
   const box = main(page).getByText('I reviewed the continuation');
   await box.click();
-  const go = btn(main(page), 'Resume Execution');
+  const go = btn(main(page), 'Prepare continuation');
   await go.focus();
   await page.keyboard.press('Enter');
-  w.key('Enter on Resume Execution');
+  w.key('Enter on Prepare continuation');
   await waitStatus(page, /Saved/);
-  w.did('Resume Execution (reviewed continuation)');
+  w.did('Prepare continuation (reviewed continuation)');
   await openTab(page, 'Handoff');
-  await btn(main(page), 'Copy approved plan').click();
+  await btn(main(page), 'Copy approved handoff').click();
   await waitStatus(page, /Prepared; not submitted/);
   const clip = await page.evaluate(() => navigator.clipboard.readText());
   w.check(/three/.test(clip) && /revalidat/i.test(clip), 'the continuation packet asks for the remaining step and revalidation');
@@ -769,13 +775,13 @@ async function ux06_5(w) {
   const r1 = await text(page, '.cmp-resume');
   w.check(/Verification work only; implementation is not restarted/.test(r1), 'testing resumes with a verification-only scope');
   const primary = main(page).locator('.btn.primary').first();
-  w.check(/Verify Requirements/.test(await primary.innerText()), 'its primary action is Verify Requirements');
+  w.check(/Review checks/.test(await primary.innerText()), 'its primary action is Review checks');
   await primary.focus();
   await page.keyboard.press('Enter');
-  w.key('Enter on Verify Requirements (moves to the Verification tab)');
-  await btn(main(page), 'Verify Requirements').click();
+  w.key('Enter on Review checks (moves to the Evidence tab)');
+  await btn(main(page), 'Recheck saved evidence').click();
   await waitStatus(page, /Saved/);
-  w.did('Verify Requirements (ledger recorded)');
+  w.did('Recheck saved evidence (ledger recorded)');
   w.did('PR #41 update: ' + JSON.stringify(await ctl('mutate', { kind: 'pr_update' })));
   await open(page, '#/companion');
   await pickTask(page, 'ABC-1007');
@@ -789,8 +795,8 @@ async function ux06_5(w) {
   const det = await apiGet(page, 'operation=detail&workflow=' + p);
   w.check(det.body.prs.length === 1 && det.body.prs[0].id === 'pr:repo-f:41', 'one PR on the task: ' + det.body.prs.map((x) => x.id).join(', '));
   w.check((det.body.continuation.requested_changes || []).includes('pr:repo-f:41'), 'the requested changes are the continuation work');
-  const link = main(page).getByRole('link', { name: 'Open PR Review' });
-  w.check(/tab=branches/.test(await link.getAttribute('href')), 'Open PR Review opens the ticket\'s Branches & PRs');
+  const link = main(page).getByRole('link', { name: 'Review PR status' });
+  w.check(/tab=branches/.test(await link.getAttribute('href')), 'Review PR status opens the ticket\'s Branches & PRs');
   w.after = { testing: await ctl('inspect', { workflow: t }), pr: await ctl('inspect', { workflow: p }) };
   w.check(w.after.pr.stage === 'pr_review' && w.after.pr.approvals.length === w.before.pr.approvals.length, 'PR task unchanged by reading (still PR review, no new approval)');
   w.actual = 'ABC-1006: ' + (r1.match(/Scope[^\n]*\n?[^\n]*/) || [''])[0].replace(/\n/g, ' ') + '; ABC-1007: next action Open PR Review, PRs ' + det.body.prs.map((x) => x.id + ' ' + x.review).join(', ');
@@ -823,6 +829,7 @@ async function ux06_6(w) {
   await open(page, '#/companion');
   const paused = page.locator('.cmp-group', { hasText: 'Paused' });
   w.check(/ABC-1004/.test(await paused.innerText()), 'A waits in the Paused group');
+  await showSide(page);
   await paused.locator('.cmp-pick', { hasText: 'ABC-1004' }).click();
   await page.locator('#cmp-task-h').waitFor();
   w.go('new server: Paused → ABC-1004');
@@ -859,15 +866,15 @@ async function ux06_7(w) {
   w.check(await main(s2).getByLabel('Plan text', { exact: true }).inputValue() === 'Session two: round half even at the order level.', 'session 2\'s text is still in its editor');
   const mid = await ctl('inspect', { workflow: wid });
   w.check(mid.plans === w.before.plans + 1, 'exactly one new version: no silent overwrite (' + w.before.plans + ' → ' + mid.plans + ')');
-  for (const p of [s1, s2]) { await reloadView(p); await openTab(p, 'Jev Review'); await p.locator('.cmp-choices input[type=checkbox]').check(); }
+  for (const p of [s1, s2]) { await reloadView(p); await openTab(p, 'Review'); await p.locator('.cmp-choices input[type=checkbox]').check(); }
   const ev = await text(s1, '.cmp-review');
   w.check(/Evaluation unavailable/.test(ev) && !/Evaluation unavailable: \d/.test(ev), 'no false score: Evaluation unavailable');
-  await btn(main(s1), 'Execute Plan').click();
-  await btn(main(s1), 'Copy approved plan').waitFor();
-  w.did('session 1 Execute Plan');
-  await btn(main(s2), 'Execute Plan').click();
+  await btn(main(s1), 'Prepare coding handoff').click();
+  await btn(main(s1), 'Copy approved handoff').waitFor();
+  w.did('session 1 Prepare coding handoff');
+  await btn(main(s2), 'Prepare coding handoff').click();
   const ap2 = await waitStatus(s2, /changed|kept|already|prepared/i);
-  w.did('session 2 Execute Plan from the same revision');
+  w.did('session 2 Prepare coding handoff from the same revision');
   const afterApprove = await ctl('inspect', { workflow: wid });
   w.check(afterApprove.approvals.length === 1, 'one approval from two clicks in two sessions (' + ap2 + ')');
   // cancel a queued job (ABC-1009): it never runs
@@ -875,7 +882,7 @@ async function ux06_7(w) {
   const jb = await ctl('inspect', { workflow: job });
   await ctl('mutate', { kind: 'jobs', hold: true });
   await openTask(s1, job, 'Plan');
-  await btn(main(s1), 'Improve Plan with Claude').click();
+  await btn(main(s1), 'Improve with Claude').click();
   await waitStatus(s1, /Queued|Already running/);
   await reloadView(s1);
   w.check(/Plan job: Queued/.test(await text(s1, '.cmp-job')), 'the job is queued');
@@ -913,7 +920,7 @@ async function ux06_7(w) {
   await open(s1, '#/companion');
   await reloadView(s1);
   await pickTask(s1, 'ABC-1012');
-  w.go('restored → Reload cached view → Daily Planner → ABC-1012');
+  w.go('restored → Refresh saved data → Daily Planner → ABC-1012');
   await openTab(s1, 'Handoff');
   const ho = await text(s1, '.cmp-handoff');
   w.check(/Prepared; not submitted/.test(ho), 'the same approved handoff is back after restoring access');

@@ -177,12 +177,24 @@ def approve_continuation(wid, revision, candidate_id, acknowledged_risks, sessio
 
 def requirements(wid, revision, criteria, completeness, rationale):
     def change(rec):
-        if rec["stage"] in model.ACTIVE | {"execution_ready", "completed"}:
-            raise ValueError("active execution needs reconciliation before replacing its requirement baseline")
+        if rec["stage"] in model.ACTIVE | {"execution_ready", "completed", "planning"}:
+            raise ValueError("active execution needs reconciliation (or wait for planning) before replacing its "
+                             "requirement baseline")
         reason = model.text(rationale, 4000)
         if not reason.strip():
             raise ValueError("record why the baseline changed")
-        baseline = model.baseline(criteria, completeness, service.source_revision(rec["binding"]["ticket"]))
+        if not isinstance(criteria, list) or not all(isinstance(r, dict) for r in criteria):
+            raise ValueError("requirements must be a list of criteria")
+        # Kept criteria keep their IDs; a new one takes the next ID unused across every earlier baseline, and the
+        # previous baseline's assumptions, coverage and lineage carry forward (planning.assign, as accept_requirement).
+        from .companionplanning import assign
+        current = rec["baselines"][rec["baseline"]]
+        kept = {c["id"] for c in current["criteria"]}
+        rows, lineage = assign([dict(r) if r.get("id") in kept else {k: v for k, v in r.items() if k != "id"}
+                                for r in criteria], current, rec["baselines"].values())
+        lineage.update(reason=reason, previous=current["id"])
+        baseline = model.baseline(rows, completeness, service.source_revision(rec["binding"]["ticket"]),
+                                  current.get("assumptions"), lineage=lineage, coverage=current.get("coverage"))
         if rec["stage"] == "approved":
             service.supersede(rec, "requirements baseline changed before dispatch")
         if rec["stage"] not in {"new", "paused"}:  # paused: the approved plan needs a reviewed child version
