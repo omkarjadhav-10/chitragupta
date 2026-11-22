@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 import traceback
 
@@ -44,7 +45,18 @@ _TABLES = (
     "CREATE INDEX edges_src ON edges(src)",
     "CREATE INDEX edges_dst ON edges(dst)",
 )
-_READ = {}   # db path -> the cached read-only connection
+# Per thread: db path -> that thread's cached read-only connection. Never shared between threads: the dashboard serves
+# requests on several threads at once, and one thread closing a connection another is still reading from deadlocks the
+# whole process (the closer waits for SQLite's connection mutex while holding the GIL; the reader holds the mutex and
+# waits for the GIL). A thread's connections go with its thread-local storage when the thread ends.
+_LOCAL = threading.local()
+
+
+def _read_cache():
+    cache = getattr(_LOCAL, "cons", None)
+    if cache is None:
+        cache = _LOCAL.cons = {}
+    return cache
 
 
 def db_path():
@@ -52,13 +64,15 @@ def db_path():
 
 
 def reset():
-    """Close the cached read connection (tests' cleanup; the writer before it replaces or deletes the file)."""
-    for con in list(_READ.values()):
+    """Close this thread's cached read connections (tests' cleanup; the writer before it replaces or deletes the
+    file)."""
+    cache = _read_cache()
+    for con in list(cache.values()):
         try:
             con.close()
         except sqlite3.Error:
             pass
-    _READ.clear()
+    cache.clear()
 
 
 def _dump(value):
@@ -118,9 +132,11 @@ def open_write(timeout=2.0):
 
 
 def open_read():
-    """The index read-only (cached per home), or None when it is missing, damaged or on another schema."""
+    """The index read-only (cached per home and per thread), or None when it is missing, damaged or on another
+    schema."""
     p = db_path()
-    con = _READ.pop(p, None)
+    cache = _read_cache()
+    con = cache.pop(p, None)
     if not os.path.isfile(p):
         if con is not None:
             con.close()
@@ -134,7 +150,7 @@ def open_read():
                 return None
         try:
             if _schema_ok(con):
-                _READ[p] = con
+                cache[p] = con
                 return con
         except sqlite3.Error:
             pass

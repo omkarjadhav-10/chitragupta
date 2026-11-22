@@ -240,6 +240,53 @@ async function launch() {
     const v = await sp.evaluate(async () => (await window.axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] }))
       .violations.filter((x) => x.impact === 'serious' || x.impact === 'critical').map((x) => x.id + ' ×' + x.nodes.length + ' (' + x.nodes[0].target.join(' ') + ')'));
     check(!v.length, 'graph trace: axe serious/critical ' + (v.join(', ') || 'none'));
+    // no requirements, card read without criteria, index behind, ticket-level evidence recorded
+    const noReq = await (await sp.request.get(base + 'api/graph?view=summary&ticket=ABC-1002')).json();
+    const evItem = (id, type, label, attrs, extra) => ({ id, type, label, lifecycle: 'current', attrs, source_ref: '', ...extra });
+    const emptyEnv = { ...noReq, graph: { ...noReq.graph, state: 'behind', stale: true },
+      snapshot: { ...noReq.snapshot, state: 'current', reason: 'empty', completeness: 'unavailable', gaps: [] },
+      source_diagnostic: { ...(noReq.source_diagnostic || {}), state: 'current', reason: 'empty', as_of_build: false,
+        reason_text: 'Jira card read; it has no recognizable acceptance criteria', gaps: [] },
+      evidence: { note: 'ticket-level evidence', totals: { commits: { total: 4, current: 4 }, code_changes: { total: 1, current: 1 },
+        test_runs: { total: 1, current: 1, not_tests: 1 } },
+      recent: { commits: [evItem('gm_1', 'commit', 'ABC-1002 Retry the checkout call', { short: '0000002aa' }, { at: '2026-01-06T09:00:00+00:00' }),
+        evItem('gm_2', 'commit', 'ABC-1002 Log the timeout', { short: '0000002bb' }, { at: '2026-01-05T09:00:00+00:00' }),
+        evItem('gm_3', 'commit', 'ABC-1002 Add the timeout test', { short: '0000002cc' }, { at: '2026-01-04T09:00:00+00:00' })],
+      code_changes: [evItem('gc_1', 'code_change', 'src/checkout/client.py', { state: 'committed' }, { at: '2026-01-06T09:00:00+00:00' })],
+      test_runs: [evItem('gx_1', 'test_run', 'passed: python -m unittest tests.test_checkout', { status: 'passed' },
+        { at: '2026-01-06T10:00:00+00:00', counts: '12 run, 12 passed' })] } } };
+    await sp.unroute(view('summary'));
+    await sp.route(view('summary'), (r) => r.fulfill({ json: emptyEnv }));
+    await sp.goto(base + '?r=empty#/graph?ticket=ABC-1002');
+    const evShown = await sp.locator('.egx-evidence').waitFor({ timeout: 10000 }).then(() => true, () => false);
+    const src = evShown ? await sp.locator('.egx-source').innerText() : '';
+    check(/Jira card read · no acceptance criteria/.test(src) && await sp.locator('.egx-source .status.ok').count() === 0,
+      'graph: a card read without criteria is not shown as a success');
+    check(await sp.locator('.egx-behind').count() === 1 && await sp.locator('.egx-source .status.warn').count() === 0,
+      'graph: with no requirements and an unchanged card, behind is said quietly');
+    check(await sp.getByRole('heading', { name: 'Evidence on this ticket', exact: true }).count() === 1
+      && await sp.locator('.egx-evidence .egx-col').count() === 3, 'graph: no requirements: the ticket-level evidence is listed by kind');
+    const evText = evShown ? await sp.locator('.egx-trace').innerText() : '';
+    check(/ABC-1002 Retry the checkout call/.test(evText) && /The 3 most recent of 4/.test(evText) && /12 run, 12 passed/.test(evText)
+      && /not counted as test runs/.test(evText) && /not implementation or verification coverage/.test(evText),
+      'graph: the evidence cards say what was recorded and that it is not coverage');
+    check(await sp.getByText('Select a requirement to see what supports it, layer by layer.').count() === 0,
+      'graph: no requirements: no prompt to select one');
+    check(await noScroll(sp), 'graph: no horizontal scroll with the ticket evidence');
+    await sp.addScriptTag({ content: AXE });
+    const ve = await sp.evaluate(async () => (await window.axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] }))
+      .violations.filter((x) => x.impact === 'serious' || x.impact === 'critical').map((x) => x.id + ' ×' + x.nodes.length + ' (' + x.nodes[0].target.join(' ') + ')'));
+    check(!ve.length, 'graph ticket evidence: axe serious/critical ' + (ve.join(', ') || 'none'));
+    // a card cached after the build: behind is a warning again, and the badge says it describes the last build
+    const newer = { ...emptyEnv, snapshot: { ...emptyEnv.snapshot, state: 'inaccessible', reason: 'not_cached' },
+      source_diagnostic: { ...emptyEnv.source_diagnostic, state: 'inaccessible', reason: 'not_cached', as_of_build: true } };
+    await sp.unroute(view('summary'));
+    await sp.route(view('summary'), (r) => r.fulfill({ json: newer }));
+    await sp.goto(base + '?r=newer#/graph?ticket=ABC-1002');
+    await sp.locator('.egx-source').waitFor();
+    const src2 = await sp.locator('.egx-source').innerText();
+    check(/No Jira card cached yet \(at the last build\)/.test(src2) && await sp.locator('.egx-source .status.warn').count() === 1,
+      'graph: a card cached after the build: behind is a warning and the badge names the last build');
     await sp.unroute(view('summary'));
     await sp.route(view('summary'), (r) => r.fulfill({ status: 403, json: { error: 'ticket is unavailable in the current profile', revoke: true } }));
     // a full load: a hash-only change keeps the same summary address, so nothing would be asked again

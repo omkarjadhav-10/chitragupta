@@ -32,16 +32,65 @@ export function StatusChip({ dim, st }) {
     <${Status} kind=${(KIND[dim] || {})[s.state] || 'info'}>${s.state || 'Unknown'}</${Status}></span>`;
 }
 
+// How the Jira card was read, by the source reason (graphbuild.REASONS): the card read and the requirements found in
+// it are different facts, so a card read with no criteria is not shown as a success.
+const SOURCE = {
+  read: ['Jira card read', 'ok'],
+  empty: ['Jira card read · no acceptance criteria', 'info'],
+  truncated: ['Jira card read in part · criteria cut off', 'warn'],
+  partial: ['Jira card read with gaps', 'warn'],
+  read_failed: ['Jira card read failed', 'bad'],
+  not_found: ['Jira says the issue does not exist', 'bad'],
+  not_cached: ['No Jira card cached yet', 'off'],
+};
+
+export function sourceBadge(s, d) {
+  const byReason = SOURCE[s.reason];
+  const [text, kind] = byReason || (s.state === 'current' ? ['Jira card read', 'ok'] : s.state === 'partial'
+    ? ['Jira card read in part', 'warn'] : s.state === 'inaccessible' ? ['Jira card unavailable', 'off'] : ['Jira card state unknown', 'info']);
+  return { text: text + ((d || {}).as_of_build ? ' (at the last build)' : ''), kind };
+}
+
 function SourceLine({ env }) {
-  const g = env.graph || {}, s = env.snapshot || {};
-  const src = s.state === 'current' ? 'Jira card read' : s.state === 'partial' ? 'Jira card read in part'
-    : s.state === 'inaccessible' ? 'Jira card unavailable' : 'Jira card state unknown';
+  const g = env.graph || {}, s = env.snapshot || {}, d = env.source_diagnostic || {};
+  const badge = sourceBadge(s, d);
+  // With no requirements, a behind index matters only when the card changed since the build (as_of_build): other
+  // inputs (commits, runs, files) never add requirements, so it is said quietly instead of as a warning.
+  const quietBehind = !(env.requirements || {}).total && !d.as_of_build;
   return html`<p class="egx-source">
-    <${Status} kind=${s.state === 'current' ? 'ok' : s.state === 'partial' ? 'warn' : 'off'} quiet=${true}>${src}${s.completeness ? ' (' + s.completeness + ')' : ''}</${Status}>
+    <${Status} kind=${badge.kind} quiet=${true}>${badge.text}</${Status}>
     <span>Graph snapshot ${g.snapshot == null ? '—' : g.snapshot}${g.built_at ? ', built ' + String(g.built_at).replace('T', ' ').slice(0, 16) : ''}</span>
-    ${g.stale ? html`<${Status} kind="warn">Behind: the inputs changed since this was built; the next background run updates it</${Status}>` : null}
+    ${g.stale ? (quietBehind
+      ? html`<span class="muted egx-behind">Behind its inputs; the next background run updates it (no effect on requirements while the card is unchanged)</span>`
+      : html`<${Status} kind="warn">Behind: the inputs changed since this was built; the next background run updates it</${Status}>`) : null}
     ${(s.gaps || []).length ? html`<span class="muted">${plural(s.gaps.length, 'source gap')}: ${s.gaps[0]}</span>` : null}
   </p>`;
+}
+
+// ------------------------------------------------------------------ ticket-level evidence (no requirement to trace)
+const EVIDENCE = [['commits', 'Commits', 'commit'], ['code_changes', 'Code changes', 'code change'], ['test_runs', 'Test runs', 'test run']];
+
+function evidenceDetail(i) {
+  const a = i.attrs || {}, st = a.status || a.state || '';
+  return [a.short && a.short !== i.label ? a.short : '', st && !String(i.label || '').startsWith(st + ':') ? st : '', i.counts || '',
+    i.at ? String(i.at).replace('T', ' ').slice(0, 16) : ''].filter(Boolean).join(' · ');
+}
+
+export function TicketEvidence({ ev }) {
+  if (!ev) return html`<p class="muted">No requirement to trace, and no commits, code changes or test runs are recorded on this ticket.</p>`;
+  const t = ev.totals || {};
+  const notTests = (t.test_runs || {}).not_tests || 0;
+  return html`<p class="muted">No requirement to trace. What is recorded on this ticket is ticket-level evidence: it is not linked
+      to any requirement, so it is not implementation or verification coverage.</p>
+    <div class="egx-columns egx-evidence">${EVIDENCE.map(([k, title]) => {
+      const items = (ev.recent || {})[k] || [], total = (t[k] || {}).total || 0;
+      return html`<section key=${k} class="egx-col" aria-label=${title}><h3>${title} <span class="muted small">${total}</span></h3>
+        ${items.length ? html`<ul class="egx-cards">${items.map((i) => html`<li key=${i.id} class="egx-card egx-ev-card">
+            <span class="egx-card-label">${i.label}</span><span class="egx-basis">${evidenceDetail(i)}</span></li>`)}</ul>
+          ${total > items.length ? html`<p class="muted small">The ${items.length} most recent of ${total}</p>` : null}`
+        : html`<p class="muted small">Nothing recorded</p>`}</section>`;
+    })}</div>
+    ${notTests ? html`<p class="muted small">${plural(notTests, 'recorded command')} not counted as test runs: no test runner in it.</p>` : null}`;
 }
 
 function columns(sel, pick) {
@@ -235,21 +284,17 @@ function Summary({ env, ticket, sel, pick, f, setF }) {
     <p class="egx-next"><strong>Next action:</strong> ${env.next_action}</p>
     ${!r.total ? html`<${Empty} title="No requirements yet">${'No requirements were read from the Jira card: '
         + ((env.source_diagnostic || {}).reason_text || (env.snapshot || {}).state || 'state unknown')
-        + ' (' + ((env.snapshot || {}).reason || (env.snapshot || {}).state || 'unknown') + '). The next action above says what would change that.'}</${Empty}>
-        ${env.evidence ? html`<p class="muted small egx-inventory">${'Recorded on this ticket: '
-          + plural((env.evidence.totals.commits || {}).total || 0, 'commit') + ', '
-          + plural((env.evidence.totals.code_changes || {}).total || 0, 'code change') + ', '
-          + plural((env.evidence.totals.test_runs || {}).total || 0, 'test run')
-          + ' (ticket-level evidence, not associated with any requirement: no implementation or verification coverage).'}</p>` : null}`
+        + ' (' + ((env.snapshot || {}).reason || (env.snapshot || {}).state || 'unknown') + '). The next action above says what would change that.'}</${Empty}>`
       : html`
         ${allVerified ? html`<${Status} kind="ok">Every requirement is verified within its recorded scope</${Status}>` : null}
         <p class="muted small">${plural(r.total, 'requirement')}: ${r.current} confirmed in a task, ${r.unconfirmed} not confirmed, ${r.removed} removed, ${r.excluded} excluded.
           Plan coverage, implementation and verification are separate measures.</p>
         <${Requirements} env=${env} ticket=${ticket} sel=${sel} pick=${pick} />`}
     <section class="sec egx-trace" aria-labelledby="egx-trace-h">
-      <h2 id="egx-trace-h">Trace</h2>
-      ${sel ? html`<${Trace} key=${sel} ticket=${ticket} req=${sel} f=${f} setF=${setF} />`
-        : html`<p class="muted">Select a requirement to see what supports it, layer by layer.</p>`}
+      <h2 id="egx-trace-h">${r.total ? 'Trace' : 'Evidence on this ticket'}</h2>
+      ${!r.total ? html`<${TicketEvidence} ev=${env.evidence} />`
+        : sel ? html`<${Trace} key=${sel} ticket=${ticket} req=${sel} f=${f} setF=${setF} />`
+          : html`<p class="muted">Select a requirement to see what supports it, layer by layer.</p>`}
     </section>
     <${Changes} ticket=${ticket} />`;
 }

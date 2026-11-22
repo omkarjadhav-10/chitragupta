@@ -138,6 +138,35 @@ class Readers(StoreBase):
             reader.execute("SELECT 1")
         self.assertIsNot(gs.open_read(), reader)
 
+    def test_threads_never_share_or_close_each_others_reader(self):
+        """The dashboard reads on several threads at once. A connection shared between them let one thread close it
+        while another was reading, which deadlocked the whole server (SQLite's mutex against the GIL)."""
+        import threading
+        con = self.writer()
+        self.put(con, A, graph())
+        con.close()
+        mine = gs.open_read()
+        seen, errors = {}, []
+
+        def other():
+            try:
+                theirs = gs.open_read()
+                seen["theirs"], seen["again"] = theirs, gs.open_read()
+                seen["rows"] = len(gs.ticket_rows(theirs, A)[0])
+                gs.reset()   # closes only this thread's reader
+            except Exception as ex:   # reported below: a failure here must not pass silently
+                errors.append(repr(ex))
+        t = threading.Thread(target=other)
+        t.start()
+        t.join(30)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(errors, [])
+        self.assertIsNot(seen["theirs"], mine)          # never the same connection across threads
+        self.assertIs(seen["again"], seen["theirs"])    # still cached within a thread
+        self.assertEqual(seen["rows"], 2)
+        self.assertEqual(len(gs.ticket_rows(mine, A)[0]), 2)   # the other thread's reset left this one open
+        self.assertIs(gs.open_read(), mine)
+
 
 class Writes(StoreBase):
     def test_round_trip(self):
