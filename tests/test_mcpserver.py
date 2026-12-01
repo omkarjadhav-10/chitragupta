@@ -124,8 +124,11 @@ class TestProtocol(McpBase):
             self.assertEqual(t["inputSchema"]["type"], "object")
             for r in t["inputSchema"].get("required", []):
                 self.assertIn(r, t["inputSchema"]["properties"])
-        # 3,474 characters before get_graph; 3,783 with it (measured when it was added): ~870 tokens if loaded upfront
-        self.assertLess(len(json.dumps(tools, separators=(",", ":"))), 3800)
+        graph = next(t for t in tools if t["name"] == "get_graph")
+        self.assertTrue({"workflow", "cursor", "basis", "history", "privacy"} <=
+                        set(graph["inputSchema"]["properties"]))
+        # 3,975 characters with graph continuation and privacy advertised.
+        self.assertLess(len(json.dumps(tools, separators=(",", ":"))), 4100)
 
     def test_tool_argument_errors_are_results(self):
         self.assertIn("`q` is required", self.error_text("search"))

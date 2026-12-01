@@ -29,6 +29,10 @@ Arguments: `$ARGUMENTS`
 
 Always say the hours are approximate (derived from Claude Code activity), and list the leave, half days and holidays the output names. Time logged by hand with `time:` lines is listed under the table, not added to it. Read-only.
 
+This table is not a record of hours submitted to Jira. For retroactive worklog planning, use the Chitragupta
+recall skill's retrospective workflow to reconcile evidence, manual time and existing Jira worklogs. Do not
+silently convert activity estimates into actual hours or fill each day to an eight-hour target.
+
 ## Safety
 
 Chitragupta's /cg: commands only read. While this command runs, Chitragupta's safety guard allows only read tools and Chitragupta's own helper (`run.py`): no file edits, no git, no `gh` / `glab` / `az` writes, no Jira or database writes, nothing else. If a step needs one of those, tell the user instead of trying.

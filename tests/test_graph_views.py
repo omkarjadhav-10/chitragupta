@@ -109,10 +109,68 @@ class Summary(ViewBase):
 
     def test_a_cursor_for_other_filters_asks_for_a_reload(self):
         self.sync()
-        token = gv.cv.make_cursor("summary", gv._cursor_ref("summary", {"ticket": A}), 1, profile.signature(self.cfg), 1)
+        token = gv.cv.make_cursor("summary", gv._cursor_ref("summary", {"ticket": A}), 1,
+                                  profile.signature(self.cfg), gv._publication(self.read()["graph"]))
         self.assertEqual(self.read(cursor=token)["offset"], 1)
         with self.assertRaises(ValueError):
             self.read(cursor=token, history=True)
+        with self.assertRaises(ValueError):
+            self.read(cursor=token, privacy=True)
+
+    def test_cursor_rejects_same_sequence_with_other_published_content(self):
+        self.sync()
+        graph = self.read()["graph"]
+        token = gv.cv.make_cursor("summary", gv._cursor_ref("summary", {"ticket": A}), 1,
+                                  profile.signature(self.cfg), gv._publication(graph))
+        con = gs.open_write()
+        try:
+            with con:
+                con.execute("UPDATE sources SET content = ? WHERE ticket = ?", ("other-content", A))
+        finally:
+            con.close()
+        with self.assertRaisesRegex(ValueError, "reload"):
+            self.read(cursor=token)
+
+    def test_reader_materializes_one_generation_while_writer_publishes(self):
+        import threading
+        import time
+        self.sync()
+        original = gs.ticket_rows
+        started, finished = threading.Event(), threading.Event()
+        errors = []
+
+        def writer():
+            try:
+                con = gs.open_write(timeout=5)
+                try:
+                    started.set()
+                    with con:
+                        con.execute("UPDATE sources SET snapshot = ? WHERE ticket = ?", ("2", A))
+                finally:
+                    con.close()
+            except Exception as exc:
+                errors.append(repr(exc))
+            finally:
+                finished.set()
+
+        thread = None
+
+        def rows(con, key):
+            nonlocal thread
+            self.assertTrue(con.in_transaction)
+            thread = threading.Thread(target=writer)
+            thread.start()
+            self.assertTrue(started.wait(5))
+            time.sleep(0.02)
+            return original(con, key)
+
+        with mock.patch.object(gs, "ticket_rows", side_effect=rows):
+            old = self.read()["graph"]
+        self.assertEqual(old["snapshot"], 1)
+        self.assertTrue(finished.wait(5))
+        thread.join(5)
+        self.assertEqual(errors, [])
+        self.assertEqual(self.read()["graph"]["snapshot"], 2)
 
 
 class Access(ViewBase):
@@ -343,7 +401,7 @@ class Trace(ViewBase):
         self.sync()
         gen = profile.signature(self.cfg)
         ref = gv._cursor_ref("trace", {"ticket": A, "requirement": "ac1"})
-        token = gv.cv.make_cursor("trace", ref, 1, gen, 1)
+        token = gv.cv.make_cursor("trace", ref, 1, gen, gv._publication(self.read()["graph"]))
         self.assertEqual(self.read(view="trace", requirement="ac1", cursor=token)["offset"], 1)
         for changed in ({"basis": "declared"}, {"history": True}, {"requirement": "R1"}, {"since": 1}):
             with self.subTest(changed=changed):
@@ -432,11 +490,18 @@ class Changes(ViewBase):
             data["journal"].append({"seq": seq, "prev": seq - 1, "at": head["at"], "content": head["content"],
                                     "profile_generation": head["profile_generation"],
                                     "delta": {"requirements": {}, "source": None, "more": 0, "status": [],
-                                              "evidence": {"added": [["gm_%024x" % seq, "commit", "", ""]],
+                                              "evidence": {"added": [["gm_%024x" % seq, "commit", "", self.repo]],
                                                            "removed": [], "changed": []}}})
         data["head"] = dict(data["head"], seq=200)
         data["next_seq"] = 201
         common.write_json(path, data)
+        self.assertEqual(self.read(view="changes", since=0)["to"], 1)   # journal is ahead of the index
+        con = gs.open_write()
+        try:
+            with con:
+                con.execute("UPDATE sources SET snapshot = ? WHERE ticket = ?", ("200", A))
+        finally:
+            con.close()
         out, seen = self.read(view="changes", since=0), []
         self.assertEqual((out["entries"], out["from"], out["to"]), (200, 0, 200))
         self.assertEqual(out["totals"]["implementation"], 199 + first)
@@ -450,6 +515,41 @@ class Changes(ViewBase):
         self.assertEqual(len(seen), out["total"])
         self.assertEqual(len(set(seen)), out["total"])
         self.assertEqual(seen[0][3], 200)   # newest first
+
+    def test_pruned_legacy_item_without_scope_is_not_returned(self):
+        self.sync()
+        data = gs.load_history(A)[1]
+        head = data["journal"][-1]
+        hidden_id = "gm_" + "f" * 24
+        data["journal"].append({"seq": 2, "prev": 1, "at": head["at"], "content": head["content"],
+                                "profile_generation": head["profile_generation"],
+                                "delta": {"requirements": {}, "source": None, "more": 0, "status": [],
+                                          "evidence": {"added": [[hidden_id, "commit", "", ""]],
+                                                       "removed": [], "changed": []}}})
+        data["head"] = dict(data["head"], seq=2)
+        data["next_seq"] = 3
+        common.write_json(gs.history_path(A), data)
+        con = gs.open_write()
+        try:
+            with con:
+                con.execute("UPDATE sources SET snapshot = ? WHERE ticket = ?", ("2", A))
+        finally:
+            con.close()
+        out = self.read(view="changes", since=1)
+        self.assertEqual(out["baseline"], "ok")
+        self.assertNotIn(hidden_id, json.dumps(out))
+        self.assertEqual(out["total"], 0)
+        self.assertEqual(out["entries"], 0)
+
+    def test_truncated_history_does_not_publish_unscoped_counts(self):
+        self.sync()
+        data = gs.load_history(A)[1]
+        data["journal"][-1]["delta"]["more"] = 99
+        common.write_json(gs.history_path(A), data)
+        out = self.read(view="changes", since=0)
+        self.assertEqual(out["baseline"], "unavailable")
+        self.assertNotIn('"more": 99', json.dumps(out))
+        self.assertEqual(out["items"], [])
 
 
 class Untrusted(ViewBase):

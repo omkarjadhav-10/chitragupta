@@ -87,10 +87,16 @@ def _scope(key, cfg):
     con = graphstore.open_read()
     if con is None:
         return {"state": "not_built", "generation": generation}
-    m = graphstore.meta(con)
-    if m.get("profile_generation") != generation:
-        return {"state": "rebuilding", "generation": generation}
-    nodes, edges, statuses, source = graphstore.ticket_rows(con, key)
+    # Keep metadata and all four ticket tables on one committed SQLite generation.
+    # The cached read connection is thread-local; always end the transaction here.
+    con.execute("BEGIN")
+    try:
+        m = graphstore.meta(con)
+        if m.get("profile_generation") != generation:
+            return {"state": "rebuilding", "generation": generation}
+        nodes, edges, statuses, source = graphstore.ticket_rows(con, key)
+    finally:
+        con.rollback()
     if source is None:
         return {"state": "not_built", "generation": generation}
     if source.get("profile_generation") != generation:
@@ -169,7 +175,8 @@ def _graph_block(scope, key, cfg):
         snapshot = int(source.get("snapshot") or 0)
     except ValueError:
         snapshot = None
-    return {"generation": int(m.get("generation") or 0), "snapshot": snapshot, "built_at": source.get("built_at"),
+    return {"generation": int(m.get("generation") or 0), "snapshot": snapshot, "content": source.get("content"),
+            "built_at": source.get("built_at"),
             "state": "behind" if stale else "ok", "stale": stale}
 
 
@@ -181,7 +188,26 @@ def _envelope(view, cfg, privacy, key, graph):
 
 def _cursor_ref(view, args):
     return [args.get("ticket"), args.get("requirement"), args.get("workflow"), args.get("basis"),
-            bool(args.get("history")), str(args.get("since") or "")]
+            bool(args.get("history")), bool(args.get("privacy")), str(args.get("since") or "")]
+
+
+def _publication(graph):
+    """Bind a cursor to the published content as well as its sequence."""
+    return [graph["snapshot"], graph.get("content")]
+
+
+def _published_history(key, graph):
+    """Only the journal range whose head is the index publication may be used by a read."""
+    found, data = graphstore.load_history(key)
+    if found != "ok" or not data.get("journal"):
+        return None
+    seq, content = graph.get("snapshot"), graph.get("content")
+    journal = data["journal"]
+    matches = [entry for entry in journal if entry.get("seq") == seq and entry.get("content") == content]
+    if len(matches) != 1:
+        return None
+    data = dict(data, journal=[entry for entry in journal if entry["seq"] <= seq])
+    return data
 
 
 # ---------------------------------------------------------------- requirement statuses, combined at read time
@@ -371,10 +397,12 @@ def _row(req, view, out_edges, privacy):
             "compact": _compact(req, view, out_edges, privacy)}
 
 
-def _requirement_source(key, coverage, privacy):
+def _requirement_source(key, coverage, privacy, graph):
     """The current requirement snapshot as the history file records it (read only)."""
     found, data = graphstore.load_history(key)
-    src = ((data or {}).get("requirements") or {}).get("source") or {} if found == "ok" else {}
+    coherent = found == "ok" and (data.get("head") or {}).get("seq") == graph.get("snapshot") and \
+        (data.get("head") or {}).get("content") == graph.get("content")
+    src = ((data or {}).get("requirements") or {}).get("source") or {} if coherent else {}
     from . import graphbuild
     req = coverage.get("requirements") or {}
     fresh = req.get("reason") in graphbuild.REASONS   # built with reasons: the row's copy is the current one
@@ -580,15 +608,21 @@ def _distinct_commits(rows):
     """One node per commit. The same commit can be recorded twice: by its full SHA (branch scan) and by the short
     prefix a session turn saw. A prefix that belongs to exactly one full SHA in the view is that commit; the node kept
     is the full-SHA one (then the one with a ref, then a current one)."""
-    full = sorted({str(n["attrs"].get("sha") or "").lower() for n in rows
-                   if n["attrs"].get("sha_basis") == "full" and n["attrs"].get("sha")})
+    from . import graphbuild
+    full = {}
+    for n in rows:
+        sha = str(n["attrs"].get("sha") or "").lower()
+        if n["attrs"].get("sha_basis") == "full" and graphbuild._full_sha(sha):
+            full.setdefault(n.get("repo_id") or "", set()).add(sha)
     groups = {}
     for n in rows:
         sha = str(n["attrs"].get("sha") or "").lower()
-        if sha and n["attrs"].get("sha_basis") != "full":
-            match = [f for f in full if f.startswith(sha)]
+        repo = n.get("repo_id") or ""
+        if repo and len(sha) >= graphbuild.MIN_HEAD and graphbuild._HEX.fullmatch(sha) and \
+                n["attrs"].get("sha_basis") != "full":
+            match = [f for f in full.get(repo, ()) if f.startswith(sha)]
             sha = match[0] if len(match) == 1 else sha
-        groups.setdefault(sha or n["id"], []).append(n)
+        groups.setdefault((repo or n["id"], sha or n["id"]), []).append(n)
     return [sorted(g, key=lambda n: (n["attrs"].get("sha_basis") != "full", not n["attrs"].get("ref"),
                                      n["lifecycle"] != "current", n["id"]))[0] for g in groups.values()]
 
@@ -716,7 +750,7 @@ def summary(args, cfg=None):
     prs = [{"number": n["attrs"].get("number"), "state": n["attrs"].get("state")}
            for n in view["nodes"].values() if n["type"] == "pull_request" and not n["attrs"].get("shared")]
     coverage = scope["source"].get("coverage") or {}
-    req_source = _requirement_source(key, coverage, privacy)
+    req_source = _requirement_source(key, coverage, privacy, graph)
     action_rows = [{"id": r["id"], "aliases": [r["node"]["attrs"].get("alias") or r["id"]], "excluded": r["excluded"],
                     "statuses": r["combined"]} for r in sorted(live, key=lambda r: (
                         r["node"]["attrs"].get("ordinal") is None, r["node"]["attrs"].get("ordinal") or 0, r["id"]))]
@@ -743,7 +777,7 @@ def summary(args, cfg=None):
         "evidence": None if live else _inventory(view, privacy),
     })
     ref = _cursor_ref("summary", args)
-    offset = cv.read_cursor(args.get("cursor"), "summary", ref, scope["generation"], graph["snapshot"])
+    offset = cv.read_cursor(args.get("cursor"), "summary", ref, scope["generation"], _publication(graph))
     rows = [_row(r, view, out_edges, privacy) for r in order]
 
     def build(page):
@@ -752,7 +786,7 @@ def summary(args, cfg=None):
     page, n = cv._page(rows, offset, build)
     nxt = offset + n
     out.update(rows=page, total=len(rows), offset=offset,
-               next_cursor=cv.make_cursor("summary", ref, nxt, scope["generation"], graph["snapshot"])
+               next_cursor=cv.make_cursor("summary", ref, nxt, scope["generation"], _publication(graph))
                if nxt < len(rows) else None)
     return cv._finish(out)
 
@@ -823,7 +857,7 @@ def _edge(edge):
 
 def _paged(out, view_name, args, scope, graph, items, name="items"):
     ref = _cursor_ref(view_name, args)
-    offset = cv.read_cursor(args.get("cursor"), view_name, ref, scope["generation"], graph["snapshot"])
+    offset = cv.read_cursor(args.get("cursor"), view_name, ref, scope["generation"], _publication(graph))
 
     def build(page):
         return dict(out, **{name: page, "total": len(items), "offset": offset, "next_cursor": "x" * 120})
@@ -831,7 +865,7 @@ def _paged(out, view_name, args, scope, graph, items, name="items"):
     page, n = cv._page(items, offset, build)
     nxt = offset + n
     out.update({name: page, "total": len(items), "offset": offset,
-                "next_cursor": cv.make_cursor(view_name, ref, nxt, scope["generation"], graph["snapshot"])
+                "next_cursor": cv.make_cursor(view_name, ref, nxt, scope["generation"], _publication(graph))
                 if nxt < len(items) else None})
     return out
 
@@ -976,14 +1010,15 @@ def _fold(entries):
                 reqs[rid] = (event, seq)
         for name in ("added", "removed", "changed"):
             for row in (d.get("evidence") or {}).get(name) or []:
-                rid, typ, workflow, location = (list(row) + ["", "", "", ""])[:4]
+                rid, typ, workflow, location, repo_id = (list(row) + ["", "", "", "", ""])[:5]
                 prev = (ev.get(rid) or {}).get("state")
                 if name == "removed" and prev == "added":
                     del ev[rid]   # came and went inside the window
                     continue
                 state = ("changed" if prev == "removed" else "added") if name == "added" else \
                     "removed" if name == "removed" else ("added" if prev == "added" else "changed")
-                ev[rid] = {"state": state, "type": typ, "workflow": workflow, "location": location, "seq": seq}
+                ev[rid] = {"state": state, "type": typ, "workflow": workflow, "location": location,
+                           "repo_id": repo_id, "seq": seq}
         for t in d.get("status") or []:
             k = (t.get("requirement"), t.get("workflow") or "", t.get("dimension"))
             if k in status:
@@ -993,6 +1028,18 @@ def _fold(entries):
         if d.get("source"):
             source.append(dict(d["source"], seq=seq))
     return reqs, ev, status, source, more, coarse
+
+
+def _history_evidence_allowed(rid, evidence, scope, nodes):
+    """A pruned historical item needs retained scope proof; absence is not permission."""
+    if evidence["workflow"] and evidence["workflow"] not in scope["workflows"]:
+        return False
+    if evidence["location"]:
+        return scope["location_ok"](evidence["location"])
+    repo = evidence.get("repo_id") or ""
+    if repo:
+        return any(scope["location_ok"](place) for place in scope["places"].get(repo, ()))
+    return rid in nodes or bool(evidence["workflow"])
 
 
 def _current_state(view):
@@ -1024,8 +1071,8 @@ def changes(args, cfg=None):
                    totals={}, offset=0, next_cursor=None)
         return cv._finish(out)
 
-    found, data = graphstore.load_history(key)
-    if found != "ok" or not data.get("journal"):
+    data = _published_history(key, graph)
+    if data is None:
         return unavailable("history unavailable")
     journal = data["journal"]
     since, why = _since(journal, args.get("since"))
@@ -1035,26 +1082,23 @@ def changes(args, cfg=None):
     if why:
         return unavailable(why)
     reqs, ev, status, source, more, coarse = _fold(entries)
+    if more or coarse:
+        return unavailable("history delta was truncated; scoped changes are unavailable")
     stored = {n["id"] for n in scope["rows"][0]}
     hidden = stored - set(nodes)   # present in the index, not for this caller
-    every = {r.get("workflow") for r in scope["rows"][0] + scope["rows"][1] + scope["rows"][2] if r.get("workflow")}
-    every |= set((scope["source"].get("coverage") or {}).get("workflows") or [])
-    ticket_level_ok = every <= allowed   # a ticket-level transition mixes every workflow; safe only if all are seen
-
     def label(rid):
         node = nodes.get(rid)
         return _label(node, privacy) if node else None
 
     items = []
     for rid, (event, seq) in reqs.items():
-        if rid in hidden:
+        if rid in hidden or rid not in nodes:
             continue
         node = nodes.get(rid)
         items.append({"category": "requirements", "kind": event, "id": rid, "seq": seq,
                       "label": (node["attrs"].get("alias") or None) if node else None})
     for rid, e in ev.items():
-        if (e["workflow"] and e["workflow"] not in allowed) or (e["location"] and not scope["location_ok"](e["location"])) \
-                or rid in hidden:
+        if rid in hidden or not _history_evidence_allowed(rid, e, scope, nodes):
             continue
         node = nodes.get(rid)
         if e["state"] == "removed" or (e["state"] == "changed" and node and node["lifecycle"] in OLD + ("source_missing",)):
@@ -1070,8 +1114,8 @@ def changes(args, cfg=None):
         items.append({"category": category, "kind": e["type"], "state": e["state"], "id": rid, "seq": e["seq"],
                       "label": label(rid)})
     for (rid, workflow, dim), (before, after, seq) in status.items():
-        if before == after or rid in hidden or (workflow and workflow not in allowed) or \
-                (not workflow and not ticket_level_ok):
+        # A ticket-level aggregate has no durable historical workflow scope.
+        if before == after or rid in hidden or not workflow or workflow not in allowed:
             continue
         node = nodes.get(rid)
         row = {"kind": dim, "id": rid, "workflow": workflow or None, "from": before, "to": after, "seq": seq,
@@ -1086,7 +1130,8 @@ def changes(args, cfg=None):
     items.sort(key=lambda i: (-i["seq"], CATEGORIES.index(i["category"]), str(i.get("id") or ""),
                               str(i.get("kind") or "")))
     totals = {c: sum(1 for i in items if i["category"] == c) for c in CATEGORIES}
-    out.update(baseline="ok", reason=None, entries=len(entries), totals=totals, more=more, coarse=coarse,
+    out.update(baseline="ok", reason=None, entries=len({i["seq"] for i in items}), totals=totals,
+               more=0, coarse=False,
                current=_current_state(view),
                **{"from": since, "to": journal[-1]["seq"]})
     return cv._finish(_paged(out, "changes", args, scope, graph, items))
@@ -1105,14 +1150,15 @@ def checkpoint(ticket, cfg=None):
     when there is nothing to record (no index, an index or head of another profile generation, no history). Reads
     only. A graph behind its inputs records the older position, so what follows is reported as new, never lost."""
     cfg = cfg if cfg is not None else common.load_config()
-    generation = profile.signature(cfg)
-    con = graphstore.open_read()
-    if con is None or graphstore.meta(con).get("profile_generation") != generation:
+    scope = _scope(ticket, cfg)
+    if scope["state"] != "ok":
         return None
-    found, data = graphstore.load_history(ticket)
-    if found != "ok" or not data.get("journal") or data["journal"][-1].get("profile_generation") != generation:
+    graph = _graph_block(scope, ticket, cfg)
+    data = _published_history(ticket, graph)
+    if data is None or data["journal"][-1].get("profile_generation") != scope["generation"]:
         return None
-    return {"seq": data["journal"][-1]["seq"], "at": common.now_iso(), "profile_generation": generation}
+    return {"seq": graph["snapshot"], "content": graph["content"], "at": common.now_iso(),
+            "profile_generation": scope["generation"]}
 
 
 def _applies(node):
@@ -1143,6 +1189,8 @@ def _since_mark(journal, mark, generation):
     if why:
         return None, {"unknown sequence": "the checkpoint is not in the graph history"}.get(
             why, "the checkpoint's history was " + why)
+    if mark.get("content") and next(e for e in journal if e["seq"] == seq).get("content") != mark["content"]:
+        return None, "the checkpoint names another graph publication"
     return _window(journal, since, generation)
 
 
@@ -1190,10 +1238,14 @@ def resume(ticket, workflow, since, cfg=None, privacy=False):
             outstanding.append({"id": r["id"], "label": alias(r), "statuses": {dim: st[dim]["state"] for dim in DIMENSIONS}})
     prs = [{"number": n["attrs"].get("number"), "state": n["attrs"].get("state")}
            for n in nodes.values() if n["type"] == "pull_request" and not n["attrs"].get("shared")]
-    source_state = _requirement_source(ticket, scope["source"].get("coverage") or {}, privacy)["state"]
-    found, data = graphstore.load_history(ticket)
-    journal = data.get("journal") if found == "ok" else None
+    source_state = _requirement_source(ticket, scope["source"].get("coverage") or {}, privacy,
+                                       _graph_block(scope, ticket, cfg))["state"]
+    data = _published_history(ticket, _graph_block(scope, ticket, cfg))
+    journal = data.get("journal") if data else None
     entries, why = _since_mark(journal, since, generation)
+    if entries is not None and any((e.get("delta") or {}).get("more") or (e.get("delta") or {}).get("coarse")
+                                   for e in entries):
+        entries, why = None, "history delta was truncated; scoped changes are unavailable"
     out = {"state": "ok", "checkpoint": {"state": "absent" if why else "ok", "reason": why,
                                          "seq": (since or {}).get("seq") if not why else None,
                                          "at": (since or {}).get("at") if not why else None},
@@ -1213,7 +1265,7 @@ def resume(ticket, workflow, since, cfg=None, privacy=False):
                                 "seq": s["seq"]})
         for rid, e in ev.items():
             if rid in hidden or (e["workflow"] and e["workflow"] != workflow) or \
-                    (e["location"] and not scope["location_ok"](e["location"])):
+                    not _history_evidence_allowed(rid, e, scope, nodes):
                 continue
             node = nodes.get(rid)
             item = {"kind": e["type"], "state": e["state"], "id": rid, "seq": e["seq"],
@@ -1226,13 +1278,9 @@ def resume(ticket, workflow, since, cfg=None, privacy=False):
             for name, kinds in NEW.items():
                 if e["type"] in kinds and (e["state"] == "added" or name == "prs"):
                     new[name].append(item)
-        rows = scope["rows"][0] + scope["rows"][1] + scope["rows"][2]
-        every = {r.get("workflow") for r in rows if r.get("workflow")}
-        every |= set((scope["source"].get("coverage") or {}).get("workflows") or [])
-        ticket_level_ok = every <= scope["workflows"]   # a ticket-level transition mixes every workflow
         for (rid, w, dim), (before, after, seq) in status.items():
-            # this task's own rows; a ticket-level one only for a requirement this task has no row for
-            skip = w != workflow if w else (not ticket_level_ok or rid not in own or own[rid] is not None)
+            # Only a task-qualified historical status has durable scope.
+            skip = w != workflow if w else True
             if before == after or rid in hidden or skip:
                 continue
             row = {"kind": dim, "id": rid, "label": labels.get(rid), "from": before, "to": after, "seq": seq}

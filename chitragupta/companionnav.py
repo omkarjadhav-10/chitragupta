@@ -50,7 +50,10 @@ UNAVAILABLE = {
     "older": "An older Chitragupta dashboard is running; it was left alone. Restart it with /cg:dashboard",
     "other": "Another app, or a dashboard for another data home, holds the dashboard port; it was left alone",
     "failed": "The dashboard could not be started; open Health or run /cg:doctor",
+    "unresponsive": "The local dashboard holds its port but is not answering (it may be frozen); it was left alone. "
+                    "Restart it, then press Retry: python ~/.chitragupta/runtime/run.py dashboard ensure",
 }
+_UNRESPONSIVE = ("timed out", "timeout", "reset", "aborted")
 _RECENT = {}   # address -> monotonic time of the last accepted launch (duplicate presses coalesce)
 
 
@@ -157,9 +160,13 @@ def open_workspace(args):
     label = DESTINATIONS[dest][0]
     out = {"schema_version": SCHEMA, "operation": "open_workspace", "destination": dest, "label": label,
            "ticket": ticket, "profile_generation": profile.signature(cfg), "address": None, "reason": None}
-    r = dashboard.ensure(cfg, timeout=0.5, wait=6.0, replace=False)
+    # 2 s, not 0.5: under memory pressure a paged-out dashboard can be slow to answer its first request.
+    r = dashboard.ensure(cfg, timeout=2.0, wait=6.0, replace=False)
     if r.get("status") not in ("started", "running"):
-        out.update(state="unavailable", reason=UNAVAILABLE.get(r.get("status"), UNAVAILABLE["failed"]))
+        status = r.get("status")
+        if status == "other" and any(w in str(r.get("detail") or "").lower() for w in _UNRESPONSIVE):
+            status = "unresponsive"   # something holds the port and never answers: not proof of another app
+        out.update(state="unavailable", reason=UNAVAILABLE.get(status, UNAVAILABLE["failed"]))
         return out
     p = dashboard.port(cfg)
     address = dashboard.url(p, route(dest, args))

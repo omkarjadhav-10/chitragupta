@@ -284,11 +284,24 @@ class SummaryLabels(Home):
                            sha_basis="full", short=other[:9], ref="feature/ABC-1001"),
                  self.node("c5", "commit", "ABC-1001 Unmatched", "2026-11-08T08:00:00+00:00", sha="0123456789",
                            sha_basis="prefix", short="012345678")]
+        for node in nodes:
+            node["repo_id"] = "repo:shop"
         ev = gv._inventory({"nodes": {n["id"]: n for n in nodes}}, False)
         self.assertEqual(ev["totals"]["commits"], {"total": 3, "current": 3})
         self.assertEqual([i["id"] for i in ev["recent"]["commits"]], ["c1", "c4", "c5"])   # the full-SHA node kept
         lines = gv._evidence_lines(ev)
         self.assertEqual(sum("Fill the copy" in line for line in lines), 1)
+
+    def test_identical_sha_in_another_repository_is_a_separate_commit(self):
+        sha = "a" * 40
+        nodes = [self.node("c1", "commit", "First repo", "2026-11-08", sha=sha, sha_basis="full"),
+                 self.node("c2", "commit", "Second repo", "2026-11-08", sha=sha, sha_basis="full"),
+                 self.node("c3", "commit", "Weak prefix", "2026-11-08", sha=sha[:9], sha_basis="prefix")]
+        nodes[0]["repo_id"] = "repo:first"
+        nodes[1]["repo_id"] = "repo:second"
+        nodes[2]["repo_id"] = "repo:first"
+        kept = gv._distinct_commits(nodes)
+        self.assertEqual({n["id"] for n in kept}, {"c1", "c2"})
 
     def test_test_runs_show_the_runner_part_and_drop_commands_without_one(self):
         cut = "unknown: cd /src/shop && git log --oneline -2 && git status --short && L=\"/tmp/x\" …[truncated]"

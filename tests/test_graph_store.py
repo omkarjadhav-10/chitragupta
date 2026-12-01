@@ -1,4 +1,5 @@
 import copy
+import copy
 import json
 import os
 import subprocess
@@ -137,6 +138,35 @@ class Readers(StoreBase):
         with self.assertRaises(Exception):
             reader.execute("SELECT 1")
         self.assertIsNot(gs.open_read(), reader)
+
+    def test_threads_never_share_or_close_each_others_reader(self):
+        """The dashboard reads on several threads at once. A connection shared between them let one thread close it
+        while another was reading, which deadlocked the whole server (SQLite's mutex against the GIL)."""
+        import threading
+        con = self.writer()
+        self.put(con, A, graph())
+        con.close()
+        mine = gs.open_read()
+        seen, errors = {}, []
+
+        def other():
+            try:
+                theirs = gs.open_read()
+                seen["theirs"], seen["again"] = theirs, gs.open_read()
+                seen["rows"] = len(gs.ticket_rows(theirs, A)[0])
+                gs.reset()   # closes only this thread's reader
+            except Exception as ex:   # reported below: a failure here must not pass silently
+                errors.append(repr(ex))
+        t = threading.Thread(target=other)
+        t.start()
+        t.join(30)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(errors, [])
+        self.assertIsNot(seen["theirs"], mine)          # never the same connection across threads
+        self.assertIs(seen["again"], seen["theirs"])    # still cached within a thread
+        self.assertEqual(seen["rows"], 2)
+        self.assertEqual(len(gs.ticket_rows(mine, A)[0]), 2)   # the other thread's reset left this one open
+        self.assertIs(gs.open_read(), mine)
 
 
 class Writes(StoreBase):
@@ -283,12 +313,61 @@ class HistoryFile(HistoryBase):
             with open(gs.history_path(A), "wb") as f:
                 f.write(bad if bad is not None else b"{}")
             self.assertEqual(gs.load_history(A), ("corrupt", None))
-        for change in ({"schema_version": 2}, {"ticket": B}, {"next_seq": 1}, {"next_seq": "2"}, {"journal": {}},
+        for change in ({"schema_version": 0}, {"ticket": B}, {"next_seq": 1}, {"next_seq": "2"}, {"journal": {}},
                        {"requirements": None}, {"head": {"seq": 1}}, {"journal": [{"seq": 1}]}):
             common_write(gs.history_path(A), dict(good, **change))
             self.assertEqual(gs.load_history(A), ("corrupt", None), change)
         common_write(gs.history_path(A), good)
         self.assertEqual(gs.load_history(A)[0], "ok")
+
+    def test_malformed_nested_history_is_rejected_before_projection(self):
+        self.pub(graph())
+        path = gs.history_path(A)
+        good = gs.load_history(A)[1]
+        malformed = copy.deepcopy(good)
+        malformed["journal"][0]["delta"]["evidence"] = {"added": ["not a scoped row"]}
+        common_write(path, malformed)
+        self.assertEqual(gs.load_history(A), ("corrupt", None))
+        malformed = copy.deepcopy(good)
+        malformed["requirements"]["logical"] = {"gr_invalid": {"history": "not a list"}}
+        common_write(path, malformed)
+        self.assertEqual(gs.load_history(A), ("corrupt", None))
+
+    def test_oversized_existing_history_is_preserved_for_review(self):
+        self.pub(graph())
+        path = gs.history_path(A)
+        before = common.read_text(path)
+        saved = gs.MAX_BYTES
+        self.addCleanup(setattr, gs, "MAX_BYTES", saved)
+        gs.MAX_BYTES = 100
+        self.assertEqual(gs.load_history(A), ("oversized", None))
+        with self.assertRaisesRegex(ValueError, "oversized"):
+            gs.recover(self.con, A, lambda history: {})
+        self.assertEqual(common.read_text(path), before)
+
+    def test_legacy_history_migrates_after_backup_and_future_schema_is_preserved(self):
+        self.pub(graph())
+        path = gs.history_path(A)
+        legacy = dict(gs.load_history(A)[1], schema_version=1)
+        common_write(path, legacy)
+        backups, notes = [], []
+
+        def backup(paths):
+            self.assertEqual(paths, [path])
+            backups.append(common.read_text(path))
+
+        gs.migrate_history(False, notes, backup)
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(json.loads(backups[0])["schema_version"], 1)
+        self.assertEqual(gs.load_history(A)[1]["schema_version"], 2)
+        gs.migrate_history(False, notes, backup)
+        self.assertEqual(len(backups), 1)
+        future = dict(gs.load_history(A)[1], schema_version=3)
+        common_write(path, future)
+        self.assertEqual(gs.load_history(A), ("unsupported", None))
+        with self.assertRaisesRegex(ValueError, "future"):
+            gs.migrate_history(False, [], backup)
+        self.assertEqual(common.read_json(path)["schema_version"], 3)
 
     def test_state_leaves_out_code_changes_and_non_evidence(self):
         g = graph(extra=True)
@@ -298,7 +377,7 @@ class HistoryFile(HistoryBase):
         commits = [n for n in g["nodes"] if n["type"] == "commit"]
         self.assertEqual(sorted(state["items"]), sorted(n["id"] for n in commits))
         first = commits[0]
-        self.assertEqual(state["items"][first["id"]], ["commit", first["version"], "", ""])
+        self.assertEqual(state["items"][first["id"]], ["commit", first["version"], "", "", REPO])
         row = g["statuses"][0]
         self.assertEqual(state["requirements"], {row["requirement"] + "|": [
             row["revision"], "Unverified", "Unverified association", "Unverified"]})
@@ -311,8 +390,8 @@ class Delta(HistoryBase):
         changed["statuses"][0]["verification"] = "Partial"
         d = gs.delta(old, gs.state_of(changed), {"modified": ["gr_x"]}, {"from": "current", "to": "partial"})
         kept, gone = gm.node_id("commit", REPO, SHA), gm.node_id("commit", REPO, "b" * 40)
-        self.assertEqual(d["evidence"], {"added": [], "removed": [[gone, "commit", "", ""]],
-                                         "changed": [[kept, "commit", "", ""]]})
+        self.assertEqual(d["evidence"], {"added": [], "removed": [[gone, "commit", "", "", ""]],
+                                         "changed": [[kept, "commit", "", "", REPO]]})
         self.assertEqual(d["status"], [{"requirement": changed["statuses"][0]["requirement"], "workflow": "",
                                         "dimension": "verification", "from": "Unverified", "to": "Partial"}])
         self.assertEqual(d["requirements"], {"added": [], "modified": ["gr_x"], "removed": [], "restored": []})
@@ -401,6 +480,19 @@ class Publication(HistoryBase):
         self.assertLess(len(self.seqs()), 5)
         self.assertIn("size bound", gs.meta(self.con)["last_error"])
         self.assertEqual(self.in_step()["seq"], 5)
+
+    def test_oversized_current_requirement_keeps_the_previous_file(self):
+        self.pub(graph())
+        before = common.read_text(gs.history_path(A))
+        saved = gs.MAX_BYTES
+        self.addCleanup(setattr, gs, "MAX_BYTES", saved)
+        gs.MAX_BYTES = 1500
+        self.history["requirements"] = {
+            "logical": {"gr_current": {"status": "current", "history": [{"seq": 1, "revision": "r1"}]}},
+            "revisions": {"r1": {"text": "synthetic " * 1000}}, "snapshots": []}
+        with self.assertRaisesRegex(ValueError, "current requirements cannot be retained"):
+            self.pub(graph(extra=True))
+        self.assertEqual(common.read_text(gs.history_path(A)), before)
 
 
 class Crashes(HistoryBase):
@@ -629,6 +721,50 @@ class SyncBase(fx.Workflows):
 
 
 class Sync(SyncBase):
+    def test_equal_stat_replacement_is_detected_without_dirty_hint(self):
+        self.sync()
+        path = store.ticket_path(A)
+        before = os.stat(path)
+        record = common.read_json(path)
+        commit = next(iter(record["commits"].values()))
+        commit["subject"] = commit["subject"].replace("Add", "Fix")
+        common.write_json(path, record)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(os.stat(path).st_size, before.st_size)
+        self.assertIn(A, self.sync()["built"])
+
+    def test_source_movement_during_build_is_deferred_without_false_freshness(self):
+        self.sync()
+        before = self.rows(A)[3]
+        commits = dict(self.tk(A)["commits"])
+        extra = fx.commit_rec(2, "ABC-1001 Add export", repo="scratch", files=["src/orders/export.py"])
+        commits[extra["sha"]] = extra
+        self.put(A, commits=commits)
+        real = gb.input_signature
+        calls = 0
+
+        def moving(key, cfg):
+            nonlocal calls
+            calls += 1
+            return real(key, cfg) if calls == 1 else "moved"
+
+        with mock.patch.object(gb, "input_signature", side_effect=moving):
+            out = self.sync(keys=[A], limit=1)
+        self.assertEqual(out["errors"], [A])
+        self.assertEqual(self.rows(A)[3], before)
+        self.assertIn(A, self.sync(keys=[A])["built"])
+
+    def test_dirty_ticket_reconciles_content_even_when_stat_signature_is_equal(self):
+        self.sync()
+        before = self.rows()[3]
+        self.put(A, commits={c["sha"]: c for c in (
+            fx.commit_rec(1, "ABC-1001 Add the order filter", repo="scratch", files=["src/orders/list.py"]),
+            fx.commit_rec(2, "ABC-1001 Add export", repo="scratch", files=["src/orders/export.py"]))})
+        with mock.patch.object(gb, "input_signature", return_value=before["sig"]):
+            out = self.sync(keys=[A])
+        self.assertIn(A, out["built"])
+        self.assertNotEqual(self.rows()[3]["content"], before["content"])
+
     def test_the_graph_holds_every_part(self):
         report = self.sync()
         self.assertEqual((sorted(report["built"]), report["errors"], report["purged"]), ([A, B], [], True))
@@ -816,6 +952,24 @@ class Boomed(Exception):
 
 
 class Rebuild(SyncBase):
+    def test_failed_staging_keeps_the_complete_published_generation(self):
+        self.sync()
+        old_a, old_b = self.rows(A), self.rows(B)
+        original = gs._one
+
+        def fail_second(con, cfg, key, *args):
+            if key == B:
+                raise Boomed()
+            return original(con, cfg, key, *args)
+
+        with mock.patch.object(gs, "_one", side_effect=fail_second):
+            report = gs.rebuild(self.cfg)
+        self.assertEqual(report["errors"], [B])
+        self.assertEqual(self.rows(A), old_a)
+        self.assertEqual(self.rows(B), old_b)
+        self.assertFalse(os.path.exists(gs.db_path() + ".stage"))
+        self.assertEqual(gs.rebuild(self.cfg)["errors"], [])
+
     def seqs(self, key=A):
         return [(e["seq"], e.get("baseline")) for e in gs.load_history(key)[1]["journal"]]
 

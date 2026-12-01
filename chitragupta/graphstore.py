@@ -8,14 +8,15 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 import traceback
 
 from . import common, graphmodel
 from .safety import paths
 
-SCHEMA = 1    # the tables below
-BUILDER = 1   # what the builder puts in them; a bump rebuilds every ticket
+SCHEMA = 2    # the tables below
+BUILDER = 2   # evidence identity changed; a bump rebuilds every ticket
 DB_NAME = "evidence-graph.sqlite"
 CALLER = "graphstore"
 
@@ -41,10 +42,21 @@ _TABLES = (
     "PRIMARY KEY (ticket, requirement, workflow))",
     "CREATE INDEX nodes_type ON nodes(ticket, type)",
     "CREATE INDEX edges_type ON edges(ticket, type)",
-    "CREATE INDEX edges_src ON edges(src)",
-    "CREATE INDEX edges_dst ON edges(dst)",
+    "CREATE INDEX edges_src ON edges(ticket, src)",
+    "CREATE INDEX edges_dst ON edges(ticket, dst)",
 )
-_READ = {}   # db path -> the cached read-only connection
+# Per thread: db path -> that thread's cached read-only connection. Never shared between threads: the dashboard serves
+# requests on several threads at once, and one thread closing a connection another is still reading from deadlocks the
+# whole process (the closer waits for SQLite's connection mutex while holding the GIL; the reader holds the mutex and
+# waits for the GIL). A thread's connections go with its thread-local storage when the thread ends.
+_LOCAL = threading.local()
+
+
+def _read_cache():
+    cache = getattr(_LOCAL, "cons", None)
+    if cache is None:
+        cache = _LOCAL.cons = {}
+    return cache
 
 
 def db_path():
@@ -52,13 +64,15 @@ def db_path():
 
 
 def reset():
-    """Close the cached read connection (tests' cleanup; the writer before it replaces or deletes the file)."""
-    for con in list(_READ.values()):
+    """Close this thread's cached read connections (tests' cleanup; the writer before it replaces or deletes the
+    file)."""
+    cache = _read_cache()
+    for con in list(cache.values()):
         try:
             con.close()
         except sqlite3.Error:
             pass
-    _READ.clear()
+    cache.clear()
 
 
 def _dump(value):
@@ -118,9 +132,11 @@ def open_write(timeout=2.0):
 
 
 def open_read():
-    """The index read-only (cached per home), or None when it is missing, damaged or on another schema."""
+    """The index read-only (cached per home and per thread), or None when it is missing, damaged or on another
+    schema."""
     p = db_path()
-    con = _READ.pop(p, None)
+    cache = _read_cache()
+    con = cache.pop(p, None)
     if not os.path.isfile(p):
         if con is not None:
             con.close()
@@ -134,7 +150,7 @@ def open_read():
                 return None
         try:
             if _schema_ok(con):
-                _READ[p] = con
+                cache[p] = con
                 return con
         except sqlite3.Error:
             pass
@@ -256,7 +272,7 @@ def ticket_rows(con, key):
 # The file is the authority for history; the index is the queryable copy of the current state. `publish` and
 # `recover` are the only writers of both.
 
-HISTORY_SCHEMA = 1
+HISTORY_SCHEMA = 2
 MAX_JOURNAL = 200
 MAX_SNAPSHOTS = 50
 MAX_DELTA = 100
@@ -280,12 +296,22 @@ def new_history(key, next_seq=1):
 
 
 def _valid(data, key):
-    if not isinstance(data, dict) or data.get("schema_version") != HISTORY_SCHEMA or data.get("ticket") != key:
+    if not isinstance(data, dict) or data.get("schema_version") not in (1, HISTORY_SCHEMA) or data.get("ticket") != key:
         return False
     seq, head, journal = data.get("next_seq"), data.get("head"), data.get("journal")
     if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
         return False
-    if not isinstance(data.get("requirements"), dict) or not isinstance(journal, list):
+    req = data.get("requirements")
+    if not isinstance(req, dict) or not isinstance(journal, list):
+        return False
+    if any(name in req and not isinstance(req[name], kind) for name, kind in
+           (("logical", dict), ("revisions", dict), ("snapshots", list), ("source", dict))):
+        return False
+    if any(not isinstance(entry, dict) or not isinstance(entry.get("history"), list) or not entry["history"] or
+           any(not isinstance(h, dict) or not isinstance(h.get("revision"), str) for h in entry["history"])
+           for entry in (req.get("logical") or {}).values()):
+        return False
+    if any(not isinstance(entry, dict) for entry in (req.get("revisions") or {}).values()):
         return False
     if head is not None:
         if not isinstance(head, dict) or not isinstance(head.get("seq"), int) or not head["seq"] < seq:
@@ -295,21 +321,74 @@ def _valid(data, key):
             return False
         if not isinstance(state.get("requirements"), dict) or not isinstance(state.get("items"), dict):
             return False
-    return all(isinstance(e, dict) and isinstance(e.get("seq"), int) and e["seq"] < seq
-               and isinstance(e.get("delta"), dict) for e in journal)
+    for entry in journal:
+        if not isinstance(entry, dict) or not isinstance(entry.get("seq"), int) or entry["seq"] >= seq:
+            return False
+        delta = entry.get("delta")
+        if not isinstance(delta, dict):
+            return False
+        if any(name in delta and not isinstance(delta[name], kind) for name, kind in
+               (("requirements", dict), ("evidence", dict), ("status", list))):
+            return False
+        for rows in (delta.get("evidence") or {}).values():
+            if not isinstance(rows, list) or any(not isinstance(row, list) or len(row) not in (4, 5) or
+                                                 not all(isinstance(value, str) for value in row) for row in rows):
+                return False
+    return True
 
 
 def load_history(key):
-    """→ ('missing', None) | ('ok', data) | ('corrupt', None). Unreadable is never reported as missing or empty."""
+    """Read a bounded canonical file; future schemas are never treated as corruption."""
     p = history_path(key)
     if not os.path.lexists(p):
         return "missing", None
     try:
-        raw = common.read_text(p, default=None)
-        data = json.loads(raw) if raw is not None else None
-    except ValueError:   # not JSON, or not UTF-8
+        with open(p, "rb") as stream:
+            raw = stream.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            return "oversized", None
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, UnicodeError, RecursionError):   # unreadable or malformed
         data = None
+    if isinstance(data, dict) and isinstance(data.get("schema_version"), int) and \
+            data["schema_version"] > HISTORY_SCHEMA:
+        return "unsupported", None
     return ("ok", data) if _valid(data, key) else ("corrupt", None)
+
+
+def migrate_history(dry_run, notes, backup):
+    """Back up and add v2 retention/provenance envelope without inventing old scope facts."""
+    root = common.hp("data", "graph")
+    try:
+        names = sorted(n for n in os.listdir(root) if n.endswith(".json") and _KEY.fullmatch(n[:-5]))
+    except OSError:
+        return
+    updates = []
+    for name in names:
+        key = name[:-5]
+        state, history = load_history(key)
+        if state == "unsupported":
+            raise ValueError("unsupported future graph history schema for %s" % key)
+        if state != "ok":
+            notes.append("%s: unreadable history left untouched" % key)
+            continue
+        if history["schema_version"] == HISTORY_SCHEMA:
+            continue
+        history = copy.deepcopy(history)
+        history["schema_version"] = HISTORY_SCHEMA
+        journal = history.get("journal") or []
+        history.setdefault("retention", {})["earliest_journal_seq"] = journal[0]["seq"] if journal else None
+        if _size(history) > MAX_BYTES:
+            raise ValueError("graph history migration exceeds the 4 MiB bound for %s" % key)
+        updates.append((history_path(key), history))
+    if not updates:
+        return
+    notes.append("graph history: %d legacy file(s) to migrate" % len(updates))
+    if dry_run:
+        return
+    backup([path for path, _ in updates])
+    for path, history in updates:
+        common.write_json(path, history)
 
 
 def state_of(graph):
@@ -324,7 +403,8 @@ def state_of(graph):
             counts[n["type"]] = counts.get(n["type"], 0) + 1
         return {"requirements": requirements, "items": {}, "coarse": True, "counts": counts}
     return {"requirements": requirements,
-            "items": {n["id"]: [n["type"], n["version"], n.get("workflow") or "", n.get("location") or ""]
+            "items": {n["id"]: [n["type"], n["version"], n.get("workflow") or "", n.get("location") or "",
+                               n.get("repo_id") or ""]
                       for n in nodes}}
 
 
@@ -349,7 +429,7 @@ def delta(old_state, new_state, requirements_change=None, source_change=None):
         out["counts"] = {"from": old.get("counts"), "to": new_state.get("counts")}
 
     def item(rid, value):
-        return [rid, value[0], value[2], value[3]]
+        return [rid, value[0], value[2], value[3], value[4] if len(value) > 4 else ""]
 
     more += _capped(out["evidence"], "added", [item(i, after[i]) for i in set(after) - set(before)])
     more += _capped(out["evidence"], "removed", [item(i, before[i]) for i in set(before) - set(after)])
@@ -390,6 +470,26 @@ def _bounded(history):
             if cut > 0:
                 del rows[:cut]
                 dropped += cut
+    # Occurrences are canonical history too. Retain each logical identity, its
+    # latest occurrence and removal tombstone; describe the missing range.
+    logical = (history.get("requirements") or {}).get("logical") or {}
+    omitted = 0
+    while _size(history) > MAX_BYTES:
+        candidates = [(entry["history"][0].get("seq", 0), rid) for rid, entry in logical.items()
+                      if isinstance(entry, dict) and len(entry.get("history") or []) > 1]
+        if not candidates:
+            break
+        _, rid = min(candidates)
+        entry = logical[rid]
+        entry["history"].pop(0)
+        omitted += 1
+    if omitted:
+        retention = history.setdefault("retention", {})
+        retention["occurrences_omitted"] = retention.get("occurrences_omitted", 0) + omitted
+    if history["journal"]:
+        history.setdefault("retention", {})["earliest_journal_seq"] = history["journal"][0]["seq"]
+    if _size(history) > MAX_BYTES:
+        raise ValueError("evidence graph history exceeds its 4 MiB bound; current requirements cannot be retained")
     return dropped
 
 
@@ -410,6 +510,12 @@ def publish(con, key, graph, history, sig, profile_generation, at, requirements_
     the loaded (or new) file content and is not modified; the published one is returned."""
     path = history_path(key)
     new = copy.deepcopy(history)
+    if new.get("schema_version") == 1:
+        from . import migrate
+        migrate._backup_tree([path], "graph2-history-provenance")
+        new["schema_version"] = HISTORY_SCHEMA
+    elif new.get("schema_version") != HISTORY_SCHEMA:
+        raise ValueError("unsupported graph history schema")
     head = new.get("head")
     state = state_of(graph)
     content = graphmodel.content(graph.get("nodes") or [], graph.get("edges") or [], graph.get("statuses") or [])
@@ -457,6 +563,8 @@ def recover(con, key, rebuild):
     → {action: 'none' | 'index' | 'publish' | 'reset', reason, seq}"""
     path = history_path(key)
     found, history = load_history(key)
+    if found in ("unsupported", "oversized"):
+        raise ValueError("%s graph history for %s must be reviewed before rebuilding" % (found, key))
     source = _source(con, key)
     head = history["head"] if history else None
     if found == "ok" and (source == (head["seq"], head["content"]) if head else source is None):
@@ -622,18 +730,25 @@ def _one(con, cfg, key, profile_generation, dirty, old_sig):
 
     def rebuild(history):
         inputs = graphbuild.load_inputs(key, cfg, history)
-        return _built(graphbuild.ticket_graph(inputs), sig, profile_generation, inputs["at"])
+        built = graphbuild.ticket_graph(inputs)
+        if graphbuild.input_signature(key, cfg) != sig:
+            raise RuntimeError("graph inputs moved during recovery build")
+        return _built(built, sig, profile_generation, inputs["at"])
 
     if recover(con, key, rebuild)["action"] != "none":
         return "recovered"   # current as of that rebuild, with this signature
     row = con.execute("SELECT sig FROM sources WHERE ticket = ?", (key,)).fetchone()
-    if row and row[0] == sig:
+    if row and row[0] == sig and not dirty:
         return None
     found, history = load_history(key)
+    if found in ("unsupported", "oversized"):
+        raise ValueError("%s graph history for %s must be reviewed before rebuilding" % (found, key))
     if found != "ok":   # recover found nothing to repair: this is the first build
         history = new_history(key)
     inputs = graphbuild.load_inputs(key, cfg, history)
     built = graphbuild.ticket_graph(inputs)
+    if graphbuild.input_signature(key, cfg) != sig:
+        raise RuntimeError("graph inputs moved during build")
     head = history.get("head")
     if row and head and built["content"] == head["content"] and not (built.get("change") or {}).get("changed"):
         with con:
@@ -708,8 +823,10 @@ def _sync_run(con, cfg, keys, limit, budget_s, began, report):
 
 
 def rebuild(cfg, wait_s=None):
-    """The explicit full rebuild: replace the tables, then rebuild every visible ticket in its own transaction,
-    `recover` first. Journals are never rewritten (a history file that is ahead re-indexes at its own sequence).
+    """Build a complete derived index aside, then publish all rows in one transaction.
+
+    Canonical journals may advance while staging; reads cap them to the old
+    publication until activation. A failed build never exposes a partial index.
     Takes the agent lock like every CLI command that changes state; not obtained → skipped, nothing written.
     → {skipped, built, recovered, unchanged, deleted, errors}"""
     from . import profile
@@ -725,18 +842,17 @@ def rebuild(cfg, wait_s=None):
             report["skipped"] = SKIPPED
             return report
         try:
-            reset()   # this process's cached reader goes before the tables are replaced
+            stage_path = db_path() + ".stage"
+            for path in (stage_path, stage_path + "-journal"):
+                if os.path.exists(path):
+                    paths.delete(path, caller=CALLER)
+            con = paths.sqlite_connect(stage_path, caller=CALLER, timeout=10.0)
             try:
-                con = open_write(timeout=10.0)
-            except sqlite3.OperationalError:
-                report["skipped"] = "the index is in use; try again in a moment"
-                return report
-            try:
+                with con:
+                    _create(con)
                 generation = profile.signature(cfg)
                 with con:
-                    before = _generation(con)
-                    _create(con)
-                    set_meta(con, generation=before + 1, profile_generation=generation)
+                    set_meta(con, profile_generation=generation)
                 for key in _ticket_keys():
                     lock.refresh()
                     graph_lock.refresh()
@@ -748,11 +864,35 @@ def rebuild(cfg, wait_s=None):
                         continue
                     if outcome:
                         report[outcome].append(key)
-                with con:
-                    set_meta(con, full_at=common.now_iso())
-                return report
+                if report["errors"]:
+                    return report
+                current = paths.sqlite_connect(db_path(), caller=CALLER, timeout=10.0)
+                try:
+                    with current:
+                        before = _generation(current) if _schema_ok(current) else 0
+                        if not _schema_ok(current):
+                            _create(current)
+                        for table in _TABLES_DATA:
+                            current.execute("DELETE FROM " + table)
+                            names = [row[1] for row in con.execute("PRAGMA table_info(" + table + ")")]
+                            sql = "INSERT INTO %s (%s) VALUES (%s)" % (
+                                table, ", ".join(names), ", ".join("?" * len(names)))
+                            cursor = con.execute("SELECT %s FROM %s" % (", ".join(names), table))
+                            while True:
+                                batch = cursor.fetchmany(500)
+                                if not batch:
+                                    break
+                                current.executemany(sql, batch)
+                        set_meta(current, generation=before + 1, profile_generation=generation,
+                                 full_at=common.now_iso(), builder=BUILDER, schema=SCHEMA)
+                    return report
+                finally:
+                    current.close()
             finally:
                 con.close()
+                for path in (stage_path, stage_path + "-journal"):
+                    if os.path.exists(path):
+                        paths.delete(path, caller=CALLER)
         finally:
             graph_lock.release()
     finally:

@@ -152,7 +152,8 @@ def sources(tk, binding, requirements=(None, None)):
             continue
         outcome = "changed" if f.get("changed") or f.get("committed") else "referenced"
         add({"id": "file:" + path, "kind": "file", "source_ref": "files:" + path, "origin": "captured",
-             "observed_at": f.get("last") or None, "outcome": outcome, "label": safe(path, 300)},
+             "observed_at": f.get("last") or None, "outcome": outcome, "label": safe(path, 300),
+             "repo": safe(f.get("repo"), 100), "checkout": safe(f.get("repo_root"), 1000)},
             outcome, f.get("last"), bool(f.get("committed")))
     git = tk.get("git") if isinstance(tk.get("git"), dict) else {}
     checks = []

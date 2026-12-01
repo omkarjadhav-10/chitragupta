@@ -61,6 +61,12 @@ def main(argv):
     if "--no-db" not in argv:
         import dbhome
         db = dbhome.patch(dbhome.add(home))
+        # The database fixture updates the synthetic profile after graphhome
+        # built its index. Bring that derived index onto the final profile.
+        from chitragupta import graphstore
+        report = graphstore.sync(common.load_config(), keys=graph["built"], limit=100, budget_s=60.0)
+        if report["errors"] or report["more"]:
+            raise RuntimeError("synthetic Evidence Graph did not catch up after database fixtures: %s" % report)
         info = os.path.join(home, "ui-db-info.json")
         common.write_json(info, db["info"])
         env["CG_UI_DB"] = info

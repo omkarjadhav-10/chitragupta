@@ -249,6 +249,19 @@ class Navigation(ViewBase):
             self.assertNotIn(common.home(), json.dumps(out), "no private path")
         self.assertEqual(self.launched, [])
 
+    def test_a_port_holder_that_never_answers_is_reported_as_unresponsive_not_as_another_app(self):
+        self.status = "other"
+        with mock.patch.object(dashboard, "ensure", lambda cfg=None, timeout=0.15, wait=0.0, replace=True:
+                               {"status": "other", "detail": "TimeoutError: timed out", "port": 7419}):
+            out = self.go(destination="setup")
+        self.assertEqual(out["state"], "unavailable")
+        self.assertIn("not answering", out["reason"])
+        self.assertNotIn("Another app", out["reason"])
+        with mock.patch.object(dashboard, "ensure", lambda cfg=None, timeout=0.15, wait=0.0, replace=True:
+                               {"status": "other", "detail": "another app answers on this port", "port": 7419}):
+            self.assertIn("Another app", self.go(destination="setup")["reason"])
+        self.assertEqual(self.launched, [])
+
     def test_duplicate_presses_coalesce_and_a_launcher_failure_is_reported(self):
         a = self.go(destination="setup")
         b = self.go(destination="setup")

@@ -51,6 +51,14 @@ The Companion's task records (`data/workflows/`: requirement baselines, plan ver
 states and the spend ledger) stay local too. They hold redacted, bounded text you saved or approved and references to
 evidence, never transcripts, repository files, test output or credentials.
 
+The Evidence Graph ([evidence-graph.md](evidence-graph.md)) is local too: its index
+(`.worklog\cache\evidence-graph.sqlite`, derived and safe to delete) and its per-ticket history (`data\graph\`).
+It stores ids, states, counts, short commit shas, file paths, pull request numbers and short text already kept
+elsewhere in the data home (requirement wording from the cached card, commit subjects, PR titles, plan step text; labels
+at most 300 characters, requirement wording at most 1,000), redacted when it is stored and made inert again whenever it is shown. It never stores transcripts, file contents, diffs, test output, CI logs, credentials or another
+person's identity, and it calls no model, Jira or Git host to build. Every read checks the current profile; tasks in
+repositories outside it are left out, and `--privacy` (`privacy=1` on `/api/graph`) hides the text.
+
 ## What is pushed
 
 Nothing is pushed unless `github_remote` is set. If it is set:

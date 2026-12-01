@@ -74,7 +74,7 @@ down, and never stops or replaces a running one), and opens exactly `http://127.
 
 The pane says *Opening Plan in your browser…*, then *Browser requested for ABC-1001 · Plan.* (the OS accepted the
 address; whether a page painted is not claimed). A launch failure shows *Could not open your browser.*, the exact
-address, **Copy address** and **Retry**; an older, foreign or other-home dashboard is explained and left alone. A
+address, **Copy address** and **Retry**; an older, foreign or other-home dashboard is explained and left alone, and a dashboard that holds its port but never answers is reported as not answering (with the command that restarts it), not as another app. A
 remote or mobile surface cannot reach this machine's loopback address: copy it into a browser on this machine.
 
 ## Layout and keyboard

@@ -134,7 +134,8 @@ unknown. `graphmodel` is pure (node and edge types, stable ids, the three status
 records, branch, PR and CI records, activity ledgers) and assembles one ticket's graph without side effects
 (`ticket_graph`); `graphstore` keeps the derived SQLite index (`.worklog/cache/evidence-graph.sqlite`) and the
 per-ticket history file (`data/graph/<KEY>.json`, the one part a rebuild cannot recreate), publishes the history
-first and the index second, recovers an interrupted publish before anything else, and runs the tick step
+first and the index second, recovers an interrupted publish before anything else, stages full rebuilds for atomic
+activation, and runs the tick step
 `evidence_graph` under its own lock. `graphviews` answers `summary`, `trace` and `changes` (bounded, paged, scope
 checked against the current profile, statuses recombined from the visible workflows at read time) for `cli graph`,
 `/cg:graph`, the MCP tool `get_graph`, `/api/graph` and the dashboard's `#/graph` page, the Companion bridge
