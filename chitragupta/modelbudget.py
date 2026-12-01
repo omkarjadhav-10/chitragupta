@@ -143,7 +143,7 @@ def summary(health, cfg, day=None):
 
 # --------------------------------------------------------------------------- companion reservations
 
-COMPANION = ("companion_plan", "companion_improve", "companion_continuation", "companion_verification", "jev")
+COMPANION = ("companion_plan", "companion_improve", "companion_continuation", "companion_verification", "jev", "gemini")
 JEV_DAILY_USD = 0.50
 JEV_TASK_USD = 0.10
 MAX_PAID_JOBS = 2
@@ -185,8 +185,10 @@ def _usd(value):
 
 def call_ceiling(cfg, purpose):
     """(usd, "") per call, or (None, why the paid action is off). No ceiling configured -> disabled."""
-    key = "jev.call_usd" if purpose == "jev" else "budget.companion_call_usd"
+    key = purpose + ".call_usd" if purpose in ("jev", "gemini") else "budget.companion_call_usd"
     v = _usd(configstore.get(cfg or {}, key))
+    if v is None and purpose == "gemini":
+        return None, "Set gemini.call_usd in Models & budget to enable Gemini reviews."
     if v is None:
         return None, "Paid action off: set %s, a per-call spend ceiling, to enable it" % key
     if v > daily_usd(cfg):

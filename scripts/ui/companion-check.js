@@ -54,8 +54,9 @@ async function newPage(browser, width, theme) {
 const external = [];
 
 async function main() {
-  let browser;
+  let browser = process.env.CG_UI_BROWSER && await chromium.launch({ executablePath: process.env.CG_UI_BROWSER });
   for (const channel of ['chrome', 'msedge']) {
+    if (browser) break;
     try { browser = await chromium.launch({ channel }); break; } catch (_) { /* try the next installed browser */ }
   }
   if (!browser) throw new Error('No installed Chrome or Edge');
@@ -85,6 +86,7 @@ async function main() {
       await openTab(page, 'Review');
       await page.locator('#cmp-ch-h').waitFor();
       const review = await page.locator('.cmp-review').innerText();
+      check(review.includes('Gemini Decision 1') && review.includes('gemini.call_usd'), tag + ': Gemini setup appears alongside Jev');
       check(review.includes('Evaluation unavailable'), tag + ': honest Evaluation unavailable state');
       check(await page.getByRole('button', { name: 'Improve Plan', exact: true }).count() === 1 && await page.getByRole('button', { name: 'Prepare coding handoff', exact: true }).count() === 1, tag + ': Improve Plan and Prepare coding handoff both visible');
       check(await page.getByRole('button', { name: 'Request evaluation' }).count() === 0, tag + ': no actionable Request evaluation while the evaluator is unavailable');

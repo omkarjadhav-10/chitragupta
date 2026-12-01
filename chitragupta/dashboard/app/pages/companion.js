@@ -533,6 +533,25 @@ function PlanTab({ d, jobs, rev, act, busy, draft, setDraft, revoke, gen, say, g
 }
 
 // ------------------------------------------------------------------ Review: evaluation, assessment, Improve vs Prepare
+function GeminiReview({ review, kind, allowed, act, busy }) {
+  if (!review) return null;
+  const report = review.report;
+  const running = ['queued', 'running', 'cancel_requested'].includes(review.state);
+  const retry = review.state === 'outcome_unknown' || review.state === 'queued';
+  const request = () => {
+    if (review.state === 'outcome_unknown' && !window.confirm('Google may have processed the previous request. Send a new paid request?')) return;
+    return act(kind, { retry });
+  };
+  return html`<section class="sec"><h3>Gemini Decision 1</h3>
+    <p class="small">${kind === 'gemini_plan' ? 'Plan coverage against a fresh Jira read.' : 'Completion review against a fresh Jira read and mapped evidence.'}</p>
+    ${review.setup ? html`<p class="small muted">${review.setup}</p>` : null}
+    ${review.state ? html`<p class="small">Latest request · ${review.state.replace(/_/g, ' ')} ${review.reason || ''}</p>` : null}
+    ${report ? html`<p class="small">${review.stale ? 'Historical review · inputs changed' : 'Recorded review'} · Jira snapshot ${report.jira_fetched_at ? fmtTs(report.jira_fetched_at) : 'time unknown'} · Reviewed ${fmtTs(report.at)}</p>
+      <ul class="small">${Object.entries(report.answers).map(([id, status]) => html`<li key=${id}><strong>${status}</strong> · ${id} ${report.labels && report.labels[id]}</li>`)}</ul>` : null}
+    ${!review.setup && allowed ? html`<button type="button" class="btn" disabled=${busy || (running && !retry)} onClick=${request}>${retry ? 'Retry Gemini review' : 'Request Gemini review'}</button>` : null}
+  </section>`;
+}
+
 function ReviewTab({ rev, act, busy, goTab, ack, setAck, assess, setAssess, jev, section }) {
   if (!rev) return html`<${Skeleton} lines=${5} />`;
   const ev = rev.evaluation, ex = rev.execute;
@@ -541,7 +560,8 @@ function ReviewTab({ rev, act, busy, goTab, ack, setAck, assess, setAssess, jev,
   const marks = assess.marks || {};
   const jevOff = !jev || jev.available === false;  // the live evaluator transport is blocked: no actionable request
   return html`<div class="cmp-review">
-    <section class="sec" aria-labelledby="cmp-ev-h"><h3 id="cmp-ev-h">Automated evaluation</h3>
+    <${GeminiReview} review=${rev.gemini} kind="gemini_plan" allowed=${EDITABLE.includes(rev.stage)} act=${act} busy=${busy} />
+    <section class="sec" aria-labelledby="cmp-ev-h"><h3 id="cmp-ev-h">Jev evaluation</h3>
       <p><${Status} kind=${ev.state === 'unavailable' ? 'off' : ev.partial ? 'warn' : 'info'}>${ev.label}${ev.percent != null ? ': ' + pct(ev) : ''}</${Status}>
         <span class="muted small"> ${ev.origin}${ev.reason ? ' · ' + ev.reason : ''}${ev.stale ? ' · requirements changed since' : ''}</span></p>
       ${ev.answers && ev.answers.length ? html`<ul class="small">${ev.answers.map((a) => html`<li key=${a.criterion}>${a.criterion}: ${a.status}${a.confidence != null ? ' · confidence ' + a.confidence : ''} <span class="muted">(${a.origin})</span></li>`)}</ul>` : null}
@@ -696,6 +716,7 @@ function VerifyTab({ d, ver, act, busy, more, form, setForm, section }) {
   const can = ACTIVE.includes(d.stage) || ['paused', 'completed'].includes(d.stage);
   const f = form || {};
   return html`<div class="cmp-verify">
+    <${GeminiReview} review=${ver.gemini} kind="gemini_completion" allowed=${can} act=${act} busy=${busy} />
     <section class="sec" aria-labelledby="cmp-vm-h"><h3 id="cmp-vm-h">Three separate measures</h3><${Measures} m=${ver.measures} />
       <ul class="small muted">${Object.entries(ver.definitions).map((kv) => html`<li key=${kv[0]}>${kv[1]}</li>`)}</ul>
       <p class="small">${ver.note}${ver.recorded ? ' Last recorded ' + fmtTs(ver.recorded.at) + '.' : ''}</p>

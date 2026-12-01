@@ -220,3 +220,14 @@ when the graph is behind its inputs, and never showing an unexplained passing ru
 - The native pane is verified only with Claude Code's offline mod test kit; interactive terminal, Desktop and VS Code
   walkthroughs (painting, real focus traversal, resizing, docking, the OS browser launch) are not done (see the
   companion README). A remote or mobile surface cannot reach this machine's loopback dashboard.
+
+
+## Gemini Decision 1
+
+In **Settings → Models & budget**, set **Gemini Decision 1 review reservation (USD)** to a positive amount. Enable the Jira MCP and set `GEMINI_API_KEY` in the environment that starts the Companion runner. Restart the dashboard after changing its environment.
+
+When Companion saves or selects a plan, including a Claude-generated plan, it queues a plan review. An improved candidate is reviewed when you select it. Completing a task queues a separate completion review. You can request another review from **Review** or **Evidence**, including during development. Each job first reads the actual Jira issue through the configured read-only MCP and checks its key and instance. If the read fails, review stops.
+
+Gemini compares the Jira summary, description and configured acceptance criteria with the selected plan or the current requirement ledger and its mapped observations. The report includes a decision for the full ticket, including requirements absent from the local baseline, and a decision for each applicable baseline criterion and each distinct Jira acceptance item extracted from the issue. Requests can include up to 49 distinct criteria plus the full-ticket question. The choices are covered, partial, missing and unverified. The dashboard shows the Jira fetch time and flags historical results when the inputs change. A Gemini classification is advisory. The normal evidence gates and explicit completion decision still apply.
+
+Each request uses the existing MCP budget for the Jira read and reserves the configured amount against the daily model budget for Google. Successful calls count the reservation as estimated spend. Google bills according to your account. Set the reservation to zero to turn off future reviews. [Google Decisions API reference](https://ai.google.dev/api/decisions)

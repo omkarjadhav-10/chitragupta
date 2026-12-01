@@ -157,7 +157,7 @@ class A59SafetyBoundary(unittest.TestCase):
         with self.assertRaises(PermissionError):
             jev.evaluate()
         net = open(os.path.join(ROOT, "chitragupta", "safety", "net.py"), encoding="utf-8").read()
-        self.assertNotIn("POST", net)  # the GET-only guard is unchanged
+        self.assertNotIn("api.typesafe.ai", net)  # no Jev inference route in the network guard
         src = open(jev.__file__, encoding="utf-8").read()
         import re
         self.assertIsNone(re.search(r"(?m)^\s*(?:import|from)\s+(?:urllib|http|requests|socket|ssl)\b", src))

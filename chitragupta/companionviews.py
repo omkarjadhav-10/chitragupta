@@ -13,7 +13,7 @@ import json
 import os
 import re
 
-from . import brief, common, companion, jev, profile, workflowmodel as model, workflowstore
+from . import brief, common, companion, geminireview, jev, profile, workflowmodel as model, workflowstore
 from .redact import redact
 
 SCHEMA = 1
@@ -1101,6 +1101,7 @@ def review(args):
                selected_plan=sel, approved_plan=rec["approved_plan"] or None,
                versions=[{"id": p, "source": rec["plans"][p]["source"], "parent": rec["plans"][p]["parent"],
                           "selected": p == sel, "number": i + 1} for i, p in enumerate(companion.plan_order(rec))][-10:],
+               gemini=geminireview.view(rec, geminireview.PLAN, cfg),
                evaluation=evaluation, assessment=_evaluation_view(dev_rows[-1]) if dev_rows else None,
                assessment_label="Developer assessment (yours; never a Jev score)",
                comparison=compare, gaps=gaps[:50], choices=[improve, execute],
@@ -1211,6 +1212,7 @@ def verification(args):
     offset = read_cursor(args.get("cursor"), "verification", rec["id"], out["profile_generation"], gen)
     last = rec["verifications"][-1] if rec.get("verifications") else None
     out.update(workflow=rec["id"], revision=rec["revision"], ticket=rec["binding"]["ticket"], stage=rec["stage"],
+               gemini=geminireview.view(rec, geminireview.COMPLETION, cfg),
                baseline=led["baseline"], plan=led["plan"], context_digest=led["context_digest"],
                measures=led["measures"],
                definitions={"plan_coverage": "Advisory plan coverage from the latest evaluation; never verification",

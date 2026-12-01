@@ -749,7 +749,7 @@ def card_fields(cfg):
     return ",".join([CARD_FIELDS] + [f for f in extra if f not in CARD_FIELDS.split(",")])
 
 
-def jira_card(key, cfg, health):
+def jira_card(key, cfg, health, *, fresh_instance=None):
     srv = server_name(cfg, "jira")  # resolved by jiraserver; run() skips with its reason when none resolves
     reads = [mcp_tool(srv, "jira_get_issue")]
     fields = card_fields(cfg)
@@ -762,6 +762,19 @@ def jira_card(key, cfg, health):
     out = res.get("out") or {}
     rec = {"key": key, "fetched_at": common.now_iso(), "card": out, "raw": raw[0][1] if raw else None,
            "error": next((c["result"] for c in res["calls"] if c.get("is_error")), None), "fields": fields}
+    if fresh_instance is not None:
+        from urllib.parse import urlsplit
+        from . import jiraserver
+        issue = unwrap(rec["raw"])
+        if (len(raw) != 1 or raw[0][0].get("issue_key") != key or not isinstance(issue, dict)
+                or issue.get("key", key) != key or not out.get("found") or rec["error"] or out.get("error")):
+            raise JobError("No fresh Jira issue was returned for the requested key.")
+        expected_host = urlsplit(fresh_instance if "://" in fresh_instance else "//" + fresh_instance).hostname
+        hosts = {host for host in (urlsplit(issue.get("self") or "").hostname,
+                                   jiraserver.resolve(cfg).get("instance")) if host}
+        if not expected_host or hosts != {expected_host}:
+            raise JobError("Cannot confirm the Jira instance of this issue.")
+        rec["instance"] = fresh_instance
     path = common.hp("data", "jira", key + ".json")
     old = common.read_json(path, {}) or {}
     if not raw and old.get("raw"):

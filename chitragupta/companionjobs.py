@@ -12,7 +12,7 @@ import os
 import re
 import time
 
-from . import common, companion as service, companionplanning as planning, jev, modelbudget, \
+from . import common, companion as service, companionplanning as planning, geminireview as gemini, jev, modelbudget, \
     workflowmodel as model, workflowstore
 from .safety import workflowio
 
@@ -21,6 +21,7 @@ STATES = ("queued", "running", "succeeded", "partial", "failed", "cancel_request
 ACTIVE = {"queued", "running", "cancel_requested"}
 TERMINAL = set(STATES) - ACTIVE
 KINDS = {"generate": "companion_plan", "improve": "companion_improve", "evaluate": "jev"}
+KINDS.update(dict.fromkeys(gemini.KINDS, "gemini"))
 PROMPT = "companion_plan"
 JOB = re.compile(r"^cj_[a-f0-9]{32}$")
 TIMEOUT_CAP = 180
@@ -193,7 +194,10 @@ def _guard(r, kind):
         if not r["selected_plan"] or r["stage"] not in EDITABLE:
             raise ValueError("Improve Plan needs a selected plan before execution starts (the task is %s)" % r["stage"])
         service.require_settled(r)
-    elif kind == "evaluate":
+    elif kind == gemini.COMPLETION:
+        if r["stage"] not in model.ACTIVE | {"completed", "paused"}:
+            raise ValueError("Review completeness after development starts.")
+    elif kind in ("evaluate", gemini.PLAN):
         if not r["selected_plan"] or r["stage"] not in EDITABLE:
             raise ValueError("evaluate a selected plan before execution starts")
 
@@ -241,7 +245,7 @@ def enqueue(wid, revision, kind, cfg=None, retry=False, database=None, spawn=Non
         raise ValueError(why)
     _guard(rec, kind)
     text, data = "", {"evidence": {"files": []}}
-    if kind != "evaluate":
+    if kind in ("generate", "improve"):
         tk = service.ticket(rec["binding"]["ticket"], cfg)
         evaluation = latest_evaluation(rec, rec["selected_plan"]) if kind == "improve" else None
         text, data = planning.packet(rec, tk, "improve" if kind == "improve" else "generate", evaluation, database)
@@ -251,6 +255,21 @@ def enqueue(wid, revision, kind, cfg=None, retry=False, database=None, spawn=Non
         service.authorize(r, cfg)
         _reconcile(r)
         busy = _active(wid, r)
+        if kind in gemini.KINDS:
+            for prior in list(busy):
+                if prior["kind"] not in gemini.KINDS:
+                    continue
+                same_target = (prior["kind"] == kind and prior["plan"] == r["selected_plan"]
+                               and prior["baseline"] == r["baseline"] and prior.get("stage") == r["stage"])
+                if same_target:
+                    continue
+                # A newly selected plan or completed ticket needs its own review. A runner already
+                # in flight checks this terminal state again before sending and before publication.
+                _spend(prior, "release" if prior["state"] == "queued" else "unknown")
+                _note(prior, "superseded", "Replaced by a review of the current workflow.")
+                _write(prior)
+                r["jobs"][prior["id"]] = ref(prior)
+                busy.remove(prior)
         if busy:
             box["existing"] = busy[0]
             raise _Abort()
@@ -268,7 +287,7 @@ def enqueue(wid, revision, kind, cfg=None, retry=False, database=None, spawn=Non
         job = {"id": jid, "workflow": wid, "kind": kind, "purpose": purpose, "state": "queued",
                "seq": len(jobs(wid)) + 1,
                "attempt": "at_" + model.digest([wid, kind, digest, len(prior)])[:24], "input_digest": digest,
-               "baseline": r["baseline"], "plan": plan_id, "revision": r["revision"] + 1,
+               "baseline": r["baseline"], "plan": plan_id, "stage": r["stage"], "revision": r["revision"] + 1,
                "profile_generation": r["binding"]["profile_generation"], "reservation": res["id"],
                "reservation_usd": res["usd"], "reservation_expires": res["expires_epoch"], "created_at": now,
                "updated_at": now, "packet_text": text, "packet_digest": model.digest(text),
@@ -285,7 +304,8 @@ def enqueue(wid, revision, kind, cfg=None, retry=False, database=None, spawn=Non
             service.move(r, "planning", "generate", "Generate Plan queued (%s)" % job["attempt"])
         elif kind == "evaluate" and r["stage"] == "planned":
             service.move(r, "review_incomplete", "open_review", "evaluation requested")
-        r["next_action"] = "Plan job queued; it runs in the background and you can cancel it"
+        if kind not in gemini.KINDS:
+            r["next_action"] = "Plan job queued; it runs in the background and you can cancel it"
         r["reason"] = "%s job queued" % kind
         box["job"] = job
     try:
@@ -399,10 +419,12 @@ def run(jid, cfg=None, caller=None, transport=None):
             _note(job, *stop)
             _write(job)
             return public(job)
-        limit = timeout(cfg)
+        limit = 360 if job["kind"] in gemini.KINDS else timeout(cfg)
         job.update(dispatched_at=common.now_iso(), deadline_epoch=clock() + limit + SLACK_S)
         _note(job, "running", "dispatched" if job["kind"] != "evaluate" else "evaluation started")
         _write(job)
+    if job["kind"] in gemini.KINDS:
+        return _run_gemini(job)
     if job["kind"] == "evaluate":
         return _evaluate(wid, jid, job["plan"], cfg, transport, own_reservation=True)
     out, cost, failure = None, None, None
@@ -519,7 +541,86 @@ def _publish(wid, jid, out, cost, failure, cfg, transport):
     saved, job = _commit(wid, jid, cfg, mutate, "plan job result", (how, cost))
     if saved is None or job["state"] in TERMINAL:
         return public(job)
-    return _evaluate(wid, jid, job["result"]["plan"], cfg, transport)
+    result = _evaluate(wid, jid, job["result"]["plan"], cfg, transport)
+    if job["kind"] == "generate" and result["state"] in {"succeeded", "partial"}:
+        current = workflowstore.load(wid)
+        if current["selected_plan"] == job["result"]["plan"]:
+            auto_review(current, gemini.PLAN)
+    return result
+
+
+# ---------------------------------------------------------------- Gemini Decisions review
+
+def auto_review(rec, kind):
+    """The triggering workflow edit is durable even if an optional review cannot start."""
+    cfg = common.load_config()
+    if not (cfg.get("gemini") or {}).get("call_usd"):
+        return rec
+    try:
+        return enqueue(rec["id"], rec["revision"], kind, cfg)
+    except (ValueError, PermissionError, OSError, workflowstore.Conflict) as exc:
+        reason = "Gemini review was not queued: " + str(exc)[:200]
+        common.log("companion", reason)
+        return dict(rec, notice=reason)
+
+
+def _run_gemini(job):
+    from .safety import net
+    wid, jid, kind = job["workflow"], job["id"], job["kind"]
+    state, spend, reason, report = "failed", "release", "", None
+    try:
+        cfg = common.load_config()
+        rec = service.get(wid)
+        _guard(rec, kind)
+        why = gemini.unavailable(cfg)
+        if why:
+            raise ValueError(why)
+        gemini.refresh_ticket(rec, cfg)
+        cfg = common.load_config()
+        rec = service.get(wid)
+        _guard(rec, kind)
+        if gemini.unavailable(cfg):
+            raise ValueError("Gemini review disabled during Jira refresh.")
+        request = gemini.packet(rec, kind, cfg)
+        current_job = load(wid, jid)
+        if current_job["state"] in TERMINAL:
+            return public(current_job)
+        stop = _stop(service.get(wid), current_job, cfg)
+        if stop:
+            state, reason = stop
+        else:
+            spend = "unknown"
+            raw = net.gemini_decisions(request.body, os.environ.get("GEMINI_API_KEY"))
+            rows = gemini.answers(raw, request.targets)
+            spend = "settle"
+            state = "partial" if "unverified" in rows.values() else "succeeded"
+            reason = "Gemini Decision 1 review recorded"
+            report = {"answers": rows, "labels": {k: v[:150] for k, v in request.targets.items()},
+                      "digest": request.digest, "jira_fetched_at": request.jira_fetched_at, "at": common.now_iso(),
+                      "baseline": rec["baseline"], "plan": job["plan"]}
+    except (ValueError, PermissionError) as exc:
+        reason = str(exc)[:240]
+    except OSError:
+        if spend == "unknown":
+            state, reason = "outcome_unknown", "Connection interrupted after possible acceptance."
+        else:
+            reason = "Jira or local storage unavailable before the Gemini request."
+
+    def publish(r, j):
+        if j["state"] in TERMINAL:
+            return
+        _spend(j, spend, job["reservation_usd"])
+        if _cancelled(r, j):
+            _note(j, "cancelled", "Gemini review cancelled")
+            return
+        if report:
+            if not gemini.matches(r, kind, report, common.load_config()):
+                _note(j, "superseded", "Review inputs changed during the call.")
+                return
+            r.setdefault("gemini_reviews", {})[kind] = report
+        _note(j, state, reason)
+    _, final = _commit(wid, jid, cfg, publish, "Gemini review finished", (spend, job["reservation_usd"]))
+    return public(final)
 
 
 # ---------------------------------------------------------------- evaluation (Jev adapter; transport blocked)
@@ -662,7 +763,7 @@ def select_candidate(wid, revision, plan_id):
         r["selected_plan"] = plan_id
         cand.update(state="selected", selected_at=common.now_iso())
         r["next_action"] = "Review the selected plan"
-    return service._change(wid, revision, change, "candidate selected")
+    return auto_review(service._change(wid, revision, change, "candidate selected"), gemini.PLAN)
 
 
 def manual_assessment(wid, revision, plan_id, classifications, note=""):
@@ -718,6 +819,8 @@ def action(body):
         cfg = common.load_config()
         return enqueue(wid, rev, "generate" if name == "generate_plan" else "improve", cfg,
                        retry=body.get("retry") is True, database=_database(body, cfg))
+    if name in gemini.KINDS:
+        return enqueue(wid, rev, name, retry=body.get("retry") is True)
     if name == "cancel_job":
         return cancel_job(wid, rev, body.get("job"))
     if name == "select_candidate":
