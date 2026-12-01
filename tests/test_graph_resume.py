@@ -55,7 +55,7 @@ class Checkpoint(ResumeBase):
         self.sync()
         self.checkpoint()
         mark = self.rec["graph_checkpoint"]
-        self.assertEqual(set(mark), {"seq", "at", "profile_generation"})
+        self.assertEqual(set(mark), {"seq", "content", "at", "profile_generation"})
         self.assertEqual(mark["seq"], gs.load_history(A)[1]["journal"][-1]["seq"])
         self.add_commit(2, "ABC-1001 Add the order export")
         self.sync()

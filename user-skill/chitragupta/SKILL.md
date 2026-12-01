@@ -168,6 +168,56 @@ A line for a day already messaged (up to 3 days back) makes the agent send one "
 lines (nothing sent, no Jira or model call): `/cg:today`, or
 `py -3 "{{LAUNCHER}}" agent worklog-show [YYYY-MM-DD]`
 
+## Retrospective worklog plan ("catch up on hours", "last week's Jira worklog")
+
+Prepare a reviewable plan in the conversation. Chitragupta does not submit Jira worklogs; a local timesheet or
+Slack message is a draft, not proof of a Jira entry. Do not call Jira write tools, even after plan approval.
+
+1. Resolve the requested range to inclusive calendar dates in the user's working timezone, using the configured
+   work-day boundary. Ask for a range if none is given. Read `jira_worklog` settings and `data/calendar.json`:
+   respect leave, half days, holidays and explicit working weekends. Skip other weekends unless requested.
+   Use the confirmed developer profile for identities and repository scope, never a colleague's example account.
+2. Gather independent reads in parallel where available: `get_day`, `get_timesheet`, ticket timelines and saved
+   commits/PRs, plus permitted Jira reads. Page through results for the entire range; a failed, stale or capped
+   source is incomplete, not evidence of no work. Use daily notes for debugging, testing and reviews that never
+   became commits. Deduplicate the same change across commits, PRs and notes; PR creation or merge dates alone
+   do not establish when its work happened. Cite sources and dates separately from the short work descriptions.
+3. Verify candidate tickets' type, scope and creation timestamp from Jira or clearly dated cached cards. When
+   evidence names an epic, inspect its children using the available hierarchy fields and map to the child whose
+   scope matches. Do not guess a child or move work to its creation date to make it fit. Hold ambiguous mappings,
+   unavailable ticket details and work predating creation for clarification. Contribution can be real even when
+   someone else is assigned; do not infer contribution from assignment or a status change alone.
+4. Check existing Jira worklogs using the confirmed account and a date window wide enough for timezone edges.
+   Issue search only identifies candidates: read all relevant worklog pages and filter individual entries by
+   author and local time. Compare start, duration, ticket and description against each proposed entry, including
+   overlaps on other tickets. Keep Jira entries, local manual `time:` lines and generated drafts distinct. If
+   worklog reads are unavailable or incomplete, label duplicate checking unverified and hold affected rows.
+5. Separate measured activity, user-reported duration and proposed allocation. A configured daily target (often
+   8h) is a planning target, not evidence of hours worked. Do not inflate hours from commit count or PR size, fill
+   unexplained gaps, or count closing old tickets as work. Ask about missing duration rather than inventing it.
+   Include existing logged time in daily totals; propose only the remaining evidenced work. Flag totals above
+   the configured target and require explicit confirmation for any proposal above 10h/day.
+6. Use recorded starts where known. Otherwise label starts as proposed, respect configured work start and lunch,
+   and place each entry after the previous one's end without colliding with existing worklogs. For a manual
+   handoff needing timestamps, show the local date/time and timezone alongside an offset-aware timestamp for
+   the same instant. Confirm an unknown timezone; never hardcode IST, CST, an offset or a previous-day rule.
+   Account for daylight-saving changes on each date and check the converted instant returns to the intended
+   local time. The configured work-day label can differ from the calendar date of an early-morning entry.
+
+Present a plan table with **Day**, **Ticket**, **Hours**, **Local start/end**, **Description**, and **Basis / status**.
+Show each day's total beside its date. Descriptions should be short, past tense and non-technical, with no paths,
+code identifiers, invented testing or generic filler (for example, "Fixed registration errors and supported QA"
+only when both activities are evidenced). Keep citations in the basis column. Follow with daily totals
+(existing Jira / proposed additional / combined), ticket totals and a grand total; list skipped days, unresolved
+rows and source gaps separately. Exclude unresolved rows from the proposed total.
+
+Ask the user to review the concrete plan before converting proposed allocations into local directives. Approval
+of a plan is not a request to resend Slack messages. For requested local corrections, use the existing `cli log`
+grammar above and report which directives were accepted; never bulk-copy a plan into `time:` lines, which can
+double-count automatic time. For Jira submission, provide the reviewed table for the user to enter manually,
+clearly marked **Prepared; not submitted**. Report Jira IDs only when actually returned by a read, never invent
+submission receipts or imply that approving the draft changed Jira.
+
 ## Branches, PRs, delivery ("did ABC-1234 reach release?", "which PRs are still open?")
 Answer from `py -3 "{{LAUNCHER}}" cli branches <KEY>` (or the ticket JSON's `git` block): give the alerts first in plain
 sentences with their commits ("3 commits not in release/1.4 — pushed after PR #812 merged" means they never arrived), then

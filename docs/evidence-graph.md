@@ -168,21 +168,76 @@ links, paths and control characters are removed.
 
 ## Storage
 
-- `<home>/.worklog/cache/evidence-graph.sqlite`: the index. It is derived; deleting it loses nothing.
-- `<home>/data/graph/<KEY>.json`: per ticket, the requirement wording over time and a journal of what changed (at most
-  200 entries and 4 MiB).
+- `<home>/.worklog/cache/evidence-graph.sqlite`: the index. It is derived; deleting it loses nothing. Five tables
+  (nodes, edges, requirements, sources, meta). A change of its schema or of the builder's version rebuilds every ticket.
+- `<home>/data/graph/<KEY>.json`: per ticket, the requirement wording over time and a journal of what changed. This is
+  the one file a rebuild cannot recreate. Bounds: at most 200 journal entries, 50 requirement snapshots, 100 items per
+  list in one entry, 20,000 items in one state, and 4 MiB. Old journal entries and requirement occurrences are
+  compacted with retention metadata; if current requirements alone exceed the bound, the update fails and keeps the
+  previous file.
+- `<home>/.worklog/locks/evidence-graph.lock`: one writer of the index and the history files at a time.
 
-The background run updates both after the Companion step: dirty tickets first, then any ticket whose inputs changed,
-at most 25 tickets or about 2 seconds per run. A ticket whose inputs did not change writes nothing.
+All three stay on your machine; nothing is pushed or shared (see [privacy.md](privacy.md)).
+
+The background run's step `evidence_graph` updates both after the Companion step: dirty tickets first, then any ticket
+whose inputs changed, at most 25 tickets or about 2 seconds per run (checked between tickets, so one large ticket can
+overrun it). An unchanged ticket does not rewrite its graph or history. A run that stops before scanning every
+ticket saves a progress cursor in the index. "Changed" is decided by a signature over the
+inputs' SHA-256 content digests, sizes and times plus a digest of the settings that shape the graph; the graph's own
+files are not part of it. A source that moves during a build is deferred instead of published as fresh.
+Nothing runs while capture is paused.
 
 ## Rebuild and recovery
 
-`cli graph rebuild` replaces the index from cached records. It waits for a running background tick to finish (the
+`cli graph rebuild` stages a complete index from cached records, then activates it in one SQLite transaction. A
+failed stage leaves the previous complete index readable. It waits for a running background tick to finish (the
 same lock other commands use) and prints `skipped: a background run is in progress` if it cannot get it, changing
-nothing. A history file is never rewritten: an interrupted update is completed at its own sequence number, and a file
-that cannot be read is kept aside and restarted.
+nothing. A rebuild keeps existing journal positions; a changed cached source can advance a journal while staging,
+and readers show only history through the index's published position until activation.
+
+Each update publishes in two steps: the history file first (written whole, then swapped in), then the index rows in
+one SQL transaction. Before the next update of a ticket, recovery compares the two: an index behind its history file
+is brought up to it, an interrupted publish is completed at its own sequence number, and nothing is ever written
+twice. A structurally corrupt history file is moved aside as `<KEY>.json.corrupt-<time>`, reported in the run log
+and restarted; it is never replaced silently. Losing it resets that ticket's change history only; the current graph
+is rebuilt from the cached records as before. A valid history file over 4 MiB remains untouched and blocks that
+ticket's rebuild until reviewed.
+
+History schema 2 adds retention and repository provenance. Existing schema-1 files are backed up before a forward
+migration changes them; the migration is safe to repeat. A history file from a future schema is left untouched and
+reported as unsupported. An old delta without enough scope information is withheld from changes and Resume.
+
+After a profile change every index row is removed before anything is rebuilt, and the graph answers "rebuilding"
+until the next background run. The history files stay, but their earlier entries are not shown under the new
+profile.
 
 ## Performance (measured)
+
+Current synthetic measurement, 2026-11-26: Windows 11 (10.0.26200), Intel64 Family 6 Model 170, 18 CPUs,
+Python 3.13.15. `CG_SCALE_REPORT=1 python -m unittest tests.test_graph_scale -v` passed all four tests in
+908.719 seconds. Fixture A has 200 tickets, 14,520 nodes; Fixture B has 120 requirements and 1,500 commits,
+with 4,502 nodes at the CI caps or 3,302 without CI. The 200 calls per view are in process and use an isolated
+synthetic home. These are one-run observations; the design targets remain unmet where marked.
+
+| Measure | Fixture A | Fixture B | Design target |
+|---|---:|---:|---:|
+| Full rebuild / large ticket build | 20.871 s | 20.201 s with CI; 11.133 s without | — |
+| Complete no-change scan | 3.042 s (30 s budget, no writes) | 39.8 ms with CI | < 100 ms |
+| Dirty one-ticket `sync` call | 2.011 s, including the following background scan | — | < 200 ms |
+| `summary` p50 / p95 | 29.0 / 44.5 ms | 532.7 / 1,164.2 ms without CI | p95 < 50 ms |
+| `trace` p50 / p95 | 43.0 / 51.4 ms | 1,515.3 / 1,984.0 ms without CI | p95 < 50 ms |
+| `changes` p50 / p95 | 35.8 / 52.8 ms | 522.0 / 1,136.4 ms without CI | p95 < 50 ms |
+| Index | 13.8 MiB | 4.20 MiB with CI | — |
+| Large-ticket build peak (`tracemalloc`) | — | 24.1 MiB with CI; 17.2 MiB without | — |
+| Large-ticket history, 200 entries | — | 742.8 KiB with CI | — |
+
+The 50-item and 64-KiB response caps held, including 36 pages for the large ticket. Large-ticket reads still
+materialize the ticket's graph for each page, so the read latency target is substantially missed. The background
+run checks its two-second budget between tickets, and a single large build can overrun it. A bounded run that
+stops before scanning all tickets writes its progress cursor; the no-write measurement above gave the complete
+scan a 30-second budget.
+
+### Earlier measurement
 
 Measured once with `CG_SCALE_REPORT=1 python -m unittest tests.test_graph_scale -v` on 2026-11-17: Windows 11
 (10.0.26200), Intel64 Family 6 Model 170, 18 CPUs, Python 3.13.15, synthetic records in a temp home, other work
@@ -211,8 +266,38 @@ background runs, so its build can overrun the 2-second budget of one run.
 
 ## Limits
 
-- Jira identity is the key; the Jira instance is added when a task or a single configured instance supplies it.
+These are the limits that ship. The graph says so where it applies, rather than guessing.
+
+- Requirement-level implementation and verification links exist only where a developer mapped evidence in the
+  Companion; elsewhere the graph says *Unverified association* / *Unverified*. Commits that mention the ticket but
+  were not mapped stay ticket-level evidence.
+- Test cases are commands, not individual tests. Code changes are files, not hunks or symbols.
+- A captured run records the HEAD the hook observed after a simple command, not a proven execution revision, and
+  nothing about the working tree, configuration or environment, so a run never verifies anything alone. Commands that
+  change directory or can move HEAD record no head. Runs recorded before this was added know nothing.
 - A repository is identified by its activity ledger, a task binding or its `repo.json`; otherwise by its folder name,
-  marked as weak.
-- Only links a developer declared reach a requirement. Commits that mention the ticket but were not mapped stay
-  ticket-level evidence.
+  marked as weak. When two repositories share a folder name and nothing separates them, the nodes say *ambiguous*
+  and are not merged.
+- Evidence mapped to plan steps before pins recorded their plan has no plan binding; where the step cannot be proven
+  it is shown as ambiguous and does not count as linked.
+- A commit pin is restricted to its canonical repository. Direct commit equality needs a full 40- or 64-character
+  hexadecimal object ID. An unresolved pin remains a labelled pinned copy and does not count as implementation.
+  A file path without a unique captured checkout and observation does not identify a code revision and cannot link
+  every recorded change of that path.
+- Change history across a profile change is not shown; it restarts under the new profile.
+- Jira identity is the key; the Jira instance is added only when a task or a single configured instance supplies it.
+  Jira text beyond 3,000 characters is not read; the source is then *partial*, and a partial read never removes a
+  requirement.
+- CI evidence: GitHub only, your own open pull requests, the latest three heads of each.
+- Jev: recorded evaluations only. Jev never proposes links, and live Jev stays blocked by policy.
+- The native Companion's Requirement trace is verified with the offline mod test kit only (see below).
+- The change journal starts when the graph is first built for a ticket; earlier history is not reconstructed.
+- A content signature reads cached input files, so an equal-size, equal-time replacement is detected on the next
+  sync. Large homes can miss the old latency target; see the measured results above.
+
+## Not verified
+
+- The native pane's Requirement trace was tested in Claude Code's offline mod test kit (`claude plugin test
+  companion`), not as a painted pane in a running session.
+- No real Jira, Git host or CI provider was called: every test reads synthetic cached records.
+- The dashboard page was checked with the browser checks in `scripts/ui/` against a synthetic home.

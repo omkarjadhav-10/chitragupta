@@ -9,6 +9,7 @@ start no process and open no connection. The timings are measured, not asserted;
 Targets to compare against (design section 21): p95 read < 50 ms, no-change tick step < 100 ms, one-ticket
 sync < 200 ms."""
 import json
+import hashlib
 import os
 import platform
 import socket
@@ -22,7 +23,6 @@ from unittest import mock
 from chitragupta import common, extract, gitcmd, graphstore as gs, graphviews as gv, hosts, store, testruns
 from tests import graphfixture as fx
 from tests.support import write_config
-from tests.test_graph_store import everything
 
 REPORT = os.environ.get("CG_SCALE_REPORT") == "1"
 TICKETS, CRITERIA, COMMITS, REPOS, RUNS, PRS, WORKFLOWS = 200, 4, 5000, 6, 2000, 400, 40
@@ -47,6 +47,24 @@ def pcts(times):
 def report(line):
     if REPORT:
         print("  " + line, file=sys.stderr)
+
+
+def file_hashes(home):
+    """Bounded diagnostic for byte-identical homes, including the SQLite index.
+
+    Keeping full database bytes in a unittest equality failure can expand a
+    modest changed index into gigabytes of failure text.
+    """
+    out = {}
+    for directory, _, files in os.walk(home):
+        for name in files:
+            path = os.path.join(directory, name)
+            with open(path, "rb") as stream:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: stream.read(65536), b""):
+                    digest.update(chunk)
+                out[path] = digest.digest()
+    return out
 
 
 def commit(n, key_, repo, ref):
@@ -169,12 +187,12 @@ class FixtureA(ScaleBase):
         self.assertGreaterEqual(counts.get("pull_request", 0), PRS)
         self.assertGreaterEqual(counts.get("test_run", 0), RUNS)
 
-        before = everything(common.home())   # a no-change sync writes nothing
+        before = file_hashes(common.home())   # a complete no-change scan writes nothing
         t0 = time.perf_counter()
-        quiet = gs.sync(self.cfg)
+        quiet = gs.sync(self.cfg, budget_s=30.0)
         idle = time.perf_counter() - t0
-        self.assertEqual((quiet["built"], quiet["errors"], quiet["deleted"]), ([], [], []))
-        self.assertEqual(everything(common.home()), before)
+        self.assertEqual((quiet["built"], quiet["errors"], quiet["deleted"], quiet["more"]), ([], [], [], False))
+        self.assertEqual(file_hashes(common.home()), before)
 
         k = key(TICKETS - 1)
         tk = store.load(k) if hasattr(store, "load") else common.read_json(store.ticket_path(k), {})
@@ -262,12 +280,12 @@ class FixtureB(ScaleBase):
         self.assertGreaterEqual(counts.get("test_run", 0), testruns.KEEP + hosts.CI_HEADS * hosts.CI_PAGE * hosts.CI_PAGES)
         entries = self.journal()
         self.assertEqual(entries, gs.MAX_JOURNAL)
-        before = everything(common.home())   # a no-change sync writes nothing
+        before = file_hashes(common.home())   # a no-change sync writes nothing
         t0 = time.perf_counter()
         quiet = gs.sync(self.cfg)
         idle = time.perf_counter() - t0
         self.assertEqual((quiet["built"], quiet["errors"]), ([], []))
-        self.assertEqual(everything(common.home()), before)
+        self.assertEqual(file_hashes(common.home()), before)
         report("fixture B (with CI caps): %s nodes by type %s" % (sum(counts.values()), json.dumps(counts, sort_keys=True)))
         report("fixture B (with CI caps): build %.0f ms, peak memory %.1f MiB (tracemalloc); no-change sync %.1f ms"
                % (ms(took), peak / 1048576.0, ms(idle)))

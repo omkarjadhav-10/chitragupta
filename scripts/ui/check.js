@@ -160,7 +160,7 @@ async function launch() {
     console.log('evidence graph');
     const noScroll = (p) => p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1);
     for (const theme of ['light', 'dark']) {
-      for (const width of [390, 900]) {
+      for (const width of [390, 768, 900, 1280, 1440]) {
         const gx = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme });
         const gp = await gx.newPage();
         const errs = [];
@@ -293,6 +293,35 @@ async function launch() {
     await sp.goto(base + '?r=revoked#/graph?ticket=ABC-1001');
     const revoked = await sp.getByText('Not available', { exact: true }).waitFor({ timeout: 10000 }).then(() => true, () => false);
     check(revoked && await sp.locator('.egx-req').count() === 0, 'graph: a revoked ticket clears the page');
+    // A page of the old ticket may finish after the new ticket has been denied.
+    // The late reply must not restore the old requirement list.
+    await sp.unroute(view('summary'));
+    let started, release;
+    const oldPageStarted = new Promise((resolve) => { started = resolve; });
+    const heldPage = new Promise((resolve) => { release = resolve; });
+    await sp.route(view('summary'), async (r) => {
+      const u = new URL(r.request().url());
+      if (u.searchParams.has('cursor') && u.searchParams.get('ticket') === 'ABC-1003') {
+        started();
+        await heldPage;
+        await r.fulfill({ json: { ...real, rows: [real.rows[0]], next_cursor: null } });
+      } else if (u.searchParams.get('ticket') === 'ABC-1001') {
+        await r.fulfill({ status: 403, json: { error: 'ticket is unavailable in the current profile', revoke: true } });
+      } else {
+        await r.continue();
+      }
+    });
+    await sp.goto(base + '?r=late#/graph?ticket=ABC-1003');
+    const lateMore = sp.getByRole('button', { name: 'Load more', exact: true });
+    await lateMore.waitFor();
+    await lateMore.click();
+    await oldPageStarted;
+    await sp.evaluate(() => { location.hash = '#/graph?ticket=ABC-1001'; });
+    await sp.getByText('Not available', { exact: true }).waitFor();
+    release();
+    await sp.waitForTimeout(100);
+    check(await sp.locator('.egx-req').count() === 0 && await sp.getByText('Not available', { exact: true }).count() === 1,
+      'graph: late page reply cannot restore a revoked ticket');
     await sx.close();
   }
 

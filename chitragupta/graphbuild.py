@@ -6,6 +6,7 @@ This part versions the requirements read from the cached Jira card (design secti
 """
 import copy
 import difflib
+import hashlib
 import os
 import re
 
@@ -566,6 +567,8 @@ def _weak(ident):
 
 
 def _commit(key, ident, sha, mine, subject="", date="", ref="", complete=True):
+    sha = str(sha or "").lower()
+    complete = complete and _full_sha(sha)
     attrs = dict({"sha": sha, "short": sha[:9], "date": date, "mine": mine, "ref": ref,
                   "sha_basis": "full" if complete else "prefix"}, **_weak(ident))
     return graphmodel.node("commit", (ident["id"], sha), key, subject or sha[:9], attrs, repo_id=ident["id"],
@@ -579,14 +582,16 @@ def _known_shas(tk, rkey, repo):
     for p in (repo or {}).get("prs") or []:
         if isinstance(p, dict):
             known.update(s for s in (p.get("merge_commit"), p.get("head_at_merge"), p.get("head")) if s)
-    return known
+    return {str(sha).lower() for sha in known if _full_sha(sha)}
 
 
 def _whole(known, sha):
     """(sha, complete): the full id of a recorded prefix when exactly one known commit starts with it."""
-    sha = str(sha or "")
-    hits = [s for s in known if s.startswith(sha)] if sha else []
-    return (hits[0], True) if len(hits) == 1 else (sha, len(sha) >= 40)
+    sha = str(sha or "").lower()
+    if _full_sha(sha):
+        return sha, True
+    hits = sorted(s for s in known if s.startswith(sha)) if sha and _HEX.fullmatch(sha) else []
+    return (hits[0], True) if len(hits) == 1 else (sha, False)
 
 
 def _how(key, commit):
@@ -867,12 +872,15 @@ RUN_STATES = ("passed", "failed", "interrupted", "running", "unknown")
 
 
 def same_head(a, b):
-    """True / False when two commit ids can be compared, None when they cannot: each must be at least 7 hex
-    characters, and they are the same commit only when one is a prefix of the other."""
+    """Compare full object IDs only; a prefix alone cannot prove identity."""
     a, b = str(a or "").lower(), str(b or "").lower()
-    if min(len(a), len(b)) < MIN_HEAD or not _HEX.match(a) or not _HEX.match(b):
+    if not _full_sha(a) or not _full_sha(b) or len(a) != len(b):
         return None
-    return a.startswith(b) or b.startswith(a)
+    return a == b
+
+
+def _full_sha(value):
+    return isinstance(value, str) and len(value) in (40, 64) and bool(_HEX.fullmatch(value.lower()))
 
 
 def references(tk, identity, location, branches=None):
@@ -1019,7 +1027,7 @@ def _step_targets(workflow, pin, lives):
     return out
 
 
-def mapping_edges(workflow, requirement_index, graph):
+def mapping_edges(workflow, requirement_index, graph, identities=None):
     """Project one workflow's evidence pins into requirement-level edges.
 
     graph  {nodes, edges} built so far for the ticket (commits, code changes, test runs, CI runs): a pin is linked
@@ -1033,24 +1041,28 @@ def mapping_edges(workflow, requirement_index, graph):
     by_evidence = {row["attrs"].get("evidence"): row["id"] for row in have.values() if row["type"] == "test_run"}
     case_of = {row["dst"]: row["src"] for row in graph.get("edges") or [] if row["type"] == "EXECUTED_IN"}
     commits, changes = {}, {}
-    for row in sorted(have.values(), key=lambda r: (r.get("repo_id") != repo_id, r["id"])):
+    for row in sorted(have.values(), key=lambda r: r["id"]):
         if row["type"] == "commit":
-            commits.setdefault(row["attrs"].get("sha"), row["id"])
-        elif row["type"] == "code_change" and row.get("repo_id") in (repo_id, ""):
-            changes.setdefault(str(row["attrs"].get("path") or "").replace("\\", "/"), []).append(row["id"])
+            if row.get("repo_id") == repo_id and _full_sha(row["attrs"].get("sha")):
+                commits.setdefault(row["attrs"]["sha"].lower(), row["id"])
+        elif row["type"] == "code_change" and row.get("repo_id") == repo_id:
+            changes.setdefault(str(row["attrs"].get("path") or "").replace("\\", "/"), []).append(row)
     mapped = (requirement_index.get("baselines") or {}).get(wid) or {}
     lives = _plan_lives(workflow)
     place = {"workflow": wid, "repo_id": repo_id, "location": _place(binding.get("location"))}
     nodes, edges, unprojected = {}, {}, []
 
-    def missing(kind, identity, label, attrs, pin):
+    def missing(kind, identity, label, attrs, pin, source_repo_id=None):
         """A node made from the pinned copy of a source the ticket record no longer holds."""
         return _put(graphmodel.node(kind, identity, key, label or pin.get("label") or pin["id"],
                                     dict(attrs, pinned=True, note=PINNED_COPY), lifecycle="source_missing",
-                                    repo_id=repo_id, observed_at=str(pin.get("observed_at") or ""),
+                                    repo_id=source_repo_id or repo_id, observed_at=str(pin.get("observed_at") or ""),
                                     source_ref="workflow:%s/evidence:%s" % (wid, pin["id"])), nodes)
 
     def declare(kind, src, dst, scope, pin, attrs, life="current"):
+        target = nodes.get(dst) or have.get(dst) or {}
+        if target.get("lifecycle") == "source_missing" or (target.get("attrs") or {}).get("sha_basis") == "prefix":
+            attrs = dict(attrs, ambiguous=True, reason="source identity or revision is unavailable")
         row = graphmodel.edge(kind, src, dst, key, "declared", scope=scope, attrs=attrs, lifecycle=life, workflow=wid,
                               evidence_ref="workflow:%s/evidence:%s" % (wid, pin["id"]),
                               observed_at=str(pin.get("mapped_at") or ""))
@@ -1060,13 +1072,31 @@ def mapping_edges(workflow, requirement_index, graph):
     def targets(pin):
         """→ (the nodes an implementation pin names, the test case, the run or observation)."""
         kind, _, rest = pin["id"].partition(":")
+        pin_repo = (identities or {}).get(gitcmd.repo_key(pin.get("repo"))) if pin.get("repo") else None
+        source_repo_id = (pin_repo or {}).get("id") or ""
+        foreign = identities is not None and (not source_repo_id or source_repo_id != repo_id)
         if pin["kind"] == "commit":
-            return [commits.get(rest) or missing("commit", (repo_id, rest), "", {"sha": rest, "short": rest[:9],
+            if foreign:
+                return [missing("commit", (source_repo_id or "unknown-repo", rest), "",
+                                {"sha": rest, "short": rest[:9], "mine": "unknown", "ambiguous": True,
+                                 "reason": "pin repository is not the workflow repository"}, pin,
+                                source_repo_id or "unknown-repo")], None, None
+            return [commits.get(rest.lower()) or missing("commit", (repo_id, rest), "", {"sha": rest, "short": rest[:9],
                                                                                  "mine": "unknown"}, pin)], None, None
         if pin["kind"] == "file":
             path = rest.replace("\\", "/")
-            return changes.get(path) or [missing("code_change", (repo_id, UNKNOWN_LOCATION, path, "pinned"), path,
-                                                 {"path": path, "state": "unknown", "verified": False}, pin)], None, None
+            # A path names many revisions. Only an exact captured checkout and
+            # observation can identify the uncommitted source row.
+            location = _place(pin.get("checkout"))
+            candidates = [row for row in changes.get(path) or []
+                          if row["attrs"].get("state") == "uncommitted"
+                          and location and row.get("location") == location
+                          and pin.get("observed_at") and row.get("observed_at") == pin["observed_at"]]
+            if len(candidates) == 1 and not foreign:
+                return [candidates[0]["id"]], None, None
+            return [missing("code_change", (repo_id, location or UNKNOWN_LOCATION, path, "pinned"), path,
+                            {"path": path, "state": "unknown", "verified": False,
+                             "ambiguous": True, "reason": "file revision is unavailable"}, pin)], None, None
         if pin["kind"] in _TESTS:
             run = by_evidence.get(pin["id"])
             if run is None:
@@ -1123,7 +1153,7 @@ def mapping_edges(workflow, requirement_index, graph):
         for path in sorted(named & set(changes)):
             for node in changes[path]:
                 row = graphmodel.proposal({"schema": 1, "origin": EXACT_PATH, "type": "IMPLEMENTED_BY", "src": pnode,
-                                           "dst": node, "confidence": PATH_CONFIDENCE,
+                                           "dst": node["id"], "confidence": PATH_CONFIDENCE,
                                            "rationale": "the plan names a file path that equals a changed path"},
                                           ticket=key, scope=pnode)
                 row.update(workflow=wid, lifecycle=life)
@@ -1323,10 +1353,17 @@ def _ledger_files(places):
 
 def _stat(path):
     try:
-        st = os.stat(path)
+        with open(path, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            sha = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(65536), b""):
+                sha.update(chunk)
+            after = os.fstat(stream.fileno())
     except OSError:
         return None
-    return [st.st_mtime_ns, st.st_size]
+    if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
+        raise RuntimeError("graph input changed while being read")
+    return [after.st_mtime_ns, after.st_size, sha.hexdigest()]
 
 
 def _config_digest(cfg):
@@ -1335,7 +1372,7 @@ def _config_digest(cfg):
 
 
 def input_signature(key, cfg):
-    """What a ticket's graph depends on, as one digest: the stat of every file the loader reads (ticket, card,
+    """What a ticket's graph depends on, as one digest: content and stat of every file the loader reads (ticket, card,
     visible workflow heads, `data/git/<repo>/{prs,branches,repo}.json`, activity ledgers), the authorized workflow
     ids, the profile signature, the store's SCHEMA and BUILDER and the configuration the builder reads. Not the
     history file (this module's own output) and not the clock."""
@@ -1505,7 +1542,7 @@ def ticket_graph(inputs):
     for workflow in sorted(workflows, key=lambda w: w["id"]):
         wid, location = workflow["id"], (workflow.get("binding") or {}).get("location") or ""
         add(plan_nodes(workflow, index))
-        maps = mapping_edges(workflow, index, evidence)
+        maps = mapping_edges(workflow, index, evidence, identities)
         ident = identities.get(gitcmd.repo_key(location)) if location else None
         refs = references(tk, ident, location, branches.get(ident["repo_key"])) if ident else []
         ver = verification_rows(workflow, index, maps["edges"], (inputs.get("contexts") or {}).get(wid), refs)

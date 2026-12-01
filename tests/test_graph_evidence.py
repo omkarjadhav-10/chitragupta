@@ -490,12 +490,14 @@ def run_rec(tid, status="passed", head=None, location=CLONE_A, command="python -
 
 
 class SameHead(unittest.TestCase):
-    def test_a_prefix_of_seven_or_more_is_the_same_commit(self):
-        self.assertIs(gb.same_head(R1[:7], R1), True)
-        self.assertIs(gb.same_head(R1, R1[:9]), True)
+    def test_only_full_object_ids_establish_the_same_commit(self):
+        self.assertIsNone(gb.same_head(R1[:7], R1))
+        self.assertIsNone(gb.same_head(R1, R1[:9]))
         self.assertIs(gb.same_head(R1, R1.upper()), True)
         self.assertIs(gb.same_head(R1, R2), False)
-        self.assertIs(gb.same_head(R1[:7], R2[:12]), False)
+        self.assertIsNone(gb.same_head(R1[:7], R2[:12]))
+        self.assertIsNone(gb.same_head("a" * 100, "a" * 100))
+        self.assertIs(gb.same_head("a" * 64, "A" * 64), True)
 
     def test_shorter_or_non_hex_is_not_comparable(self):
         for a, b in ((R1[:6], R1), (R1, R1[:6]), ("", R1), (None, R1), (R1, None), ("main", R1), ("zzzzzzzz", R1),
@@ -515,9 +517,11 @@ class Applicability(unittest.TestCase):
         self.assertEqual(got["text"], "passed; HEAD observed after the run was %s; PR #7 head is %s" % (R1[:7], R2[:7]))
 
     def test_the_same_commit(self):
-        got = gb.applicability(run_rec("t1", "failed", head=R2), [dict(self.PR7, head=R2[:9])])
+        got = gb.applicability(run_rec("t1", "failed", head=R2), [self.PR7])
         self.assertEqual((got["state"], got["references"][0]["result"]), ("same commit", "same commit"))
         self.assertTrue(got["text"].startswith("failed; HEAD observed after the run was"))
+        self.assertEqual(gb.applicability(run_rec("t1", head=R2), [dict(self.PR7, head=R2[:9])])["state"],
+                         "not comparable")
 
     def test_no_recorded_head_is_unknown(self):
         for run in (run_rec("t1"), run_rec("t1", context={"head": "main", "location": CLONE_A}),
@@ -620,7 +624,7 @@ class LocalRuns(PrBase):
                                  "observed_at": "2026-01-05T12:00:00+00:00"}])
         self.assertEqual(gb.references(tk, ident, CLONE_B), [])
         _, runs = self.runs(tk)
-        self.assertEqual(runs["test:t1"]["attrs"]["applicability"]["state"], "same commit")   # 9 characters suffice
+        self.assertEqual(runs["test:t1"]["attrs"]["applicability"]["state"], "not comparable")
         other = runs["test:t2"]["attrs"]["applicability"]
         self.assertEqual((other["state"], other["reason"]), ("unknown", gb.NOTHING_TO_COMPARE))
 
@@ -717,6 +721,35 @@ class Mappings(fx.Workflows):
 
 
 class DeclaredEdges(Mappings):
+    def test_pin_source_repo_wins_when_both_repositories_have_the_same_sha(self):
+        wf = self.inputs(self.workflow([FILTER, EXPORT], steps=STEPS))
+        self.pin(wf, "commit:" + fx.sha(8), ["ac1"], ["one"], repo="foreign")
+        index = gb.baseline_links(self.history, [wf], TICKET)
+        expected = wf["binding"]["repo_id"]
+        own = gm.node("commit", (expected, fx.sha(8)), "ABC-1001", "own",
+                      {"sha": fx.sha(8)}, repo_id=expected)
+        other = gm.node("commit", ("repo:foreign", fx.sha(8)), "ABC-1001", "foreign",
+                        {"sha": fx.sha(8)}, repo_id="repo:foreign")
+        out = gb.mapping_edges(wf, index, {"nodes": [own, other], "edges": []},
+                               {"scratch": {"id": expected}, "foreign": {"id": "repo:foreign"}})
+        links = self.of(out["edges"], "IMPLEMENTED_BY")
+        self.assertNotIn(own["id"], {e["dst"] for e in links})
+        self.assertTrue(all(e["attrs"].get("ambiguous") for e in links))
+        self.index, self.changes = index, True
+        self.assertEqual(self.status(wf, out)[FILTER]["state"], "Unverified association")
+
+    def test_commit_pin_cannot_attach_to_another_repository(self):
+        wf = self.inputs(self.workflow([FILTER, EXPORT], steps=STEPS))
+        self.pin(wf, "commit:" + fx.sha(8), ["ac1"], ["one"])
+        self.index = gb.baseline_links(self.history, [wf], TICKET)
+        foreign = gm.node("commit", ("repo:foreign", fx.sha(8)), "ABC-1001", "foreign commit",
+                          {"sha": fx.sha(8)}, repo_id="repo:foreign")
+        out = gb.mapping_edges(wf, self.index, {"nodes": [foreign], "edges": []})
+        links = self.of(out["edges"], "IMPLEMENTED_BY")
+        self.assertTrue(links)
+        self.assertNotIn(foreign["id"], {e["dst"] for e in links})
+        self.assertTrue(all(e["dst"] in {n["id"] for n in out["nodes"]} for e in links))
+
     def test_a_commit_pin_links_the_requirement_and_the_step(self):
         wf = self.inputs(self.workflow([FILTER, EXPORT], steps=STEPS))
         self.pin(wf, "commit:" + fx.sha(1), ["ac1"], ["one"])
@@ -742,13 +775,14 @@ class DeclaredEdges(Mappings):
         self.pin(wf, "commit:" + fx.sha(1), ["ac1"])
         self.assertEqual(self.status(wf, self.build(wf))[FILTER]["state"], "Partial")
 
-    def test_a_file_pin_links_every_change_of_that_path(self):
+    def test_a_file_pin_without_revision_does_not_link_every_change_of_that_path(self):
         wf = self.inputs(self.workflow([FILTER, EXPORT], steps=STEPS))
         self.commits.append(fx.commit_rec(2, "Tidy the list query", repo="scratch", files=[LIST]))
         self.pin(wf, "file:" + LIST, ["ac1"])
         out = self.build(wf)
-        self.assertEqual({e["dst"] for e in out["edges"]},
-                         {gm.node_id("code_change", self.commit_node(wf, n), LIST) for n in (1, 2)})
+        self.assertEqual(len({e["dst"] for e in out["edges"]}), 1)
+        self.assertTrue(all(e["attrs"].get("ambiguous") for e in out["edges"]))
+        self.assertEqual(self.status(wf, out)[FILTER]["state"], "Unverified association")
 
     def test_a_real_pin_recorded_by_the_companion(self):
         rec = self.workflow([FILTER, EXPORT], steps=STEPS)
@@ -916,7 +950,7 @@ class Heuristic(Mappings):
         self.pin(wf, "file:" + LIST, ["ac1"], ["one"])
         out = self.build(wf)
         self.assertEqual(sorted(e["basis"] for e in out["edges"]), ["declared", "declared", "inferred"])
-        self.assertEqual(self.status(wf, out)[FILTER]["state"], "Linked")
+        self.assertEqual(self.status(wf, out)[FILTER]["state"], "Unverified association")
 
 
 class NoMapping(Mappings):
@@ -1103,9 +1137,11 @@ class Verification(fx.Workflows):
         gap = out["gaps"][0]
         self.assertEqual((gap["reference"], gap["head"], gap["context_head"], gap["reason"]),
                          ("PR #7 head", HEAD2, HEAD1, gb.NEWER_HEAD))
-        for ref in (dict(newer, observed_at="2026-11-08T09:00:00+00:00"), dict(newer, head=HEAD1 + "0" * 28),
+        for ref in (dict(newer, observed_at="2026-11-08T09:00:00+00:00"),
                     dict(newer, observed_at="")):
             self.assertEqual(self.build(rec, refs=[ref])["gaps"], [], ref)
+        self.assertEqual(self.build(rec, refs=[dict(newer, head=HEAD1 + "0" * 28)])["gaps"][0]["reason"],
+                         gb.NEWER_HEAD)
 
     def test_an_earlier_baseline_pin_takes_the_same_rule_and_is_not_cited(self):
         rec = self.observe(self.started_with([FILTER, EXPORT]))

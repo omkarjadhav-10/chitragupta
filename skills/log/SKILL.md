@@ -36,6 +36,12 @@ Turn the request into ONE directive line. Resolve relative dates ("Monday", "yes
 
 `time:` details: duration `2h`, `1h 30m` or `45m`; the start time is optional; the text is their words as a short past-tense worklog line (no file paths, SQL or code identifiers).
 
+This records a local adjustment for the evening draft; it does not log time in Jira. For a request to reconstruct
+several days without explicit ticket/time details, ask for an evidence-backed retrospective plan through the
+Chitragupta recall skill first. Do not guess one directive, allocate a full workday from commit counts, or turn
+the automatic timesheet into extra `time:` lines. Existing local time and Jira entries must be reconciled before
+proposing additions. A reviewed plan still needs a clear request for the local corrections to apply here.
+
 Then run exactly one command with the directive as the arguments, for example:
 `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli log leave: 2026-10-20`
 

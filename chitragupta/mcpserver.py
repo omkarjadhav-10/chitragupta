@@ -103,11 +103,13 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "period": _s(enum=("today", "week", "month", "records", "wins")), "date": _s(_DATE),
          "include_ids": {"type": "boolean"}, "page": _PAGE}}},
-    # Evidence Graph (graphviews): `workflow` and `cursor` are accepted, not advertised (the tools/list size cap)
+    # Evidence Graph (graphviews): advertise continuation and scope filters.
     {"name": "get_graph",
      "description": "Requirement trace: plan, code, tests, PRs, statuses, changes.",
      "inputSchema": {"type": "object", "properties": {
          "key": _s(), "view": _s(enum=("summary", "trace", "changes")), "requirement": _s(), "since": _s(),
+         "workflow": _s(), "cursor": _s(), "basis": _s(enum=("observed", "declared", "inferred", "unknown")),
+         "history": {"type": "boolean"}, "privacy": {"type": "boolean"},
          "page": _PAGE}, "required": ["key"]}},
 ]
 # Every tool accepts `page` without advertising it: an answer longer than one page ends with "… more: page=N (of M)",
@@ -925,9 +927,15 @@ def tool_get_graph(args, cfg):
     if view not in graphviews.VIEWS:
         raise ToolError("`view` must be summary, trace or changes")
     req = {"view": view, "ticket": key}
-    for name in ("requirement", "workflow", "cursor"):
+    for name in ("requirement", "workflow", "cursor", "basis"):
         value = _arg(args, name)
         if value:
+            req[name] = value
+    for name in ("history", "privacy"):
+        value = args.get(name)
+        if value is not None:
+            if not isinstance(value, bool):
+                raise ToolError("`%s` must be true or false" % name)
             req[name] = value
     since = args.get("since")
     if since not in (None, ""):
