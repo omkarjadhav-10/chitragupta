@@ -518,6 +518,9 @@ def cmd_check(a):
         out("Not checked: " + res["skipped"])
         return 3
     out(check_headline(res))
+    if res.get("applied"):
+        n = res["applied"]
+        out("Applied %d branch or release line%s from inbox.md." % (n, "" if n == 1 else "s"))
     for n, e in (res.get("errors") or {}).items():
         out("! %s: %s" % (n, e))
     for t in res["tickets"]:

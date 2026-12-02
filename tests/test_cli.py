@@ -292,6 +292,9 @@ class SkillFilesTest(unittest.TestCase):
                 self.assertTrue(ok, (name, cmd))
             for sub in re.findall(re.escape(LAUNCH) + r" cli (\w+)", body + "\n".join(allowed)):
                 self.assertIn(sub, subs, (name, sub))
+            from chitragupta.__main__ import ENTRY_MODULES  # every launcher entry a skill names must exist
+            for entry in re.findall(re.escape(LAUNCH) + r" ([\w-]+)", body + "\n".join(allowed)):
+                self.assertIn(entry, ENTRY_MODULES, (name, entry))
         self.assertEqual(sorted(os.listdir(os.path.join(ROOT, "skills"))), sorted(SKILLS))
 
     def test_recall_skill_template(self):

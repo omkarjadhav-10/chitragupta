@@ -267,6 +267,19 @@ class InboxTests(HomeCase):
         self.assertEqual(len(b), 1)
         self.assertEqual(rd(p).count("QA confirmed fix"), 1)  # never rewritten
 
+    def test_filtered_scan_leaves_other_lines_for_the_next_full_scan(self):
+        from chitragupta import sources
+        p = os.path.join(self.home, "inbox.md")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("ABC-1234: QA confirmed fix\nbranch-abandon: service-api feature/x\nplain note\n")
+        state = {}
+        a = sources.scan_inbox({}, state, only=lambda n: n["text"].startswith("branch-"))
+        self.assertEqual([x["text"] for x in a], ["branch-abandon: service-api feature/x"])
+        self.assertEqual(sources.scan_inbox({}, state, only=lambda n: n["text"].startswith("branch-")), [])
+        b = sources.scan_inbox({}, state)  # the full scan still reads the two lines the filter left
+        self.assertEqual([x["text"] for x in b], ["QA confirmed fix", "plain note"])
+        self.assertEqual(sources.scan_inbox({}, state), [])
+
 
 class GitTests(HomeCase):
     def test_commit_message(self):

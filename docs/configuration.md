@@ -110,7 +110,7 @@ Your developer profile: who you are and which identities and scope are yours. Ev
 | `profile.jira_projects` | list of strings | `[]` | Jira projects in scope. Empty: `ticket_prefixes`. |
 | `profile.focus` | string | `""` | Current projects or responsibilities (at most 400 characters), given to Claude as planning context. |
 | `profile.role` | string | `""` | Optional planning context. |
-| `profile.technologies` | list of strings | `[]` | Optional planning context. |
+| `profile.technologies` | list of strings | `[]` | Optional planning context: up to eight appear as *Prefers: …* in the profile line Claude sees at session start. |
 | `profile.timezone` | string | `""` | Empty: this machine's zone. Or a UTC offset such as `+05:30`, or a zone name this machine has data for (Windows needs the `tzdata` package for names). Progress days and reminders follow it, with `day_starts_at`. |
 | `profile.tracking_start` | `YYYY-MM-DD` | `""` | History before this day isn't collected. Empty: the day Chitragupta first ran. |
 | `profile.backfill_days` | int | `90` | At most this many days of commits and PRs are imported (1 to 365). |
@@ -140,6 +140,8 @@ Models passed to `claude -p --model`: an alias (`haiku`, `sonnet`, `opus`) or an
 | `models.worklog_condense` | not set, so `"sonnet"` | Condensing the evening-worklog descriptions in one batched call |
 | `models.brief` | not set, so `models.consolidate` | Ticket briefs |
 | `models.supersede` | not set, so `models.consolidate` | The per-ticket supersession call at day close (which items a newer one replaced) |
+| `models.companion_plan` (or `models.companion`) | not set, so `"sonnet"` | The Companion's Generate / Improve plan call |
+| `models.dbflow_explain` | not set, so `models.dbflow` | The DB-flow explanation call |
 
 Slack sends and MCP jobs always use `haiku`.
 
@@ -164,6 +166,7 @@ The Companion's paid calls (see [companion.md](companion.md#budgets-and-paid-cal
 | `budget.companion_call_usd` | number | `0` (off) | Spend ceiling reserved for each Generate Plan / Improve Plan call. `0` or unset keeps both off; above the daily cap also keeps them off. Editable in Settings → Models & budget. |
 | `companion.timeout_s` | int | `180` | Time limit of one Companion planning call; values above 180 are capped. |
 | `companion.max_paid_jobs` | int | `2` | Paid Companion jobs at once across all sessions (never more than 2); one per task. |
+| `companion.privacy` | bool | `false` | Companion reads (dashboard, `companion_read`) mask ticket and pull request titles when the caller doesn't ask either way; an explicit `privacy` argument, such as the native pane's own `privacy` option, wins. Not on the Settings page: set it in `config.json`. |
 | `companion.criteria_fields` | list of strings | `[]` | Jira fields that hold acceptance criteria (`customfield_10042` or a plain field name). They are added to the existing card read; anything else in the list is ignored. |
 | `jev.enabled` | bool | `false` | Jev evaluation. Live Jev stays unavailable whatever this says: the current safety policy has no transport for it. |
 | `jev.credential_env` | string | `TYPESAFE_API_KEY` | The *name* of the environment variable that would hold the key. A key itself in the config is refused. |
@@ -372,6 +375,7 @@ Team sharing: targets, level, author and deny-list. See [sharing.md](sharing.md)
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `dashboard.port` | int | `7419` | Port on `127.0.0.1`. `CHITRAGUPTA_DASHBOARD_PORT` overrides it. |
+| `dashboard.preview_buttons` | bool | `true` | Show **Refresh from Jira** and **Preview exactly** on Today. Each press is one read-only call within the daily MCP budget; `false` also refuses the `worklog-refresh` / `worklog-exact` actions (403). |
 | `dashboard.autostart` | bool | `true` | Start the dashboard from SessionStart maintenance. `false` (or `CHITRAGUPTA_DASHBOARD=0`) means it starts only through `/cg:dashboard` or `dashboard ensure`. |
 
 ## Reserved keys
@@ -436,5 +440,9 @@ The prompts for model calls ship with the plugin (`chitragupta/prompts/*.md`, wi
 - `mcp_job`
 - `slack_send`
 - `worklog_condense`
+- `brief`
+- `supersede`
+- `companion_plan`
+- `dbflow_explain`
 
 If you change a schema, keep it compatible with the packaged one; the engine reads the same fields.

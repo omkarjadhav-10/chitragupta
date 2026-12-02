@@ -59,6 +59,18 @@ function diagnostics(s, setup) {
   return L.join('\n');
 }
 
+// Pause or resume capture: the allowlisted capture-pause / capture-resume actions (the same as /cg:pause on|off).
+function CaptureToggle({ paused, onDone }) {
+  const [busy, setBusy] = useState(false);
+  const go = () => {
+    setBusy(true);
+    runAction(paused ? 'capture-resume' : 'capture-pause').then(
+      (r) => { toast(r.paused ? 'Capture paused: new work is not recorded until you resume.' : 'Capture resumed.', 'ok'); onDone(); },
+      (e) => toast(e.message, 'bad')).finally(() => setBusy(false));
+  };
+  return html`<button type="button" class="btn quiet" disabled=${busy} onClick=${go}>${busy ? 'Saving…' : paused ? 'Resume capture' : 'Pause capture'}</button>`;
+}
+
 const VIEW = { disk: 'read from the file', memory: 'an up-to-date copy in memory' };
 function SearchCard({ st, onDone }) {
   const [busy, setBusy] = useState(false);
@@ -102,7 +114,8 @@ export function HealthPage() {
       <details class="health-details"><summary>All components and diagnostics</summary>
       <div class="grid" style="margin-bottom:28px">
         <${Card} id="h-cap" title="Capture" status=${s.paused ? html`<${Status} kind="warn">Paused</${Status}>` : hk == null ? html`<${Status} kind="bad">No events</${Status}>` : hk <= 24 * 60 ? html`<${Status} kind="ok">Recording</${Status}>` : html`<${Status} kind="warn">Quiet</${Status}>`}
-          big=${hk == null ? '—' : ago(hk)} lines=${[s.hooks.last_event ? 'Last captured event ' + fmtTs(s.hooks.last_event) : 'No hook event captured yet. Start a Claude Code session in a repo.']} />
+          big=${hk == null ? '—' : ago(hk)} lines=${[s.hooks.last_event ? 'Last captured event ' + fmtTs(s.hooks.last_event) : 'No hook event captured yet. Start a Claude Code session in a repo.',
+            html`<${CaptureToggle} paused=${!!s.paused} onDone=${res.reload} />`]} />
         <${Card} id="h-tick" title="Background runs" status=${tk == null ? html`<${Status} kind="bad">Never ran</${Status}>` : tk <= 15 ? html`<${Status} kind="ok">Running</${Status}>` : tk <= 60 ? html`<${Status} kind="warn">Late</${Status}>` : html`<${Status} kind="bad">Stopped</${Status}>`}
           big=${tk == null ? '—' : ago(tk)} lines=${[s.tick.last_tick ? 'Last run ' + fmtTs(s.tick.last_tick) : '', s.tick.last_tick_ok ? 'Last good run ' + fmtTs(s.tick.last_tick_ok) : '',
             Object.keys(s.tick.last_hour || {}).length ? 'Last hour: ' + Object.entries(s.tick.last_hour).map(([k, v]) => v + ' ' + k).join(', ') : '',

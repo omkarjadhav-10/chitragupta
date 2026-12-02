@@ -48,7 +48,7 @@ flowchart LR
   TICK --> MCP["read-only MCP jobs<br/>Jira · database MCP, behind the guard"]
   MCP --> MERGE
 
-  OUT --> DASH["dashboard<br/>127.0.0.1, read-only"]
+  OUT --> DASH["dashboard<br/>127.0.0.1, reads + allowlisted writes"]
   MERGE --> DASH
 ```
 

@@ -663,6 +663,21 @@ class AgentAndCli(ReleaseCase):
         readme = common.read_text(os.path.join(self.home, "tickets", "ABC-1001", "README.md"))
         self.assertIn("## Release plan", readme)
 
+    def test_check_applies_inbox_release_lines_now_and_leaves_the_rest(self):
+        self.jira("ABC-1001", [V_DEC], uat="Yes")
+        self.api.dev("feature/ABC-1001-x", DEC, ["ABC-1001 one"])
+        from chitragupta import agent, common, sources
+        with open(os.path.join(self.home, "inbox.md"), "a", encoding="utf-8") as f:
+            f.write("uat: ABC-1001 required\nABC-1001: a note for the tick\n")
+        res = agent.cmd_branch_check("ABC-1001", wait_s=5)
+        self.assertEqual(res["applied"], 1)
+        self.assertIn("ABC-1001", res["tickets"])
+        with open(os.path.join(self.home, "data", "tickets", "ABC-1001.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["release_override"]["uat"], "required")
+        state = common.read_json(common.wl("state.json"))
+        self.assertEqual([n["text"] for n in sources.scan_inbox({}, state)], ["a note for the tick"])
+        self.assertEqual(agent.cmd_branch_check("ABC-1001", wait_s=5)["applied"], 0)  # read once
+
     def test_inbox_directive_and_cli(self):
         import contextlib
         import io

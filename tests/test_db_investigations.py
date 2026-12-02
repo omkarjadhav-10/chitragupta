@@ -36,6 +36,7 @@ class TwoPrincipals(Case):
         from chitragupta import dbviews
         ctx = self.ctx()
         self.assertEqual([i["id"] for i in dbviews.investigations_list(ctx)["items"]], [self.iid])
+        self.assertEqual(dbviews.investigations_list(ctx)["items"][0]["flow_id"], self.p["flow"]["id"])  # match by id
         self.assertEqual(dbviews.investigation_view(ctx, self.iid)["data"]["objective"],
                          "Why was the refund for this cancellation late?")
         self.assertEqual(get("/api/db/investigation", id=self.iid)[0], 200)

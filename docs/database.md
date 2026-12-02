@@ -50,16 +50,16 @@ No state is ever shown as an empty graph or a bare "No data".
 | Environment unknown | A connection has no explicit environment (it stays blocked) | Give it an `env` in the scope |
 | Your identity is not confirmed | Record investigations are personal and need a confirmed identity | Confirm your commit email on Profile |
 | Several objects match | A name is ambiguous (two environments both hold `shop.orders`, say) | Pick a candidate, or narrow with an environment / connection |
-| No metadata yet | Nothing described on a connection | Refresh the schema cards or describe the table |
+| No metadata yet | Nothing described on a connection | Refresh the schema cards, or press **Refresh metadata** on the table (describe and catalog reads, never rows) |
 | Not available from this connector | A capability is unsupported | Use the fallback shown; nothing is assumed |
 | Access denied at last check | A read was denied, or a saved flow has steps you can no longer see | It is checked again at the next refresh |
-| Partial metadata | An object came from a partial page or hit a row limit | Run the metadata discovery again |
+| Partial metadata | An object came from a partial page or hit a row limit | Run the metadata discovery again (**Refresh metadata** on the table) |
 | The database MCP is not reachable | The server was offline at the last check | Reconnect it; cached metadata stays readable |
 | Saved flow may be stale / Requires revalidation | Its evidence changed since the version you see | Rebuild the flow |
 | Queued, running, cancellation requested | A trace job's state (read from the local job record) | Wait, or cancel |
 | Cancelled, timed out, partial, failed, revoked | How a trace job ended | Answered steps are kept; review a new plan |
 | Not observed within this query scope | The bounded query found no matching row | Check later (eventual consistency) or inspect the consumer's evidence |
-| Mapping unresolved | The key can't be carried to a step | Confirm the column mapping, then review a new plan |
+| Mapping unresolved | The key can't be carried to a step | Confirm the column mapping (the step's **Confirm the mapping** form, or `cli db map-confirm`), then review a new plan |
 | Observed | A successful bounded observation (at most the plan's row limit) | Compare it with the other steps and their times |
 | No cached result yet / computed before the evidence changed | An impact or comparison isn't computed, or is stale | Compute it from cached metadata |
 | Comparison blocked | A side is not permitted | Approving it happens only in `/cg:setup` or the config file |
@@ -170,7 +170,8 @@ that is not observed supported, with its reason, and the fallback used. Engine a
    signal. Changes are shown only between two real observations of the same step.
 
 **Stored:** the plan (no key values; a keyed fingerprint groups runs of the same record), the job record, your
-investigation (runs appended, never overwritten; notes with their own revision; a local handoff draft) and sanitized
+investigation (runs appended, never overwritten; notes with their own revision; a local handoff draft; a link to one of
+your tickets, set or removed under **Ticket** on its page) and sanitized
 values of the retained columns. **Not stored:** raw rows (memory only), the start key (a transient file deleted when
 the job ends in any state, or after an hour if never run), SQL text, and anything raw in logs, URLs, the search index,
 backups or exports. There is no raw-retention option.
@@ -262,4 +263,5 @@ schema cards and `/cg:trace` keep working. A legacy unqualified name that severa
   that isn't there yet is *Not observed within this query scope*, never a failure.
 - Engine adapters cover PostgreSQL and SQL Server; MongoDB and other engines fail closed for row and catalog queries.
 - Pairing objects for comparison through the scope configuration is not offered; confirm pairs instead.
-- The native companion's database view is not built yet; it will consume the same `database_context` projection.
+- The native companion's **Database** view (under **More**) reads the same `database_context` projection; it is checked
+  only with Claude Code's offline mod test kit, not in a live host pane.
