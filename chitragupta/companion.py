@@ -57,7 +57,8 @@ def authorize(record, cfg=None):
         raise PermissionError("profile changed; workflow access needs reconciliation")
     ticket(binding["ticket"], cfg)
     pol = profile.Policy(cfg)
-    if not pol.repo_in_scope(binding["location"]):
+    location = common.norm_path(os.path.realpath(binding["location"]))
+    if not any(common.norm_path(os.path.realpath(repo)) == location for repo in pol.p["repos"]):
         raise PermissionError("repository is outside the selected profile")
     if not any(a.get("instance", "") == binding["jira_instance"] for a in pol.p["jira_accounts"]):
         raise PermissionError("Jira instance is no longer authorized")
