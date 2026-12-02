@@ -574,13 +574,22 @@ def render_ticket(t, tk, notes_block, cfg=None):
 
 def summary_line(tk):
     """One line for SessionStart context."""
+    from . import endpoint_traces
+    routes = []
+    for trace in endpoint_traces.visible(tk) if tk.get("endpoint_traces") else []:
+        targets = ", ".join(dict.fromkeys(a["table"] for a in trace["accesses"]))
+        routes.append("%s %s → %s%s" % (trace["method"], trace["path"], trace["handler"], " → " + targets if targets else ""))
+        if len(routes) == 3:
+            break
+    route_summary = "Endpoint evidence: " + "; ".join(routes) if routes else ""
     es = entries(tk)
     if not es:
-        return ""
+        return common.truncate(route_summary, 500)
     tables = list(dict.fromkeys(e["table"] for e in es))
     chg = ["%s.%s %s%s" % (e["table"].split(".")[-1], c["column"], c["change"], (" when " + c["condition"]) if c.get("condition") else "")
            for e in es for c in e.get("columns_written") or [] if c.get("change")]
-    return "DB flow: tables %s%s." % (", ".join(tables[:6]), ("; key changes: " + "; ".join(chg[:3])) if chg else "")
+    flow = "DB flow: tables %s%s." % (", ".join(tables[:6]), ("; key changes: " + "; ".join(chg[:3])) if chg else "")
+    return flow + (" " + common.truncate(route_summary, 500) if routes else "")
 
 
 def render_db_map(store):
