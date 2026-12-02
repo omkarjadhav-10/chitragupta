@@ -397,16 +397,18 @@ export function TicketPage({ route }) {
         <p class="small">Chitragupta shows only your own work on tickets: assigned to one of your confirmed Jira accounts, included by you, or carrying your own sessions, findings or commits.
           If you work on it with someone, <a href="#/profile?section=scope">include it on the Profile page</a> with a reason; only your own activity on it will count.</p></div></div></${Desk}>`;
   }
-  const t = res.data && detail.data && detail.data.key === key && detail.data.section === tab ? Object.assign({}, res.data, detail.data) : res.data;
+  const loadedDetail = detail.data && detail.data.key === key && detail.data.section === tab;
+  const t = res.data && loadedDetail ? Object.assign({}, res.data, detail.data) : res.data;
   const g = (t && t.git) || {};
   const nb = Object.values(g.repos || {}).reduce((a, e) => a + (e.branches || []).length, 0);
+  const pending = id => t.lazy && !EXPORT && !(loadedDetail && tab === id);
   const tabs = t ? [
     { id: 'overview', label: 'Overview', count: t.findings.filter((i) => !i.archived && !i.review && i.status !== 'superseded' && i.status !== 'done').length || null },
-    { id: 'branches', label: 'Branches & PRs', count: nb || null, alert: (g.alerts || []).length > 0 || ((t.release_plan || {}).reminders || []).some((r) => r.severity === 'alert') },
-    { id: 'dbflow', label: 'DB flow', count: t.dbflow.markdown ? null : 0 },
-    { id: 'requests', label: 'Requests', count: t.requests.steps.length },
+    { id: 'branches', label: 'Branches & PRs', count: (pending('branches') ? t.record_counts?.branches : nb) || null, alert: (g.alerts || []).length > 0 || ((t.release_plan || {}).reminders || []).some((r) => r.severity === 'alert') },
+    { id: 'dbflow', label: 'DB flow', count: t.dbflow.markdown || (pending('dbflow') && t.paths?.dbflow && !t.epic) ? null : 0 },
+    { id: 'requests', label: 'Requests', count: pending('requests') && !t.epic ? t.counts?.requests : t.requests.steps.length },
     { id: 'queries', label: 'Queries', count: t.queries.filter((q) => q.sent !== false).length },
-    { id: 'artifacts', label: 'Artifacts', count: t.artifacts.length },
+    { id: 'artifacts', label: 'Artifacts', count: pending('artifacts') ? t.counts?.artifacts : t.artifacts.length },
     { id: 'timeline', label: 'Timeline', count: t.timeline.length },
     { id: 'notes', label: 'Notes' },
   ] : [];

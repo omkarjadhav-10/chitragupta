@@ -196,15 +196,11 @@ def snapshot(key, mode="full", now=None):
     if mode not in MODES:
         raise ValueError("mode must be full, team or shareable")
     from .dashboard import api
-    t = api.ticket((key or "").upper())
+    t = api.ticket((key or "").upper(), include_sections=api.TICKET_LAZY_SECTIONS)
     if not t or t.get("outside"):  # another person's work is never exported as yours
         return None
     t = json.loads(json.dumps(t, default=str))  # a private copy: api results may be cached
-    if t.get("focused"):
-        # Exports carry the summary and core lists; they never need a live archived-record API.
-        detail = api.ticket_detail(t["key"], "dbflow") or {}
-        t["dbflow"] = detail.get("dbflow") or t["dbflow"]
-        t["lazy"] = False
+    t["lazy"] = False
     if mode == "shareable":
         t = shareable(t)
     elif mode == "team":

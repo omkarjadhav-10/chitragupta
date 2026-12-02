@@ -31,6 +31,8 @@ The Knowledge Connections tab builds a one-hop diagram from the local catalog an
 
 The dashboard follows the quiet Mix design: top navigation, a Day Line and worklog ledger, evidence in ticket margins, and locally bundled Source Serif 4 / IBM Plex Sans fonts. Night ink is the default theme; explicit browser preferences remain respected. Standalone ticket exports embed both fonts and their license notices. Browser checks select each theme explicitly and cover both at 1440, 1280 and 900 pixels.
 
+Session recall includes a bounded summary of visible endpoint traces. Focused ticket tabs use summary counts while their detail is pending. Offline exports request the detail sections up front, and share previews request the selected sections before redaction. Gemini completion reviews read descriptions directly from the corresponding criterion’s pinned observations.
+
 ## Development Priorities
 
 - Preserve privacy, capture boundaries, and local ownership of data.

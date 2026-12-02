@@ -420,7 +420,7 @@ def build(key, sections=None, level=None, cfg=None, now=None):
     if not KEY_RE.match(key):
         raise ShareError("not a ticket key: %r" % key)
     picked, kinds = pick(sections)
-    t = api.ticket(key)
+    t = api.ticket(key, include_sections=picked)
     if not t:
         raise ShareError("nothing recorded for %s" % key)
     if t.get("outside"):

@@ -129,7 +129,10 @@ def core(tk, kind, cap=None):
         rank = ROLES.index(role) if row.get("relevance_source") == "brief" and role in ROLES else len(ROLES)
         return rank, rid not in cited, row.get("sent") is not True
     rows.sort(key=priority)
-    return [r for _, r in (rows[:cap] if cap is not None else rows)]
+    selected = rows[:cap] if cap is not None else rows
+    if kind == "queries":
+        return [dict(r, id=key) for key, r in selected]
+    return [r for _, r in selected]
 
 
 def ranked(tk, kind):

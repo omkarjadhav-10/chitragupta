@@ -399,8 +399,11 @@ def _linked_branches(tk):
     return names or [b for b in tk.get("branches") or [] if b and not b.startswith("refs/")]
 
 
-def ticket(key):
-    """Everything the dashboard shows for one ticket, or None when unknown."""
+TICKET_LAZY_SECTIONS = ("findings", "requests", "dbflow", "artifacts", "branches", "notes")
+
+
+def ticket(key, *, include_sections=()):
+    """Ticket overview, with selected detail sections included for offline readers."""
     if not TICKET_RE.match(key or ""):
         return None
     tk = read_json_cached(common.hp("data", "tickets", key + ".json"))
@@ -418,21 +421,26 @@ def ticket(key):
     from .. import relevance
     focus = relevance.focused(tk)
     from ..render import change_label
+    findings = _items(tk)
+    if focus:
+        findings = [i for i in findings if not i.get("archived") and i.get("status") not in ("done", "superseded")]
+        if "findings" not in include_sections:
+            findings = [dict(i, detail="", evidence=[]) for i in findings]
     out.update({
         "problem": tk.get("problem") or "", "title_source": tk.get("title_source") or "",
         "branches": _linked_branches(tk), "jira": tk.get("jira") or {},
-        "findings": [dict(i, detail="", evidence=[]) for i in _items(tk) if not i.get("archived") and i.get("status") not in ("done", "superseded")] if focus else _items(tk),
+        "findings": findings,
         "queries": _queries(dict(tk, queries={q["id"]: q for q in relevance.listed_queries(tk)})) if focus else _queries(tk),
-        "requests": {"steps": [], "setup": "", "scenarios": [], "dropped": 0, "captured": 0} if focus else _requests(key, tk, paths),
-        "dbflow": {"markdown": "", "qa_trace": None} if focus else _dbflow(key, paths),
-        "artifacts": [] if focus else _artifacts(key, tk),
+        "requests": {"steps": [], "setup": "", "scenarios": [], "dropped": 0, "captured": 0} if focus and "requests" not in include_sections else _requests(key, tk, paths),
+        "dbflow": {"markdown": "", "qa_trace": None} if focus and "dbflow" not in include_sections else _dbflow(key, paths),
+        "artifacts": [] if focus and "artifacts" not in include_sections else _artifacts(key, tk),
         "timeline": [{"day": d, "minutes": int((v or {}).get("minutes") or 0), "line": (v or {}).get("line") or ""}
                      for d, v in sorted((tk.get("timeline") or {}).items(), reverse=True)],
         "files": [dict(f, change=change_label(tk, f)) for f in sorted(
             (f for f in (tk.get("files") or {}).values() if isinstance(f, dict)),
             key=lambda f: f.get("last") or "", reverse=True)[:60]],
-        "paths": paths, "git": {"repos": {}, "alerts": _alerts(tk)} if focus else _git(tk),
-        "readme": "" if focus else _read_capped(paths.get("readme")),
+        "paths": paths, "git": {"repos": {}, "alerts": _alerts(tk)} if focus and "branches" not in include_sections else _git(tk),
+        "readme": "" if focus and "notes" not in include_sections else _read_capped(paths.get("readme")),
     })
     from .. import brief, delivery
     out["brief"] = brief.view(tk, key)

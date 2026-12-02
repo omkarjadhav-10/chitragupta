@@ -102,18 +102,14 @@ def packet(rec, kind, cfg):
         state["plan"] = {k: plan[k] for k in ("text", "sections", "steps", "assumptions")}
         rule = "Assess implementation and validation coverage in the plan."
     elif kind == COMPLETION:
-        ledger = companionevidence.ledger(rec, companion.context(rec), common.now_iso())
+        ledger = companionevidence.ledger(rec, companion.context(rec), common.now_iso(), describe_evidence=True)
         context_digest = model.digest([ledger["context_digest"], rec["stage"], ledger["plan"]])
-        observations = {e["id"]: e for e in rec["evidence"]}
         state["evidence"] = {}
         for row in ledger["rows"]:
             if row["excluded"]:
                 continue
-            refs = []
-            for citation in row["evidence"]:
-                observation = observations[citation["id"]]
-                refs.append({**{k: citation[k] for k in ("kind", "outcome", "applicability", "basis")},
-                             "label": observation.get("label", ""), "limits": observation.get("limits", "")})
+            refs = [{k: citation[k] for k in ("kind", "outcome", "applicability", "basis", "label", "limits")}
+                    for citation in row["evidence"]]
             state["evidence"][row["criterion"]] = {"status": row["status"], "observations": refs}
         rule = ("Assess delivered behavior using current mapped evidence. Choose unverified where evidence "
                 "is absent, stale or inconclusive. A plan or ticket status proves nothing.")

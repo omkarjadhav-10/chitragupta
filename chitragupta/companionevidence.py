@@ -370,11 +370,11 @@ def map_evidence(rec, rows, body, ctx, at):
     return row
 
 
-def ledger(rec, ctx, at, note=""):
+def ledger(rec, ctx, at, note="", *, describe_evidence=False):
     """FLOW-16 result: criterion ledger plus three separate measures. Pure over the given context."""
     baseline = rec["baselines"][rec["baseline"]]
     current = applicable(ctx)
-    result = model.verification(baseline, rec["evidence"], current)
+    result = model.verification(baseline, rec["evidence"], current, describe_evidence=describe_evidence)
     plan_id = rec.get("approved_plan") or rec.get("selected_plan")
     plan = rec["plans"].get(plan_id) if plan_id else None
     steps = {}

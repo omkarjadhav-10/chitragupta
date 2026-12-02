@@ -79,6 +79,27 @@ class Preview(Base):
         self.assertNotIn("only for me", p["markdown"])
         self.assertIn("My notes", p["removed_text"]["notes"])
 
+    def test_focused_offline_sections_are_loaded_before_redaction(self):
+        from chitragupta import export, share, store
+        from chitragupta.dashboard import api
+        self.add_finding("Observed at checkout")
+        path = store.ticket_path(KEY)
+        tk = common.read_json(path, {})
+        tk["scenario_relevance"] = {}
+        common.write_json(path, tk)
+        self.assertTrue(api.ticket(KEY)["lazy"])
+        self.assertEqual(api.ticket(KEY)["requests"]["steps"], [])
+        full = export.snapshot(KEY)
+        self.assertFalse(full["lazy"])
+        self.assertTrue(full["requests"]["steps"])
+        self.assertTrue(full["dbflow"]["markdown"])
+        self.assertTrue(full["artifacts"])
+        self.assertIn("Observed at checkout", [f["detail"] for f in full["findings"]])
+        picked = share.build(KEY, "requests")["snapshot"]
+        self.assertTrue(picked["requests"]["steps"])
+        self.assertFalse(picked["requests"]["setup"])
+        self.assertEqual(picked["artifacts"], [])
+
     def test_unknown_section_and_level(self):
         from chitragupta import share
         self.configure({"name": "team", "kind": "folder", "path": self.folder})

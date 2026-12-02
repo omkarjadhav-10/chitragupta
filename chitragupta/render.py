@@ -1280,8 +1280,9 @@ def render_context(store, t):
         L += [relevance.heading(tk, "tables") + ": " + ", ".join(r.get("name") or "" for r in relevance.core(tk, "tables", 6)),
               relevance.heading(tk, "apis") + ": " + "; ".join("%s %s" % (r.get("method") or "", r.get("path") or "") for r in relevance.core(tk, "apis", 5))]
         from . import dbflow
-        if dbflow.summary_line(tk):
-            L.append(dbflow.summary_line(tk))
+        flow_summary = dbflow.summary_line(tk)
+        if flow_summary:
+            L.append(flow_summary)
         return redact(common.truncate("\n".join(L), CONTEXT_MAX))
     cur = [i for i in current_items(tk) if isinstance(i, dict)]
     opens = sort_items([i for i in cur if i.get("kind") in OPEN_KINDS])[:6]
