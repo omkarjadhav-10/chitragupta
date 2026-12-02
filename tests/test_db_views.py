@@ -148,6 +148,38 @@ class Cursors(Case):
         self.assertTrue(e["items"][-1]["truncated"])  # the oversized one is an explicit stub
         self.assertIn("larger than one page", e["items"][-1]["reason"])
 
+    def test_a_re_page_does_not_count_the_page_it_replaces(self):
+        from chitragupta import dbviews
+        ctx = self.ctx()
+        snap = dbviews.snapshot()
+        items = [{"id": "x_%024d" % i, "text": "y" * 3000} for i in range(40)]
+        full = dbviews.paged(ctx, dbviews.envelope(ctx, "test", None, snap=snap), "test", "r", items, None, snap)
+        again = dbviews.paged(ctx, full, "test", "r", items, None, snap, page=5)  # still holding the full page
+        self.assertEqual(len(again["items"]), 5)
+        self.assertEqual(again["page"]["offset"], 0)
+
+    def test_a_flow_page_with_a_large_graph_still_moves_on(self):
+        """The stuck-paging regression: a page whose graph took it over the cap came back empty with a cursor at the
+        same offset, so every next page was the same empty page."""
+        from chitragupta import dbflows, dbviews
+        ctx = self.ctx()
+        f = dbflows.build_flow(ctx, {"kind": "ticket", "key": "ABC-1001"}, save=True)
+        total = len(dbviews.flow_view(ctx, fid=f["id"])["items"]) + 0
+        self.assertGreater(total, 1)
+        big = lambda items, flow: {"pad": "g" * (30000 * len(items))}  # noqa: E731 - a graph that grows per step
+        with mock.patch.object(dbviews, "_graph_for", big):
+            seen, cursor, offsets = [], None, []
+            for _ in range(total + 2):
+                e = dbviews.flow_view(ctx, fid=f["id"], cursor=cursor)
+                self.assertTrue(e["items"], "a page with a cursor must hold at least one step")
+                offsets.append(e["page"]["offset"])
+                seen += [s["id"] for s in e["items"]]
+                cursor = e["cursor"]
+                if not cursor:
+                    break
+        self.assertEqual(len(offsets), len(set(offsets)))  # every cursor moved on
+        self.assertEqual(len(seen), e["page"]["total"])
+
 
 class States(Case):
     def test_required_states_have_next_steps(self):

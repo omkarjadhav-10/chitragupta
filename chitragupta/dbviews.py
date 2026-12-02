@@ -213,7 +213,8 @@ def paged(ctx, env, view, ref, all_items, token, snap, page=PAGE):
     off = st["offset"]
     if off > len(all_items):
         raise CursorError("stale cursor: the list is shorter now; start again")
-    base = _size(env) + 400  # room for the cursor and the flags
+    # The envelope without any earlier page's items or cursor: a re-page must not count the page it replaces.
+    base = _size(dict(env, items=[], cursor=None, page=None)) + 400  # room for the cursor and the flags
     budget = MAX_BYTES - base
     items, used, i = [], 0, off
     while i < len(all_items) and len(items) < page:
@@ -223,7 +224,7 @@ def paged(ctx, env, view, ref, all_items, token, snap, page=PAGE):
             it = {"id": it.get("id") if isinstance(it, dict) else None, "truncated": True,
                   "reason": "this item is larger than one page (%d KiB); open it by its ID" % (sz // 1024)}
             sz = _size(it) + 1
-        if used + sz > budget:
+        if used + sz > budget and items:  # a page always holds at least one item, so a cursor always moves on
             break
         items.append(it)
         used += sz
@@ -385,8 +386,9 @@ def flow_view(ctx, fid=None, start=None, env=None, cursor=None, cfg=None):
                  states=states, links={"self": "/api/db/flow?id=%s" % ref}, snap=snap)
     e = paged(ctx, e, "flow", ref, steps, cursor, snap)
     e["data"]["graph"] = _graph_for(e["items"], flow)
-    if _size(e) > MAX_BYTES:  # the graph is per page; a page this large is cut to fewer steps, never silently
-        e = paged(ctx, dict(e, data=dict(data)), "flow", ref, steps, cursor, snap, page=max(1, len(e["items"]) // 2))
+    while _size(e) > MAX_BYTES and len(e["items"]) > 1:  # the graph is per page: a page this large is cut to fewer
+        e = paged(ctx, dict(e, data=dict(data), items=[]), "flow", ref, steps, cursor, snap,  # steps, never silently
+                  page=max(1, len(e["items"]) // 2))
         e["data"]["graph"] = _graph_for(e["items"], flow)
     return e
 

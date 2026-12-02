@@ -21,7 +21,8 @@ hooks:
 The user typed: `$ARGUMENTS`
 
 Run exactly one of these with `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli db …` (quote a target that has spaces) and
-answer from its output. Every one of them reads cached evidence: no database query, no model call.
+answer from its output. Run it as written: no `2>&1`, `| head` or other pipe, redirect or second command (the `/cg:`
+guard refuses them, and the output is already paged). Every one of them reads cached evidence: no database query, no model call.
 
 | They asked for | Run |
 |---|---|

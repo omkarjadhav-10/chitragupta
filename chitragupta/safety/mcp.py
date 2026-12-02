@@ -441,7 +441,8 @@ def session_reason(tool_name, tool_input, cfg, server_info=None):
         return None
     if tool_name in ("Bash", "PowerShell"):
         return None if helper_command(str(inp.get("command") or "")) else \
-            "during a /cg: command only Chitragupta's own helper may run"
+            "during a /cg: command only Chitragupta's own helper may run, exactly as the command gives it: " \
+            "no pipe (| head), redirect (2>&1) or second command; its output is already bounded"
     if tool_name == "Skill":
         s = str(inp.get("skill") or inp.get("name") or "")
         return None if s == "chitragupta" or s.startswith("cg:") else "only Chitragupta's skills"
