@@ -2,7 +2,8 @@
 
 Ask the Chitragupta recall skill to "prepare a Jira worklog plan for last week" or supply an explicit date range.
 It builds a reviewable table from daily notes, ticket history, recorded commits and PRs, and available read-only
-Jira evidence. `/cg:timesheet` remains an activity estimate; `/cg:log` records explicit local adjustments.
+Jira evidence. The recall skill does this itself from Chitragupta's read-only tools and files (there is no separate
+planning engine), so its checks are instructions it follows, not computed guarantees. `/cg:timesheet` remains an activity estimate; `/cg:log` records explicit local adjustments.
 
 The plan uses your confirmed profile, working timezone and calendar. It checks ticket scope and creation dates,
 maps epic evidence to appropriate children, and separates existing Jira entries from local drafts and manual

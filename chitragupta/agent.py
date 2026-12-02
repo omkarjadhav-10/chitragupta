@@ -923,6 +923,21 @@ class Agent:
         self.store.branches_dirty = True
         return True
 
+    def apply_git_directives(self):
+        """/cg:check: apply inbox.md's new branch and release lines now, as the tick would. Every other new line stays
+        unread for the tick. A config change (release-map …) is saved through the config write path. -> lines applied."""
+        def ours(n):
+            t = n.get("text") or ""
+            return bool(gittrack.parse_directive(t) or release.parse_directive(t))
+        lines = sources.scan_inbox(self.cfg, self.state, only=ours)
+        for n in lines:
+            self.handle_branch_directive(n) or self.handle_release_directive(n)
+        if self.cfg_dirty:
+            common.save_config(self.cfg, base=self.cfg_base)
+            self.cfg_base = copy.deepcopy(self.cfg)
+            self.cfg_dirty = False
+        return len(lines)
+
     def handle_release_directive(self, n):
         from . import release
         d = release.parse_directive(n.get("text") or "")
@@ -1390,29 +1405,38 @@ def cmd_tick(force=False):
 
 
 def cmd_branch_check(key=None, wait_s=None):
-    """/cg:check [KEY]: fetch, refresh PRs and recompute the delivery check now (under the agent lock).
-    -> {"tickets": [...], "repos": [...], "fetched": [repos actually fetched]} or {"skipped": why}."""
+    """/cg:check [KEY]: apply inbox.md's new branch and release lines, fetch, refresh PRs and recompute the delivery
+    check now (under the agent lock). -> {"tickets": [...], "repos": [...], "fetched": [repos actually fetched],
+    "applied": inbox lines applied} or {"skipped": why}."""
     lock = Lock()
     if not lock.acquire_wait(LOCK_WAIT_S if wait_s is None else wait_s):
         return {"skipped": "the background agent is busy; try again in a few minutes"}
     agent = None
     try:
         agent = Agent(force=True)
+        applied = agent.apply_git_directives()  # a link / abandon / release-map / uat: line counts in this check
+        if applied:
+            agent.store.save()
+            save_state(agent)  # the inbox lines read are recorded with the data they changed
         cfg = agent.cfg
+        forced = set(agent.git_force)
         repos = cfg.get("watched_repos") or []
         if key:
-            names = set(agent.store.ticket(key).get("repos") or [])
+            names = set()
+            for t in {key} | forced:
+                names |= set(agent.store.ticket(t).get("repos") or [])
             repos = [p for p in repos if gittrack.repo_key(p) in names] or repos
-        tr = gittrack.Tracker(cfg, agent.state, agent.store, force_fetch=True, only_tickets=[key] if key else None,
-                              health=agent.health)
+        tr = gittrack.Tracker(cfg, agent.state, agent.store, force_fetch=True,
+                              only_tickets=sorted({key} | forced) if key else None, health=agent.health)
         started = common.now_iso()
         rx = tr.refresh(repos, fetch=True, force_pr=True)
         agent.store.reload_branches()
         if key:
-            tickets = [key]
+            tickets = sorted({key} | (forced & set(agent.store.tickets)))
         else:
             recent = tr.active_tickets(14)
-            tickets = sorted({b.get("ticket") for r in rx.values() for b in r.data.branches.values()} & recent - {None})
+            tickets = sorted(({b.get("ticket") for r in rx.values() for b in r.data.branches.values()} & recent
+                              | (forced & set(agent.store.tickets))) - {None})
         if release.enabled(cfg):
             release.refresh(agent.store, rx, cfg, tickets, phase="resolve")
         for t in tickets:
@@ -1425,7 +1449,7 @@ def cmd_branch_check(key=None, wait_s=None):
         errors = {n: (r.data.meta.get("fetch_error") or r.data.meta.get("pr_error")) for n, r in rx.items()
                   if r.data.meta.get("fetch_error") or r.data.meta.get("pr_error")}
         fetched = sorted(n for n, r in rx.items() if (r.data.meta.get("fetched_at") or "") >= started)
-        return {"tickets": tickets, "repos": sorted(rx), "fetched": fetched, "errors": errors}
+        return {"tickets": tickets, "repos": sorted(rx), "fetched": fetched, "errors": errors, "applied": applied}
     finally:
         if agent:
             try:

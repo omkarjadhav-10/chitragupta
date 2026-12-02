@@ -205,6 +205,30 @@ function GraphTable({ rows, onPick }) {
       <td class="small wrapname">${r.boundary}</td></tr>`)}</tbody></table></${Scroll}>`;
 }
 
+// Confirm a column mapping the flow could not resolve: the protected db-mapping-confirm action (the same as
+// `cli db map-confirm`). Self-reported evidence; every name must resolve to one object now or nothing is saved.
+function MappingConfirm({ lineage }) {
+  const first = (lineage || []).find((l) => l.transform_known === false) || (lineage || [])[0] || {};
+  const [from, setFrom] = useState((first.from || []).join(', '));
+  const [to, setTo] = useState((first.to || []).join(', '));
+  const [via, setVia] = useState('');
+  const [busy, setBusy] = useState(false);
+  const list = (v) => v.split(',').map((x) => x.trim()).filter(Boolean);
+  const save = (e) => {
+    e.preventDefault();
+    setBusy(true);
+    runAction('db-mapping-confirm', { from: list(from), to: list(to), via: via.trim() }).then(
+      (r) => { toast('Mapping recorded (' + r.basis + '): review a new plan to use it.', 'ok'); announce('Mapping recorded'); },
+      (x) => { toast(x.message, 'bad'); announce('Not recorded: ' + x.message); }).finally(() => setBusy(false));
+  };
+  return html`<form class="dbx-mapform" onSubmit=${save}><h4>Confirm the mapping</h4>
+    <p class="muted small">Name the columns as schema.table.column, comma-separated (1 to 8 each side). This records what you confirm; nothing is queried.</p>
+    <p><label for="dbx-map-from">From</label> <input id="dbx-map-from" value=${from} onInput=${(x) => setFrom(x.currentTarget.value)} /></p>
+    <p><label for="dbx-map-to">To</label> <input id="dbx-map-to" value=${to} onInput=${(x) => setTo(x.currentTarget.value)} /></p>
+    <p><label for="dbx-map-via">Via event field (optional)</label> <input id="dbx-map-via" value=${via} placeholder="OrderCancelled.orderRef" onInput=${(x) => setVia(x.currentTarget.value)} /></p>
+    <p><button type="submit" class="btn" disabled=${busy || !list(from).length || !list(to).length}>${busy ? 'Saving…' : 'Confirm mapping'}</button></p></form>`;
+}
+
 function StepDetail({ s, gaps, onClose, nodes, conns, focus }) {
   const ref = useRef(null);
   useEffect(() => { if (s && focus && ref.current) ref.current.focus(); }, [s && s.id, focus]);
@@ -227,6 +251,7 @@ function StepDetail({ s, gaps, onClose, nodes, conns, focus }) {
       : html`<p class="muted">No citation: this step is inferred.</p>`}
     ${s.lineage.length ? html`<h4>Column lineage</h4><ul>${s.lineage.map((l, i) => html`<li key=${i} class="small"><span class="mono">${l.from.join(', ')}</span> → <span class="mono">${l.to.join(', ')}</span>: ${l.transform} (${l.transport}, ${l.basis_label})</li>`)}</ul>` : null}
     ${mine.length ? html`<h4>Gaps</h4><ul>${mine.map((g) => html`<li key=${g.id} class="small"><strong>${g.label}</strong>: ${g.text} <em>Next:</em> ${g.next}</li>`)}</ul>` : null}
+    ${mine.some((g) => g.kind === 'mapping_unresolved') ? html`<${MappingConfirm} key=${s.id} lineage=${s.lineage} />` : null}
   </aside>`;
 }
 
@@ -464,6 +489,24 @@ function Handoff({ iid }) {
   }}</${Load}></section>`;
 }
 
+// Link the investigation to one of your tickets, or unlink it: the protected db-investigation-attach action.
+function TicketAttach({ iid, ticket, reload }) {
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const save = (t) => {
+    setBusy(true);
+    runAction('db-investigation-attach', { investigation: iid, ticket: t }).then((r) => {
+      toast(r.ticket ? 'Linked to ' + r.ticket : 'Unlinked from its ticket', 'ok'); setKey(''); reload();
+    }, (x) => toast(x.message, 'bad')).finally(() => setBusy(false));
+  };
+  return html`<form class="dbx-attach" onSubmit=${(e) => { e.preventDefault(); if (key.trim()) save(key.trim().toUpperCase()); }}>
+    <p><strong>Ticket:</strong> ${ticket ? html`<${TicketLink} k=${ticket} />` : html`<span class="muted">not linked</span>`}
+      ${ticket ? html` <button type="button" class="btn quiet" disabled=${busy} onClick=${() => save(null)}>Unlink</button>` : null}</p>
+    <p><label for=${'dbx-att-' + iid}>${ticket ? 'Link to another ticket' : 'Link to one of your tickets'}</label>
+      <input id=${'dbx-att-' + iid} value=${key} placeholder="ABC-1234" maxlength="40" onInput=${(e) => setKey(e.currentTarget.value)} />
+      <button type="submit" class="btn" disabled=${busy || !key.trim()}>Link</button></p></form>`;
+}
+
 function Investigation({ iid }) {
   const res = useApi('/api/db/investigation?id=' + encodeURIComponent(iid));
   return html`<${Load} res=${res} lines=${5}>${(v) => {
@@ -480,6 +523,7 @@ function Investigation({ iid }) {
       ${v.more_available ? html`<p class="muted small">Older runs: cli db investigation ${iid} --cursor …</p>` : null}
       ${d.runs.length ? html`<p class="muted small">${d.runs[d.runs.length - 1].window.note}</p>` : html`<p class="muted">No run yet.</p>`}
       ${d.changes.length ? html`<h4>Between real observations</h4><ul class="small">${d.changes.map((c, i) => html`<li key=${i}>${c.kind === 'first_observed' ? c.text : c.object_label + '.' + c.column + ': ' + c.before.value + ' (run ' + c.before.run + ') → ' + c.after.value + ' (run ' + c.after.run + ')'}</li>`)}</ul>` : null}
+      <${TicketAttach} key=${'t' + iid} iid=${iid} ticket=${d.ticket} reload=${res.reload} />
       <${Notes} key=${iid} iid=${iid} notes=${d.notes} reload=${res.reload} />
       <${Handoff} key=${'h' + iid} iid=${iid} /></section>`;
   }}</${Load}>`;
@@ -498,7 +542,7 @@ function RecordJourney({ f, p, formFocus }) {
     setBusy(true);
     runAction('db-trace-run', { plan: pl.id, fingerprint: pl.data.fingerprint }).then((j) => { setBusy(false); setJob(j.id); setIid(j.data.investigation || ''); announce('Trace started: ' + j.data.state_label); }, (x) => { setBusy(false); toast(x.message, 'bad'); announce('Not started: ' + x.message); });
   };
-  const list = mine.data ? mine.data.items.filter((x) => x.flow === f.data.title) : [];
+  const list = mine.data ? mine.data.items.filter((x) => (x.flow_id ? x.flow_id === f.id : x.flow === f.data.title)) : [];
   return html`<div>
     <p class="lede">Trace one record through this flow: review a bounded plan, then run it explicitly. Opening, refreshing or polling never reads the database.</p>
     ${ctx.data && ctx.data.data.database_context ? html`<div class="dbx-focus" aria-live="polite"><p><strong>Last observed:</strong> ${ctx.data.data.database_context.last_evidenced_step || 'nothing yet'}</p>

@@ -618,6 +618,7 @@ def investigations_list(ctx, q=None, cursor=None):
             continue
         run = dbtrace.latest(rec)
         items.append({"id": rec["id"], "objective": rec.get("objective"), "flow": (rec.get("flow") or {}).get("title"),
+                      "flow_id": (rec.get("flow") or {}).get("id"),
                       "environment": str((rec.get("scope") or {}).get("environment") or "").upper(),
                       "connections": (rec.get("scope") or {}).get("connections") or [], "ticket": rec.get("ticket"),
                       "runs": len(rec.get("runs") or []), "last_state": (run or {}).get("state_label") or "No run yet",

@@ -977,6 +977,9 @@ def context_text(cfg):
         parts.append("Focus: %s." % " ".join(s["focus"].split())[:200])
     if s["role"].strip():
         parts.append("Role: %s." % s["role"].strip()[:60])
+    tech = [" ".join(str(t).split())[:30] for t in (s.get("technologies") or []) if str(t).strip()]
+    if tech:  # optional planning context (profile.technologies)
+        parts.append("Prefers: %s." % ", ".join(tech[:8]))
     names = [os.path.basename(str(r).rstrip("/\\")) for r in p["repos"]]
     scope = []
     if names:

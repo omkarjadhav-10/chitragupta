@@ -838,7 +838,9 @@ function ResumeTab({ d, changes, moreChanges, act, busy, goTab, form, setForm, d
     <${Impact} im=${d.impact} />
     <section class="sec" aria-labelledby="cmp-ac-h" data-section="actions"><h3 id="cmp-ac-h">Task actions</h3>
       ${names.includes('Pause') ? html`<${Field} id="cmp-pause" label="Where you stopped (optional)"><input id="cmp-pause" value=${f.summary || ''} onInput=${(e) => set('summary', e.currentTarget.value)} /></${Field}>
-        <button type="button" class="btn" disabled=${busy} onClick=${() => act('pause', { summary: f.summary || d.summary || 'Paused' })}>Pause task (capture keeps running)</button>` : null}
+        <button type="button" class="btn" disabled=${busy} onClick=${() => act('pause', { summary: f.summary || d.summary || 'Paused' })}>Pause task (capture keeps running)</button>
+        <button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('checkpoint', { summary: f.summary || d.summary || '' })}>Save checkpoint</button>
+        <p class="small muted">A checkpoint reads the ticket's recorded evidence now and notes where you stopped; it acknowledges nothing.</p>` : null}
       ${d.stage === 'in_development' ? html`<${Field} id="cmp-checks" label="Remaining checks, one per line"><textarea id="cmp-checks" rows="2" value=${f.checks || ''} onInput=${(e) => set('checks', e.currentTarget.value)} /></${Field}>
         <button type="button" class="btn" disabled=${busy || !(f.checks || '').trim()} onClick=${() => act('request_verification', { checks: f.checks.split('\n').map((s) => s.trim()).filter(Boolean) })}>Request verification</button>` : null}
       ${names.includes('Complete') ? html`<details class="more"><summary>Complete (gated by current evidence)</summary>

@@ -29,7 +29,8 @@ INSTRUCTIONS = ("Chitragupta is the user's automatic worklog: tickets (findings,
                 "worklog files; open the file paths they return only for more detail.")
 
 SECTIONS = ("brief", "findings", "requests", "queries", "dbflow", "branches", "artifacts", "timeline", "notes")
-SEARCH_TYPES = ("ticket", "finding", "query", "artifact", "api", "table", "integration", "day", "request", "branch")
+SEARCH_TYPES = ("ticket", "finding", "query", "artifact", "api", "table", "integration", "day", "request", "branch",
+                "pr", "dblink")
 PERIODS = ("week", "month", "day")
 
 
@@ -80,8 +81,8 @@ TOOLS = [
      "description": "A DB flow by `id` or `start`: steps, citations, gaps.",
      "inputSchema": {"type": "object", "properties": {"id": _s(), "start": _s()}}},
     {"name": "get_db_investigation",
-     "description": "Your saved record investigations; `id` opens one.",
-     "inputSchema": {"type": "object", "properties": {"id": _s()}}},
+     "description": "Your saved record investigations; `id` opens one, `q` filters the list.",
+     "inputSchema": {"type": "object", "properties": {"id": _s(), "q": _s()}}},
     # cached results only (`change`, `left`, `right`, `cursor` accepted, not advertised): never a recompute or query
     {"name": "get_db_impact",
      "description": "Cached impact of changing a DB object/column `id` (`change`: kind).",

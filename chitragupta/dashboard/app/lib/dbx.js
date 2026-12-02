@@ -4,7 +4,7 @@
 // impact or a comparison is an explicit protected action (db-impact-compute, db-compare-compute) over cached metadata.
 import { useState } from '/vendor/hooks.module.js';
 import { html } from './html.js';
-import { useApi, runAction, fmtTs } from './core.js';
+import { useApi, runAction, fmtTs, toast } from './core.js';
 import { Status, Dialog, Scroll, Chip } from './ui.js';
 
 // One polite live region per page: short announcements of what changed (computed, planned, failed, revoked).
@@ -48,7 +48,7 @@ function largestGap(gaps) {
 // a cached read) or, before any trace, from the flow's own evidence and gaps.
 export function FocusHeader({ f, onEvidence, onPlan }) {
   const mine = useApi('/api/db/investigations', { live: false });
-  const inv = mine.data ? (mine.data.items || []).find((x) => x.flow === f.data.title || x.flow_id === f.id) : null;
+  const inv = mine.data ? (mine.data.items || []).find((x) => (x.flow_id ? x.flow_id === f.id : x.flow === f.data.title)) : null;
   const ctx = useApi(inv ? '/api/db/context?investigation=' + encodeURIComponent(inv.id) : null, { live: false });
   const c = ctx.data && ctx.data.data ? ctx.data.data.database_context : null;
   const gap = largestGap(f.data.gaps);
@@ -167,10 +167,20 @@ export function ComparePanel({ obj, conns }) {
 // over the cached projections (never home-page cards).
 export function ContextActions({ obj, column, conns, small }) {
   const [open, setOpen] = useState('');
+  const [busy, setBusy] = useState(false);
   const what = column ? obj.qualified + '.' + column.name : obj.qualified;
+  // The protected db-metadata-refresh action: queues describe and catalog reads (never rows) for this one object.
+  const refresh = () => {
+    setBusy(true);
+    runAction('db-metadata-refresh', { seeds: [obj.id] }).then((r) => {
+      const why = (r.skipped || []).map((x) => x.why).join('; ');
+      toast(r.ok ? 'Metadata refresh queued: ' + r.note : 'Not queued' + (why ? ': ' + why : ''), r.ok ? 'ok' : 'bad');
+    }, (x) => toast(x.message, 'bad')).finally(() => setBusy(false));
+  };
   return html`<span class="dbx-ctx">
     <button type="button" class=${'btn' + (small ? ' quiet' : '')} aria-haspopup="dialog" onClick=${() => setOpen('impact')}>Known impacts${small ? html`<span class="sr"> of ${what}</span>` : null}</button>
     ${column ? null : html`<button type="button" class="btn" aria-haspopup="dialog" onClick=${() => setOpen('compare')}>Compare metadata</button>`}
+    ${column || !/^o_/.test(String(obj.id || '')) ? null : html`<button type="button" class="btn quiet" disabled=${busy} onClick=${refresh}>${busy ? 'Queuing…' : 'Refresh metadata'}</button>`}
     <${Dialog} open=${!!open} title=${(open === 'compare' ? 'Compare metadata · ' : 'Known impacts · ') + what} onClose=${() => setOpen('')} wide=${true}>
       ${open === 'impact' ? html`<${ImpactPanel} target=${column ? column.id : obj.id} label=${what} />` : null}
       ${open === 'compare' ? html`<${ComparePanel} obj=${obj} conns=${conns || []} />` : null}</${Dialog}></span>`;

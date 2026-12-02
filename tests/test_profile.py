@@ -441,12 +441,13 @@ class Candidates(Base, unittest.TestCase):
         from chitragupta import profile
         self.assertEqual(profile.context_text(self.config(git_author_emails=[])), "")
         cfg = self.config(git_author_emails=[ME], profile={
-            "display_name": "Dev Example", "focus": "Payments API v2 migration",
+            "display_name": "Dev Example", "focus": "Payments API v2 migration", "technologies": ["Python", "PostgreSQL"],
             "accounts": [{"provider": "jira", "instance": "acme.atlassian.net", "id": "acct-me"},
                          {"provider": "github", "instance": "github.com", "id": "1001", "login": "dev-example"}]})
         text = profile.context_text(cfg)
         self.assertIn("Dev Example", text)
         self.assertIn("Payments API v2", text)
+        self.assertIn("Prefers: Python, PostgreSQL.", text)  # profile.technologies reaches the planning context
         self.assertIn("service-api", text)
         for secret in (ME, "acct-me", "1001", "dev-example"):
             self.assertNotIn(secret, text)

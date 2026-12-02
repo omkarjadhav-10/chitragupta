@@ -4,7 +4,7 @@ The Companion turns a Jira ticket into a deliberate, recoverable task: pick the 
 plan as an immutable version, review it, approve the exact version you want to hand to Claude, and later resume from
 recorded evidence instead of from memory or conversation history. It works in the dashboard (**Companion** page), as
 text through `/cg:plan` and `/cg:resume`, and, optionally, as a native pane inside Claude Code (see
-[Native panes](#native-panes-optional)).
+[Native panes](#native-pane-optional)).
 
 Chitragupta still never writes code, runs tests, creates branches or PRs, or changes Jira. **Prepare coding handoff**
 (formerly Execute Plan) **saves your approval and prepares a prompt for you to paste into an ordinary Claude turn**

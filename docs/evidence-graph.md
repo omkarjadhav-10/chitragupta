@@ -115,7 +115,7 @@ from the Companion's Verification tab, and pick a ticket.
 - **Show as text**: the same trace as a nested list, for reading or copying.
 - **Other evidence on this ticket**: commits, runs and pull requests of the ticket that are not linked to this
   requirement.
-- **What changed**: the changes since the last one, or since a journal position you enter.
+- **What changed**: the changes since the last one, or since a journal position you enter, fifty at a time with **Load more changes**.
 
 ## The evidence model
 

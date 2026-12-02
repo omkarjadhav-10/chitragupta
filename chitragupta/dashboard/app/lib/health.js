@@ -3,7 +3,7 @@ export function healthIssues(s) {
   if (!s) return [];
   const out = [];
   const add = (title, detail, href = '#/health') => out.push({ title, detail, href });
-  if (s.paused) add('Capture is paused', 'Resume with /cg:pause off to record new work.');
+  if (s.paused) add('Capture is paused', 'Resume with Resume capture on the Capture card below, or /cg:pause off, to record new work.');
   else if (s.hooks && s.hooks.minutes_ago == null) add('No capture events yet', 'Start a Claude Code session in a work repo. Check Setup if events do not appear.', '#/setup');
   const tick = s.tick || {};
   if (tick.minutes_ago == null || tick.minutes_ago > 15) add('Background runs need a look',

@@ -269,7 +269,7 @@ copy (`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli …`).
 - **What happens (setup):** `setup check` → asks once → `setup apply --home … --prefixes … --repos … --bruno …
   [--github-remote …] [--no-task]` → optional `setup add-slack` / `slack-user` / `slack-test`, `setup use-jira <server>`,
   `setup use-database <server>`, `setup use-git-host <server>` (each only after you agree) → optional profile
-  confirmation (`profile discover --hosts`, `profile confirm <id>`) → `doctor`. (`skills/setup/SKILL.md`)
+  confirmation (`cli profile discover --hosts`, `cli profile confirm <id>`) → `doctor`. (`skills/setup/SKILL.md`)
 - **What changes:** the data home and `.worklog\config.json`; `%USERPROFILE%\.chitragupta\` (runtime copy, home
   pointer); the `Chitragupta` scheduled task; `~/.claude/skills/chitragupta/`; the `chitragupta` block in
   `~/.claude/CLAUDE.md` (backed up). It never edits Claude Code settings: for Slack it prints a

@@ -260,7 +260,18 @@ function Trace({ ticket, req, f, setF }) {
 function Changes({ ticket }) {
   const [since, setSince] = useState('');
   const [asked, setAsked] = useState('');
-  const res = useApi('/api/graph?view=changes&ticket=' + encodeURIComponent(ticket) + (asked ? '&since=' + asked : ''));
+  const path = '/api/graph?view=changes&ticket=' + encodeURIComponent(ticket) + (asked ? '&since=' + asked : '');
+  const res = useApi(path);
+  const [more, setMore] = useState({ items: [], next: null, busy: false });
+  useEffect(() => setMore({ items: [], next: null, busy: false }), [path, res.data && res.data.snapshot_id]);
+  const loadMore = (cursor) => {
+    setMore((m) => Object.assign({}, m, { busy: true }));
+    api(path + '&cursor=' + encodeURIComponent(cursor)).then(
+      (d) => setMore((m) => ({ items: m.items.concat(d.items || []), next: d.next_cursor, busy: false })),
+      () => setMore((m) => Object.assign({}, m, { busy: false })));
+  };
+  const rows = (d) => d.items.concat(more.items);
+  const next = (d) => (more.items.length ? more.next : d.next_cursor);
   return html`<details class="more egx-changes"><summary>What changed</summary>
     <form class="egx-since" onSubmit=${(e) => { e.preventDefault(); setAsked(/^\d+$/.test(since) ? since : ''); }}>
       <label for="egx-since">Since journal position</label>
@@ -269,9 +280,11 @@ function Changes({ ticket }) {
     <${Load} res=${res} lines=${3}>${(d) => d.baseline !== 'ok'
       ? html`<${Status} kind="warn">${'Changes unavailable: ' + (d.reason || 'unknown')}</${Status}>`
       : html`<p class="muted small">After ${d.from} up to ${d.to} (${plural(d.entries, 'entry', 'entries')})</p>
-        ${d.items.length ? html`<ul class="egx-changelist">${d.items.map((i, n) => html`<li key=${n}><strong>${i.category}</strong>: ${i.kind || ''}
+        ${rows(d).length ? html`<ul class="egx-changelist">${rows(d).map((i, n) => html`<li key=${n}><strong>${i.category}</strong>: ${i.kind || ''}
           ${i.label || (i.id ? String(i.id).slice(0, 12) : '')}${i.from !== undefined ? ' ' + (i.from || '—') + ' → ' + (i.to || '—') : i.state ? ' (' + i.state + ')' : ''}</li>`)}</ul>`
-        : html`<p class="muted small">Nothing changed in this window.</p>`}`}</${Load}>
+        : html`<p class="muted small">Nothing changed in this window.</p>`}
+        ${next(d) ? html`<p><button type="button" class="btn" disabled=${more.busy} onClick=${() => loadMore(next(d))}>${more.busy ? 'Loading…' : 'Load more changes'}</button>
+          <span class="muted small">${rows(d).length} of ${d.total} shown</span></p>` : null}`}</${Load}>
   </details>`;
 }
 

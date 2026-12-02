@@ -239,11 +239,13 @@ def inbox_counts_from_legacy(hashes, text):
     return {h: max(1, occ.get(h, 0)) for h in hashes if isinstance(h, str)}
 
 
-def scan_inbox(cfg, state):
+def scan_inbox(cfg, state, only=None):
     """New non-template lines of inbox.md. state["inbox_hashes"] = {line hash: copies read}. A data line (a note,
     time: ...) is read once however often it appears; an action line (resend:, and the calendar marks leave:,
     half-day:, holiday:, workday:, clear:) is counted, so each new copy of an identical line is read once more. Counts never go down (a file
-    caught mid-save can't replay old lines). The file itself is never rewritten."""
+    caught mid-save can't replay old lines). The file itself is never rewritten.
+    `only(line) -> bool` reads just the lines it accepts; the others stay unread for the next full scan (copies of a
+    line share its hash and its text, so they are all accepted or all left)."""
     path = common.hp("inbox.md")
     text = common.read_text(path)
     seen = state.get("inbox_hashes")
@@ -256,12 +258,15 @@ def scan_inbox(cfg, state):
         n = now_counts[h] = now_counts.get(h, 0) + 1
         if n <= seen.get(h, 0) or (n > 1 and not INBOX_ACTION.match(s)):
             continue
-        seen[h] = n
         m = _INBOX_TICKET.match(s)
         ticket, text_ = (m.group(1).upper(), m.group(2)) if m else (None, re.sub(r"^[-*]\s*", "", s))
         if ticket and common.is_placeholder(ticket):  # a configured example key, e.g. a copied hint line
             ticket, text_ = None, re.sub(r"^[-*]\s*", "", s)
-        out.append({"hash": h, "ts": common.now_iso(), "ticket": ticket, "text": redact(text_)[:1000]})
+        line = {"hash": h, "ts": common.now_iso(), "ticket": ticket, "text": redact(text_)[:1000]}
+        if only is not None and not only(line):
+            continue
+        seen[h] = n
+        out.append(line)
     state["inbox_hashes"] = seen
     return out
 
