@@ -11,17 +11,30 @@ const TABS = [{ id: 'db', label: 'DB map' }, { id: 'apis', label: 'APIs' }, { id
   { id: 'connections', label: 'Connections' }];
 
 function short(name) { return String(name || '').split('.').slice(-1)[0]; }
-function sameTable(a, b) { return a === b || short(a) === short(b); }
+// Relation ends can name a table or a column. Only resolve a short table name when it is unique.
+function tableResolver(tables) {
+  const full = new Map(), bare = new Map();
+  for (const t of tables) {
+    const key = t.name.toLowerCase(), alias = short(key);
+    full.set(key, t.name);
+    bare.set(alias, bare.has(alias) && bare.get(alias) !== t.name ? null : t.name);
+  }
+  return ref => {
+    const key = ref.toLowerCase(), dot = key.lastIndexOf('.');
+    const owner = dot >= 0 ? key.slice(0, dot) : '';
+    return full.get(key) || full.get(owner) || bare.get(owner) || bare.get(key) || ref;
+  };
+}
 function lbl(s) { return '"' + String(s).replace(/"/g, '#quot;') + '"'; }
 function mapSource(tables, rels, focus) {
   const names = [];
-  const id = (n) => { let i = names.findIndex((x) => sameTable(x, n)); if (i < 0) { names.push(n); i = names.length - 1; } return 'n' + i; };
+  const id = (n) => { let i = names.findIndex((x) => x === n); if (i < 0) { names.push(n); i = names.length - 1; } return 'n' + i; };
   const lines = ['flowchart LR'];
-  const use = focus ? rels.filter((r) => sameTable(r.from, focus) || sameTable(r.to, focus)) : rels;
+  const resolve = tableResolver(tables);
   if (focus) id(focus);
   else tables.forEach((t) => id(t.name));
-  use.forEach((r) => { lines.push('  ' + id(r.from) + (r.sample_matched ? ' -->|' : ' -.->|') + lbl(r.kind || 'link') + '| ' + id(r.to)); });
-  names.forEach((n, i) => lines.splice(1 + i, 0, '  n' + i + '[' + lbl(focus ? n : short(n)) + ']'));
+  rels.forEach((r) => { lines.push('  ' + id(resolve(r.from)) + (r.sample_matched ? ' -->|' : ' -.->|') + lbl(r.kind || 'link') + '| ' + id(resolve(r.to))); });
+  names.forEach((n, i) => lines.splice(1 + i, 0, '  n' + i + '[' + lbl(n) + ']'));
   if (focus) lines.push('  style n0 stroke-width:3px');
   return lines.join('\n');
 }
@@ -43,7 +56,8 @@ function DbTab({ k, table }) {
     return html`<p class="lede">${plural(k.tables.length, 'table')} and ${plural(k.relations.length, 'link')} from your investigations; ${matched} matched in a QA sample${k.linkmap ? ' (link map from ' + (k.linkmap.env || 'QA') + (k.linkmap.fetched_at ? ', ' + fmtDay(String(k.linkmap.fetched_at).slice(0, 10), true) : '') + ')' : ''}. Pick a table in the side list to see its neighbourhood, or open the <a href="#/db">DB map</a> for databases, schemas, columns and saved queries.</p>
       <${Diagram} code=${mapSource(k.tables, k.relations, null)} label="Map of all tables" alt=${html`<${RelTable} rels=${k.relations} />`} />`;
   }
-  const rels = k.relations.filter((r) => sameTable(r.from, t.name) || sameTable(r.to, t.name));
+  const resolve = tableResolver(k.tables);
+  const rels = k.relations.filter((r) => resolve(r.from) === t.name || resolve(r.to) === t.name);
   return html`<div class="sec-head"><h2>${t.name}</h2><span class="muted small">${t.db || ''}</span><span class="grow"></span><a class="btn quiet" href=${'#/db/' + encodeURIComponent(t.name.toLowerCase())}><${Icon} name="db" size=${15} />In the DB map</a><button type="button" class="btn quiet" onClick=${() => setParams({ table: '' })}><${Icon} name="left" size=${15} />Whole map</button></div>
     ${t.purpose ? html`<p class="lede">${t.purpose}</p>` : null}
     <dl class="kv" style="margin-bottom:16px">
@@ -52,7 +66,7 @@ function DbTab({ k, table }) {
       ${(t.tickets || []).length ? html`<dt>Tickets</dt><dd>${t.tickets.map((x) => html`<${TicketLink} key=${x} k=${x} /> `)}</dd>` : null}
       ${t.last_seen ? html`<dt>Last seen</dt><dd>${fmtDay(t.last_seen, true)}</dd>` : null}
     </dl>
-    ${rels.length ? html`<${Diagram} code=${mapSource(k.tables, k.relations, t.name)} label=${'Links of ' + t.name} alt=${html`<${RelTable} rels=${rels} focus=${t.name} />`} />` : null}
+    ${rels.length ? html`<${Diagram} code=${mapSource(k.tables, rels, t.name)} label=${'Links of ' + t.name} alt=${html`<${RelTable} rels=${rels} focus=${t.name} />`} />` : null}
     <h3 style="margin:8px 0">Links</h3><${RelTable} rels=${rels} focus=${t.name} />`;
 }
 
@@ -92,15 +106,18 @@ function IntegrationsTab({ k }) {
 export function KnowledgePage({ route }) {
   const res = useApi('/api/knowledge');
   const p = route.params;
-  const tab = TABS.some((t) => t.id === p.tab) ? p.tab : 'db';
   const [tq, setTq] = useState('');
   useEffect(() => { document.title = 'Knowledge · Chitragupta'; pageKeys.set({}); }, []);
   const k = res.data;
+  const connectionsOnly = k && !k.tables.length && (k.apis.length || k.integrations.length || k.endpoint_traces?.length
+    || k.relations.length || k.writers.length);
+  const tab = TABS.some(t => t.id === p.tab) ? p.tab : connectionsOnly ? 'connections' : 'db';
   const tables = useMemo(() => (k ? k.tables.slice().sort((a, b) => a.name.localeCompare(b.name)) : []), [k]);
+  const resolve = useMemo(() => tableResolver(tables), [tables]);
   const rail = tab === 'db' && k ? html`<div class="rail-tools"><label class="sr" for="kn-q">Find a table</label>
       <input id="kn-q" type="search" placeholder="Find a table" value=${tq} onInput=${(e) => setTq(e.currentTarget.value)} autocomplete="off" /></div>
     <ul class="rlist">${tables.filter((t) => !tq || (t.name + ' ' + (t.db || '') + ' ' + (t.purpose || '')).toLowerCase().indexOf(tq.toLowerCase()) >= 0).map((t) => {
-      const n = k.relations.filter((r) => sameTable(r.from, t.name) || sameTable(r.to, t.name));
+      const n = k.relations.filter((r) => resolve(r.from) === t.name || resolve(r.to) === t.name);
       const v = n.filter((r) => r.sample_matched).length;
       return html`<li key=${t.name}><a href=${'#/knowledge?tab=db&table=' + encodeURIComponent(t.name)} aria-current=${p.table === t.name ? 'page' : null}
         onClick=${(e) => { e.preventDefault(); setParams({ table: t.name }); }}><span class="sw" style=${{ background: v ? 'var(--ok)' : 'var(--rule)' }}></span>
@@ -110,7 +127,7 @@ export function KnowledgePage({ route }) {
     <${PageHead} title="Knowledge" sub=${k ? plural(k.tables.length, 'table') + ' · ' + plural(k.apis.length, 'API') + ' · ' + plural(k.integrations.length, 'integration') : ''} />
     <${Load} res=${res} lines=${8}>${(k) => html`
       <${Tabs} tabs=${TABS.map((t) => Object.assign({}, t, { count: t.id === 'db' ? k.tables.length : t.id === 'apis' ? k.apis.length : t.id === 'integrations' ? k.integrations.length : null }))} active=${tab}
-        onChange=${(id) => setParams({ tab: id === 'db' ? '' : id, q: '', table: '', node: '' })} label="Knowledge sections" idBase="kn" />
+        onChange=${(id) => setParams({ tab: id, q: '', table: '', node: '' })} label="Knowledge sections" idBase="kn" />
       <${TabPanel} idBase="kn" active=${tab}>
         ${tab === 'db' ? html`<${DbTab} k=${k} table=${p.table} />` : tab === 'apis' ? html`<${ApisTab} k=${k} p=${p} />` : tab === 'integrations' ? html`<${IntegrationsTab} k=${k} />`
           : html`<${Connections} catalog=${k} id=${p.node} />`}
