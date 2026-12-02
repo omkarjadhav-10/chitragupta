@@ -4,9 +4,11 @@ import { useEffect, useMemo, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, setParams, fmtDay, plural } from '../lib/core.js';
 import { Icon, Status, Empty, Load, PageHead, TicketLink, Chip, Tabs, TabPanel, DataTable, Diagram, Scroll } from '../lib/ui.js';
+import { Connections } from './connections.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
-const TABS = [{ id: 'db', label: 'DB map' }, { id: 'apis', label: 'APIs' }, { id: 'integrations', label: 'Integrations' }];
+const TABS = [{ id: 'db', label: 'DB map' }, { id: 'apis', label: 'APIs' }, { id: 'integrations', label: 'Integrations' },
+  { id: 'connections', label: 'Connections' }];
 
 function short(name) { return String(name || '').split('.').slice(-1)[0]; }
 function sameTable(a, b) { return a === b || short(a) === short(b); }
@@ -107,10 +109,11 @@ export function KnowledgePage({ route }) {
   return html`<${Desk} rail=${rail} railLabel="Tables">
     <${PageHead} title="Knowledge" sub=${k ? plural(k.tables.length, 'table') + ' · ' + plural(k.apis.length, 'API') + ' · ' + plural(k.integrations.length, 'integration') : ''} />
     <${Load} res=${res} lines=${8}>${(k) => html`
-      <${Tabs} tabs=${TABS.map((t) => Object.assign({}, t, { count: t.id === 'db' ? k.tables.length : t.id === 'apis' ? k.apis.length : k.integrations.length }))} active=${tab}
-        onChange=${(id) => setParams({ tab: id === 'db' ? '' : id, q: '', table: '' })} label="Knowledge sections" idBase="kn" />
+      <${Tabs} tabs=${TABS.map((t) => Object.assign({}, t, { count: t.id === 'db' ? k.tables.length : t.id === 'apis' ? k.apis.length : t.id === 'integrations' ? k.integrations.length : null }))} active=${tab}
+        onChange=${(id) => setParams({ tab: id === 'db' ? '' : id, q: '', table: '', node: '' })} label="Knowledge sections" idBase="kn" />
       <${TabPanel} idBase="kn" active=${tab}>
-        ${tab === 'db' ? html`<${DbTab} k=${k} table=${p.table} />` : tab === 'apis' ? html`<${ApisTab} k=${k} p=${p} />` : html`<${IntegrationsTab} k=${k} />`}
+        ${tab === 'db' ? html`<${DbTab} k=${k} table=${p.table} />` : tab === 'apis' ? html`<${ApisTab} k=${k} p=${p} />` : tab === 'integrations' ? html`<${IntegrationsTab} k=${k} />`
+          : html`<${Connections} catalog=${k} id=${p.node} />`}
       </${TabPanel}>`}</${Load}>
   </${Desk}>`;
 }

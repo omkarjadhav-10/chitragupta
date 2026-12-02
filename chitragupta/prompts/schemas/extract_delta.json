@@ -138,6 +138,92 @@
         "additionalProperties": false
       }
     },
+    "endpoint_traces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "ticket": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "time": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "handler": {
+            "type": "string"
+          },
+          "route_at": {
+            "type": "string"
+          },
+          "handler_at": {
+            "type": "string"
+          },
+          "accesses": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string"
+                },
+                "db": {
+                  "type": "string"
+                },
+                "operation": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string"
+                },
+                "mapping_at": {
+                  "type": "string"
+                },
+                "via": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "table",
+                "operation",
+                "at"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "repo",
+          "revision",
+          "method",
+          "path",
+          "handler",
+          "route_at",
+          "handler_at"
+        ],
+        "additionalProperties": false
+      }
+    },
     "data_flow": {
       "type": "array",
       "items": {

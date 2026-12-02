@@ -165,6 +165,7 @@ The Companion's paid calls (see [companion.md](companion.md#budgets-and-paid-cal
 | `companion.timeout_s` | int | `180` | Time limit of one Companion planning call; values above 180 are capped. |
 | `companion.max_paid_jobs` | int | `2` | Paid Companion jobs at once across all sessions (never more than 2); one per task. |
 | `companion.criteria_fields` | list of strings | `[]` | Jira fields that hold acceptance criteria (`customfield_10042` or a plain field name). They are added to the existing card read; anything else in the list is ignored. |
+| `gemini.call_usd` | number | `0` | Positive USD reservation opts in to automatic Gemini Decision 1 plan and completion reviews. Requires the Jira MCP and `GEMINI_API_KEY` in the runner environment. See [Companion](companion.md#gemini-decision-1). |
 | `jev.enabled` | bool | `false` | Jev evaluation. Live Jev stays unavailable whatever this says: the current safety policy has no transport for it. |
 | `jev.credential_env` | string | `TYPESAFE_API_KEY` | The *name* of the environment variable that would hold the key. A key itself in the config is refused. |
 | `jev.call_usd`, `jev.daily_usd`, `jev.task_daily_usd` | number | unset, `0.50`, `0.10` | Jev's per-call ceiling and its subcaps (never above the defaults, always below the remaining daily cap). |

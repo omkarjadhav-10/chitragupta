@@ -1,5 +1,73 @@
 // Focused browser regressions; also included in the full browser check.
 const cases = {
+  async connections(browser, base, check) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    try {
+      const page = await ctx.newPage();
+      const catalog = {
+        tables: [{ name: 'shop.orders', db: 'shop', tickets: ['ABC-1001'] },
+          { name: 'archive.orders', db: 'archive', tickets: [] }],
+        apis: [{ method: 'GET', path: '/orders', host: 'a.acme.test', tickets: ['ABC-1001'] },
+          { method: 'GET', path: '/orders', host: 'b.acme.test', tickets: [] }],
+        integrations: [{ system: 'Payment gateway', tickets: [] }],
+        relations: [{ from: 'orders.id', to: 'shop.orders.id', kind: 'join', evidence: 'Recorded join', tickets: [] }],
+        writers: [{ table: 'shop.orders', reads: [],
+          writes: [{ component: 'OrderService.create', column: 'status', change: 'Set on insert', tickets: ['ABC-1001'] }] }]
+      };
+      const trace = { method: 'GET', host: 'a.acme.test', path: '/orders', repo: 'shop-api',
+        revision: 'a'.repeat(40), handler: 'Orders.show', route_at: { at: 'routes.py:5' },
+        handler_at: { at: 'handlers.py:8' }, ticket: 'ABC-1001',
+        accesses: [{ table: 'shop.orders', db: 'shop', operation: 'select', at: { at: 'repo.py:22' },
+          via: [{ at: 'handlers.py:10' }], mapping_at: { at: 'model.py:3' } }] };
+      catalog.endpoint_traces = [trace, { ...trace, host: 'b.acme.test', revision: 'b'.repeat(40), ticket: 'ABC-1002',
+        accesses: [{ table: 'archive.orders', db: 'archive', operation: 'delete', at: { at: 'handlers.py:40' }, via: [] }] }];
+      await page.route('**/api/knowledge', route => route.fulfill({ json: catalog }));
+      await page.goto(base + '#/knowledge?tab=connections');
+      const map = page.locator('.kn-map');
+      await map.getByRole('heading', { name: 'ABC-1001', exact: true }).waitFor();
+      check(await map.getByRole('link', { name: /^API GET .*orders/ }).count() === 1,
+        'a ticket links only to the recorded API host');
+      await map.getByRole('link', { name: 'Table shop.orders', exact: true }).click();
+      check(await map.getByText('Written by', { exact: true }).isVisible(), 'table shows the reverse write relationship');
+      await map.locator('li').filter({ hasText: 'OrderService.create' }).getByText('Link evidence').click();
+      check(await map.getByText('status · Set on insert').isVisible(), 'the write has its recorded column and change');
+      await map.getByRole('link', { name: /Component OrderService.create/ }).focus();
+      await page.keyboard.press('Enter');
+      await map.getByRole('heading', { name: 'OrderService.create' }).waitFor();
+      check(await map.getByText('Writes', { exact: true }).isVisible(), 'keyboard traversal shows the forward relationship');
+      await page.reload();
+      await map.getByRole('heading', { name: 'OrderService.create' }).waitFor();
+      await page.goBack();
+      await map.getByRole('heading', { name: 'shop.orders' }).waitFor();
+      check(await map.getByRole('link', { name: 'DB reference orders.id', exact: true }).count() === 0,
+        'an ambiguous short table name is never assigned to either same-named table');
+      await map.getByRole('link', { name: /Handler Orders.show/ }).click();
+      await map.getByRole('heading', { name: 'Orders.show' }).waitFor();
+      const read = map.locator('li').filter({ hasText: 'shop.orders' });
+      await read.getByText('Link evidence').click();
+      check(await read.getByText(/Call site · handlers.py:10/).isVisible()
+        && await read.getByText(/Table access · repo.py:22/).isVisible() && await read.getByText(/Table mapping · model.py:3/).isVisible(),
+        'table access shows the delegated call, database operation and mapping');
+      check(await map.getByText('archive.orders').count() === 0, 'routes with matching handler names keep their own table evidence');
+      await map.getByRole('link', { name: /API GET .*orders/ }).click();
+      const binding = map.locator('li').filter({ hasText: 'Handled by' });
+      await binding.getByText('Link evidence').click();
+      check(await binding.getByText(/Route registration · routes.py:5/).isVisible()
+        && await binding.getByText(/Handler definition · handlers.py:8/).isVisible()
+        && await binding.getByText(new RegExp(trace.revision)).isVisible(), 'endpoint exposes the route, handler and full commit');
+      await binding.getByRole('link').click();
+      await map.getByRole('link', { name: 'Table shop.orders', exact: true }).click();
+      await map.getByRole('heading', { name: 'shop.orders' }).waitFor();
+      check(await map.getByText('Read by', { exact: true }).isVisible(), 'endpoint-to-handler-to-table traversal works in both directions');
+      await page.getByLabel('Only unlinked items').check();
+      check(await page.locator('.kn-index').getByRole('link', { name: /ABC-1001/ }).count() === 0,
+        'the unlinked filter removes items with recorded edges from the index');
+      await page.getByLabel('Find an item').fill('Payment');
+      await page.locator('.kn-index').getByRole('link', { name: /Payment gateway/ }).click();
+      check(await map.getByText('No connections recorded for this item.').isVisible(), 'isolated integration stays discoverable');
+      check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'connection map fits mobile width');
+    } finally { await ctx.close(); }
+  },
   async summary(browser, base, check) {
     const ctx = await browser.newContext();
     try {

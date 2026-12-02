@@ -138,6 +138,8 @@ data. **Jev** (TypeSafe's hosted evaluator) is not contacted: the safety policy 
 enabled, it would receive only redacted criterion wording and plan excerpts, after you acknowledge what is shared; a
 payload already sent can't be retracted by deleting local records.
 
+**Gemini Decision 1** is optional. A positive `gemini.call_usd` enables automatic reviews when plans are saved or selected and when a task completes. The runner sends Google the Jira summary, description, configured acceptance-criteria fields and applicable local criteria, plus the selected plan or mapped observation summaries, outcomes and applicability. It checks the payload for secrets, URLs, absolute paths, tool instructions and database row data before sending. Google receives the request under the account associated with your environment key. See [Companion](companion.md#gemini-decision-1).
+
 ## MCP jobs
 
 MCP jobs run only in the background tick or when you ask for them, never from a hook. They are limited to `mcp.daily_call_budget` jobs a day (default 10); a job counts only when it made at least one MCP tool call, and jobs that made none (a server down) have their own cap of the same size. While a server is known to be unreachable or signed out (a job found it so, or the last `claude mcp list` check did after the last job that reached it), its background Jira and database jobs wait, apart from one probe job at most every 2 hours; one failed job also stops that server's other jobs in the same run. Each job is one `claude -p --model haiku` call that gets:

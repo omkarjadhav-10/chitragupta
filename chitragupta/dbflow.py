@@ -482,8 +482,26 @@ def render_ticket(t, tk, notes_block, cfg=None):
          "_Generated from what Claude Code sessions read, changed and ran (%s). "
          "Ask \"map the DB flow for %s\" in a session for a deep trace. Edit only inside \"My notes\"._" % (
              sources_label(cfg), t), ""]
+    from . import endpoint_traces
+    traces = endpoint_traces.visible(tk) if tk.get("endpoint_traces") else []
+    if traces:
+        L += ["## Endpoint evidence", ""]
+        for row in traces:
+            label = " ".join(filter(None, (row["method"], row["host"], row["path"])))
+            L += ["- %s → %s (%s at %s)" % tuple(code(x) for x in (label, row["handler"], row["repo"], row["revision"])),
+                  "  - Route %s · handler %s" % tuple(code(endpoint_traces.cite_text(row[k])) for k in ("route_at", "handler_at"))]
+            for access in row["accesses"]:
+                chain = " → ".join(code(endpoint_traces.cite_text(s)) for s in access["via"] + [access["at"]])
+                L.append("  - %s %s via %s" % (access["operation"], code(" ".join(filter(None, (access["db"], access["table"])))), chain))
+                if access.get("mapping_at"):
+                    L.append("    - Table mapping %s" % code(endpoint_traces.cite_text(access["mapping_at"])))
+            if not row["accesses"]:
+                L.append("  - No table access cited.")
+        L.append("")
     if not scs:
-        L += ["_No DB flow traced yet._", "", "## My notes", notes_block, ""]
+        if not traces:
+            L += ["_No DB flow traced yet._", ""]
+        L += ["## My notes", notes_block, ""]
         return "\n".join(L)
     allent = [e for es in scs.values() for e in es]
     main = max(scs, key=lambda k: len(scs[k]))

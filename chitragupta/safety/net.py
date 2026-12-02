@@ -1,10 +1,12 @@
-"""Network guard: the only direct HTTP calls Chitragupta makes. GET only, to an allowlisted host.
+"""Network guard: the only direct HTTP calls Chitragupta makes. Fixed destinations and methods.
 
   api.github.com   /repos/<owner>/<repo>  (the data-home repo's privacy check)
   127.0.0.1        Chitragupta's own dashboard (health probe, shutdown with its token)
+  generativelanguage.googleapis.com   POST /v1beta/decisions (opt-in Companion review)
 Everything else on the network happens inside git / gh / glab / az / claude, under the command guard.
 """
 import http.client
+import json
 import re
 import urllib.error
 import urllib.parse
@@ -59,3 +61,42 @@ def port_free(p):
         finally:
             s.close()
     return True
+
+
+def gemini_decisions(body, key):
+    """Send a bounded Decisions request to one TLS endpoint. No redirects, retries or provider error text."""
+    from ..geminireview import MAX_BYTES, MODEL, OPTIONS
+    from ..jev import risk
+    if not key or not key.isascii() or not key.isprintable():
+        raise ValueError("A valid GEMINI_API_KEY is required.")
+    if not isinstance(body, bytes) or len(body) > MAX_BYTES:
+        raise ValueError("Invalid Gemini request size.")
+    request = json.loads(body)
+    if (not isinstance(request, dict) or set(request) != {"model", "input", "questions"} or
+            request["model"] != MODEL or not isinstance(request["input"], str)):
+        raise ValueError("Only text-only Gemini Decision 1 requests are allowed.")
+    questions = request["questions"]
+    if not isinstance(questions, dict) or not 1 <= len(questions) <= 50:
+        raise ValueError("Invalid Gemini questions.")
+    for name, q in questions.items():
+        if (not re.fullmatch(r"q[0-9]{1,2}", name) or not isinstance(q, dict) or
+                set(q) != {"type", "instructions", "criteria"} or q["type"] != "choice" or
+                q["criteria"] != OPTIONS or not isinstance(q["instructions"], str)):
+            raise ValueError("Only Companion review choices are allowed.")
+    if key.encode("ascii") in body or risk(request["input"]) or risk(questions):
+        raise ValueError("Sensitive or disallowed Gemini review content.")
+    conn = http.client.HTTPSConnection("generativelanguage.googleapis.com", timeout=30)
+    try:
+        conn.request("POST", "/v1beta/decisions", body=body,
+                     headers={"Content-Type": "application/json", "x-goog-api-key": key})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError("Gemini Decisions returned HTTP %d." % response.status)
+        result = response.read(MAX_BYTES + 1)
+        if len(result) > MAX_BYTES:
+            raise ValueError("Gemini response exceeds 128 KiB.")
+        return result
+    except http.client.HTTPException:
+        raise OSError("Gemini connection interrupted.") from None
+    finally:
+        conn.close()

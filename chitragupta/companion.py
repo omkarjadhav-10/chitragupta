@@ -364,7 +364,11 @@ def save_plan(wid, revision, body):
         else:
             move(rec, "review_incomplete", "improve", "new plan version selected")
         rec["next_action"] = "Review saved plan"
-    return _change(wid, revision, change, "plan saved")
+    from . import companionjobs, geminireview
+    saved = _change(wid, revision, change, "plan saved")
+    if saved["stage"] == "paused":
+        return saved
+    return companionjobs.auto_review(saved, geminireview.PLAN)
 
 
 def select_plan(wid, revision, plan_id):
@@ -375,7 +379,9 @@ def select_plan(wid, revision, plan_id):
             supersede(rec, "another plan selected before dispatch")
         move(rec, "review_incomplete", "improve", "plan selected")
         rec["selected_plan"] = plan_id
-    return _change(wid, revision, change, "plan selected")
+    from . import companionjobs, geminireview
+    saved = _change(wid, revision, change, "plan selected")
+    return companionjobs.auto_review(saved, geminireview.PLAN)
 
 
 def review(wid, revision, note):
@@ -531,7 +537,9 @@ def complete(wid, revision, decision, pr_not_required=None):
                                    "requirements_completeness": rec["baselines"][rec["baseline"]]["completeness"]})
         move(rec, "completed", "complete", "explicit completion decision")
         rec.update(owner=None, next_action="View completion evidence")
-    return _change(wid, revision, change, "completed with current evidence")
+    from . import companionjobs, geminireview
+    saved = _change(wid, revision, change, "completed with current evidence")
+    return companionjobs.auto_review(saved, geminireview.COMPLETION)
 
 
 def reopen(wid, revision, target, explanation):
@@ -865,7 +873,7 @@ def action(body):
         from . import companionexecution
         return companionexecution.action(body)
     if name in {"generate_plan", "improve_plan", "cancel_job", "select_candidate", "manual_assessment",
-                "accept_requirement", "evaluate_plan"}:
+                "accept_requirement", "evaluate_plan", "gemini_plan", "gemini_completion"}:
         from . import companionjobs
         return companionjobs.action(body)
     if name in {"draft_generate", "draft_save"}:  # FLOW-04: deterministic drafts, local only

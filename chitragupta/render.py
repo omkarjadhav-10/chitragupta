@@ -1047,7 +1047,7 @@ def quick_links(t, tk):
         links.append("[Bruno folder](../../bruno/%s)" % t)
     if have("tickets", t, "replay.sh"):
         links.append("[Replay](replay.sh) `bash tickets/%s/replay.sh qa`" % t)
-    if tk.get("data_flow"):
+    if tk.get("data_flow") or tk.get("endpoint_traces"):
         links.append("[DB flow](db-flow.md)")
     if tk.get("queries"):
         links.append("[Queries](queries.md)")
@@ -1569,7 +1569,7 @@ def render_all(store, cfg, health, days=None, tickets=None, everything=False):
                 if (write_view(path, redact(body)) if name == "all-recorded.md" else common.write_text(path, redact(body))):
                     changed.append(path)
         dfp = os.path.join(h, "tickets", t, "db-flow.md")
-        if tk.get("data_flow") or os.path.exists(dfp):
+        if tk.get("data_flow") or tk.get("endpoint_traces") or os.path.exists(dfp):
             from . import dbflow
             notes = extract_notes(dfp)
             from . import kbjobs

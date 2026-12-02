@@ -326,6 +326,7 @@ export function GraphPage({ route }) {
       : html`<${Load} res=${res} lines=${8}>${(env) => html`<${Summary} env=${env} ticket=${ticket} sel=${sel} pick=${pick} f=${f} setF=${setF} />`}</${Load}>`;
   return html`<${Desk} className="egx-desk">
     <${PageHead} title="Evidence graph" sub=${ticket ? html`<${TicketLink} k=${ticket} />` : 'Requirements traced to plan, code, tests, pull requests and release'}>
+      ${ticket && ['ok', 'behind'].includes(state) ? html`<a class="btn quiet" href=${'#/knowledge?tab=connections&node=' + encodeURIComponent(JSON.stringify(['Ticket', ticket]))}>Knowledge connections</a>` : null}
       <${Picker} ticket=${ticket} />
     </${PageHead}>
     ${body}

@@ -190,6 +190,11 @@ STATIC = [
     _i("budget.companion_call_usd", "Companion planning: spend ceiling per call (USD)", "0 keeps Generate Plan and "
        "Improve Plan off. Each explicit call first reserves this much of the daily model spend cap; nothing runs when "
        "the reservation doesn't fit.", "number", "models", min=0, max=5, default_value=0),
+    _i("gemini.call_usd", "Gemini Decision 1 review reservation (USD)",
+       "A positive amount enables sending the Jira issue and selected plan or completion evidence to Google. "
+       "Companion requests reviews when a plan is selected or generated and when a task completes. "
+       "Set GEMINI_API_KEY in the runner environment. Zero turns reviews off.",
+       "number", "models", min=0, max=5, default_value=0),
     _i("brief.verified_statuses", "Jira statuses that mean QA verified", "A brief shows \"Verified by QA\" for a "
        "ticket in one of these Jira statuses (one per line, any case) when no passing test or replay proves it.",
        "names", "models", default_value=["QA COMPLETED", "QA PASSED", "READY FOR RELEASE", "DONE", "CLOSED",
