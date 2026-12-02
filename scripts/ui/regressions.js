@@ -1,5 +1,43 @@
 // Focused browser regressions; also included in the full browser check.
 const cases = {
+  async graphVisibility(browser, base, check) {
+    const page = await browser.newPage();
+    try {
+      await page.goto(base + '#/graph?ticket=ABC-1001');
+      await page.locator('.egx-columns .egx-col').first().waitFor();
+      check(await page.locator('.egx-req[aria-pressed=true]').count() === 1,
+        'opening a ticket draws its first requirement trace');
+      await page.route('**/api/tickets', route => route.fulfill({ json: { tickets:
+        Array.from({ length: 220 }, (_, i) => ({ key: 'ABC-' + (1000 + i) })) } }));
+      await page.goto(base + '?picker#/graph');
+      await page.locator('.egx-picker option[value="ABC-1219"]').waitFor({ state: 'attached' });
+      check(true, 'the picker includes tickets beyond the first 200');
+      const table = name => ({ name, db: 'shop', columns: [], tickets: [] });
+      const rel = (from, to) => ({ from, to, kind: 'join', tickets: ['ABC-1002'] });
+      const catalog = { tables: ['shop.orders', 'archive.orders', 'shop.items'].map(table), apis: [], writers: [],
+        integrations: [], relations: [rel('shop.orders.id', 'items.order_id'), rel('archive.orders.id', 'orders.id')] };
+      await page.route('**/api/knowledge', route => route.fulfill({ json: catalog }));
+      await page.goto(base + '#/graph?ticket=ABC-1002');
+      await page.locator('.kn-map').waitFor();
+      check(await page.locator('.kn-origin h3').innerText() === 'ABC-1002', 'a ticket without criteria shows its recorded connections');
+      await page.goto(base + '#/knowledge?tab=db&table=shop.orders');
+      await page.locator('.diagram-view svg').waitFor();
+      const diagram = await page.locator('.diagram-view svg').textContent();
+      check(diagram.includes('shop.orders') && diagram.includes('shop.items') && !diagram.includes('archive.orders'),
+        'column-qualified relations render the owning tables without joining an ambiguous short name');
+      await page.route('**/api/graph?view=summary*', route => route.fulfill({ json: { graph: { state: 'not_built' } } }));
+      await page.goto(base + '#/graph?ticket=ABC-1002');
+      await page.locator('.egx-not_built .kn-map').waitFor();
+      check(true, 'a visible ticket can show its catalog map before indexing');
+      await page.unroute('**/api/knowledge');
+      await page.route('**/api/knowledge', route => route.fulfill({ json: { ...catalog, tables: [], relations: [],
+        apis: [{ method: 'GET', host: 'shop.acme.test', path: '/orders', tickets: ['ABC-1002'] }] } }));
+      await page.goto(base + '#/knowledge');
+      await page.locator('.kn-map').waitFor();
+      check(await page.locator('.kn-map').getByText('GET /orders', { exact: true }).isVisible(),
+        'Knowledge opens an available graph when its table catalog is empty');
+    } finally { await page.close(); }
+  },
   async connections(browser, base, check) {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
     try {

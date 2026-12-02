@@ -301,3 +301,5 @@ These are the limits that ship. The graph says so where it applies, rather than 
   companion`), not as a painted pane in a running session.
 - No real Jira, Git host or CI provider was called: every test reads synthetic cached records.
 - The dashboard page was checked with the browser checks in `scripts/ui/` against a synthetic home.
+
+Opening a ticket displays the first current requirement trace when available. Select another requirement to inspect its evidence. For a ticket without requirements, the dashboard displays its recorded Knowledge connections when available. During index preparation, **Knowledge connections** opens the independent catalog explorer.

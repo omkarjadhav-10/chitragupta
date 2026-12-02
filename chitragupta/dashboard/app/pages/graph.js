@@ -9,6 +9,7 @@ import { useEffect, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { api, useApi, setParams, plural } from '../lib/core.js';
 import { Status, Empty, Load, PageHead, DataTable, TicketLink } from '../lib/ui.js';
+import { TicketConnections } from './connections.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
 const KEY_RE = /^[A-Z][A-Z0-9]*-\d+$/;
@@ -277,6 +278,8 @@ function Changes({ ticket }) {
 function Summary({ env, ticket, sel, pick, f, setF }) {
   const r = env.requirements || {};
   const ver = (env.counts || {}).verification || {};
+  const initial = (env.rows || []).find(row => row.status === 'current') || (env.rows || [])[0];
+  const selected = sel || (initial && initial.id);
   const counted = r.total - r.removed - r.excluded;
   const allVerified = counted > 0 && (ver['Verified within recorded scope'] || 0) === counted;
   return html`
@@ -289,11 +292,12 @@ function Summary({ env, ticket, sel, pick, f, setF }) {
         ${allVerified ? html`<${Status} kind="ok">Every requirement is verified within its recorded scope</${Status}>` : null}
         <p class="muted small">${plural(r.total, 'requirement')}: ${r.current} confirmed in a task, ${r.unconfirmed} not confirmed, ${r.removed} removed, ${r.excluded} excluded.
           Plan coverage, implementation and verification are separate measures.</p>
-        <${Requirements} env=${env} ticket=${ticket} sel=${sel} pick=${pick} />`}
+        <${Requirements} env=${env} ticket=${ticket} sel=${selected} pick=${pick} />`}
+    ${!r.total ? html`<${TicketConnections} ticket=${ticket} />` : null}
     <section class="sec egx-trace" aria-labelledby="egx-trace-h">
       <h2 id="egx-trace-h">${r.total ? 'Trace' : 'Evidence on this ticket'}</h2>
       ${!r.total ? html`<${TicketEvidence} ev=${env.evidence} />`
-        : sel ? html`<${Trace} key=${sel} ticket=${ticket} req=${sel} f=${f} setF=${setF} />`
+        : selected ? html`<${Trace} key=${ticket + selected} ticket=${ticket} req=${selected} f=${f} setF=${setF} />`
           : html`<p class="muted">Select a requirement to see what supports it, layer by layer.</p>`}
     </section>
     <${Changes} ticket=${ticket} />`;
@@ -301,7 +305,7 @@ function Summary({ env, ticket, sel, pick, f, setF }) {
 
 function Picker({ ticket }) {
   const res = useApi('/api/tickets');
-  const list = ((res.data && res.data.tickets) || []).slice(0, 200);
+  const list = (res.data && res.data.tickets) || [];
   return html`<label class="egx-picker">Ticket
     <select value=${ticket} onChange=${(e) => setParams({ ticket: e.currentTarget.value, req: '' })}>
       <option value="">Choose a ticket</option>
@@ -312,21 +316,24 @@ function Picker({ ticket }) {
 export function GraphPage({ route }) {
   const ticket = KEY_RE.test(route.params.ticket || '') ? route.params.ticket : '';
   const sel = route.params.req || '';
-  const res = useApi(ticket ? '/api/graph?view=summary&ticket=' + encodeURIComponent(ticket) : null);
+  const path = ticket ? '/api/graph?view=summary&ticket=' + encodeURIComponent(ticket) : null;
+  const response = useApi(path);
+  const res = response.path === path ? response : { loading: true };
   useEffect(() => { document.title = 'Evidence graph · Chitragupta'; }, []);
   useEffect(() => () => pageKeys.set({}), []);
-  const pick = (id) => setParams({ req: id === sel ? '' : id });
+  const pick = (id) => setParams({ req: id });
   const f = { basis: ['observed', 'declared', 'inferred'].indexOf(route.params.basis) >= 0 ? route.params.basis : '',
     hist: route.params.hist === '1', gaps: route.params.gaps === '1' };
   const setF = (patch) => setParams(patch);   // in the URL: a filter never loses the selection or reloads the page
   const revoked = res.error && res.error.status === 403;
   const state = revoked ? 'revoked' : res.data && res.data.graph ? res.data.graph.state : '';
   const body = !ticket ? html`<${Empty} title="Choose a ticket">Pick one of your tickets to see its requirements and what supports them.</${Empty}>`
-    : STATE_TEXT[state] ? html`<div class=${'egx-state egx-' + state}><${Empty} title=${STATE_TEXT[state][0]} icon=${state === 'revoked' ? 'off' : 'wait'}>${STATE_TEXT[state][1]}</${Empty}></div>`
+    : STATE_TEXT[state] ? html`<div class=${'egx-state egx-' + state}><${Empty} title=${STATE_TEXT[state][0]} icon=${state === 'revoked' ? 'off' : 'wait'}>${STATE_TEXT[state][1]}</${Empty}>
+        ${state === 'not_built' ? html`<${TicketConnections} key=${ticket} ticket=${ticket} />` : null}</div>`
       : html`<${Load} res=${res} lines=${8}>${(env) => html`<${Summary} env=${env} ticket=${ticket} sel=${sel} pick=${pick} f=${f} setF=${setF} />`}</${Load}>`;
   return html`<${Desk} className="egx-desk">
     <${PageHead} title="Evidence graph" sub=${ticket ? html`<${TicketLink} k=${ticket} />` : 'Requirements traced to plan, code, tests, pull requests and release'}>
-      ${ticket && ['ok', 'behind'].includes(state) ? html`<a class="btn quiet" href=${'#/knowledge?tab=connections&node=' + encodeURIComponent(JSON.stringify(['Ticket', ticket]))}>Knowledge connections</a>` : null}
+      ${ticket && ['ok', 'behind', 'not_built', 'rebuilding'].includes(state) ? html`<a class="btn quiet" href=${'#/knowledge?tab=connections' + (STATE_TEXT[state] ? '' : '&node=' + encodeURIComponent(JSON.stringify(['Ticket', ticket])))}>Knowledge connections</a>` : null}
       <${Picker} ticket=${ticket} />
     </${PageHead}>
     ${body}

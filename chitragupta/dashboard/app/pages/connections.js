@@ -1,7 +1,7 @@
 // A one-hop view of the records already returned by /api/knowledge.
 import { useMemo, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
-import { href, plural } from '../lib/core.js';
+import { href, plural, useApi } from '../lib/core.js';
 import { Empty, Icon } from '../lib/ui.js';
 
 const ICON = { Ticket: 'tickets', Table: 'db', API: 'api', Handler: 'file', Integration: 'plug', Component: 'file', 'DB reference': 'db' };
@@ -141,7 +141,7 @@ function TypeLabel({ item }) {
   return html`<span class="kn-type"><${Icon} name=${ICON[item.kind]} size=${15} />${item.kind}</span>`;
 }
 
-function Neighborhood({ item }) {
+function Neighborhood({ item, showTraceLink = true }) {
   const [page, setPage] = useState(0);
   const edges = [...item.links.values()].sort((a, b) => ORDER.indexOf(a.to.kind) - ORDER.indexOf(b.to.kind)
     || byName(a.to, b.to) || a.verb.localeCompare(b.verb));
@@ -156,7 +156,7 @@ function Neighborhood({ item }) {
         ${item.detail ? html`<p class="small">${item.detail}</p>` : null}
         ${item.kind === 'Handler' && !item.hasTable ? html`<p class="small muted">No table access cited.</p>` : null}
         ${item.link ? html`<a class="small" href=${item.link}>${{ Ticket: 'Open ticket', Table: 'View table', API: 'View API catalog' }[item.kind]}</a>` : null}
-        ${item.kind === 'Ticket' ? html`<a class="small" href=${href('graph', '', { ticket: item.label })}>Trace requirement evidence</a>` : null}
+        ${showTraceLink && item.kind === 'Ticket' ? html`<a class="small" href=${href('graph', '', { ticket: item.label })}>Trace requirement evidence</a>` : null}
       </div>
       ${edges.length ? html`<ul class="kn-neighbors">${edges.slice(start, start + PAGE).map(({ to, verb, note }) =>
         html`<li key=${JSON.stringify([to.id, verb, note])}><div class="kn-edge"><span>${verb}</span></div>
@@ -169,6 +169,12 @@ function Neighborhood({ item }) {
       <span class="small" aria-live="polite">${start + 1}–${Math.min(start + PAGE, edges.length)} of ${edges.length}</span>
       <button class="btn" disabled=${current === last} onClick=${() => setPage(current + 1)}>Next</button></div>` : null}
   </section>`;
+}
+
+export function TicketConnections({ ticket }) {
+  const res = useApi('/api/knowledge');
+  const item = useMemo(() => res.data && catalogGraph(res.data).get(JSON.stringify(['Ticket', ticket])), [res.data, ticket]);
+  return item && !res.error ? html`<${Neighborhood} key=${item.id} item=${item} showTraceLink=${false} />` : null;
 }
 
 export function Connections({ catalog, id }) {
