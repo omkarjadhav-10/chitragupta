@@ -70,6 +70,12 @@ class EndpointTraces(support.Isolated, unittest.TestCase):
         self.assertEqual(endpoint_traces.visible(tk), [])
         self.assertEqual(self.capture(dict(TRACE, host="visible.test"))[0]["host"], "visible.test")
 
+    def test_file_based_route_and_inline_handler(self):
+        location = "app/(shop)/orders/[id]/+server.ts"
+        rows = self.capture(dict(TRACE, path="/orders/[id]", route_at=location + ":4", handler_at=location + ":4-9",
+                                 accesses=[{"table": "shop.orders", "operation": "select", "at": location + ":6"}]))
+        self.assertEqual(rows[0]["accesses"][0]["at"]["at"], location + ":6")
+
     def test_existing_ticket_is_backed_up_once(self):
         path = Path(store.ticket_path(T))
         common.write_json(str(path), {"id": T, "problem": "Original investigation"})

@@ -10,7 +10,7 @@ from .safety import paths
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT")
 OPERATIONS = ("select", "insert", "update", "delete", "upsert", "merge", "proc")
 COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", re.I)
-LOCATION = re.compile(r"([\w./ -]+):(\d{1,7})(?:-(\d{1,7}))?")
+LOCATION = re.compile(r"([\w./ @+$()\[\]-]+):(\d{1,7})(?:-(\d{1,7}))?")
 REPO = re.compile(r"[\w.-]+(?:/[\w.-]+)*")
 HOST = re.compile(r"[\w.-]+(?::\d{1,5})?")
 NAME = re.compile(r"[\w$][\w.$:#/\\-]*")
@@ -118,7 +118,7 @@ def merge(store, ticket, traces, cfg):
         host = _word(raw.get("host"), HOST).lower()
         if (not repo or any(p in (".", "..") for p in repo.split("/")) or not revision or method not in METHODS
                 or not handler or (raw.get("host") and not host) or not isinstance(path, str) or len(path) > 300
-                or not re.fullmatch(r"/[\w/.:{}<>*+~-]*", path) or "//" in path or ".." in path.split("/")):
+                or not re.fullmatch(r"/[\w/.:{}<>*+~\[\]-]*", path) or "//" in path or ".." in path.split("/")):
             continue
         route_at, handler_at = (_source(raw.get(k), root) for k in ("route_at", "handler_at"))
         if not route_at or not handler_at:
