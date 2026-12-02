@@ -149,6 +149,18 @@ class PlanReview(jobfixtures.Base):
 
 
 class CompletionReview(statefixtures.Base):
+    def test_completion_preserves_each_pin_description_when_a_source_is_reused(self):
+        rec = self.started()
+        self.captured_test(rec, "t1")
+        rec = self.map(rec, evidence="test:t1", criteria=["ac1"], coverage="partial")
+        earlier = rec["evidence"][-1]
+        rec["evidence"].append(dict(earlier, version="later", label="Retested checkout", limits="QA only"))
+        with mock.patch.object(gemini, "ticket_source", return_value=({"summary": "Review checkout", "description": ""}, "today")):
+            packet = gemini.packet(rec, gemini.COMPLETION, self.cfg)
+        observations = json.loads(json.loads(packet.body)["input"])["evidence"]["ac1"]["observations"]
+        self.assertEqual([(o["label"], o["limits"]) for o in observations],
+                         [(earlier["label"], ""), ("Retested checkout", "QA only")])
+
     def test_completion_queues_review_of_current_observations(self):
         rec = self.started()
         rec = companion.request_verification(rec["id"], rec["revision"], ["Manual QA"])

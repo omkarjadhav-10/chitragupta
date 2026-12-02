@@ -147,6 +147,7 @@ class TraceCapture(Up01Case):
         rows = endpoint_traces.visible(tk)
         self.assertEqual({r["path"]: len(r["accesses"]) for r in rows}, {"/orders/{id}": 1, "/orders/summary": 0})
         body = Path(common.hp("tickets", T, "db-flow.md")).read_text()
+        self.assertIn("PATCH /orders/{id} → Orders.update → shop.orders", dbflow.summary_line(tk))
         self.assertIn("src/routes.py:4", body)
         self.assertIn("src/order.py:3", body)
         self.assertEqual(len(api.knowledge()["endpoint_traces"]), 2)

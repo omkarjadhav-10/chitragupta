@@ -145,12 +145,14 @@ const cases = {
         if (section === 'notes') return route.fulfill({ json: { key: 'ABC-1001', section, readme: 'Synthetic lazy owner note' } });
         if (section === 'queries') return route.fulfill({ json: { key: 'ABC-1001', section, queries: [context, noise, core, review] } });
         const response = await route.fetch(), ticket = await response.json();
-        if (!section) Object.assign(ticket, { focused: true, lazy: true, queries: [core, context], core_ranked: { queries: true }, readme: '',
+        if (!section) Object.assign(ticket, { focused: true, lazy: true, queries: [core, context], counts: { ...ticket.counts, requests: 3, artifacts: 2 }, requests: {steps: []}, artifacts: [], core_ranked: { queries: true }, readme: '',
           core: { tables: [{ id: 'shop.orders', name: 'shop.orders' }], apis: [] }, record_counts: { queries: 4, items: ticket.findings.length, tables: 1, apis: 0, files: 0 } });
         await route.fulfill({ json: ticket });
       });
       await page.goto(base + '#/tickets/ABC-1001');
       await page.getByRole('heading', { name: 'Recorded tables (not yet ranked)', exact: true }).waitFor();
+      check(await page.locator('#tk-tab-requests .tabcount').innerText() === '3' &&
+        await page.locator('#tk-tab-artifacts .tabcount').innerText() === '2', 'lazy tabs show recorded counts on Overview');
       check(loads.length === 0, 'focused Overview does not fetch heavy evidence or hub text');
       await page.getByRole('tab', { name: /^Queries/ }).click();
       await page.locator('#q-core').waitFor();

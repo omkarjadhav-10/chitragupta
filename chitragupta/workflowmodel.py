@@ -264,7 +264,7 @@ def progress(saved_plan, groups):
             "label": "evidenced implementation steps / approved implementation steps"}
 
 
-def verification(requirements, evidence, current):
+def verification(requirements, evidence, current, *, describe_evidence=False):
     """Requirement ledger. Verified needs current, scoped test/CI/acceptance evidence mapped to the
     criterion on this baseline. Plan coverage, Jev confidence, PRs, commits and old passes never verify."""
     rows = []
@@ -284,6 +284,8 @@ def verification(requirements, evidence, current):
                           "outcome": e.get("outcome"), "observed_at": e.get("observed_at"),
                           "revision": (e.get("context") or {}).get("head"),
                           "basis": "self-reported" if e.get("kind") in MANUAL else "captured"})
+            if describe_evidence:
+                cited[-1].update(label=e.get("label", ""), limits=e.get("limits", ""))
         invalidated = [c["reason"] for c in cited if c["applicability"] != "current"]
         rows.append({"criterion": criterion["id"], "status": status, "excluded": criterion["excluded"],
                      "failing": failed, "evidence": cited,
