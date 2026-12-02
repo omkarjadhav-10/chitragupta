@@ -1,7 +1,7 @@
 """Upgrade 01 pipeline: replayable requests, DB flow maps, artifacts. Called from agent.py.
 
     on_events(day, sid, session, events)   per newly ingested raw chunk (deterministic, no LLM)
-    after_extraction(res, ctx)             extraction api_calls / data_flow / table_relations / artifacts
+    after_extraction(res, ctx)             extraction api_calls / data_flow / table_relations / endpoint_traces / artifacts
     process_artifacts()                    queue, untracked repo files, _drop/, watch folders, ticket folders
     curate_and_generate(force)             curator (LLM) when due, then bruno/requests.md/replay.sh
     backfill(...)                          one-off: replay retained raw logs + transcripts for the new fields
@@ -19,6 +19,7 @@ from . import blocks
 from . import common
 from . import configstore
 from . import dbflow
+from . import endpoint_traces
 from . import extract
 from . import replay
 from . import store as storemod
@@ -127,6 +128,7 @@ class Features:
                 self.day_note(day, tt, "requests_changed", "pinned %d request%s from a worklog-requests block" % (n, "" if n == 1 else "s"))
                 self.store.ticket(tt).setdefault("replay", {})["force"] = True
         else:
+            endpoint_traces.merge(self.store, tt, obj.get("endpoint_traces"), self.cfg)
             for f in obj.get("data_flow") or []:
                 f.setdefault("ticket", tt)
             nn, nu = dbflow.merge(self.store, tt, obj.get("data_flow"), obj.get("table_relations"), day, "worklog-dbflow block",
@@ -142,7 +144,7 @@ class Features:
         known = {p.upper() for p in self.prefixes}
         day = ctx["day"]
         by_t = {}
-        for kind in ("api_calls", "data_flow", "table_relations", "artifacts"):
+        for kind in ("api_calls", "data_flow", "table_relations", "endpoint_traces", "artifacts"):
             for it in res.get(kind) or []:
                 t = storemod.valid_ticket(it.get("ticket"), known)
                 t = None if t and common.is_parent_ticket(t, self.cfg) else t
@@ -155,6 +157,8 @@ class Features:
                     if a.get("headers") and isinstance(a["headers"], list) and a["headers"] and isinstance(a["headers"][0], dict):
                         a["headers"] = [[h.get("name"), h.get("value")] for h in a["headers"]]
                 replay.annotate_from_extraction(self.store, t, parts["api_calls"], ctx)
+            if parts.get("endpoint_traces"):
+                endpoint_traces.merge(self.store, t, parts["endpoint_traces"], self.cfg)
             if parts.get("data_flow") or parts.get("table_relations"):
                 nn, nu = dbflow.merge(self.store, t, parts.get("data_flow"), parts.get("table_relations"), day, "extraction")
                 if nn or nu:

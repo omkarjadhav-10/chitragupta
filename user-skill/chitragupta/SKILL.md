@@ -140,9 +140,17 @@ procs → tables and columns. Answer in prose, then end the final reply with one
    "columns_written": [{"column": "is_locked", "change": "false -> true", "condition": "isBlank(payload.role)"}],
    "via": "JPA/EF entity", "evidence": ["CustomerService.java:409"], "confidence": "confirmed"}
  ],
+ "endpoint_traces": [
+  {"method": "PUT", "path": "/api/v1/customers/{id}", "repo": "shop-api", "revision": "worktree",
+   "handler": "CustomerController.update", "route_at": "src/Routes.java:18", "handler_at": "src/CustomerController.java:31-35",
+   "accesses": [{"table": "shop.customers", "operation": "update", "via": ["src/CustomerController.java:34"],
+                 "at": "src/CustomerService.java:409", "mapping_at": "src/Customer.java:12"}]}
+ ],
  "table_relations": [{"from": "shop.login_history.customer_id", "to": "shop.customers.id", "kind": "fk",
    "evidence": "LoginHistory.java:22"}]}
 ```
+For an HTTP endpoint, cite the route registration and the named handler definition with repository-relative paths and line numbers. Give the definition line or the full handler span in `handler_at`. Use the full Git commit from the inspected source or `worktree` for the current working copy of a selected watched repository. Include the host or service in `host` when known. For a table access, follow the handler through every delegated call, list those call sites in `via`, and cite the SQL or ORM operation in `at`. Add `mapping_at` when an ORM mapping supplies the table name, and `db` when the database is known. Keep `accesses` empty for a proven handler with an untraced database path. Omit `endpoint_traces` when a route binding is unknown.
+
 operation: select | insert | update | delete | upsert | merge | proc | publish | consume. confidence: confirmed (read in
 code / seen in data) | likely | hypothesis. Optional, only when known: "event" (topic or event name; with operation
 publish / consume, no table needed), "mapping": [{"from": "shop.orders.id", "to": "OrderCancelled.orderRef",

@@ -206,6 +206,12 @@ The same file comes from `/cg:ticket <KEY> --export [--mode shareable]`, which s
 
 Open **Knowledge → Connections** or `#/knowledge?tab=connections`. Start with a ticket to see which APIs and tables appear in its records. Select a table to see which components read or write it. **Link evidence** shows the recorded column change or the supporting database evidence when available. From a ticket, **Trace requirement evidence** opens its plan, code, test and delivery trace.
 
+Choose an API and follow **Handled by** to its handler. Open **Link evidence** for the route registration, handler definition, repository and revision. From the handler, choose a table operation such as **Reads** or **Updates** to see the table. Its evidence lists the call sites in execution order, the SQL or ORM operation and any cited table mapping. A table also links back to the handler. Each handler view belongs to the specific route and source revision that supplied its evidence.
+
+To capture a trace, ask Claude Code to “map the endpoint and table evidence for ABC-1001”. The next worklog tick reads the `worklog-dbflow` block. Normal session extraction can capture the same facts when the conversation contains the source citations. A handler can appear before any table has been traced. Older ticket mentions still appear as **Recorded in** links.
+
+A full commit ID is the revision cited in the session. For a working copy, Chitragupta resolves the repository folder name against the selected watched repositories, checks each file and line range, and fingerprints the file at ingestion. The fingerprint identifies those file contents. A trace describes a source path and does not establish that a request ran or changed rows.
+
 **Find an item** searches names, types and descriptions, including items without connections. Choose **Only unlinked items** to find catalog entries that still need evidence linking them to other work. Selecting a neighbor updates the address so you can bookmark it or retrace your steps with the browser Back button. The map uses the same local catalog as the other Knowledge tabs.
 
 ### Focused ticket knowledge

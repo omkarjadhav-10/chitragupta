@@ -168,13 +168,13 @@ def _ticket_records():
     return out
 
 
-def scope_index(cfg=None):
+def scope_index(cfg=None, records=None):
     """{key: profile.ticket_scope} for every ticket record under the profile as it is now: the one personal projection
     every reader applies (ticket list and page, lazy sections, MCP, CLI, search, alerts, exports, sharing). Recomputed
     when a ticket record or the profile signature changes, so a profile edit takes effect on the next read."""
     from .. import profile
     cfg = cfg if cfg is not None else common.load_config()
-    recs = _ticket_records()
+    recs = _ticket_records() if records is None else records
     pol = profile.Policy(cfg)
     sig = (profile.signature(cfg), pol.jira_binding(), json.dumps(sorted(pol.p["include"].items())),
            tuple(sorted((k, id(v)) for k, v in recs.items())))
@@ -984,8 +984,18 @@ def knowledge():
                    "schemas": len({(h.get("database"), h.get("schema")) for h in hier}),
                    "tables": sum(len(h.get("tables") or []) for h in hier),
                    "links": len(res.get("links") or []), "sample_matched": len(links)}
-    return {"tables": tables, "relations": relations, "writers": writers, "apis": apis, "integrations": integrations,
-            "linkmap": linkmap}
+    result = {"tables": tables, "relations": relations, "writers": writers, "apis": apis, "integrations": integrations,
+              "linkmap": linkmap}
+    from .. import endpoint_traces
+    records = _ticket_records()
+    owners = {key: tk for key, tk in records.items() if tk.get("endpoint_traces")}
+    if owners:
+        scope = scope_index(records=records)
+        traces = [dict(row, ticket=key) for key, tk in sorted(owners.items()) if scope.get(key, {}).get("visible")
+                  for row in endpoint_traces.visible(tk)]
+        if traces:
+            result["endpoint_traces"] = traces
+    return result
 
 
 # --------------------------------------------------------------------------- health / status

@@ -22,7 +22,7 @@ hooks:
 
 If no key was given, ask for one and stop. Otherwise:
 
-1. Summarise the DB flow: the trigger, then table by table what is read and written, each column change as `before -> after` with its condition and `file:line`. Keep the Mermaid blocks only if they asked for the diagram.
+1. Summarise the DB flow: the trigger, then table by table what is read and written, each column change as `before -> after` with its condition and `file:line`. When the trace includes an HTTP endpoint, show the route, named handler and each cited table access with its repository and revision. Keep the Mermaid blocks only if they asked for the diagram.
 2. Show the QA worked example (the actual values seen on QA) if one is saved.
 3. If there is no DB flow yet, offer to map it: trace the code path and end the reply with a `worklog-dbflow` block, as the chitragupta skill describes.
 4. Only when the last line says `database_mcp: configured`, offer to fetch a fresh QA example with

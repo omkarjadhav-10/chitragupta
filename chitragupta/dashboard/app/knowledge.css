@@ -35,7 +35,7 @@
 .kn-edge span { position: relative; padding: 0 3px; background: var(--surface); }
 .kn-neighbor strong { font-size: var(--fs-s); }
 .kn-neighbor details { padding: 0 var(--s3) var(--s2); font-size: var(--fs-xs); color: var(--ink-2); }
-.kn-neighbor details p { margin: var(--s1) 0 0; }
+.kn-neighbor details p { white-space: pre-line; margin: var(--s1) 0 0; }
 .kn-isolated { gap: var(--s4); }
 .kn-pager { border-top: 1px solid var(--rule); }
 @media (max-width: 900px) {

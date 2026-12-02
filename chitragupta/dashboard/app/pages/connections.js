@@ -4,9 +4,18 @@ import { html } from '../lib/html.js';
 import { href, plural } from '../lib/core.js';
 import { Empty, Icon } from '../lib/ui.js';
 
-const ICON = { Ticket: 'tickets', Table: 'db', API: 'api', Integration: 'plug', Component: 'file', 'DB reference': 'db' };
+const ICON = { Ticket: 'tickets', Table: 'db', API: 'api', Handler: 'file', Integration: 'plug', Component: 'file', 'DB reference': 'db' };
 const ORDER = Object.keys(ICON);
 const PAGE = 6;
+const ACCESS = {
+  select: ['Reads', 'Read by'], insert: ['Inserts into', 'Inserted by'], update: ['Updates', 'Updated by'],
+  delete: ['Deletes from', 'Deleted by'], upsert: ['Upserts into', 'Upserted by'], merge: ['Merges into', 'Merged by'],
+  proc: ['Accesses via procedure', 'Accessed via procedure by']
+};
+
+function cite(source) {
+  return source.at + (source.sha256 ? ' (SHA-256 ' + source.sha256 + ')' : '');
+}
 
 function address(id) {
   return href('knowledge', '', { tab: 'connections', node: id });
@@ -32,7 +41,7 @@ function catalogGraph(k) {
   }
 
   // A short name can identify a table only if it is unique across the catalog.
-  const names = new Map();
+  const names = new Map(), dbTables = new Map();
   for (const t of k.tables) {
     const item = node('Table', t.name, [t.db, t.name], [t.db, t.purpose].filter(Boolean).join(' · '),
       href('knowledge', '', { tab: 'db', table: t.name }));
@@ -40,6 +49,7 @@ function catalogGraph(k) {
     mentions(item, t.tickets);
     if (!item) continue;
     const full = t.name.toLowerCase();
+    dbTables.set(JSON.stringify([t.db.toLowerCase(), full]), item);
     for (const alias of new Set([full, full.split('.').pop()])) {
       const prev = names.get(alias);
       names.set(alias, prev === undefined || prev === item ? item : null);
@@ -78,12 +88,44 @@ function catalogGraph(k) {
       mentions(table, row.tickets);
     }
   }
+  const apiByRoute = new Map();
   for (const a of k.apis) {
     const label = [a.method, a.path].filter(Boolean).join(' ');
     const item = node('API', label, [a.method, a.host, a.path], [a.host, a.purpose].filter(Boolean).join(' · '),
       href('knowledge', '', { tab: 'apis', q: a.path }));
-    if (item) item.qualifier = a.host;
+    if (item) {
+      item.qualifier = a.host;
+      apiByRoute.set(JSON.stringify([a.method, a.host.toLowerCase(), a.path]), item);
+    }
     mentions(item, a.tickets);
+  }
+  for (const trace of k.endpoint_traces || []) {
+    const { method, host, path, handler, repo, revision, route_at, handler_at, ticket } = trace;
+    const apiId = host ? [method, host, path] : [method, '', path, repo];
+    const endpoint = apiByRoute.get(JSON.stringify(apiId)) || node('API', method + ' ' + path, apiId, host || repo);
+    endpoint.qualifier = host || repo;
+    const shortRev = revision === 'worktree' ? revision : revision.slice(0, 12);
+    const part = node('Handler', handler, [apiId, repo, revision, handler, cite(route_at), cite(handler_at)],
+      [method + ' ' + path, repo + ' @ ' + shortRev, handler_at.at].join(' · '));
+    part.qualifier = repo + ' @ ' + shortRev + ' · ' + handler_at.at;
+    const origin = [ticket, repo, revision === 'worktree' ? 'worktree at capture' : 'session-cited commit ' + revision].join(' · ');
+    connect(endpoint, part, 'Handled by', 'Handles',
+      [origin, 'Route registration · ' + cite(route_at), 'Handler definition · ' + cite(handler_at)].join('\n'));
+    part.hasTable = part.hasTable || trace.accesses.length > 0;
+    mentions(endpoint, [ticket]);
+    mentions(part, [ticket]);
+    for (const access of trace.accesses) {
+      const name = access.table.toLowerCase(), db = access.db || '';
+      const match = db ? dbTables.get(JSON.stringify([db.toLowerCase(), name])) : names.get(name);
+      const known = match && match.label.toLowerCase() === name ? match : null;
+      const table = known || node('Table', access.table, ['trace', db, access.table, db ? '' : repo], db || repo);
+      if (!known) table.qualifier = db || repo;
+      const notes = [origin, 'Handler definition · ' + cite(handler_at),
+        ...access.via.map(site => 'Call site · ' + cite(site)), 'Table access · ' + cite(access.at)];
+      if (access.mapping_at) notes.push('Table mapping · ' + cite(access.mapping_at));
+      connect(part, table, ...ACCESS[access.operation], notes.join('\n'));
+      mentions(table, [ticket]);
+    }
   }
   for (const i of k.integrations) {
     mentions(node('Integration', i.system, [i.system, i.artifact], [i.artifact, i.notes].filter(Boolean).join(' · ')), i.tickets);
@@ -112,13 +154,14 @@ function Neighborhood({ item }) {
       <div class="kn-origin">
         <${TypeLabel} item=${item} /><h3>${item.label}</h3>
         ${item.detail ? html`<p class="small">${item.detail}</p>` : null}
+        ${item.kind === 'Handler' && !item.hasTable ? html`<p class="small muted">No table access cited.</p>` : null}
         ${item.link ? html`<a class="small" href=${item.link}>${{ Ticket: 'Open ticket', Table: 'View table', API: 'View API catalog' }[item.kind]}</a>` : null}
         ${item.kind === 'Ticket' ? html`<a class="small" href=${href('graph', '', { ticket: item.label })}>Trace requirement evidence</a>` : null}
       </div>
       ${edges.length ? html`<ul class="kn-neighbors">${edges.slice(start, start + PAGE).map(({ to, verb, note }) =>
         html`<li key=${JSON.stringify([to.id, verb, note])}><div class="kn-edge"><span>${verb}</span></div>
           <div class="kn-neighbor"><a href=${address(to.id)}><${TypeLabel} item=${to} />
-            <strong>${to.label}</strong>${to.kind === 'API' && to.detail ? html`<small>${to.detail}</small>` : null}</a>
+            <strong>${to.label}</strong>${['API', 'Handler'].includes(to.kind) && to.detail ? html`<small>${to.detail}</small>` : null}</a>
             ${note ? html`<details><summary>Link evidence</summary><p>${note}</p></details>` : null}
           </div></li>`)}</ul>` : html`<p class="muted small">No connections recorded for this item.</p>`}
     </div>
