@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Changed
+- Companion accepts explicitly configured repository symlinks when creating and reopening tasks by comparing resolved repository locations.
 - Ticket graphs open the first available requirement trace and show recorded catalog connections for tickets without criteria. The DB map resolves column references to their owning tables.
 - Offline ticket exports and selected share sections load their saved evidence before redaction. Focused ticket tabs show recorded counts before loading details. Session recall includes endpoint traces, and Gemini completion reviews preserve the description of each mapped evidence observation.
 - Knowledge Connections and ticket DB flow notes now trace an HTTP endpoint through its handler to each cited table operation, with repository, revision, file and line evidence. [Capture and navigation](docs/dashboard.md#knowledge-connections).

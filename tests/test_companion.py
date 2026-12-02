@@ -32,6 +32,20 @@ class CompanionTest(Isolated, unittest.TestCase):
     def create(self):
         return companion.create("ABC-1001", self.repo, "https://jira.acme.test", [{"id": "ac1", "text": "Expected behavior"}])
 
+    def test_configured_repository_symlink_can_create_and_resume(self):
+        alias = os.path.join(common.home(), "repo-alias")
+        try:
+            os.symlink(self.repo, alias, target_is_directory=True)
+        except OSError:
+            self.skipTest("repository symlinks unavailable")
+        self.cfg["watched_repos"] = [alias]
+        self.cfg["profile"]["repos"] = [alias]
+        write_config(common.home(), self.cfg)
+        rec = companion.create("ABC-1001", alias, "https://jira.acme.test",
+                               [{"id": "ac1", "text": "Expected behavior"}])
+        self.assertEqual(rec["binding"]["location"], os.path.realpath(self.repo))
+        self.assertEqual(companion.get(rec["id"])["id"], rec["id"])
+
     def test_restart_restores_exact_manual_plan_and_resume_is_read_only(self):
         rec = self.create()
         rec = companion.save_plan(rec["id"], rec["revision"], plan_body())
