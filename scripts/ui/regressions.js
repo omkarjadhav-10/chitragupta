@@ -1,5 +1,48 @@
 // Focused browser regressions; also included in the full browser check.
 const cases = {
+  async connections(browser, base, check) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    try {
+      const page = await ctx.newPage();
+      const catalog = {
+        tables: [{ name: 'shop.orders', db: 'shop', tickets: ['ABC-1001'] },
+          { name: 'archive.orders', db: 'archive', tickets: [] }],
+        apis: [{ method: 'GET', path: '/orders', host: 'a.acme.test', tickets: ['ABC-1001'] },
+          { method: 'GET', path: '/orders', host: 'b.acme.test', tickets: [] }],
+        integrations: [{ system: 'Payment gateway', tickets: [] }],
+        relations: [{ from: 'orders.id', to: 'shop.orders.id', kind: 'join', evidence: 'Recorded join', tickets: [] }],
+        writers: [{ table: 'shop.orders', reads: [],
+          writes: [{ component: 'OrderService.create', column: 'status', change: 'Set on insert', tickets: ['ABC-1001'] }] }]
+      };
+      await page.route('**/api/knowledge', route => route.fulfill({ json: catalog }));
+      await page.goto(base + '#/knowledge?tab=connections');
+      const map = page.locator('.kn-map');
+      await map.getByRole('heading', { name: 'ABC-1001', exact: true }).waitFor();
+      check(await map.getByRole('link', { name: /GET .*orders/ }).count() === 1,
+        'a ticket links only to the recorded API host');
+      await map.getByRole('link', { name: 'Table shop.orders', exact: true }).click();
+      check(await map.getByText('Written by', { exact: true }).isVisible(), 'table shows the reverse write relationship');
+      await map.getByText('Link evidence', { exact: true }).click();
+      check(await map.getByText('status · Set on insert').isVisible(), 'the write has its recorded column and change');
+      await map.getByRole('link', { name: /Component OrderService.create/ }).focus();
+      await page.keyboard.press('Enter');
+      await map.getByRole('heading', { name: 'OrderService.create' }).waitFor();
+      check(await map.getByText('Writes', { exact: true }).isVisible(), 'keyboard traversal shows the forward relationship');
+      await page.reload();
+      await map.getByRole('heading', { name: 'OrderService.create' }).waitFor();
+      await page.goBack();
+      await map.getByRole('heading', { name: 'shop.orders' }).waitFor();
+      check(await map.getByRole('link', { name: 'DB reference orders.id', exact: true }).count() === 0,
+        'an ambiguous short table name is never assigned to either same-named table');
+      await page.getByLabel('Only unlinked items').check();
+      check(await page.locator('.kn-index').getByRole('link', { name: /ABC-1001/ }).count() === 0,
+        'the unlinked filter removes items with recorded edges from the index');
+      await page.getByLabel('Find an item').fill('Payment');
+      await page.locator('.kn-index').getByRole('link', { name: /Payment gateway/ }).click();
+      check(await map.getByText('No connections recorded for this item.').isVisible(), 'isolated integration stays discoverable');
+      check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'connection map fits mobile width');
+    } finally { await ctx.close(); }
+  },
   async summary(browser, base, check) {
     const ctx = await browser.newContext();
     try {

@@ -27,6 +27,8 @@ The Companion ([companion.md](companion.md)) turns a ticket into a recoverable t
 
 Branch delivery checks use Git evidence. Activity-derived time is approximate. A versioned stable runtime survives plugin path changes. Runtime code uses Python's standard library; the dashboard uses JavaScript modules and vendored Preact without a frontend build step.
 
+The Knowledge Connections tab builds a one-hop diagram from the existing local catalog projection. Tickets in the map link to the Evidence Graph for requirement-level traces.
+
 The dashboard follows the quiet Mix design: top navigation, a Day Line and worklog ledger, evidence in ticket margins, and locally bundled Source Serif 4 / IBM Plex Sans fonts. Night ink is the default theme; explicit browser preferences remain respected. Standalone ticket exports embed both fonts and their license notices. Browser checks select each theme explicitly and cover both at 1440, 1280 and 900 pixels.
 
 ## Development Priorities

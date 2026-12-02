@@ -15,7 +15,7 @@ const PAGES = [['today', '#/today'], ['day', '#/day/' + today], ['tickets', '#/t
   ['releases', '#/releases'], ['releases-month', '#/releases?month=' + lastMonth],
   ['ticket-branches', '#/tickets/ABC-1001?tab=branches'], ['ticket-dbflow', '#/tickets/ABC-1001?tab=dbflow'],
   ['ticket-requests', '#/tickets/ABC-1001?tab=requests'], ['timesheet', '#/timesheet?day=' + today], ['knowledge', '#/knowledge'],
-  ['knowledge-apis', '#/knowledge?tab=apis'], ['search', '#/search?q=order'], ['health', '#/health'], ['setup', '#/setup'],
+  ['connections', '#/knowledge?tab=connections'], ['knowledge-apis', '#/knowledge?tab=apis'], ['search', '#/search?q=order'], ['health', '#/health'], ['setup', '#/setup'],
   ['settings', '#/settings'], ['db', '#/db'], ['db-table', '#/db/shop.orders'], ['team', '#/team'],
   ['progress', '#/progress'], ['progress-day', '#/progress?date=' + today], ['profile', '#/profile'], ['history', '#/history']]
   .concat(process.env.CG_UI_GRAPH ? [['graph', '#/graph?ticket=ABC-1001'], ['graph-empty', '#/graph?ticket=ABC-1002']] : []);

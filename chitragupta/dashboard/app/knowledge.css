@@ -1,0 +1,50 @@
+/* Knowledge connections. Native links also serve as the diagram's keyboard and text representation. */
+.kn-explorer { display: grid; grid-template-columns: minmax(12rem, 17rem) minmax(0, 1fr); gap: var(--s5); }
+.kn-index, .kn-map { min-width: 0; }
+.kn-index label { display: block; font-weight: 600; margin-bottom: var(--s1); }
+.kn-index input[type="search"] { width: 100%; }
+.kn-index .kn-unlinked { display: flex; align-items: center; gap: var(--s2); margin: var(--s2) 0 0;
+  font-size: var(--fs-s); font-weight: 400; }
+.kn-index ul, .kn-neighbors { list-style: none; margin: 0; padding: 0; }
+.kn-index ul { max-height: 33rem; overflow: auto; margin-top: var(--s2); padding: 3px; }
+.kn-index a, .kn-neighbor a { display: grid; gap: 2px; padding: var(--s2) var(--s3); color: var(--ink); text-decoration: none; overflow-wrap: anywhere; }
+.kn-index a { border-left: 2px solid transparent; }
+.kn-index a:hover, .kn-neighbor a:hover { background: var(--sunk); }
+.kn-index a[aria-current] { background: var(--accent-soft); border-color: var(--accent); }
+.kn-type { display: inline-flex; align-items: center; gap: var(--s1); font-size: var(--fs-xs); color: var(--ink-2); }
+.kn-map { align-self: start; border: 1px solid var(--rule); border-radius: var(--r-card); }
+.kn-map-head, .kn-pager { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--s2);
+  padding: var(--s3) var(--s4); }
+.kn-map-head { border-bottom: 1px solid var(--rule); }
+.kn-diagram { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: center;
+  padding: var(--s4); background-image: radial-gradient(var(--rule) 1px, transparent 1px); background-size: 14px 14px; }
+.kn-origin, .kn-neighbor { min-width: 0; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--rule-strong);
+  border-radius: var(--r-card); }
+.kn-origin { padding: var(--s4); border: 2px solid var(--accent); }
+.kn-origin h3 { font-size: var(--fs-l); margin: var(--s1) 0; }
+.kn-origin a { display: block; width: fit-content; margin-top: var(--s1); }
+.kn-neighbors { position: relative; padding-left: var(--s5); }
+.kn-neighbors::before, .kn-edge::before { content: ''; position: absolute; top: 50%; height: 1px; background: var(--rule-strong); }
+.kn-neighbors::before { left: 0; width: var(--s5); }
+.kn-neighbors li { position: relative; display: grid; align-items: center; grid-template-columns: minmax(4.5rem, 1fr) minmax(0, 2fr); padding-block: var(--s1); }
+.kn-neighbors li::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; border-left: 1px solid var(--rule-strong); }
+.kn-neighbors li:first-child::before { top: 50%; }
+.kn-neighbors li:last-child::before { bottom: 50%; }
+.kn-edge { position: relative; text-align: center; color: var(--ink-2); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.kn-edge::before { left: 0; right: 0; }
+.kn-edge span { position: relative; padding: 0 3px; background: var(--surface); }
+.kn-neighbor strong { font-size: var(--fs-s); }
+.kn-neighbor details { padding: 0 var(--s3) var(--s2); font-size: var(--fs-xs); color: var(--ink-2); }
+.kn-neighbor details p { margin: var(--s1) 0 0; }
+.kn-isolated { gap: var(--s4); }
+.kn-pager { border-top: 1px solid var(--rule); }
+@media (max-width: 900px) {
+  .kn-explorer { grid-template-columns: minmax(0, 1fr); }
+  .kn-index ul { max-height: 9rem; }
+}
+@media (max-width: 560px) {
+  .kn-diagram { grid-template-columns: minmax(0, 1fr); }
+  .kn-neighbors { padding: var(--s3) 0 0 var(--s3); }
+  .kn-neighbors::before { top: 0; left: var(--s3); width: 1px; height: var(--s3); }
+  .kn-neighbors li:first-child::before { top: 0; }
+}
