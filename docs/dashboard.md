@@ -226,4 +226,4 @@ JSON responses use standard-library gzip when the client accepts it and compress
 
 ### Opening feedback
 
-`/cg:dashboard` prints opening progress immediately. The browser displays a loading indicator while the app starts. Database, Companion and Evidence Graph code loads when its page is opened, reducing the initial Today page work. A failed deferred page load offers Retry. Loading animation respects reduced-motion settings.
+`/cg:dashboard` prints opening progress immediately. The browser displays an opening daily ledger while the app starts, with turning pages and appearing record lines. Database, Companion and Evidence Graph code loads when its page is opened, reducing the initial Today page work. A failed deferred page load offers Retry. Loading animation respects reduced-motion settings.

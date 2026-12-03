@@ -38,7 +38,7 @@ function lazyPage(load, name) {
     if (state.Page) return html`<${state.Page} ...${props} />`;
     return html`<${Desk}><div class="startup" role="status">
       ${state.error ? html`<p>This page could not load.</p><button class="btn" onClick=${() => setAttempt(attempt + 1)}>Retry</button>`
-        : html`<span class="startup-spinner" aria-hidden="true"></span><p>Loading page…</p>`}
+        : html`<span class="startup-book" aria-hidden="true"><span class="ledger-cover"></span><span class="ledger-page ledger-left"></span><span class="ledger-page ledger-right"></span><span class="ledger-page ledger-turn"></span><span class="ledger-ribbon"></span></span><p>Loading page…</p>`}
     </div></${Desk}>`;
   };
 }

@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Changed
+- Dashboard loading uses an opening daily ledger with turning pages and appearing record lines, with a still book for reduced-motion preferences.
 - Dashboard startup defers database, Companion and graph page code until navigation. Opening prints immediate progress, and the page shows a reduced-motion-aware loading indicator during startup and deferred page loads.
 - Terminal Companion search includes repository names, shows loaded-match counts and offers Clear search. Task details expand to show rationale, criteria and blockers.
 - `/cg:today` instructions use the configured send time and describe cached worklog previews accurately.

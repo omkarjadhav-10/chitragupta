@@ -10,7 +10,12 @@ const cases = {
       await page.route('**/app/main.js', async route => { await gate; await route.continue(); });
       await page.goto(base + '#/today', { waitUntil: 'commit' });
       await page.getByText('Opening Chitragupta…', { exact: true }).waitFor();
-      check(true, 'startup feedback appears before the app module loads');
+      check(await page.locator('.startup-book').isVisible(), 'opening ledger appears before the app module loads');
+      check(await page.locator('.ledger-turn').evaluate(el => getComputedStyle(el).animationName) === 'ledger-open', 'ledger pages animate');
+      await page.screenshot({ path: require('path').join(require('os').tmpdir(), 'chitragupta-ledger.png') });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      check(await page.locator('.ledger-turn').evaluate(el => getComputedStyle(el).animationName) === 'none', 'reduced motion uses a still ledger');
+      await page.screenshot({ path: require('path').join(require('os').tmpdir(), 'chitragupta-ledger-loading.png') });
       release();
       await page.locator('.day-total').waitFor();
       check(!loaded.some(url => /pages\/(db|companion|graph)\.js/.test(url)), 'Today skips the three large feature modules');
@@ -19,7 +24,7 @@ const cases = {
       check(loaded.some(url => url.endsWith('/pages/graph.js')), 'graph module loads when its route opens');
       await page.goto(base + '#/today');
       await page.locator('.day-total').waitFor();
-      check(await page.locator('.startup-spinner').count() === 0, 'loading animation clears after navigation');
+      check(await page.locator('.startup-book').count() === 0, 'loading animation clears after navigation');
     } finally { release(); await page.close(); }
   },
   async graphVisibility(browser, base, check) {
