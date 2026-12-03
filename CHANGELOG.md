@@ -5,6 +5,9 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Changed
+- `/cg:today` instructions use the configured send time and describe cached worklog previews accurately.
+- `/cg:check` rejects an invalid ticket argument before starting a repository check.
+- `/cg:trace` checks the current ticket scope before showing saved database flows or QA examples.
 - Companion accepts explicitly configured repository symlinks when creating and reopening tasks by comparing resolved repository locations.
 - Ticket graphs open the first available requirement trace and show recorded catalog connections for tickets without criteria. The DB map resolves column references to their owning tables.
 - Offline ticket exports and selected share sections load their saved evidence before redaction. Focused ticket tabs show recorded counts before loading details. Session recall includes endpoint traces, and Gemini completion reviews preserve the description of each mapped evidence observation.

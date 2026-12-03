@@ -25,7 +25,7 @@ Today so far, from Chitragupta's data home:
 Present it briefly:
 
 1. The time table as it is (times are approximate, from Claude Code activity; the background tick refreshes them every 5 minutes).
-2. The Jira worklog preview: say it is what the 20:00 message would contain if the day ended now. It used no Jira call and no model, so descriptions are the recorded lines, not the condensed ones.
+2. The Jira worklog preview: use the send time printed by the command. It reads cached Jira facts and any saved condensed descriptions. Preserve its notes about pending condensation and data freshness. No Jira or model call happens during this preview.
 3. If they passed a date (`$ARGUMENTS`), run `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli today --date <YYYY-MM-DD>` and show that day instead.
 4. To change tonight's message (extra time, a meeting, leave, a half day), point to `/cg:log`.
 
