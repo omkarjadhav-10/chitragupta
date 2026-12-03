@@ -356,6 +356,11 @@ def _sources(cfg):
     out.append({"id": "jev", "label": "Jev evaluation", "state": "Unavailable", "observed_at": None, "success_at": None,
                 "completeness": "unavailable", "freshness": "unknown", "access": "blocked",
                 "recovery": jev.UNAVAILABLE + "; manual review stays available"})
+    gwhy = geminireview.unavailable(cfg)  # setup only: reading never sends a request
+    out.append({"id": "gemini", "label": "Gemini review", "state": "Not configured" if gwhy else "Configured",
+                "observed_at": None, "success_at": None, "completeness": "not_configured" if gwhy else "partial",
+                "freshness": "unknown", "access": "not_configured" if gwhy else "configured",
+                "recovery": gwhy or "Advisory reviews run only when you request one on the Companion page"})
     return out
 
 
@@ -368,6 +373,7 @@ def capabilities(cfg):
                              "reason": why + "; a manual new version stays available" if why else ""},
             "manual_plan": {"available": True, "reason": ""},
             "jev": {"available": False, "reason": jev_why},
+            "gemini": {"available": not geminireview.unavailable(cfg), "reason": geminireview.unavailable(cfg)},
             "direct_execution": {"available": False, "reason": "Direct session dispatch is unavailable; use the "
                                                                "reviewed copy (Prepared; not submitted)"},
             "copy_handoff": {"available": True, "reason": ""},
@@ -1239,7 +1245,9 @@ def jobs(args):
         budget = modelbudget.companion_summary(cfg)
         budget = {k: budget.get(k) for k in ("day", "cap", "remaining", "plan_call_ceiling", "plan_reason")} | \
             {"unknown": len(budget.get("unknown") or []), "jev": {k: (budget.get("jev") or {}).get(k)
-                                                                 for k in ("daily", "per_task", "used", "reason")}}
+                                                                 for k in ("daily", "per_task", "used", "reason")},
+                                         "gemini": {k: (budget.get("gemini") or {}).get(k)
+                                                    for k in ("used", "call_ceiling", "reason")}}
     except (OSError, ValueError, TypeError):
         budget = {"remaining": None, "plan_reason": "Budget ledger unavailable"}
     out.update(workflow=rec["id"], revision=rec["revision"], stage=rec["stage"],

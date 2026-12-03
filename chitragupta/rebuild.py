@@ -165,6 +165,9 @@ class Rebuild:
         from . import migrate
         paths = [S.ticket_path(t) for t in self.keys] + [S.day_path(d) for d in days]
         paths += [S.catalog_path(), common.wl("state.json")] + [common.hp("tickets", t) for t in self.keys]
+        # the versions compacted out of the ticket file and its Evidence Graph record change with it too
+        paths += [common.hp("data", "history", t + ".jsonl") for t in self.keys]
+        paths += [common.hp("data", "graph", t + ".json") for t in self.keys]
         return migrate._backup_tree(paths, "rebuild")
 
     def archive(self, reason):

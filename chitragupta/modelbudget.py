@@ -335,9 +335,11 @@ def companion_summary(cfg):
     daily, per_task = jev_caps(cfg)
     plan, why = call_ceiling(cfg, "companion_plan")
     jcall, jwhy = call_ceiling(cfg, "jev")
+    gcall, gwhy = call_ceiling(cfg, "gemini")
     return {"day": day, "cap": cap, "other_spend": other, "companion": committed,
             "remaining": round(max(0.0, cap - other - committed), 4), "by_purpose": rows,
             "jev": {"daily": daily, "per_task": per_task, "used": _committed(entries, day, "jev"),
                     "call_ceiling": jcall, "reason": jwhy},
             "plan_call_ceiling": plan, "plan_reason": why,
+            "gemini": {"used": _committed(entries, day, "gemini"), "call_ceiling": gcall, "reason": gwhy},
             "unknown": sorted(k for k, e in entries.items() if e.get("state") == "unknown")}

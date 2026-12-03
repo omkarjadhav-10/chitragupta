@@ -93,6 +93,19 @@ class TestUnitsAndRanking(IdxBase):
             d = self.days["day"]
             self.assertEqual((day["href"], day["path"]), ("#/day/" + d, "daily/%s/%s/%s.md" % (d[:4], d[5:7], d)))
 
+    def test_scope_keeps_a_shared_unit_for_any_ticket_in_scope(self):
+        from unittest import mock
+        fn = self.ix._scope_fn(["ABC-1005"])
+        self.assertEqual(fn("ABC-1005", "ABC-1005"), 0)  # tied only to an out-of-scope ticket
+        self.assertEqual(fn("ABC-1005", "ABC-1005,ABC-1001"), 1)  # a table two tickets touched: kept for the other
+        self.assertEqual(fn("", ""), 1)  # tied to no ticket
+        self.ix.update()
+        for engine in self.engines():
+            with mock.patch.object(self.ix, "_outside", return_value=["ABC-1005"]):
+                self.assertEqual(self.all_results("flaky cart", engine=engine), [])
+                self.assertTrue(self.all_results("order", engine=engine))
+                self.assertFalse([r for r in self.all_results("order", engine=engine) if r["ticket"] == "ABC-1005"])
+
     def test_exact_key_first_and_filters(self):
         self.ix.update()
         for engine in self.engines():

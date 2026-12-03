@@ -148,6 +148,29 @@ def detail_text(d, changes=None):
     return lines
 
 
+def gemini_lines(g, kind_label):
+    """A Gemini Decision 1 review as the dashboard shows it: setup, the latest request, the recorded answers."""
+    if not g:
+        return []
+    lines = ["Gemini Decision 1 (%s, advisory):" % kind_label]
+    if g.get("setup"):
+        lines.append("  Not set up: " + g["setup"])
+    if g.get("state"):
+        lines.append("  Latest request: %s%s" % (str(g["state"]).replace("_", " "),
+                                                 (" — " + g["reason"]) if g.get("reason") else ""))
+    rep = g.get("report")
+    if rep:
+        lines.append("  %s · Jira snapshot %s · reviewed %s" % (
+            "Historical review (inputs changed since)" if g.get("stale") else "Recorded review",
+            rep.get("jira_fetched_at") or "time unknown", rep.get("at") or "time unknown"))
+        labels = rep.get("labels") or {}
+        for cid, status in list((rep.get("answers") or {}).items())[:30]:
+            lines.append("  - %s %s%s" % (cid, status, (": " + labels[cid]) if labels.get(cid) else ""))
+    elif not g.get("setup") and not g.get("state"):
+        lines.append("  No review requested yet (request one on the dashboard's Companion page).")
+    return lines
+
+
 def review_text(r):
     ev = r["evaluation"]
     lines = ["Jev Review · %s · selected %s" % (r["ticket"], _short(r["selected_plan"]) or "none"),
@@ -172,6 +195,9 @@ def review_text(r):
             ex["target"]["repository"]))
         for risk in ex["risks"][:5]:
             lines.append("  risk: " + risk)
+    g = gemini_lines(r.get("gemini"), "plan coverage against Jira")
+    if g:
+        lines += [""] + g
     lines.append("")
     lines.append(DASHBOARD)
     return lines
@@ -190,6 +216,9 @@ def verification_text(v):
         lines.append("  " + row["applicability"])
     if v.get("cursor"):
         lines.append("More: cli companion verification %s --cursor %s" % (v["workflow"], v["cursor"]))
+    g = gemini_lines(v.get("gemini"), "completion against Jira and mapped evidence")
+    if g:
+        lines += [""] + g
     return lines
 
 
