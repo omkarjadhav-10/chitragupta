@@ -17,7 +17,7 @@ One full-text index over your data home answers the dashboard's Search page and 
 | `table` | table: name, database, purpose, columns (from the QA schema cards) | Knowledge → DB map | `knowledge/db-tables.md` |
 | `dblink` | DB link: a catalog relation, or a link in the QA link map | Knowledge → DB map | `knowledge/db-map.md` |
 | `integration` | integration: system, artifact, notes | Knowledge → Integrations | `knowledge/integrations.md` |
-| `day` | daily file | `#/day/<date>` | `daily/<yyyy>/<mm>/<date>.md` |
+| `day` | daily file | `#/day/<date>` (opens the Worklog's day view) | `daily/<yyyy>/<mm>/<date>.md` |
 | `dbobject` | database object you may see: qualified name, kind, connection, environment, column names and types | Database (a flow from it) | `data/db/graph/nodes.json` |
 | `dbflow` | saved database flow: title, environment, step labels | Database → the flow | `data/db/flows/<id>.json` |
 | `dbinvestigation` | one of **your** record investigations: its flow, environment, step objects and statuses | Database → Record journey | `data/db/investigations/<id>.json` |

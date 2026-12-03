@@ -1,22 +1,24 @@
 // Timesheet: a month heatmap (hours against each day's target, with leave, half days and holidays marked in words),
-// weekly bars, the selected day's tickets, and hours per ticket by week or month with a CSV export.
+// weekly bars, the selected day's tickets, and hours per ticket by week or month with a CSV export. The Worklog page's
+// Month and Week views are built from the parts exported here (TimesheetMonth, TimesheetWeek); #/timesheet now opens
+// the Worklog's month view, and TimesheetPage stays as the same content on its own page.
 import { useEffect, useMemo, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
-import { useApi, fmtMin, fmtHours, fmtDay, setParams, isoDay, parseDay, monthName, pad, plural, addDays, runAction, toast } from '../lib/core.js';
+import { useApi, fmtMin, fmtHours, fmtDay, setParams, isoDay, parseDay, monthName, pad, plural, addDays, runAction, toast, href } from '../lib/core.js';
 import { Icon, Status, Empty, Load, PageHead, TicketLink, Scroll } from '../lib/ui.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
-const KINDW = { leave: 'Leave', half_day: 'Half day', holiday: 'Holiday', extra_workday: 'Extra workday', weekend: 'Weekend', workday: 'Workday' };
-const KINDI = { leave: 'off', half_day: 'wait', holiday: 'off', extra_workday: 'info' };
+export const KINDW = { leave: 'Leave', half_day: 'Half day', holiday: 'Holiday', extra_workday: 'Extra workday', weekend: 'Weekend', workday: 'Workday' };
+export const KINDI = { leave: 'off', half_day: 'wait', holiday: 'off', extra_workday: 'info' };
 const WDS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-function monthRange(ym) {
+export function monthRange(ym) {
   const p = ym.split('-').map(Number);
   const first = new Date(p[0], p[1] - 1, 1), last = new Date(p[0], p[1], 0);
   return [isoDay(first), isoDay(last)];
 }
-function shiftMonth(ym, n) { const p = ym.split('-').map(Number); const d = new Date(p[0], p[1] - 1 + n, 1); return d.getFullYear() + '-' + pad(d.getMonth() + 1); }
-function isoWeek(s) {
+export function shiftMonth(ym, n) { const p = ym.split('-').map(Number); const d = new Date(p[0], p[1] - 1 + n, 1); return d.getFullYear() + '-' + pad(d.getMonth() + 1); }
+export function isoWeek(s) {
   const d = parseDay(s); const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
   const day = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - day);
   const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
@@ -28,7 +30,7 @@ function heat(d) {
   return r < 0.25 ? ' h1' : r < 0.6 ? ' h2' : r < 1 ? ' h3' : ' h4';
 }
 
-function Heatmap({ ym, days, sel }) {
+export function Heatmap({ ym, days, sel }) {
   const [from, to] = monthRange(ym);
   const byDate = {};
   days.forEach((d) => { byDate[d.date] = d; });
@@ -59,7 +61,7 @@ function Heatmap({ ym, days, sel }) {
   <div class="heatkey" aria-hidden="true">Less <i style="background:var(--heat-0)"></i><i style="background:var(--heat-1)"></i><i style="background:var(--heat-2)"></i><i style="background:var(--heat-3)"></i><i style="background:var(--heat-4)"></i> At or over the day's target</div>`;
 }
 
-function WeekBars({ days }) {
+export function WeekBars({ days }) {
   const weeks = {};
   days.forEach((d) => { const w = isoWeek(d.date); const x = weeks[w] || (weeks[w] = { m: 0, t: 0 }); x.m += d.minutes || 0; x.t += d.target || 0; });
   const ks = Object.keys(weeks).sort();
@@ -72,7 +74,7 @@ function WeekBars({ days }) {
 }
 
 // Mark a day: one inbox line, the same as /cg:log; the next background run (within about 5 minutes) applies it.
-function MarkDay({ d }) {
+export function MarkDay({ d }) {
   const marked = ['leave', 'half_day', 'holiday', 'extra_workday'].indexOf(d.kind) >= 0;
   const weekend = d.kind === 'weekend' || d.kind === 'extra_workday';
   const opts = [['leave', 'Leave'], ['half-day', 'Half day'], ['holiday', 'Holiday']].concat(weekend ? [['workday', 'Extra workday']] : [])
@@ -95,17 +97,17 @@ function MarkDay({ d }) {
     <p class="muted small" aria-live="polite">${done ? 'Added “' + done + '”; it shows here after the next background run (within about 5 minutes).' : 'Adds one line to inbox.md, the same as /cg:log. A sent day gets a corrected message.'}</p></form>`;
 }
 
-function DayPanel({ d }) {
+export function DayPanel({ d }) {
   if (!d) return html`<${Empty} title="Pick a day" icon="day">Select a day in the calendar to see its tickets.</${Empty}>`;
   const ks = Object.keys(d.tickets || {}).sort((a, b) => d.tickets[b] - d.tickets[a]);
   return html`<div class="card"><h3>${fmtDay(d.date)}${d.kind && d.kind !== 'workday' ? html`<${Status} kind=${KINDI[d.kind] || 'off'}>${KINDW[d.kind] || d.kind}</${Status}>` : null}</h3>
     <p>${fmtMin(d.minutes)} recorded${d.target ? ' of ' + fmtMin(d.target) + ' target' : ''}${d.note ? ' · ' + d.note : ''}</p>
     ${ks.length ? html`<ul class="other-list" style="margin-top:12px">${ks.map((k) => html`<li key=${k}><span>${k ? html`<${TicketLink} k=${k} />` : 'Other work'}</span><span>${fmtMin(d.tickets[k])}</span></li>`)}</ul>` : null}
-    <p style="margin-top:12px"><a class="btn" href=${'#/day/' + d.date}><${Icon} name="day" size=${16} />Open this day</a></p>
+    <p style="margin-top:12px"><a class="btn" href=${href('worklog', '', { date: d.date })}><${Icon} name="day" size=${16} />Open this day</a></p>
     <${MarkDay} key=${d.date + d.kind} d=${d} /></div>`;
 }
 
-function PerTicket({ period }) {
+export function PerTicket({ period }) {
   const res = useApi('/api/timesheet?period=' + period);
   return html`<section class="sec" aria-labelledby="sec-pt"><div class="sec-head"><h2 id="sec-pt">Hours per ticket</h2><span class="grow"></span>
     <div class="seg" role="group" aria-label="Group by">${[['week', 'By ISO week'], ['month', 'By month']].map(([v, l]) => html`<button key=${v} type="button" aria-pressed=${period === v ? 'true' : 'false'} onClick=${() => setParams({ period: v === 'week' ? '' : v })}>${l}</button>`)}</div>
@@ -122,13 +124,25 @@ function PerTicket({ period }) {
     }}</${Load}></section>`;
 }
 
-export function TimesheetPage({ route }) {
+// The month of ?month=YYYY-MM, else of ?date=YYYY-MM-DD, else the current month.
+export function monthOf(params) {
+  if (/^\d{4}-(0[1-9]|1[0-2])$/.test(params.month || '')) return params.month;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(params.date || '')) return params.date.slice(0, 7);
   const now = new Date();
-  const ym = /^\d{4}-\d{2}$/.test(route.params.month || '') ? route.params.month : now.getFullYear() + '-' + pad(now.getMonth() + 1);
+  return now.getFullYear() + '-' + pad(now.getMonth() + 1);
+}
+
+export function MonthNav({ ym }) {
+  return html`<div class="month-actions"><button type="button" class="btn quiet" onClick=${() => setParams({ month: shiftMonth(ym, -1), day: '' })} aria-label="Previous month"><${Icon} name="left" />${monthName(shiftMonth(ym, -1))}</button>
+      <button type="button" class="btn quiet" onClick=${() => setParams({ month: shiftMonth(ym, 1), day: '' })} aria-label="Next month">${monthName(shiftMonth(ym, 1))}<${Icon} name="right" /></button></div>`;
+}
+
+// Everything the Timesheet page shows under its heading: totals, the month calendar with the selected day (?day=), the
+// weeks, days off and hours per ticket. p / n move a month while it is on screen.
+export function TimesheetMonth({ route, ym, dayHref }) {
   const [from, to] = monthRange(ym);
   const res = useApi('/api/calendar?from=' + from + '&to=' + to);
   const sel = route.params.day || '';
-  useEffect(() => { document.title = 'Timesheet · Chitragupta'; }, []);
   useEffect(() => {
     pageKeys.set({ p: { label: 'Previous month', run: () => setParams({ month: shiftMonth(ym, -1), day: '' }) }, n: { label: 'Next month', run: () => setParams({ month: shiftMonth(ym, 1), day: '' }) } });
     return () => pageKeys.set({});
@@ -139,27 +153,68 @@ export function TimesheetPage({ route }) {
     days.forEach((d) => { t.m += d.minutes || 0; t.target += d.target || 0; if (d.minutes) t.worked++; if (['leave', 'half_day', 'holiday', 'extra_workday'].indexOf(d.kind) >= 0) t.off.push(d); });
     return t;
   }, [days]);
+  const link = dayHref || ((day) => '#/timesheet?month=' + ym + '&day=' + day);
   const rail = html`<div class="daynav" style="margin:0 0 12px"><button type="button" class="btn icon" onClick=${() => setParams({ month: shiftMonth(ym, -1), day: '' })} aria-label="Previous month"><${Icon} name="left" /></button>
       <h2 style="margin:0" aria-live="polite">${monthName(ym)}</h2>
       <button type="button" class="btn icon" onClick=${() => setParams({ month: shiftMonth(ym, 1), day: '' })} aria-label="Next month"><${Icon} name="right" /></button></div>
     <dl class="kv"><dt>Recorded</dt><dd>${fmtMin(tot.m)}</dd><dt>Target</dt><dd>${fmtMin(tot.target)}</dd><dt>Days with work</dt><dd>${tot.worked}</dd>
       <dt>Hours per day</dt><dd>${res.data ? res.data.hours_per_day : '—'}</dd></dl>
     <h2 style="margin-top:20px">Days off and extra days</h2>
-    ${tot.off.length ? html`<ul class="rlist">${tot.off.map((d) => html`<li key=${d.date}><a href=${'#/timesheet?month=' + ym + '&day=' + d.date} aria-current=${sel === d.date ? 'true' : null}
+    ${tot.off.length ? html`<ul class="rlist">${tot.off.map((d) => html`<li key=${d.date}><a href=${link(d.date)} aria-current=${sel === d.date ? 'true' : null}
       onClick=${(e) => { e.preventDefault(); setParams({ day: d.date }); }}><span class="sw"></span><span><span class="k">${fmtDay(d.date, true)}</span><span class="t">${KINDW[d.kind]}${d.note ? ' · ' + d.note : ''}</span></span><span class="m"></span></a></li>`)}</ul>`
       : html`<p class="muted small">None this month.</p>`}
     <p class="muted small" style="margin-top:16px">Select a day to mark leave, a half day or a holiday.</p>`;
-  return html`<${Desk} className="timesheet-desk">
-    <${PageHead} title=${monthName(ym)} sub="Timesheet">
-      <div class="month-actions"><button type="button" class="btn quiet" onClick=${() => setParams({ month: shiftMonth(ym, -1), day: '' })} aria-label="Previous month"><${Icon} name="left" />${monthName(shiftMonth(ym, -1))}</button>
-      <button type="button" class="btn quiet" onClick=${() => setParams({ month: shiftMonth(ym, 1), day: '' })} aria-label="Next month">${monthName(shiftMonth(ym, 1))}<${Icon} name="right" /></button></div>
-    </${PageHead}>
+  return html`
     <div class="day-total"><div><span class="tracked-total">${fmtMin(tot.m)}</span><span class="total-target">of ${fmtMin(tot.target)}</span></div><p>${tot.worked} days with recorded work</p></div>
     <${Load} res=${res} lines=${8}>${() => html`<div class="two month-layout">
       <section class="sec" aria-labelledby="sec-heat"><div class="sec-head"><h2 id="sec-heat">Month</h2><p class="sub">Darker means closer to the day's target</p></div><${Heatmap} ym=${ym} days=${days} sel=${sel} /></section>
       <div><section class="sec" aria-labelledby="sec-sel"><h2 id="sec-sel" class="sr">Selected day</h2><${DayPanel} d=${days.find((d) => d.date === sel)} /></section>
         <section class="sec" aria-labelledby="sec-wk"><div class="sec-head"><h2 id="sec-wk">Weeks</h2><p class="sub">Bar is recorded time; the line is the target</p></div><${WeekBars} days=${days} /></section></div></div>`}</${Load}>
     <details class="more month-notes"><summary>Month totals and days off</summary>${rail}</details>
-    <${PerTicket} period=${route.params.period === 'month' ? 'month' : 'week'} />
+    <${PerTicket} period=${route.params.period === 'month' ? 'month' : 'week'} />`;
+}
+
+// Monday of the week that holds the day.
+export function weekStart(day) { return addDays(day, -((parseDay(day).getDay() + 6) % 7)); }
+
+export function WeekNav({ start }) {
+  return html`<div class="month-actions"><button type="button" class="btn quiet" onClick=${() => setParams({ date: addDays(start, -7), day: '' })}><${Icon} name="left" />Previous week</button>
+      <button type="button" class="btn quiet" onClick=${() => setParams({ date: addDays(start, 7), day: '' })}>Next week<${Icon} name="right" /></button></div>`;
+}
+
+// One ISO week from the same parts: its total against the target, each day (select one to see its tickets and mark
+// it, or open its worklog), the week's bar and hours per ticket by ISO week with the CSV export. p / n move a week.
+export function TimesheetWeek({ route, start }) {
+  const end = addDays(start, 6);
+  const res = useApi('/api/calendar?from=' + start + '&to=' + end);
+  const sel = route.params.day || '';
+  useEffect(() => {
+    pageKeys.set({ p: { label: 'Previous week', run: () => setParams({ date: addDays(start, -7), day: '' }) }, n: { label: 'Next week', run: () => setParams({ date: addDays(start, 7), day: '' }) } });
+    return () => pageKeys.set({});
+  }, [start]);
+  const days = (res.data && res.data.days) || [];
+  const tot = days.reduce((t, d) => ({ m: t.m + (d.minutes || 0), target: t.target + (d.target || 0), worked: t.worked + (d.minutes ? 1 : 0) }), { m: 0, target: 0, worked: 0 });
+  return html`
+    <div class="day-total"><div><span class="tracked-total">${fmtMin(tot.m)}</span><span class="total-target">of ${fmtMin(tot.target)}</span></div><p>${plural(tot.worked, 'day')} with recorded work · ${isoWeek(start).replace('-W', ' week ')}</p></div>
+    <${Load} res=${res} lines=${6}>${() => html`<div class="two month-layout">
+      <section class="sec" aria-labelledby="sec-wdays"><div class="sec-head"><h2 id="sec-wdays">Days</h2><p class="sub">Select a day to see its tickets or mark it</p></div>
+        <ul class="week-days">${days.map((d) => {
+          const kind = d.kind && d.kind !== 'workday' ? d.kind : '';
+          return html`<li key=${d.date}><button type="button" class="week-day" aria-pressed=${sel === d.date ? 'true' : 'false'} onClick=${() => setParams({ day: sel === d.date ? '' : d.date })}>
+            <span class="wd-n">${fmtDay(d.date, true)}</span><span class="wd-k">${kind ? KINDW[kind] || kind : ''}${d.note ? ' · ' + d.note : ''}</span>
+            <span class="wd-h">${d.minutes ? fmtMin(d.minutes) : '—'}${d.target ? ' / ' + fmtMin(d.target) : ''}</span></button>
+            <a class="wd-open" href=${href('worklog', '', { date: d.date })} aria-label=${'Open the worklog of ' + fmtDay(d.date)}>Day ›</a></li>`;
+        })}</ul></section>
+      <div><section class="sec" aria-labelledby="sec-sel"><h2 id="sec-sel" class="sr">Selected day</h2><${DayPanel} d=${days.find((d) => d.date === sel)} /></section>
+        <section class="sec" aria-labelledby="sec-wk"><div class="sec-head"><h2 id="sec-wk">The week</h2><p class="sub">Bar is recorded time; the line is the target</p></div><${WeekBars} days=${days} /></section></div></div>`}</${Load}>
+    <${PerTicket} period=${route.params.period === 'month' ? 'month' : 'week'} />`;
+}
+
+export function TimesheetPage({ route }) {
+  const ym = monthOf(route.params);
+  useEffect(() => { document.title = 'Timesheet · Chitragupta'; }, []);
+  return html`<${Desk} className="timesheet-desk">
+    <${PageHead} title=${monthName(ym)} sub="Timesheet"><${MonthNav} ym=${ym} /></${PageHead}>
+    <${TimesheetMonth} route=${route} ym=${ym} />
   </${Desk}>`;
 }

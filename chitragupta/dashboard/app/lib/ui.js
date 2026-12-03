@@ -65,23 +65,29 @@ export function Status({ kind, children, quiet }) {
 }
 
 // ------------------------------------------------------------------ copy
+// Success is shown only once the clipboard confirms it; focus stays on the button. When the clipboard refuses, the
+// text appears beside the button, selectable, so it can still be copied by hand.
 export function CopyButton({ text, label, what, quiet, primary, kbd }) {
   const [done, setDone] = useState(false);
+  const [failed, setFailed] = useState(false);
   const timer = useRef(0);
   useEffect(() => () => clearTimeout(timer.current), []);
   const go = (e) => {
     e.preventDefault();
     copyText(text == null ? '' : String(text)).then(() => {
       setDone(true);
+      setFailed(false);
       toast('Copied' + (what ? ' ' + what : '') + ' to the clipboard', 'ok');
       clearTimeout(timer.current);
       timer.current = setTimeout(() => setDone(false), 1600);
-    }, () => toast("Couldn't copy. Select the text and press Ctrl+C.", 'bad'));
+    }, () => { setFailed(true); toast("Couldn't copy. The text is shown beside the button: select it and press Ctrl+C.", 'bad'); });
   };
   const word = done ? 'Copied' : (label || 'Copy');
   return html`<button type="button" class=${'btn copy' + (quiet ? ' quiet' : '') + (primary ? ' primary' : '') + (done ? ' done' : '')}
     onClick=${go} aria-label=${quiet ? word + (what ? ' ' + what : '') : null}>
-    <${Icon} name=${done ? 'check' : 'copy'} size=${15} />${quiet ? null : html`<span>${word}</span>`}${kbd ? html`<kbd>${kbd}</kbd>` : null}</button>`;
+    <${Icon} name=${done ? 'check' : 'copy'} size=${15} />${quiet ? null : html`<span>${word}</span>`}${kbd ? html`<kbd>${kbd}</kbd>` : null}</button>
+    ${failed ? html`<textarea class="copy-fallback" readonly rows="2" aria-label=${'Text to copy' + (what ? ': ' + what : '')}
+      onFocus=${(e) => e.currentTarget.select()} value=${text == null ? '' : String(text)}></textarea>` : null}`;
 }
 
 export function CodeBlock({ code, label, what }) {

@@ -12,7 +12,7 @@ import { HistoryPage } from './pages/history.js';
 import { ProfilePage } from './pages/profile.js';
 import { TicketsPage, TicketPage } from './pages/tickets.js';
 import { ReleasesPage } from './pages/releases.js';
-import { TimesheetPage } from './pages/timesheet.js';
+import { WorklogPage } from './pages/worklog.js';
 import { KnowledgePage } from './pages/knowledge.js';
 const DbPage = lazyPage(() => import('./pages/db.js'), 'DbPage');
 const CompanionPage = lazyPage(() => import('./pages/companion.js'), 'CompanionPage');
@@ -52,26 +52,34 @@ function TopBar() {
   const r = useStore(route);
   const more = useStore(morePagesOpen);
   const problems = healthIssues(st.data);
-  // Daily work first (Today, Tickets, Releases, History); your profile and the sources' health next to it; every other
-  // page under More (and the palette, and the g shortcuts), so nothing that existed before is out of reach.
+  // Three destinations for daily work (Today, Tickets, Worklog); Search and Settings on the right, Settings carrying
+  // the count of current problems (the details are on Health); every other page under More (and the palette, and the
+  // g shortcuts), so nothing that existed before is out of reach. Below 860 px, Pages holds every destination.
   const all = NAV.concat(NAV_END);
-  const primary = ['today', 'tickets', 'releases', 'history'].map((id) => all.find((n) => n.id === id));
-  const side = ['profile', 'health'].map((id) => all.find((n) => n.id === id));
+  const primary = ['today', 'tickets', 'worklog'].map((id) => all.find((n) => n.id === id));
+  const side = ['search', 'settings'].map((id) => all.find((n) => n.id === id));
   const secondary = all.filter((n) => !primary.includes(n) && !side.includes(n));
+  const closeMore = (focusTrigger) => {
+    morePagesOpen.set(false);
+    if (focusTrigger) { const b = document.querySelector('.more-pages'); if (b) b.focus(); }
+  };
   useEffect(() => {
     if (!more) return undefined;
     const close = (e) => { if (!e.target.closest('.top')) morePagesOpen.set(false); };
     document.addEventListener('pointerdown', close);
     return () => document.removeEventListener('pointerdown', close);
   }, [more]);
+  const count = (n) => (n.id === 'health' || n.id === 'settings') && problems.length
+    ? html`<span class="health-count">${problems.length}<span class="cnt-word"> ${problems.length === 1 ? 'problem' : 'problems'}</span></span>` : null;
   const item = (n, cls = '') => html`<a key=${n.id} class=${cls} href=${'#/' + n.id}
-    onClick=${() => morePagesOpen.set(false)} aria-current=${r.name === n.id || (r.name === 'day' && n.id === 'today') ? 'page' : null}>
-    ${n.label}${n.id === 'health' && problems.length ? html`<span class="health-count">${problems.length} ${problems.length === 1 ? 'problem' : 'problems'}</span>` : null}</a>`;
-  return html`<header class="top" onKeyDown=${(e) => { if (more && e.key === 'Escape') { morePagesOpen.set(false); document.querySelector('.more-pages').focus(); } }}>
+    onClick=${() => morePagesOpen.set(false)} aria-current=${r.name === n.id ? 'page' : null}>
+    ${n.label}${count(n)}</a>`;
+  return html`<header class="top" onKeyDown=${(e) => { if (more && e.key === 'Escape') { e.stopPropagation(); closeMore(true); } }}>
     <a class="brand" href="#/today">Chitragupta</a>
-    <nav class="primary-nav" aria-label="Pages">${primary.map((n) => item(n))}<span class="nav-gap" aria-hidden="true"></span>${side.map((n) => item(n, 'side'))}</nav>
+    <nav class="primary-nav" aria-label="Pages">${primary.map((n) => item(n))}</nav>
     <div class="top-right">
       ${conn === 'offline' ? html`<a class="offline-status" href="#/health">Offline</a>` : null}
+      <nav class="side-nav" aria-label="Search and settings">${side.map((n) => item(n, 'side'))}</nav>
       <button type="button" class="btn quiet more-pages" aria-expanded=${more ? 'true' : 'false'} aria-controls=${more ? 'more-pages' : null}
         onClick=${() => morePagesOpen.set(!more)}><span class="desktop-more">More</span><span class="mobile-more">Pages</span><${Icon} name=${more ? 'up' : 'down'} size=${14} /></button>
       <button type="button" class="cmd" onClick=${() => paletteOpen.set(true)} aria-haspopup="dialog" aria-label="Go to a page, ticket, or command" aria-keyshortcuts="Control+K">
@@ -79,7 +87,7 @@ function TopBar() {
       <button type="button" class="btn quiet icon" title=${'Theme: ' + theme} onClick=${() => setTheme(next)} aria-label=${'Theme: ' + theme + '. Switch to ' + next}>
         <${Icon} name=${theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'system'} size=${16} /></button>
     </div>
-    ${more ? html`<nav id="more-pages" class="more-nav" aria-label="More pages" onKeyDown=${(e) => { if (e.key === 'Escape') { morePagesOpen.set(false); document.querySelector('.more-pages').focus(); } }}>
+    ${more ? html`<nav id="more-pages" class="more-nav" aria-label="More pages">
       <div class="mobile-primary">${primary.concat(side).map((n) => item(n))}</div>${secondary.map((n) => item(n))}</nav>` : null}
   </header>`;
 }
@@ -169,7 +177,7 @@ function Palette() {
 // ------------------------------------------------------------------ keyboard shortcuts
 const GLOBAL_KEYS = [
   ['Ctrl K or /', 'Open the command palette'], ['?', 'Show this list'],
-  ['g then t', 'Today'], ['g then k', 'Tickets'], ['g then r', 'Releases'], ['g then y', 'History'], ['g then p', 'My progress'], ['g then s', 'Timesheet'], ['g then n', 'Knowledge'], ['g then b', 'Database'], ['g then c', 'Companion'], ['g then v', 'Evidence graph'], ['g then f', 'Search'], ['g then m', 'Team notes'],
+  ['g then t', 'Today'], ['g then k', 'Tickets'], ['g then w', 'Worklog'], ['g then r', 'Releases'], ['g then y', 'History'], ['g then p', 'My progress'], ['g then s', 'Timesheet (Worklog month)'], ['g then n', 'Knowledge'], ['g then b', 'Database'], ['g then c', 'Companion'], ['g then v', 'Evidence graph'], ['g then f', 'Search'], ['g then m', 'Team notes'],
   ['g then h', 'Health'], ['g then i', 'Profile'], ['g then u', 'Setup'], ['g then e', 'Settings'],
   ['j / k', 'Next / previous item in the side list'], ['[', 'Show or hide more pages'], ['Esc', 'Close a dialog'],
 ];
@@ -236,13 +244,12 @@ function Page() {
   }, [r.name, r.arg]);
   switch (r.name) {
     case 'today': return html`<${TodayPage} route=${r} />`;
-    case 'day': return html`<${TodayPage} route=${r} />`;
+    case 'worklog': return html`<${WorklogPage} route=${r} />`;
     case 'tickets': return r.arg ? html`<${TicketPage} key=${'t-' + r.arg} route=${r} />` : html`<${TicketsPage} route=${r} />`;
     case 'releases': return html`<${ReleasesPage} route=${r} />`;
     case 'progress': return html`<${ProgressPage} route=${r} />`;
     case 'history': return html`<${HistoryPage} route=${r} />`;
     case 'profile': return html`<${ProfilePage} route=${r} />`;
-    case 'timesheet': return html`<${TimesheetPage} route=${r} />`;
     case 'knowledge': return html`<${KnowledgePage} route=${r} />`;
     case 'db': return html`<${DbPage} route=${r} />`;
     case 'companion': return html`<${CompanionPage} />`;

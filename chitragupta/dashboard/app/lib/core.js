@@ -125,12 +125,32 @@ export function useApi(path, opts) {
 }
 
 // ------------------------------------------------------------------ routing (hash URLs)
-export const PAGES = ['today', 'tickets', 'timesheet', 'knowledge', 'search', 'health', 'setup', 'settings', 'day', 'db', 'team', 'releases', 'progress', 'profile', 'history', 'companion', 'graph'];
+export const PAGES = ['today', 'tickets', 'timesheet', 'worklog', 'knowledge', 'search', 'health', 'setup', 'settings', 'day', 'db', 'team', 'releases', 'progress', 'profile', 'history', 'companion', 'graph'];
+// Earlier addresses keep working: #/day/YYYY-MM-DD is the Worklog's day view for that date and #/timesheet its month
+// (or week) view, with every parameter kept. legacyHash() gives the address they now live at, or '' when it is current.
+export function legacyHash(hash) {
+  const raw = (hash == null ? location.hash : hash).replace(/^#\/?/, '');
+  const qi = raw.indexOf('?');
+  const parts = (qi >= 0 ? raw.slice(0, qi) : raw).split('/').filter(Boolean);
+  if (parts[0] !== 'day' && parts[0] !== 'timesheet') return '';
+  const params = new URLSearchParams(qi >= 0 ? raw.slice(qi + 1) : '');
+  const out = new URLSearchParams();
+  if (parts[0] === 'day') {
+    out.set('view', 'day');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(parts[1] || '')) out.set('date', parts[1]);
+  } else {
+    out.set('view', params.get('period') === 'week' ? 'week' : 'month');
+  }
+  params.forEach((v, k) => { if (!out.has(k)) out.set(k, v); });
+  return '#/worklog?' + out.toString();
+}
 export function parseRoute(hash) {
   if (EXPORT) return { name: 'tickets', arg: String(EXPORT.key || ''), params: {} };
   const raw = (hash == null ? location.hash : hash).replace(/^#\/?/, '');
   const qi = raw.indexOf('?');
   const path = qi >= 0 ? raw.slice(0, qi) : raw;
+  const moved = legacyHash('#/' + raw);
+  if (moved) return parseRoute(moved);
   const params = {};
   new URLSearchParams(qi >= 0 ? raw.slice(qi + 1) : '').forEach((v, k) => { params[k] = v; });
   const parts = path.split('/').filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch (e) { return p; } });
@@ -140,8 +160,14 @@ export function parseRoute(hash) {
   const arg = parts[1] ? (name === 'tickets' ? parts[1].toUpperCase() : parts[1]) : '';
   return { name, arg, params, path };
 }
+// A legacy address is replaced in place (no new history entry), so Back still leaves the page it came from.
+function canonical() {
+  const moved = EXPORT ? '' : legacyHash();
+  if (moved) { try { history.replaceState(null, '', moved); } catch (e) { /* file:// export */ } }
+}
+canonical();
 export const route = store(parseRoute());
-window.addEventListener('hashchange', () => route.set(parseRoute()));
+window.addEventListener('hashchange', () => { canonical(); route.set(parseRoute()); });
 export function href(name, arg, params) {
   let h = '#/' + name + (arg ? '/' + encodeURIComponent(arg) : '');
   const q = new URLSearchParams();
@@ -170,12 +196,14 @@ export function toast(text, kind) {
 // ------------------------------------------------------------------ clipboard
 export function copyText(text) {
   const fallback = () => new Promise((res, rej) => {
+    const back = document.activeElement;  // selecting the helper takes focus: give it back to the control after
     const ta = document.createElement('textarea');
     ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.top = '-1000px';
     document.body.appendChild(ta); ta.select();
     let ok = false;
     try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
     document.body.removeChild(ta);
+    if (back && back.focus) back.focus({ preventScroll: true });
     ok ? res() : rej(new Error('copy failed'));
   });
   return navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(text).catch(fallback) : fallback();

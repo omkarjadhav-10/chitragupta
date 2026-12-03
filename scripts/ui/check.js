@@ -11,7 +11,8 @@ const { chromium } = require('playwright-core');
 const AXE = fs.readFileSync(path.join(__dirname, 'vendor', 'axe.min.js'), 'utf8');
 const [base, today, shots] = process.argv.slice(2);
 const lastMonth = (() => { const d = new Date(+today.slice(0, 4), +today.slice(5, 7) - 2, 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); })();
-const PAGES = [['today', '#/today'], ['day', '#/day/' + today], ['tickets', '#/tickets'], ['ticket', '#/tickets/ABC-1001'],
+const PAGES = [['today', '#/today'], ['worklog', '#/worklog'], ['worklog-day', '#/worklog?date=' + today], ['worklog-week', '#/worklog?view=week&date=' + today],
+  ['worklog-month', '#/worklog?view=month&day=' + today], ['day', '#/day/' + today], ['tickets', '#/tickets'], ['ticket', '#/tickets/ABC-1001'],
   ['releases', '#/releases'], ['releases-month', '#/releases?month=' + lastMonth],
   ['ticket-branches', '#/tickets/ABC-1001?tab=branches'], ['ticket-dbflow', '#/tickets/ABC-1001?tab=dbflow'],
   ['ticket-requests', '#/tickets/ABC-1001?tab=requests'], ['timesheet', '#/timesheet?day=' + today], ['knowledge', '#/knowledge'],
@@ -146,6 +147,14 @@ async function launch() {
   await page.keyboard.press('h');
   await page.waitForTimeout(300);
   check(/#\/health/.test(page.url()), 'g then h opens Health');
+  await page.keyboard.press('g');
+  await page.keyboard.press('w');
+  await page.waitForTimeout(300);
+  check(/#\/worklog/.test(page.url()), 'g then w opens Worklog');
+  await page.keyboard.press('g');
+  await page.keyboard.press('s');
+  await page.waitForTimeout(300);
+  check(/#\/worklog\?view=month/.test(page.url()), 'g then s (Timesheet) opens the Worklog month');
   const sse = await page.evaluate(() => new Promise((res) => {
     const es = new EventSource('/api/events');
     const t = setTimeout(() => { es.close(); res(false); }, 4000);
@@ -327,18 +336,54 @@ async function launch() {
 
   console.log('redesign interactions');
   const recorded = await (await page.request.get(base + 'api/today')).json();
-  await page.setViewportSize({ width: 900, height: 900 });
+  // three primary destinations; Search and Settings on the right of the bar; everything else under More
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(base + '#/today');
+  await page.locator('#page-title').waitFor();
+  check((await page.locator('.primary-nav a').allInnerTexts()).join('|') === 'Today|Tickets|Worklog', 'primary navigation is Today, Tickets and Worklog');
+  check(/^Search\|Settings/.test((await page.locator('.side-nav a').allInnerTexts()).join('|')), 'Search and Settings sit on the right of the bar');
+  await page.setViewportSize({ width: 390, height: 900 });
   await page.getByRole('button', { name: 'Pages', exact: true }).click();
   // every page in shell.js's NAV and NAV_END lists (read from the source, so the page itself is left untouched)
   const shellSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'chitragupta', 'dashboard', 'app', 'lib', 'shell.js'), 'utf8');
   const navPages = (shellSrc.match(/^\s*\{ id: '[a-z]+', label: /gm) || []).length;
   check(await page.locator('#more-pages a').count() === navPages, 'compact navigation exposes every page');
   await page.keyboard.press('Escape');
-  check(await page.locator('#more-pages').count() === 0, 'Escape closes navigation from its trigger');
+  const closedFromTrigger = await page.locator('#more-pages').waitFor({ state: 'detached', timeout: 2000 }).then(() => true, () => false);
+  check(closedFromTrigger && await page.evaluate(() => document.activeElement && document.activeElement.classList.contains('more-pages')),
+    'Escape closes navigation from its trigger');
+  await page.getByRole('button', { name: 'Pages', exact: true }).click();
+  await page.locator('#more-pages a').first().focus();
+  await page.keyboard.press('Escape');
+  const closedFromMenu = await page.locator('#more-pages').waitFor({ state: 'detached', timeout: 2000 }).then(() => true, () => false);
+  check(closedFromMenu && await page.evaluate(() => document.activeElement && document.activeElement.classList.contains('more-pages')),
+    'Escape inside the menu closes it and returns focus to its trigger');
+  await page.setViewportSize({ width: 900, height: 900 });
+  // earlier addresses open their new home in place, and Back still leaves the page
+  await page.goto(base + '#/today');
+  await page.locator('#page-title').waitFor();
+  await page.evaluate((d) => { location.hash = '#/day/' + d; }, today);
+  await page.waitForFunction(() => /^#\/worklog\?/.test(location.hash));
+  check(page.url().includes('#/worklog?view=day&date=' + today), '#/day/<date> opens the Worklog day');
+  await page.evaluate(() => { location.hash = '#/timesheet?month=2026-01&period=month'; });
+  await page.waitForFunction(() => /view=month/.test(location.hash));
+  check(page.url().includes('#/worklog?view=month&month=2026-01&period=month'), '#/timesheet keeps its parameters in the Worklog month');
+  await page.goBack();
+  await page.waitForFunction(() => location.hash.indexOf('#/worklog?view=day') === 0);
+  await page.goBack();
+  await page.waitForFunction(() => location.hash === '#/today');
+  check(true, 'Back walks the replaced addresses without returning to the legacy ones');
+  await page.goto(base + '#/worklog');
   await page.locator('.day-records > summary').click();
   await page.locator('.dayline-span').first().click();
   check(await page.locator('.dayline-detail').isVisible(), 'Day Line stretches expose their recorded details');
+  for (const [v, label] of [['week', 'Week'], ['month', 'Month'], ['day', 'Day']]) {
+    await page.locator('.wl-views').getByRole('link', { name: label, exact: true }).click();
+    await page.waitForFunction((x) => x === 'day' ? !/view=(week|month)/.test(location.hash) : location.hash.includes('view=' + x), v);
+    const current = await page.waitForFunction((l) => { const a = document.querySelector('.wl-views a[aria-current="page"]'); return a && a.textContent === l; }, label, { timeout: 5000 })
+      .then(() => true, () => false);
+    check(current, 'Worklog ' + label + ' tab is current');
+  }
 
   await page.goto(base + '#/tickets');
   await page.getByRole('searchbox', { name: 'Filter tickets', exact: true }).fill('ABC-1001');
@@ -350,6 +395,7 @@ async function launch() {
 
   await page.goto(base + '#/timesheet?day=' + today);
   await page.locator('.markday').waitFor();
+  check(page.url().includes('#/worklog?view=month&day=' + today), 'a Timesheet bookmark opens the Worklog month with its day');
   check(await page.locator('.dcell[aria-pressed="true"]').count() === 1, 'calendar retains the selected day');
   await page.locator('.markday select').selectOption('holiday');
   await page.getByRole('textbox', { name: 'Holiday name (optional)' }).fill('Synthetic holiday');
@@ -415,11 +461,46 @@ async function launch() {
   await page.setViewportSize({ width: 900, height: 1000 });
   await page.unroute('**/api/tickets/ABC-1002');
 
+  // Today: one Continue action, a quiet day, first use
+  const progress = await (await page.request.get(base + 'api/progress')).json();
+  let progVariant;
+  await page.route('**/api/progress', (r) => r.fulfill({ json: progVariant }));
+  await page.route('**/api/tickets', (r) => r.fulfill({ json: { tickets: [] } }));
+  const act = (n) => ({ kind: 'delivery', text: 'ABC-100' + n + ': synthetic change ' + n + ' has not reached QA.', url: '', ticket: 'ABC-100' + n, why: 'assigned to you in Jira' });
+  progVariant = { ...progress, status: { state: 'ok', text: 'All sources current.', href: '' },
+    next_actions: { day_off: false, kind: 'workday', actions: [1, 2, 3, 4, 5].map(act), more: 2, verified: true, note: '' } };
+  await page.goto(base + '#/today');
+  await page.locator('.cont .btn.primary').waitFor();
+  check(await page.locator('.cont').count() === 1 && await page.locator('.cont .btn.primary').count() === 1
+    && await page.locator('.cont a.btn.primary[href="#/tickets/ABC-1001?tab=branches"]').count() === 1, 'Today shows one Continue card with one primary action, the first ranked next action');
+  check(await page.locator('.also-list li').count() === 3 && (await page.locator('.also-more').innerText()).includes('View all')
+    && await page.locator('.also-more a[href="#/tickets?alerts=1"]').count() === 1, 'Also needs you shows three rows, then the rest on Tickets');
+  check((await page.locator('.today-wl').innerText()).includes('tracked') && await page.locator('.today-wl a[href="#/worklog"]').count() === 1, 'Today has one Worklog line linking to the Worklog');
+  check(await page.locator('.worklog-ledger').count() === 0 && await page.locator('.day-records').count() === 0, 'the entries and the Day Line are on the Worklog, not Today');
+  progVariant = { ...progress, status: { state: 'ok', text: 'All sources current.', href: '' },
+    next_actions: { day_off: false, kind: 'workday', actions: [], more: 0, verified: true, note: 'Nothing from your PRs or tickets needs a next step right now.' } };
+  await page.reload();
+  await page.getByText('All caught up', { exact: true }).waitFor();
+  check(await page.locator('.today-browse a[href="#/tickets"]').count() === 1 && await page.locator('.today-also').count() === 0
+    && await page.locator('.cont .btn.primary').count() === 0, 'a quiet day says All caught up, keeps Browse tickets and omits empty sections');
+  progVariant = { ...progVariant, status: { state: 'collecting', href: '', items: ['service-api commits'], text: 'Collecting: service-api commits (the background run reads them within about 5 minutes).' } };
+  await page.reload();
+  await page.getByText('Collecting activity', { exact: true }).waitFor();
+  check(await page.getByText('All caught up', { exact: true }).count() === 0 && await page.locator('.today-browse a').count() === 1,
+    'incomplete first collection says Collecting activity, never All caught up');
+  progVariant = { ...progress, status: { state: 'setup', text: 'Tracking is not set up yet: confirm your identities and pick your repositories.', href: '#/profile' },
+    next_actions: { day_off: false, kind: 'workday', more: 0, verified: false, note: '', actions: [{ kind: 'setup', text: 'Set up tracking: confirm the email you commit with, so your commits count.', url: '#/profile?section=identity', ticket: null, why: 'no commit email is confirmed' }] } };
+  await page.reload();
+  await page.locator('.cont.setup').waitFor();
+  check((await page.locator('.cont').innerText()).includes('Set up tracking') && await page.locator('.cont a.btn.primary[href="#/profile?section=identity"]').count() === 1, 'first use offers Set up tracking with the setup route');
+  await page.unroute('**/api/progress');
+  await page.unroute('**/api/tickets');
+
   let dayVariant;
   await page.route('**/api/today', (r) => r.fulfill({ json: dayVariant }));
   const emptyDay = { ...recorded, total_minutes: 0, tickets: [], other: [], lanes: [], worklog_saved: null };
   dayVariant = { ...emptyDay, day_kind: 'workday', target_minutes: 480, worklog_preview: { kind: 'nudge', entries: [] } };
-  await page.goto(base + '#/today');
+  await page.goto(base + '#/worklog');
   await page.locator('.day-total').waitFor();
   check((await page.locator('.worklog-ledger').innerText()).includes('Nothing tracked yet today'), 'morning state has an honest empty worklog');
   dayVariant = { ...emptyDay, day_kind: 'weekend', target_minutes: null, worklog_preview: { kind: 'none', reason: 'weekend', entries: [] } };

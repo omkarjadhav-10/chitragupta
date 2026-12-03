@@ -17,22 +17,28 @@ const cases = {
       check(await page.locator('.ledger-turn').evaluate(el => getComputedStyle(el).animationName) === 'none', 'reduced motion uses a still ledger');
       await page.screenshot({ path: require('path').join(require('os').tmpdir(), 'chitragupta-ledger-loading.png') });
       release();
-      await page.locator('.day-total').waitFor();
+      await page.locator('.today-wl').waitFor();
       check(!loaded.some(url => /pages\/(db|companion|graph)\.js/.test(url)), 'Today skips the three large feature modules');
       await page.goto(base + '#/graph?ticket=ABC-1001');
       await page.locator('.egx-columns .egx-col').first().waitFor();
       check(loaded.some(url => url.endsWith('/pages/graph.js')), 'graph module loads when its route opens');
       await page.goto(base + '#/today');
-      await page.locator('.day-total').waitFor();
+      await page.locator('.today-wl').waitFor();
       check(await page.locator('.startup-book').count() === 0, 'loading animation clears after navigation');
     } finally { release(); await page.close(); }
   },
   async dashboardFocus(browser, base, check) {
     const page = await browser.newPage();
     try {
-      for (const width of [390, 1280]) {
+      for (const width of [320, 390, 768, 1280, 1440]) {
         await page.setViewportSize({ width, height: 900 });
         await page.goto(base + '#/today');
+        await page.locator('.cont, .today-focus .nact').first().waitFor();
+        check(await page.locator('.cont .btn.primary').count() <= 1, 'Today offers at most one primary action');
+        check(await page.locator('.today-wl a[href="#/worklog"]').isVisible() && await page.locator('.today-browse a[href="#/tickets"]').isVisible(),
+          'Today links to the worklog and to Browse tickets at ' + width + ' px');
+        check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Today fits viewport at ' + width + ' px');
+        await page.goto(base + '#/worklog');
         await page.locator('.day-records').waitFor();
         check(await page.locator('.dayline-section').isHidden(), 'recorded timeline starts collapsed');
         check(await page.locator('.worklog-ledger').isVisible(), 'worklog remains accessible');
@@ -40,9 +46,32 @@ const cases = {
         check(await page.locator('.dayline-section').isVisible(), 'recorded timeline opens on request');
         await page.locator('.day-records > summary').click();
         check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'focused dashboard fits viewport');
+        const copyAll = page.getByRole('button', { name: /^Copy Jira entries/ });
+        await copyAll.scrollIntoViewIfNeeded();
+        const box = await copyAll.boundingBox();
+        check(!!box && box.x >= 0 && box.x + box.width <= width, 'Copy Jira entries is reachable at ' + width + ' px');
         await page.screenshot({ path: require('path').join(require('os').tmpdir(), 'dashboard-focus-' + width + '.png'), fullPage: true });
       }
     } finally { await page.close(); }
+  },
+  async copyFallback(browser, base, check) {
+    const ctx = await browser.newContext();
+    try {
+      // a clipboard that refuses: no success is claimed, focus stays on the button and the text becomes selectable
+      await ctx.addInitScript(() => {
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText: () => Promise.reject(new Error('denied')) } });
+        document.execCommand = () => false;
+      });
+      const page = await ctx.newPage();
+      await page.goto(base + '#/worklog');
+      const copy = page.getByRole('button', { name: /^Copy Jira entries/ });
+      await copy.click();
+      const fallback = page.locator('.entry-foot textarea.copy-fallback');
+      await fallback.waitFor();
+      check(!(await copy.innerText()).includes('Copied') && await copy.evaluate((e) => e === document.activeElement),
+        'a refused copy claims no success and keeps focus on the button');
+      check((await fallback.inputValue()).length > 0 && await fallback.getAttribute('readonly') !== null, 'a refused copy shows the text to select');
+    } finally { await ctx.close(); }
   },
   async graphVisibility(browser, base, check) {
     const page = await browser.newPage();
@@ -110,7 +139,7 @@ const cases = {
       check(await map.getByRole('link', { name: /^API GET .*orders/ }).count() === 1,
         'a ticket links only to the recorded API host');
       await map.getByRole('link', { name: 'Table shop.orders', exact: true }).click();
-      check(await map.getByText('Written by', { exact: true }).isVisible(), 'table shows the reverse write relationship');
+      check(await map.getByText('Written by', { exact: true }).waitFor({ timeout: 5000 }).then(() => true, () => false), 'table shows the reverse write relationship');
       await map.locator('li').filter({ hasText: 'OrderService.create' }).getByText('Link evidence').click();
       check(await map.getByText('status · Set on insert').isVisible(), 'the write has its recorded column and change');
       await map.getByRole('link', { name: /Component OrderService.create/ }).focus();
@@ -146,7 +175,7 @@ const cases = {
         'the unlinked filter removes items with recorded edges from the index');
       await page.getByLabel('Find an item').fill('Payment');
       await page.locator('.kn-index').getByRole('link', { name: /Payment gateway/ }).click();
-      check(await map.getByText('No connections recorded for this item.').isVisible(), 'isolated integration stays discoverable');
+      check(await map.getByText('No connections recorded for this item.').waitFor({ timeout: 5000 }).then(() => true, () => false), 'isolated integration stays discoverable');
       check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'connection map fits mobile width');
     } finally { await ctx.close(); }
   },
@@ -267,7 +296,7 @@ const cases = {
         day.worklog_preview = { ...day.worklog_preview, entries: [{ ticket: 'ABC-1001', start: '', minutes: 60, duration: '1h' }] };
         await route.fulfill({ json: day });
       });
-      await page.goto(base + '#/today');
+      await page.goto(base + '#/worklog');
       await page.locator('.day-records > summary').click();
       await page.locator('.dayline-span').first().waitFor();
       const boxes = await page.locator('.dayline-span').evaluateAll(elements => elements.map(e => { const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; }));
@@ -357,12 +386,18 @@ const cases = {
             : t);
         await route.fulfill({ json: data });
       });
+      // no ranked next actions, so the delivery alerts are what Today shows
+      await page.route('**/api/progress', async route => {
+        const data = await (await route.fetch()).json();
+        await route.fulfill({ json: { ...data, next_actions: { ...data.next_actions, actions: [], more: 0 } } });
+      });
       await page.goto(base + '#/today');
-      const margin = page.locator('aside.day-margin');
-      await margin.getByText('Synthetic change has not reached QA.').waitFor();
-      const text = await margin.innerText();
+      const focus = page.locator('.today-focus');
+      await focus.getByText('Synthetic change has not reached QA.').waitFor();
+      const text = await focus.innerText();
       check(!text.includes('Someone else\'s change') && /assigned to someone else in Jira left out \(ABC-1002\)/.test(text),
         'Needs you leaves out an alert of a ticket assigned to someone else, and says so');
+      await page.unroute('**/api/progress');
       await page.goto(base + '#/tickets?mine=1');
       await page.locator('#page-title').waitFor();
       await page.getByText('Yours: assigned to you in Jira').first().waitFor();

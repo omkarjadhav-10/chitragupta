@@ -309,7 +309,7 @@ function Artifacts({ list }) {
 function Timeline({ days }) {
   if (!days.length) return html`<${Empty} title="No days recorded yet" icon="day" />`;
   return html`<${Scroll} label="Timeline"><table><caption class="sr">Days worked on this ticket</caption><thead><tr><th scope="col">Day</th><th scope="col" class="num">Time</th><th scope="col">What happened</th></tr></thead>
-    <tbody>${days.map((d) => html`<tr key=${d.day}><td class="nowrap">${EXPORT ? fmtDay(d.day, true) : html`<a href=${'#/day/' + d.day}>${fmtDay(d.day, true)}</a>`}</td><td class="num">${fmtMin(d.minutes)}</td><td>${d.line}</td></tr>`)}</tbody></table></${Scroll}>`;
+    <tbody>${days.map((d) => html`<tr key=${d.day}><td class="nowrap">${EXPORT ? fmtDay(d.day, true) : html`<a href=${href('worklog', '', { date: d.day })}>${fmtDay(d.day, true)}</a>`}</td><td class="num">${fmtMin(d.minutes)}</td><td>${d.line}</td></tr>`)}</tbody></table></${Scroll}>`;
 }
 function Notes({ t }) {
   const paths = Object.keys(t.paths || {});

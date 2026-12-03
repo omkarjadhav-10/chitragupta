@@ -633,6 +633,17 @@ def today(cfg=None, now=None, preview=True):
     return _day_view(_today(cfg, now), cfg, preview)
 
 
+# Today's first screen needs the tracked total and the worklog's state, never the day's activity: the summary keeps
+# the same numbers (same builder, same scope) and leaves out the lanes, commits, branch events, alerts and ticket rows.
+SUMMARY_KEYS = ("day", "updated_at", "closed", "total_minutes", "worklog_saved", "worklog_preview", "target_minutes",
+                "day_kind", "jira_on", "sessions", "commits")
+
+
+def day_summary(view):
+    """The bounded part of a day view (today() / day()) the Today page reads."""
+    return {k: view.get(k) for k in SUMMARY_KEYS if k in view}
+
+
 def day(date, cfg=None, preview=True):
     """One work day (YYYY-MM-DD; ValueError when malformed): time per ticket, other work, commits, sessions,
     activity lanes and the Jira worklog (the saved one, else a preview: today's up to now, a past day's whole)."""

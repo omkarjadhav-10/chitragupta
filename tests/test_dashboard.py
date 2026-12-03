@@ -514,7 +514,17 @@ class TestHttp(Base):
         r, body = self.get("/api/today")
         self.assertEqual(r.status, 200)
         self.assertEqual(r.getheader("Cache-Control"), "no-store")
-        self.assertEqual(json.loads(body)["tickets"][0]["key"], TICKET)
+        full = json.loads(body)
+        self.assertEqual(full["tickets"][0]["key"], TICKET)
+        # Today's first screen: the same totals and worklog, without the day's activity
+        r, body = self.get("/api/today?view=summary")
+        self.assertEqual(r.status, 200)
+        summary = json.loads(body)
+        for k in ("lanes", "commit_list", "branch_events", "alerts", "tickets", "other", "summary"):
+            self.assertNotIn(k, summary)
+        for k in ("day", "total_minutes", "worklog_saved", "worklog_preview", "target_minutes", "day_kind"):
+            self.assertEqual(summary[k], full[k], k)
+        self.assertLess(len(body), len(json.dumps(full)))
         self.assertEqual(json.loads(self.get("/api/tickets?q=refund")[1])["tickets"][0]["key"], "ABC-1003")
         t = json.loads(self.get("/api/tickets/abc-1001")[1])
         self.assertEqual(t["key"], TICKET)
@@ -540,7 +550,7 @@ class TestHttp(Base):
 
     def test_read_only(self):
         before = snapshot(self.home)
-        for p in ("/", "/api/today", "/api/tickets", "/api/tickets/ABC-1001", "/api/tickets/ABC-1002", "/api/timesheet",
+        for p in ("/", "/api/today", "/api/today?view=summary", "/api/tickets", "/api/tickets/ABC-1001", "/api/tickets/ABC-1002", "/api/timesheet",
                   "/api/timesheet?period=month", "/api/timesheet.csv", "/api/status", "/api/changes", "/api/health",
                   "/api/day/" + self.days["yday"], "/api/calendar", "/api/knowledge", "/api/search?q=order",
                   "/api/graph?view=summary&ticket=ABC-1001", "/api/graph?view=changes&ticket=ABC-1001"):

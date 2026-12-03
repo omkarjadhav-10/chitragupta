@@ -8,6 +8,7 @@ import { Icon, themeMode, effectiveDark } from './ui.js';
 export const NAV = [
   { id: 'today', label: 'Today', icon: 'today', key: 't' },
   { id: 'tickets', label: 'Tickets', icon: 'tickets', key: 'k' },
+  { id: 'worklog', label: 'Worklog', icon: 'day', key: 'w' },
   { id: 'releases', label: 'Releases', icon: 'release', key: 'r' },
   { id: 'history', label: 'History', icon: 'day', key: 'y' },
   { id: 'progress', label: 'My progress', icon: 'progress', key: 'p' },
