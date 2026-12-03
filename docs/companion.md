@@ -236,4 +236,5 @@ The same reviews show outside the dashboard: `cli companion review` and `cli com
 
 Repository scope checks resolve both the saved task location and the selected repository paths. An explicitly configured symlink can therefore create and reopen a task at its resolved location.
 
+In the browser Daily Planner, search loaded tasks by ticket, title or repository. The result count indicates when more tasks are available. Clear search or press Escape to restore the list. Expand Task details for the selection rationale, requirements and repository attempts.
 The text commands show all changes in each returned page. Follow the printed `cli companion changes` continuation to read the next page. Planner continuations retain the selected stage, and continuation commands preserve privacy mode. Reading these pages does not acknowledge changes.
