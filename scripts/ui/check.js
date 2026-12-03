@@ -336,6 +336,7 @@ async function launch() {
   check(await page.locator('#more-pages a').count() === navPages, 'compact navigation exposes every page');
   await page.keyboard.press('Escape');
   check(await page.locator('#more-pages').count() === 0, 'Escape closes navigation from its trigger');
+  await page.locator('.day-records > summary').click();
   await page.locator('.dayline-span').first().click();
   check(await page.locator('.dayline-detail').isVisible(), 'Day Line stretches expose their recorded details');
 

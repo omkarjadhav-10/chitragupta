@@ -161,7 +161,7 @@ function Alerts({ tickets, owners }) {
     if (notYours((owners || {})[t.key])) away.add(t.key); else rows.push({ key: t.key, a });
   }));
   const left = away.size ? html`<p class="muted small" style="margin:0 0 20px">${plural(away.size, 'ticket')} assigned to someone else in Jira left out (${Array.from(away).slice(0, 4).join(', ')}).</p>` : null;
-  if (!rows.length) return html`<p class="muted small" style="margin:0 0 20px"><${Icon} name="ok" size=${15} /> No delivery alerts: every tracked commit is where its branches should be.</p>${left}`;
+  if (!rows.length) return html`<p class="muted small" style="margin:0 0 20px"><${Icon} name="ok" size=${15} /> No delivery alerts recorded.</p>${left}`;
   const bad = rows.some((r) => r.a.kind === 'lost' || r.a.kind === 'only-copy');
   return html`<div class=${'alert' + (bad ? ' bad' : '')} role="status"><${Icon} name=${bad ? 'bad' : 'warn'} size=${18} />
     <div class="grow"><strong>${plural(rows.length, 'delivery alert')}</strong>
@@ -230,24 +230,27 @@ export function TodayPage({ route }) {
       : html`<li class="muted small" style="padding:8px">No tickets yet.</li>`}</ul></section>`;
   return html`<${Desk} className="today-desk">
     <${Load} res=${res} lines=${8}>${(d) => html`
-      <${PageHead} title=${fmtDay(d.day)} sub=${plural(d.sessions || 0, 'session') + ' · ' + plural(d.commits || 0, 'commit') + (d.closed ? ' · day closed' : '')}>
+      <${PageHead} title=${fmtDay(d.day)} sub=${d.closed ? 'Day closed' : 'Your work and next actions'}>
         ${dayTools}
       </${PageHead}>
-      ${prog.data ? html`<${FocusBand} d=${prog.data}>${isToday ? html`<${ActiveTickets} t=${prog.data.tickets} limit=${5} />` : null}
+      ${prog.data ? html`<${FocusBand} d=${prog.data} compact=${true}>${isToday ? html`<${ActiveTickets} t=${prog.data.tickets} limit=${5} />` : null}
         <p class="small focus-more"><a href=${'#/progress' + (day ? '?date=' + day : '')}>My progress</a> · <a href="#/history">History</a></p></${FocusBand}>`
         : prog.error ? null : html`<div class="focus"><p class="muted small" aria-live="polite">Reading today's next steps…</p></div>`}
       <div class="day-total"><div><span class="tracked-total">${fmtMin(d.total_minutes)}</span><span class="total-target">${target ? 'of ' + fmtMin(target) : 'tracked'}</span></div>
         <p>${target ? d.total_minutes >= target ? 'Daily target reached.' : fmtMin(Math.max(0, target - d.total_minutes)) + ' to your daily target.' : ({ weekend: 'A weekend. No daily target.', holiday: 'A holiday. No daily target.', leave: 'On leave. No daily target.' }[dayKind] || 'No daily target.')}${d.updated_at ? html`<span class="updated-at">Updated ${fmtTs(d.updated_at)}</span>` : null}</p></div>
       ${d.summary ? html`<p class="lede">${d.summary}</p>` : null}
+      <div class="day-bottom"><div><${Entries} d=${Object.assign({ is_today: isToday }, d)} onReload=${res.reload} /></div>
+        <aside class="day-margin" aria-label="Day notes"><h2>Needs you</h2><${Alerts} tickets=${day ? dayAlerts(d.alerts) : tks.data && tks.data.tickets} owners=${ownersOf(tks.data && tks.data.tickets)} /></aside></div>
+      <details class="more day-records"><summary>Recorded activity · ${plural(d.sessions || 0, 'session')} · ${plural(d.commits || 0, 'commit')}</summary>
       ${!(d.tickets || []).length && !(d.other || []).length && !d.worklog_saved ? html`<${Empty} title=${'Nothing was recorded on ' + fmtDay(d.day)} icon="day">
         No Claude Code sessions, commits or Jira entries for this day. Use the date picker or previous and next to move; <a href="#/today">go to Today</a>.</${Empty}>` : html`
       <section class="sec dayline-section" aria-labelledby="sec-day"><div class="sec-head"><h2 id="sec-day">The day line</h2>
         <p class="sub">${fmtMin(d.total_minutes)} tracked${d.other && d.other.length ? ', ' + fmtMin(d.other.reduce((a, o) => a + o.minutes, 0)) + ' without a ticket' : ''}</p></div>
         <${Lanes} lanes=${lanes} commits=${d.commit_list || []} slots=${slots} entries=${(d.worklog_saved && d.worklog_saved.entries && d.worklog_saved.entries.length ? d.worklog_saved.entries : (d.worklog_preview || {}).entries) || []} isToday=${isToday} /></section>`}
-      <div class="day-bottom"><div><${Entries} d=${Object.assign({ is_today: isToday }, d)} onReload=${res.reload} /></div>
-        <aside class="day-margin" aria-label="Day notes">${ticketSummary}<h2>Needs you</h2><${Alerts} tickets=${day ? dayAlerts(d.alerts) : tks.data && tks.data.tickets} owners=${ownersOf(tks.data && tks.data.tickets)} /></aside></div>
+      ${ticketSummary}
       <${DayEvents} events=${d.branch_events} />
       ${d.other && d.other.length ? html`<section class="sec" aria-labelledby="sec-other"><div class="sec-head"><h2 id="sec-other">Other work</h2><p class="sub">Repos and branches with no ticket</p></div>
         <ul class="other-list">${d.other.map((o) => html`<li key=${o.group}><span>${o.group}</span><span>${fmtMin(o.minutes)}</span></li>`)}</ul></section>` : null}
+      </details>
     `}</${Load}></${Desk}>`;
 }
