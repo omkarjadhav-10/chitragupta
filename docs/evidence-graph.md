@@ -21,8 +21,9 @@ or a model.
 | `cli graph rebuild` | Replace the index from cached records (see [Rebuild and recovery](#rebuild-and-recovery)) |
 
 Claude can ask the same three questions through the read-only MCP tool `get_graph(key, view?, requirement?, since?)`
-(the same text, see [mcp.md](mcp.md)); the optional native Companion reads them as `graph_summary`, `graph_trace` and
-`graph_changes` through its bridge (the same JSON as `--json`). On the dashboard, **Evidence graph** (More menu,
+(the same text, see [mcp.md](mcp.md)); the optional native Companion's `companion_read` tool answers them as
+`graph_summary`, `graph_trace` and `graph_changes` (the same JSON as `--json`). The Companion pane's bridge asks only
+for `graph_summary` and builds a requirement's trace from those rows. On the dashboard, **Evidence graph** (More menu,
 <kbd>g</kbd> <kbd>v</kbd>, `#/graph?ticket=ABC-1001`) lists the requirements with their three statuses and the next
 action; `/api/graph` serves the same envelope (see [dashboard.md](dashboard.md)).
 

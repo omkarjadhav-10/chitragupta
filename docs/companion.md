@@ -232,4 +232,9 @@ Gemini compares the Jira summary, description and configured acceptance criteria
 
 Each request uses the existing MCP budget for the Jira read and reserves the configured amount against the daily model budget for Google. Successful calls count the reservation as estimated spend. Google bills according to your account. Set the reservation to zero to turn off future reviews. [Google Decisions API reference](https://ai.google.dev/api/decisions)
 
+The same reviews show outside the dashboard: `cli companion review` and `cli companion verification` print the setup gap, the latest request and the recorded answers; Source status and the Companion's capabilities report whether Gemini is configured; the jobs budget shows Gemini's calls today against its ceiling; and `/cg:doctor` has a **Gemini Decision 1** row (off, not ready and why, or ready).
+
 Repository scope checks resolve both the saved task location and the selected repository paths. An explicitly configured symlink can therefore create and reopen a task at its resolved location.
+
+In the browser Daily Planner, search loaded tasks by ticket, title or repository. The result count indicates when more tasks are available. Clear search or press Escape to restore the list. Expand Task details for the selection rationale, requirements and repository attempts.
+The text commands show all changes in each returned page. Follow the printed `cli companion changes` continuation to read the next page. Planner continuations retain the selected stage, and continuation commands preserve privacy mode. Reading these pages does not acknowledge changes.

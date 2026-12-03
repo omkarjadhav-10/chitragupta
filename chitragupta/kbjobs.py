@@ -21,6 +21,17 @@ OFFLINE_PROBE_S = 2 * 3600  # while a server is known offline, at most one probe
 EVENING_RESERVE = 2  # budget kept for the 20:00 Jira call (and one retry)
 
 
+# the nightly backup skips these, by their path in the data home: raw capture, logs, locks, the sandbox, a database
+# job's pin, call ledger and transient raw buffer (cache/db-jobs) and the migration backups (already copies)
+BACKUP_SKIP_DIRS = frozenset(".worklog/" + d for d in ("raw", "sandbox", "logs", "locks", "cache/db-jobs", "backups"))
+BACKUP_SKIP_FILES = frozenset({".worklog/db-view.key"})  # the dashboard's paging-cursor signing key
+
+
+def _rel(folder, name):
+    """'<folder>/<name>' relative to the data home ('.' is the home itself)."""
+    return name if folder in (".", "") else folder + "/" + name
+
+
 CARD_DAYS = 7  # Jira card jobs look at tickets active in this many recent work days (KBJobs.jira_wanted)
 
 
@@ -464,12 +475,13 @@ class KBJobs:
             with paths.zip_writer(path + ".tmp") as z:
                 for dp, dns, fns in os.walk(h):
                     rel = os.path.relpath(dp, h).replace("\\", "/")
-                    # db-jobs: a database job's pin, call ledger and transient raw buffer (.worklog/cache/db-jobs)
-                    dns[:] = [d for d in dns if d not in (".git", "raw", "sandbox", "logs", "__pycache__", "locks",
-                                                          "db-jobs")]
+                    # Chitragupta's own working folders are skipped by their place in the data home, so a ticket's
+                    # artifact folder that happens to be called "logs" or "raw" is still backed up
+                    dns[:] = [d for d in dns if d not in (".git", "__pycache__")
+                              and _rel(rel, d) not in BACKUP_SKIP_DIRS]
                     for fn in fns:
-                        if fn == ".env":
-                            continue  # credentials never leave their file
+                        if fn == ".env" or _rel(rel, fn) in BACKUP_SKIP_FILES:
+                            continue  # credentials and signing keys never leave their file
                         z.write(os.path.join(dp, fn), os.path.join(rel, fn))
             paths.replace(path + ".tmp", path)
             zips = sorted(f for f in os.listdir(dest) if f.startswith("worklog-kb-") and f.endswith(".zip"))

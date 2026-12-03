@@ -113,7 +113,18 @@ def _counts(tk):
         "requests": len(((tk.get("replay") or {}).get("final")) or []),
         "artifacts": len(tk.get("artifacts") or {}),
         "dbflow": len(tk.get("data_flow") or {}),
+        "traces": _trace_count(tk),  # source-cited endpoint → handler → table bindings (also part of the DB flow)
     }
+
+
+def _trace_count(tk):
+    if not tk.get("endpoint_traces"):
+        return 0
+    from .. import endpoint_traces
+    try:
+        return len(endpoint_traces.visible(tk))
+    except Exception:  # noqa: BLE001 - a damaged trace record never breaks a ticket list
+        return 0
 
 
 def ticket_summary(key, tk):
@@ -1094,7 +1105,20 @@ def _mcp(h, cfg, today_day):
             "tokens_in_today": tokens_in, "tokens_out_today": tokens_out, "cost_today": round(cost, 4),
             "budget": mc.get("daily_call_budget"), "skip": m.get("skip") or {}, "offline": _offline(m),
             "server_state": state, "job_errors": m.get("job_errors") if isinstance(m.get("job_errors"), dict) else {},
-            "last_skip_reason": m.get("last_skip_reason") or "", "live": mcp_live()}
+            "last_skip_reason": _last_skip(m), "live": mcp_live()}
+
+
+def _last_skip(m):
+    """The newest recorded skip as 'role: reason' (kbjobs keeps the reasons as {role: reason}; older installs kept a
+    string), '' when none."""
+    r = m.get("last_skip_reason")
+    if isinstance(r, str):
+        return r
+    if not isinstance(r, dict) or not r:
+        return ""
+    when = m.get("skip") if isinstance(m.get("skip"), dict) else {}
+    role = max(r, key=lambda k: str(when.get(k) or ""))
+    return "%s: %s" % (role, r[role])
 
 
 def _models(h, cfg, today_day):

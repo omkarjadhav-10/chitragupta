@@ -241,7 +241,7 @@ function Updates({ params, get, act, busy, revoke, refreshSeq, onBack }) {
 function Planner({ data, sel, onSelect, onMore, onGroup, group, filter, setFilter, busy }) {
   if (!data) return html`<${Skeleton} lines=${6} />`;
   const f = filter.trim().toLowerCase();
-  const items = data.items.filter((c) => !f || (c.ticket + ' ' + (c.title || '')).toLowerCase().includes(f));
+  const items = data.items.filter((c) => !f || [c.ticket, c.title || '', ...c.attempts.map(a => a.repository)].join(' ').toLowerCase().includes(f));
   const groups = [];
   items.forEach((c) => { let g = groups.find((x) => x.id === c.group); if (!g) { g = { id: c.group, label: c.group_label, items: [] }; groups.push(g); } g.items.push(c); });
   return html`<section class="sec cmp-planner" aria-labelledby="cmp-planner-h">
@@ -249,18 +249,22 @@ function Planner({ data, sel, onSelect, onMore, onGroup, group, filter, setFilte
     <div class="cmp-filters">
       <${Field} id="cmp-group" label="Stage"><select id="cmp-group" value=${group} onChange=${(e) => onGroup(e.currentTarget.value)}>
         <option value="all">All open stages</option>${data.groups.map((g) => html`<option key=${g.id} value=${g.id}>${g.label} (${g.count})</option>`)}</select></${Field}>
-      <${Field} id="cmp-filter" label="Filter loaded tasks"><input id="cmp-filter" type="search" value=${filter} onInput=${(e) => setFilter(e.currentTarget.value)} placeholder="Ticket or title" /></${Field}></div>
+      <${Field} id="cmp-filter" label="Filter loaded tasks"><input id="cmp-filter" type="search" value=${filter} onInput=${(e) => setFilter(e.currentTarget.value)} placeholder="Ticket, title or repository" onKeyDown=${(e) => { if (e.key === 'Escape') { e.preventDefault(); setFilter(''); } }} aria-describedby="cmp-results" /></${Field}></div>
+    <div class="cmp-results"><p id="cmp-results" class="small muted" role="status">${f ? plural(items.length, 'matching task') + ' in ' + data.items.length + ' loaded' : plural(data.items.length, 'loaded task')}${data.more ? ' · More tasks available' : ''}</p>
+      ${filter ? html`<button type="button" class="btn quiet" onClick=${() => { setFilter(''); document.getElementById('cmp-filter')?.focus(); }}>Clear search</button>` : null}</div>
     ${data.empty ? html`<${Empty} title=${data.empty} />` : null}
+    ${f && !items.length && !data.empty ? html`<${Empty} title="No matching loaded tasks">Try a ticket key, title or repository.${data.more ? ' Load more tasks to search further.' : ''}</${Empty}>` : null}
     ${groups.map((g) => html`<section key=${g.id} class="cmp-group" aria-labelledby=${'cmp-g-' + g.id}><h3 id=${'cmp-g-' + g.id}>${g.label} <span class="muted small">(${g.items.length})</span></h3>
       <ul class="cmp-cards">${g.items.map((c) => html`<li key=${c.ticket} class=${'cmp-card' + (sel.ticket === c.ticket ? ' on' : '')}>
         <button type="button" class="btn quiet cmp-pick" aria-current=${sel.ticket === c.ticket ? 'true' : null} onClick=${() => onSelect(c)}>
           <span class="tkey">${c.ticket}</span> <span class="cmp-title">${c.title || 'Untitled task'}</span></button>
         <p class="small">${c.action} · ${stageLabel(c.stage)} · Priority ${c.priority} · Jira ${c.jira_status}</p>
-        <p class="small muted">Why: ${c.why}</p>
+        <details class="more cmp-task-details"><summary>Task details${c.blockers.length ? ' · ' + plural(c.blockers.length, 'blocker') : ''}</summary>
+        <p class="small muted">${c.why}</p>
         <p class="small muted">${c.criteria.label}${c.blockers.length ? ' · Blocked: ' + c.blockers[0] : ''}</p>
         ${c.attempts.length ? html`<ul class="cmp-attempts" aria-label=${'Attempts of ' + c.ticket}>${c.attempts.map((a) => html`<li key=${a.workflow}>
           <button type="button" class="btn" onClick=${() => onSelect(c, a.workflow)}>Attempt in ${a.repository} · ${stageLabel(a.stage)}</button></li>`)}</ul>` : null}
-        ${c.reconstruction ? html`<p class="small">${c.reconstruction}</p>` : null}</li>`)}</ul></section>`)}
+        ${c.reconstruction ? html`<p class="small">${c.reconstruction}</p>` : null}</details></li>`)}</ul></section>`)}
     <div class="btnline">
       ${data.more ? html`<button type="button" class="btn" disabled=${busy} onClick=${onMore}>More tasks</button>` : null}
       ${group !== 'completed' && data.completed.count ? html`<button type="button" class="btn quiet" onClick=${() => onGroup('completed')}>Show completed (${data.completed.count})</button>` : null}</div>
@@ -1064,7 +1068,7 @@ export function CompanionPage() {
   const activeAlerts = snap && snap.attention_summary ? snap.attention_summary.total : 0;
   const jev = (snap && snap.capabilities && snap.capabilities.jev) || (rev && rev.capabilities && rev.capabilities.jev) || null;
   return html`<${Desk} className="companion-desk">
-    <${PageHead} title="Companion" sub="Plan deliberately. Resume from evidence. You stay in control of execution.">
+    <${PageHead} title="Companion" sub="Your tasks, plans and recorded evidence">
       <a class="btn quiet" href="#/companion?view=updates" aria-current=${updates ? 'page' : null}>Updates${activeAlerts ? ' (' + activeAlerts + ')' : ''}</a>
       <button type="button" class="btn" disabled=${busy} onClick=${refresh}>Refresh saved data</button></${PageHead}>
     <p class="cmp-status" role="status" aria-live="polite">${msg}</p>
