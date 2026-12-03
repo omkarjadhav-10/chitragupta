@@ -328,12 +328,15 @@ function tasksScreen(k, el, view, local, p, act, af) {
   if (!d) return out.concat([k.line('tasks-loading', S.inflight > 0 ? 'Loading saved tasks…' : 'No tasks read yet.')]);
   if (d.empty) out.push(k.dim('tasks-empty', scrub(d.empty, 240)));
   if (el.typing) {
-    out.push(el.Input({ key: 'filter-loaded', label: 'Filter loaded tasks', placeholder: 'key or title', value: local.filterText,
+    out.push(el.Input({ key: 'filter-loaded', label: 'Filter loaded tasks', placeholder: 'key, title or repository', value: local.filterText,
       onInput: act.filterText(view), onSubmit: act.filterText(view) }));
   }
   const needle = String(local.filterText || '').trim().toLowerCase();
   const all = Array.isArray(d.items) ? d.items : [];
-  const items = needle ? all.filter(c => (String(c.ticket) + ' ' + (masked(p, d) ? '' : String(c.title || ''))).toLowerCase().includes(needle)) : all;
+  const items = needle ? all.filter(c => [c.ticket, masked(p, d) ? '' : c.title || '', ...(c.attempts || []).map(a => a.repository || '')].join(' ').toLowerCase().includes(needle)) : all;
+  if (needle) out.push(k.line('search-count', count(items.length, 'match') + ' in ' + count(all.length, 'loaded task')),
+    k.button('clear-search', 'Clear search', () => act.filterText(view)('')));
+  if (d.more) out.push(k.dim('search-more', 'More tasks available; search covers this loaded page.'));
   const pg = pageOf(local.pages, 'tasks', items);
   pg.slice.forEach((c, i) => {
     const t = clean(c.ticket, 60);
@@ -342,11 +345,15 @@ function tasksScreen(k, el, view, local, p, act, af) {
     out.push(k.col('card-' + i, [
       ...ticketLines(k, 'card-title-' + i, c.ticket, titleOf(p, d, c.title)),
       k.line('card-stage-' + i, cardStage(c)),
-      c.why ? k.dim('card-why-' + i, 'Why: ' + scrub(c.why, 200)) : null,
+      k.button('details-' + i, local.taskDetails === c.ticket ? 'Hide details' : 'Task details',
+        act.setLocal(view, { taskDetails: local.taskDetails === c.ticket ? null : c.ticket })),
+      local.taskDetails === c.ticket && c.why ? k.dim('card-why-' + i, scrub(c.why, 200)) : null,
+      local.taskDetails === c.ticket && c.criteria ? k.dim('card-criteria-' + i, scrub(c.criteria.label, 200)) : null,
+      ...(local.taskDetails === c.ticket ? (c.blockers || []).map((b, j) => k.line('card-blocker-' + i + '-' + j, scrub(b, 200))) : []),
       k.button('use-' + i, label, press),
     ]));
   });
-  if (!items.length) out.push(k.line('tasks-none', needle ? 'No loaded task matches.' : 'No tasks in this view.'));
+  if (!items.length) out.push(k.line('tasks-none', needle ? 'No loaded task matches. Try a key, title or repository, or clear search.' : 'No tasks in this view.'));
   const start = (needle ? 0 : d.offset || 0) + pg.sub * NATIVE_PAGE + 1;
   const total = needle ? items.length : Number.isInteger(d.total) ? d.total : items.length;
   const more = (pg.sub + 1) * NATIVE_PAGE < items.length || (!needle && d.more && d.cursor);
