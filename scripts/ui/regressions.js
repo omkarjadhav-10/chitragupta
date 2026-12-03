@@ -1,5 +1,22 @@
 // Focused browser regressions; also included in the full browser check.
 const cases = {
+  async dashboardFocus(browser, base, check) {
+    const page = await browser.newPage();
+    try {
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto(base + '#/today');
+        await page.locator('.day-records').waitFor();
+        check(await page.locator('.dayline-section').isHidden(), 'recorded timeline starts collapsed');
+        check(await page.locator('.worklog-ledger').isVisible(), 'worklog remains accessible');
+        await page.locator('.day-records > summary').click();
+        check(await page.locator('.dayline-section').isVisible(), 'recorded timeline opens on request');
+        await page.locator('.day-records > summary').click();
+        check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'focused dashboard fits viewport');
+        await page.screenshot({ path: require('path').join(require('os').tmpdir(), 'dashboard-focus-' + width + '.png'), fullPage: true });
+      }
+    } finally { await page.close(); }
+  },
   async graphVisibility(browser, base, check) {
     const page = await browser.newPage();
     try {
@@ -223,6 +240,7 @@ const cases = {
         await route.fulfill({ json: day });
       });
       await page.goto(base + '#/today');
+      await page.locator('.day-records > summary').click();
       await page.locator('.dayline-span').first().waitFor();
       const boxes = await page.locator('.dayline-span').evaluateAll(elements => elements.map(e => { const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; }));
       check(boxes.length === 2 && (boxes[0].bottom <= boxes[1].top || boxes[1].bottom <= boxes[0].top), 'parallel ticket stretches occupy separate Day Line tracks');
