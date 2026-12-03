@@ -73,7 +73,17 @@ async function main() {
       const text = await page.locator('.cmp-planner').innerText();
       check(['New', 'Planned', 'In development', 'Paused', 'Testing', 'PR review'].every((g) => text.includes(g)), tag + ': planner shows every open stage group');
       check(/Show completed \(1\)/.test(text), tag + ': completed tasks are collapsed');
-      check((await page.locator('.cmp-planner').innerText()).includes('Why:'), tag + ': each card says why it is suggested');
+      check(await page.locator('.cmp-task-details[open]').count() === 0, tag + ': task details start collapsed');
+      await page.locator('.cmp-task-details summary').first().click();
+      check(await page.locator('.cmp-task-details[open]').count() === 1, tag + ': task details expand on request');
+      await page.locator('#cmp-filter').fill('no-such-task');
+      check(await page.getByText('No matching loaded tasks', { exact: true }).isVisible(), tag + ': unmatched search has a recovery message');
+      await page.getByRole('button', { name: 'Clear search', exact: true }).click();
+      check(await page.locator('#cmp-filter').inputValue() === '' && await page.locator('.cmp-pick').count() > 0, tag + ': clear restores tasks');
+      await page.locator('#cmp-filter').fill('ABC-1001');
+      check(await page.locator('.cmp-pick').count() === 1, tag + ': ticket search narrows tasks');
+      await page.locator('#cmp-filter').press('Escape');
+      check(await page.locator('#cmp-filter').inputValue() === '', tag + ': Escape resets search');
       await waitText(page, '.cmp-att', /active alerts? across your tasks|No active recorded alerts/);
       check(/\d+ active alerts? across your tasks/.test(await page.locator('.cmp-att').innerText()) && await page.locator('.cmp-att').getByRole('link', { name: 'Open Updates' }).count() === 1,
         tag + ': Focus summarizes Updates with a link instead of listing alerts');

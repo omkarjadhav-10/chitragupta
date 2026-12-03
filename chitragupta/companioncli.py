@@ -58,7 +58,8 @@ def planner_text(env):
         lines.append("Completed: %d (collapsed; --group completed lists them)" % done)
     if env.get("cursor"):
         lines.append("")
-        lines.append("More: cli companion planner --cursor %s" % env["cursor"])
+        group_arg = " --group " + env["group"] if env.get("group") not in (None, "all") else ""
+        lines.append("More: cli companion planner%s --cursor %s" % (group_arg, env["cursor"]) + (" --privacy" if env.get("privacy") else ""))
     lines.append("")
     lines.append(DASHBOARD)
     return lines
@@ -133,11 +134,14 @@ def detail_text(d, changes=None):
     lines.append("")
     lines.append("Since your last review: %s" % (ch.get("label") or d["changes"].get("label") or
                                                  "%d change(s)" % d["changes"]["total"]))
-    for item in (ch.get("items") or d["changes"]["items"])[:10]:
+    items = ch.get("items", d["changes"]["items"])
+    for item in items:
         lines.append("- %s %s: %s (%s, %s)" % (item["change"], item["kind"], item["label"], item["provenance"],
                                               item.get("observed_at") or "time unknown"))
-    if (ch.get("total") or d["changes"]["total"]) > 10:
+    if (ch.get("total") or d["changes"]["total"]) > len(items):
         lines.append("  … %d in total" % (ch.get("total") or d["changes"]["total"]))
+    if ch.get("cursor"):
+        lines.append("More: cli companion changes %s --cursor %s" % (d["workflow"], ch["cursor"]) + (" --privacy" if d.get("privacy") else ""))
     lines += graph_lines(d.get("graph"))
     lines.append("Actions here: " + ", ".join(a["name"] for a in d["actions"]))
     if d.get("switch"):
@@ -145,6 +149,29 @@ def detail_text(d, changes=None):
     lines.append("")
     lines.append("This is a task resume brief; it does not resume capture (/cg:pause resume does) and starts no work.")
     lines.append(DASHBOARD)
+    return lines
+
+
+def gemini_lines(g, kind_label):
+    """A Gemini Decision 1 review as the dashboard shows it: setup, the latest request, the recorded answers."""
+    if not g:
+        return []
+    lines = ["Gemini Decision 1 (%s, advisory):" % kind_label]
+    if g.get("setup"):
+        lines.append("  Not set up: " + g["setup"])
+    if g.get("state"):
+        lines.append("  Latest request: %s%s" % (str(g["state"]).replace("_", " "),
+                                                 (" — " + g["reason"]) if g.get("reason") else ""))
+    rep = g.get("report")
+    if rep:
+        lines.append("  %s · Jira snapshot %s · reviewed %s" % (
+            "Historical review (inputs changed since)" if g.get("stale") else "Recorded review",
+            rep.get("jira_fetched_at") or "time unknown", rep.get("at") or "time unknown"))
+        labels = rep.get("labels") or {}
+        for cid, status in list((rep.get("answers") or {}).items())[:30]:
+            lines.append("  - %s %s%s" % (cid, status, (": " + labels[cid]) if labels.get(cid) else ""))
+    elif not g.get("setup") and not g.get("state"):
+        lines.append("  No review requested yet (request one on the dashboard's Companion page).")
     return lines
 
 
@@ -172,6 +199,9 @@ def review_text(r):
             ex["target"]["repository"]))
         for risk in ex["risks"][:5]:
             lines.append("  risk: " + risk)
+    g = gemini_lines(r.get("gemini"), "plan coverage against Jira")
+    if g:
+        lines += [""] + g
     lines.append("")
     lines.append(DASHBOARD)
     return lines
@@ -189,7 +219,10 @@ def verification_text(v):
         lines.append("- %s %s: %s" % (row["criterion"], row["status"], row["text"]))
         lines.append("  " + row["applicability"])
     if v.get("cursor"):
-        lines.append("More: cli companion verification %s --cursor %s" % (v["workflow"], v["cursor"]))
+        lines.append("More: cli companion verification %s --cursor %s" % (v["workflow"], v["cursor"]) + (" --privacy" if v.get("privacy") else ""))
+    g = gemini_lines(v.get("gemini"), "completion against Jira and mapped evidence")
+    if g:
+        lines += [""] + g
     return lines
 
 
@@ -201,7 +234,7 @@ def handoff_text(h):
         "Copy it into a separate ordinary Claude turn yourself; normal permissions apply. Copying does not start "
         "execution, and nothing is recorded here.", "", h["text"]]
     if h.get("cursor"):
-        lines.append("More: cli companion handoff %s --cursor %s" % (h["workflow"], h["cursor"]))
+        lines.append("More: cli companion handoff %s --cursor %s" % (h["workflow"], h["cursor"]) + (" --privacy" if h.get("privacy") else ""))
     return lines
 
 
@@ -278,7 +311,7 @@ def run(a, out):
         args = dict(base, workflow=target, **({"cursor": a.cursor} if a.cursor else {}))
         if a.action == "resume":
             d = views.read(dict(base, operation="detail", workflow=target))
-            ch = views.read(dict(base, operation="changes", workflow=target))
+            ch = views.read(dict(args, operation="changes"))
             if a.json:
                 out(json.dumps({"detail": d, "changes": ch}, ensure_ascii=False, indent=1))
                 return 0

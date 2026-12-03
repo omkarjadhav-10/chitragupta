@@ -233,6 +233,11 @@ class RealRun(RebuildBase, unittest.TestCase):
     def test_rebuild_files_items_under_the_right_ticket_and_keeps_everything(self):
         from chitragupta import brief, common
         old1 = self.tk("ABC-1001")
+        for rel in (("data", "history", "ABC-1001.jsonl"), ("data", "graph", "ABC-1001.json")):
+            p = common.hp(*rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("{}")
         res = self.rebuild()
         self.assertFalse(res.get("refused"))
         self.assertFalse(res.get("stopped"))
@@ -242,7 +247,8 @@ class RealRun(RebuildBase, unittest.TestCase):
         saved = common.read_json(os.path.join(b, "data", "tickets", "ABC-1001.json"))
         self.assertEqual(saved["items"], old1["items"])
         for rel in (("data", "tickets", "ABC-1000.json"), ("data", "days", "2026", D + ".json"), ("data", "catalog.json"),
-                    ("tickets", "ABC-1001", "README.md"), (".worklog", "state.json")):
+                    ("tickets", "ABC-1001", "README.md"), (".worklog", "state.json"),
+                    ("data", "history", "ABC-1001.jsonl"), ("data", "graph", "ABC-1001.json")):
             self.assertTrue(os.path.isfile(os.path.join(b, *rel)), rel)
         # old items archived, never removed; your own items stay current
         t1 = self.tk("ABC-1001")

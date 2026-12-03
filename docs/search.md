@@ -13,7 +13,7 @@ One full-text index over your data home answers the dashboard's Search page and 
 | `artifact` | artifact entry: name, purpose, kind | the Artifacts tab | the stored file, else `artifacts/INDEX.md` |
 | `branch` | branch linked to the ticket: name, repo, parent, status, commit subjects | the Branches & PRs tab | `tickets/<KEY>/README.md` |
 | `pr` | pull request: number, title, source → target, state | the Branches & PRs tab | `tickets/<KEY>/README.md` |
-| `api` | API in the catalog: method, path, host, purpose, fields | Knowledge → APIs | `knowledge/apis.md` |
+| `api` | API in the catalog: method, path, host, purpose, fields; and each endpoint trace of a ticket: method and path, handler, host, repo and the tables it touches | Knowledge → APIs (a trace: Knowledge → Connections) | `knowledge/apis.md` (a trace: the ticket's JSON) |
 | `table` | table: name, database, purpose, columns (from the QA schema cards) | Knowledge → DB map | `knowledge/db-tables.md` |
 | `dblink` | DB link: a catalog relation, or a link in the QA link map | Knowledge → DB map | `knowledge/db-map.md` |
 | `integration` | integration: system, artifact, notes | Knowledge → Integrations | `knowledge/integrations.md` |
@@ -32,6 +32,7 @@ investigation yields nothing (no title, count or snippet) on the very next searc
 - **Words:** lowercase, accents ignored, split on anything that isn't a letter or digit (`ABC-1001` → `abc` `1001`); at most 8 words. Every word must match; the last one also matches as a prefix (`checko` finds *checkout*). Quotes, `OR`, `*` and other search syntax are treated as plain text.
 - **Ranking:** SQLite FTS5 with BM25, a match in the title counting ten times one in the body; ties go to the newest. A query that is exactly a ticket key puts that ticket first. Without FTS5 in your Python's SQLite (or with `CHITRAGUPTA_SEARCH_ENGINE=scan`) a plain scan scores the same way (title hits ×10 plus body hits); tests check both give the same top result.
 - **Filters:** type (one or more), ticket (also catalog entries that list it), repo, and a date range (inclusive; results without a date drop out when you give one).
+- **Personal scope:** a result tied only to tickets outside your personal scope never comes back ([progress.md](progress.md#the-personal-projection)). A catalog entry several tickets share (a table, an API) stays findable through any of them that is in scope, and is labelled with that ticket. Applied at query time, so a profile change needs no rebuild.
 - **Results:** grouped by type in the order above, at most 8 per type; each with a snippet around the first match, its ticket, repo and date, the dashboard link and the file to read.
 
 `/cg:search` (in Claude Code) or the engine directly:

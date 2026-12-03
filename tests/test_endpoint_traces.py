@@ -47,6 +47,25 @@ class EndpointTraces(support.Isolated, unittest.TestCase):
         self.assertCountEqual(endpoint_traces.visible(reloaded), rows)
         self.assertIn("No table access cited.", dbflow.render_ticket(T, reloaded, "notes"))
 
+    def test_search_finds_the_route_its_handler_and_table(self):
+        from chitragupta import searchidx
+        self.capture(TRACE)
+        units = [u for u in searchidx.ticket_units(T, self.store.ticket(T)) if "/trace/" in u["ref"]]
+        self.assertEqual(len(units), 1)
+        u = units[0]
+        self.assertEqual((u["type"], u["title"], u["ticket"]), ("api", "PATCH /orders/{id}", T))
+        for word in ("Orders.update", "shop.orders", "shop-api"):
+            self.assertIn(word, u["body"])
+        self.assertEqual(u["href"], "#/knowledge?tab=connections")
+
+    def test_trace_only_ticket_counts_its_traces(self):
+        from chitragupta import cli
+        self.capture(TRACE)
+        tk = self.store.ticket(T)
+        self.assertEqual(api._counts(tk)["traces"], 1)
+        self.assertEqual(cli.ticket_summary(T, tk)["endpoint_traces"], 1)
+        self.assertEqual(api._counts({})["traces"], 0)
+
     def test_unsupported_access_does_not_hide_valid_siblings_or_invent_edges(self):
         rows = self.capture(dict(TRACE, accesses=[dict(ACCESS, via=[]), dict(ACCESS, at="/tmp/query.sql:5"),
             dict(ACCESS, via=["src/repo.py:1"]), dict(ACCESS, operation=""), dict(ACCESS, via=["src/handlers.py:10", ""]),

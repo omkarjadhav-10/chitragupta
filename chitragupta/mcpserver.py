@@ -348,8 +348,9 @@ def _summary_lines(t):
         L += ["", "TL;DR: " + _one(t["tldr"], 600)]
     if t.get("problem"):
         L += ["Problem: " + _one(t["problem"], 600)]
-    L += ["", "Counts: %d findings · %d requests · %d queries · %d DB-flow steps · %d artifacts"
-          % (c["findings"], c["requests"], c["queries"], c["dbflow"], c["artifacts"])]
+    L += ["", "Counts: %d findings · %d requests · %d queries · %d DB-flow steps%s · %d artifacts"
+          % (c["findings"], c["requests"], c["queries"], c["dbflow"],
+             " · %d endpoint traces" % c["traces"] if c.get("traces") else "", c["artifacts"])]
     if t.get("branches"):
         L.append("Branches: " + ", ".join(t["branches"][:8]))
     for a in t.get("alerts") or []:
@@ -873,6 +874,13 @@ def tool_get_alerts(args, cfg):
               res["outside"]]
     h = api.read_json_cached(common.wl("health.json")) or {}
     warn = []
+    try:  # a commit or PR source whose last read failed: the same "Recover …" items as Today's "Needs you"
+        from . import progress
+        for act in progress.recovery_actions(progress.Ctx(cfg)):
+            if act.get("kind") == "recover":
+                warn.append(_one(act["text"], 300))
+    except Exception:  # noqa: BLE001 - the rest still shows
+        pass
     if os.path.exists(common.wl("PAUSED")):
         warn.append("Capture is paused (/cg:pause off to resume).")
     lt = common.parse_ts(h.get("last_tick")) if isinstance(h.get("last_tick"), str) else None

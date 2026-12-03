@@ -136,6 +136,15 @@ def model_row(health, cfg):
     return _row("model spend", not m["over"], detail)
 
 
+def gemini_row(cfg):
+    """Gemini reviews (optional, advisory): off is fine; switched on but unable to run is reported, never probed."""
+    from . import configstore, geminireview
+    if configstore.get(cfg or {}, "gemini.call_usd") in (None, "", 0):
+        return _row("Gemini review", True, "off (set gemini.call_usd in Models & budget to enable it)")
+    why = geminireview.unavailable(cfg)
+    return _row("Gemini review", not why, why or "ready: runs only when you request a review on the Companion page")
+
+
 def profile_row(cfg):
     """The developer profile per provider. Nothing confirmed yet isn't a fault (that provider's work just isn't counted
     as yours); a time zone this machine can't resolve is."""
@@ -160,6 +169,15 @@ def errors_row(health):
     a = _age(le.split(" ", 1)[0]) if le else None
     if a is not None and a < ERROR_WINDOW:
         issues.append("agent: %s" % le[:200])
+    for name, e in sorted((health.get("step_errors") or {}).items()):  # a tick step that failed in the last run
+        if isinstance(e, dict):
+            issues.append("%s step: %s (agent.log)" % (e.get("label") or name, str(e.get("error") or "failed")[:160]))
+    jerr = ((health.get("mcp") or {}).get("job_errors") or {})
+    for job, e in sorted(jerr.items() if isinstance(jerr, dict) else []):  # an MCP job's last failure (mcp.log)
+        if isinstance(e, dict):
+            issues.append("%s job: %s" % (job, str(e.get("error") or "failed")[:160]))
+    if health.get("send_warning"):
+        issues.append(str(health["send_warning"])[:200])
     for name in ("hook-errors", "maintenance"):
         p = common.wl("logs", name + ".log")
         try:
@@ -266,6 +284,7 @@ def run(probe=True, task_expected=True, mcp=None):
     rows.append(push_row(cfg, health))
     rows.append(model_row(health, cfg))
     rows.append(profile_row(cfg))
+    rows.append(gemini_row(cfg))
     rt = runtime.status()
     rows.append(_row("runtime", rt["current_ok"] and rt["launcher_exists"],
                      "%s current=%s, package %s%s" % (rt["path"], rt["current"], __version__,

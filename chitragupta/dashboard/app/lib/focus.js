@@ -179,12 +179,12 @@ export function ActiveTickets({ t, limit }) {
 }
 
 // The whole band: what Today and My progress open with.
-export function FocusBand({ d, children }) {
+export function FocusBand({ d, children, compact = false }) {
   if (!d) return null;
   return html`<section class="focus" aria-labelledby="focus-h"><h2 id="focus-h" class="sr">What needs you</h2>
     <${SourceLine} s=${d.status} />
     <${NextAction} na=${d.next_actions} status=${d.status} />
-    <${MetricRow} m=${d.metrics} sources=${d.sources} />
+    ${compact ? html`<details class="more"><summary>Activity counts and evidence</summary><${MetricRow} m=${d.metrics} sources=${d.sources} /></details>` : html`<${MetricRow} m=${d.metrics} sources=${d.sources} />`}
     ${(d.celebrations || []).length ? html`<p class="small milestone-line">${d.celebrations[0]}${d.celebrations.length > 1 ? html` <span class="muted">(+${d.celebrations.length - 1} more on My progress)</span>` : null}</p>` : null}
     ${d.note ? html`<p class="small muted">${d.note}</p>` : null}
     ${children}</section>`;
