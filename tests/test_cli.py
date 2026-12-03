@@ -240,6 +240,27 @@ class CliTest(Isolated, unittest.TestCase):
         self.assertIn("Not a ticket key", run_cli("ticket", "rm -rf")[1])
         self.assertIn("Not a ticket key", run_cli("ticket")[1])
 
+    def test_check_rejects_invalid_ticket_without_checking_all_repositories(self):
+        from unittest.mock import patch
+        with patch("chitragupta.agent.cmd_branch_check") as check:
+            rc, output, _ = run_cli("check", "invalid")
+        self.assertEqual(rc, 2)
+        self.assertIn("Not a ticket key", output)
+        check.assert_not_called()
+
+    def test_trace_respects_ticket_scope_before_reading_saved_evidence(self):
+        from unittest.mock import patch
+        self.ticket("ABC-1001")
+        folder = os.path.join(self.home, "tickets", "ABC-1001")
+        os.makedirs(folder)
+        wr(os.path.join(folder, "db-flow.md"), "Hidden table evidence")
+        with patch("chitragupta.dashboard.api.scope_of", return_value={"visible": False, "reason": "excluded"}):
+            rc, output, _ = run_cli("trace", "ABC-1001")
+        self.assertEqual(rc, 0)
+        self.assertIn("outside your personal scope", output)
+        self.assertNotIn("Hidden table evidence", output)
+        self.assertNotIn("QA worked example", output)
+
     def test_trace_shows_flow_example_and_database_status(self):
         tdir = os.path.join(self.home, "tickets", "ABC-1001")
         os.makedirs(tdir)
