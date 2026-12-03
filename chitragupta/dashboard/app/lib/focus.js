@@ -162,8 +162,10 @@ export function NextAction({ na, status }) {
     ${na.more ? html`<p class="small muted">and ${na.more} more on the Tickets and Releases pages</p>` : null}</div>`;
 }
 
-export function ActiveTickets({ t, limit }) {
+// quiet (Today): nothing at all when no ticket is yours now; the explanation stays on My progress.
+export function ActiveTickets({ t, limit, quiet = false }) {
   if (!t) return null;
+  if (quiet && !(t.current || []).length) return null;
   const cur = (t.current || []).slice(0, limit || 6);
   return html`<section class="sec" aria-labelledby="sec-active"><div class="sec-head"><h2 id="sec-active">Your active tickets</h2>
       <p class="sub">${(t.current || []).length ? plural(t.current.length, 'ticket') + ' yours now' : 'Why each one is yours, and what is next'}</p></div>
@@ -178,14 +180,20 @@ export function ActiveTickets({ t, limit }) {
   </section>`;
 }
 
-// The whole band: what Today and My progress open with.
+// The whole band: what Today and My progress open with. Compact (Today) keeps only what needs the user on screen:
+// the source line when a source needs attention or setting up, and the next action. The routine source line
+// ("collecting", "all current"), the day's numbers and the counting note fold into one "Sources and activity" line.
+const LOUD_SOURCE = { attention: true, setup: true };
 export function FocusBand({ d, children, compact = false }) {
   if (!d) return null;
+  const loud = !compact || (d.status && LOUD_SOURCE[d.status.state]);
   return html`<section class="focus" aria-labelledby="focus-h"><h2 id="focus-h" class="sr">What needs you</h2>
-    <${SourceLine} s=${d.status} />
+    ${loud ? html`<${SourceLine} s=${d.status} />` : null}
     <${NextAction} na=${d.next_actions} status=${d.status} />
-    ${compact ? html`<details class="more"><summary>Activity counts and evidence</summary><${MetricRow} m=${d.metrics} sources=${d.sources} /></details>` : html`<${MetricRow} m=${d.metrics} sources=${d.sources} />`}
+    ${compact ? html`<details class="more"><summary>Sources and activity</summary>${loud ? null : html`<${SourceLine} s=${d.status} />`}
+        <${MetricRow} m=${d.metrics} sources=${d.sources} />${d.note ? html`<p class="small muted">${d.note}</p>` : null}</details>`
+      : html`<${MetricRow} m=${d.metrics} sources=${d.sources} />`}
     ${(d.celebrations || []).length ? html`<p class="small milestone-line">${d.celebrations[0]}${d.celebrations.length > 1 ? html` <span class="muted">(+${d.celebrations.length - 1} more on My progress)</span>` : null}</p>` : null}
-    ${d.note ? html`<p class="small muted">${d.note}</p>` : null}
+    ${!compact && d.note ? html`<p class="small muted">${d.note}</p>` : null}
     ${children}</section>`;
 }

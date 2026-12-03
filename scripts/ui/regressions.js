@@ -194,6 +194,7 @@ const cases = {
         await route.fulfill({ json: ticket });
       });
       await page.goto(base + '#/tickets/ABC-1001');
+      await page.getByText(/^Queries, tables and APIs/).click();
       await page.getByRole('heading', { name: 'Recorded tables (not yet ranked)', exact: true }).waitFor();
       check(await page.locator('#tk-tab-requests .tabcount').innerText() === '3' &&
         await page.locator('#tk-tab-artifacts .tabcount').innerText() === '2', 'lazy tabs show recorded counts on Overview');

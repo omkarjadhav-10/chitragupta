@@ -287,6 +287,7 @@ export function SettingsPage() {
   const [errors, setErrors] = useState({});
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [group, setGroup] = useState('');
   useEffect(() => { document.title = 'Settings · Chitragupta'; pageKeys.set({}); }, []);
   const d = res.data;
   const items = useMemo(() => {
@@ -310,7 +311,11 @@ export function SettingsPage() {
       res.reload();
     }, (e) => {
       setReview(false);
-      if (e.fields) setErrors(Object.assign({}, errors, e.fields));
+      if (e.fields) {
+        setErrors(Object.assign({}, errors, e.fields));
+        const g = d.groups.find((x) => x.items.some((it) => it.key in e.fields));  // show the refused value's group
+        if (g && group !== 'all') setGroup(g.id);
+      }
       toast(e.message, 'bad');
     }).finally(() => setBusy(false));
   };
@@ -319,15 +324,25 @@ export function SettingsPage() {
     write('POST', '/api/settings/undo', {}).then(() => { toast('Undid the last change', 'ok'); res.reload(); },
       (e) => toast(e.message, 'bad')).finally(() => setBusy(false));
   };
-  const rail = d ? html`<h2>Groups</h2><ul class="rlist">${d.groups.concat([{ id: 'mcp', label: 'MCP status' }, { id: 'scheduler', label: 'Background job' }, { id: 'appearance', label: 'Appearance' }, { id: 'history', label: 'Change history' }]).map((g) => html`<li key=${g.id}>
-    <a href=${'#g-' + g.id} onClick=${(e) => { e.preventDefault(); const el = document.getElementById('g-' + g.id); if (el) { el.scrollIntoView({ block: 'start' }); el.querySelector('h2').focus(); } }}>
-      <span class="sw" style=${{ background: g.items && g.items.some((it) => keys.indexOf(it.key) >= 0) ? 'var(--accent)' : 'var(--rule)' }}></span>
+  // One group at a time keeps the page short; "All settings" shows every group, as before. Unsaved edits live in
+  // `pending`, so switching groups never loses them, and the rail marks each group that has some.
+  const all = d ? d.groups.concat([{ id: 'mcp', label: 'MCP status' }, { id: 'scheduler', label: 'Background job' }, { id: 'appearance', label: 'Appearance' }, { id: 'history', label: 'Change history' }]) : [];
+  const firstGroup = (d && (d.groups.find((g) => g.id !== 'profile') || d.groups[0]) || {}).id || 'mcp';
+  const cur = all.some((g) => g.id === group) || group === 'all' ? group : firstGroup;
+  const showing = (id) => cur === 'all' || cur === id;
+  const pick = (id) => {
+    setGroup(id);
+    setTimeout(() => { const el = document.getElementById(id === 'all' ? 'page-title' : 'g-' + id); if (el) { el.scrollIntoView({ block: 'start' }); (id === 'all' ? el : el.querySelector('h2')).focus(); } }, 0);
+  };
+  const rail = d ? html`<h2>Groups</h2><ul class="rlist">${all.concat([{ id: 'all', label: 'All settings' }]).map((g) => html`<li key=${g.id}>
+    <a href=${'#g-' + g.id} aria-current=${cur === g.id ? 'true' : null} onClick=${(e) => { e.preventDefault(); pick(g.id); }}>
+      <span class="sw" style=${{ background: (g.id === 'all' ? keys.length : g.items && g.items.some((it) => keys.indexOf(it.key) >= 0)) ? 'var(--accent)' : 'var(--rule)' }}></span>
       <span class="k" style="font-weight:500">${g.label}</span><span class="m"></span></a></li>`)}</ul>` : null;
   return html`<${Desk} rail=${rail} railLabel="Setting groups">
-    <${PageHead} title="Settings" sub="Choose how your work is recorded and your daily worklog is prepared." />
+    <${PageHead} title="Settings" />
     <p class="sr" aria-live="polite">${keys.length ? keys.length + ' unsaved changes' : ''}</p>
     <${Load} res=${res} lines=${12}>${(d) => html`
-      ${d.groups.map((g) => g.id === 'profile' ? html`<section class="sec setgroup" key=${g.id} id=${'g-' + g.id} aria-labelledby=${'h-' + g.id}>
+      ${d.groups.filter((g) => showing(g.id)).map((g) => g.id === 'profile' ? html`<section class="sec setgroup" key=${g.id} id=${'g-' + g.id} aria-labelledby=${'h-' + g.id}>
         <h2 id=${'h-' + g.id} tabindex="-1">${g.label}</h2>
         <p>Your identity, confirmed emails and accounts, scope, time zone and progress preferences are edited on the
           <a href="#/profile">Profile page</a>, which shows the effect of a change before saving it and keeps emails and account ids hidden unless you show them.</p></section>`
@@ -335,16 +350,20 @@ export function SettingsPage() {
         <h2 id=${'h-' + g.id} tabindex="-1">${g.label}</h2>
         ${g.items.filter((it) => !it.repo).map((it) => html`<${Item} key=${it.key} it=${it} value=${it.key in pending ? pending[it.key] : it.value}
           onChange=${(v) => set(it.key, v)} err=${errors[it.key]} />`)}
-        ${[...new Set(g.items.filter((it) => it.repo).map((it) => it.repo))].map((repo) => html`<div class="repobox" key=${repo} role="group" aria-labelledby=${'repo-' + repo}>
-          <h3 id=${'repo-' + repo} class="mono">${repo}</h3>
-          ${g.items.filter((it) => it.repo === repo).map((it) => html`<${Item} key=${it.key} it=${it} value=${it.key in pending ? pending[it.key] : it.value}
-            onChange=${(v) => set(it.key, v)} err=${errors[it.key]} />`)}</div>`)}</section>`)}
-      <section class="sec setgroup" id="g-mcp" aria-labelledby="h-mcp"><h2 id="h-mcp" tabindex="-1">MCP status</h2>
-        ${st.data ? html`<${McpStatusPanel} mc=${st.data.mcp || {}} onChecked=${st.reload} headingLevel=${3} />` : null}</section>
-      <section class="sec setgroup" id="g-scheduler" aria-labelledby="h-scheduler"><h2 id="h-scheduler" tabindex="-1">Background job</h2>
-        <p class="muted small">Status and Repair only: setup registers it, uninstall removes it.</p><${SchedulerPanel} /></section>
-      <${Appearance} />
-      <${History} rows=${d.history || []} onUndo=${undo} busy=${busy} />`}</${Load}>
+        ${[...new Set(g.items.filter((it) => it.repo).map((it) => it.repo))].map((repo) => {
+          const rows = g.items.filter((it) => it.repo === repo);
+          const busyRepo = rows.some((it) => keys.indexOf(it.key) >= 0 || errors[it.key]);
+          return html`<details class="repobox" key=${repo} open=${busyRepo || null}><summary><h3 id=${'repo-' + repo} class="mono">${repo}</h3>
+            ${busyRepo ? html`<span class="small muted">unsaved changes</span>` : null}</summary>
+          <div role="group" aria-labelledby=${'repo-' + repo}>${rows.map((it) => html`<${Item} key=${it.key} it=${it} value=${it.key in pending ? pending[it.key] : it.value}
+            onChange=${(v) => set(it.key, v)} err=${errors[it.key]} />`)}</div></details>`;
+        })}</section>`)}
+      ${showing('mcp') ? html`<section class="sec setgroup" id="g-mcp" aria-labelledby="h-mcp"><h2 id="h-mcp" tabindex="-1">MCP status</h2>
+        ${st.data ? html`<${McpStatusPanel} mc=${st.data.mcp || {}} onChecked=${st.reload} headingLevel=${3} />` : null}</section>` : null}
+      ${showing('scheduler') ? html`<section class="sec setgroup" id="g-scheduler" aria-labelledby="h-scheduler"><h2 id="h-scheduler" tabindex="-1">Background job</h2>
+        <p class="muted small">Status and Repair only: setup registers it, uninstall removes it.</p><${SchedulerPanel} /></section>` : null}
+      ${showing('appearance') ? html`<${Appearance} />` : null}
+      ${showing('history') ? html`<${History} rows=${d.history || []} onUndo=${undo} busy=${busy} />` : null}`}</${Load}>
     ${keys.length ? html`<div class="settings-save" role="region" aria-label="Unsaved changes"><div><strong>${keys.length} unsaved change${keys.length === 1 ? '' : 's'}</strong>
       <p class="muted small">Review your changes before saving.</p></div><span class="grow"></span>
       <button type="button" class="btn quiet" onClick=${() => { setPending({}); setErrors({}); }}>Discard</button>

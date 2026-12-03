@@ -691,7 +691,12 @@ dialog.palette { width: min(680px, calc(100vw - 32px)); margin-top: 10vh; }
 
 /* Settings: per-repo branching */
 .repobox { border: 1px solid var(--rule); border-radius: var(--r-card, 10px); padding: 4px 14px 8px; margin: 12px 0; }
-.repobox > h3 { margin: 10px 0 4px; font-size: 15px; }
+.repobox > h3, .repobox > summary h3 { margin: 10px 0 4px; font-size: 15px; }
+.repobox > summary { cursor: pointer; min-height: 32px; }
+.repobox > summary .muted { margin-left: 10px; }
+.repobox > summary h3 { display: inline; }
+.core-records { margin-top: var(--s4); }
+.core-records > summary { font-size: var(--fs-m); padding: var(--s1) 0; }
 .baseedit, .reledit { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; min-width: 0; }
 .baserow { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; align-items: center; }
 .rellist { margin: 0; padding: 0 0 0 18px; display: grid; gap: 6px; }

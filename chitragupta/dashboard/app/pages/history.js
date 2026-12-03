@@ -18,7 +18,7 @@ function shiftMonth(ym, n) { const p = ym.split('-').map(Number); const d = new 
 function Wins({ day }) {
   const res = useApi('/api/progress/wins' + (day ? '?date=' + day : ''));
   return html`<section class="sec" aria-labelledby="sec-wins"><div class="sec-head"><h2 id="sec-wins">Weekly wins</h2>
-      <p class="sub">${res.data ? fmtDay(res.data.start, true) + ' to ' + fmtDay(res.data.end, true) + ' · facts with links, no model' : 'This week'}</p>
+      <p class="sub">${res.data ? fmtDay(res.data.start, true) + ' to ' + fmtDay(res.data.end, true) + '' : 'This week'}</p>
       <span class="grow"></span>${res.data ? html`<${CopyButton} text=${res.data.copy_text} label="Copy the summary" what="the weekly wins (emails and ids left out)" />` : null}</div>
     <${Load} res=${res} lines=${4}>${(w) => html`<div class="pwins"><${Markdown} text=${w.markdown} /></div>`}</${Load}></section>`;
 }
@@ -39,7 +39,7 @@ function Calendar({ ym }) {
   const res = useApi('/api/progress/calendar?month=' + ym);
   const prev = shiftMonth(ym, -1), next = shiftMonth(ym, 1);
   return html`<section class="sec" aria-labelledby="sec-cal"><div class="sec-head"><h2 id="sec-cal">Activity calendar</h2>
-      <p class="sub">${monthName(ym)} · distinct commits, PRs and completed tickets per day; a count, not a score</p>
+      <p class="sub">${monthName(ym)}</p>
       <span class="grow"></span><div class="month-actions">
         <button type="button" class="btn quiet" onClick=${() => setParams({ month: prev })} aria-label=${'Previous month: ' + monthName(prev)}><${Icon} name="left" size=${16} />${monthName(prev).split(' ')[0]}</button>
         <button type="button" class="btn quiet" onClick=${() => setParams({ month: next })} aria-label=${'Next month: ' + monthName(next)}>${monthName(next).split(' ')[0]}<${Icon} name="right" size=${16} /></button></div></div>
@@ -53,13 +53,13 @@ function Calendar({ ym }) {
             ${c.kind && ['leave', 'holiday', 'half_day'].indexOf(c.kind) >= 0 ? html`<span class="dk">${KIND[c.kind]}</span>` : null}
             <span class="dh">${c.activity == null ? '?' : String(c.activity) + (c.status === 'partial' ? '+' : '')}</span></a></span>`)}</div>`)}
     </div>
-    <p class="heatkey">Each day shows its count of distinct activity events; “?” is not known (before the collected history, or a source that isn’t set up) and “+” partly collected (the count may be higher). Days off are striped; nothing is expected on them.</p>`}</${Load}></section>`;
+    <details class="more"><summary>What the numbers mean</summary><p class="heatkey">Commits, PRs and completed tickets per day: a count, not a score. Each day shows its count of distinct activity events; “?” is not known (before the collected history, or a source that isn’t set up) and “+” partly collected (the count may be higher). Days off are striped; nothing is expected on them.</p></details>`}</${Load}></section>`;
 }
 
 function Records() {
   const res = useApi('/api/progress/records');
   return html`<section class="sec" aria-labelledby="sec-rec"><div class="sec-head"><h2 id="sec-rec">Personal records</h2>
-      <p class="sub">${res.data ? 'Your best completely collected days ' + res.data.coverage.label + '; the earliest day wins a tie' : 'Your best days'}</p></div>
+      <p class="sub">Your best days</p></div>
     <${Load} res=${res} lines=${4}>${(r) => html`<ul class="precords">${r.records.map((x) => html`<li key=${x.id}>
       <h3>${x.label}</h3>
       ${x.value ? html`<p class="ptile-v">${x.value}</p>
@@ -67,8 +67,8 @@ function Records() {
         ${x.breakdown ? html`<p class="small muted">${plural(x.breakdown.commits || 0, 'commit')} · ${x.breakdown.prs_raised || 0} raised · ${x.breakdown.prs_merged || 0} merged${x.breakdown.tickets_completed ? ' · ' + plural(x.breakdown.tickets_completed, 'ticket') + ' completed' : ''}</p>` : null}`
         : html`<p class="small muted">${x.why || 'None yet'}</p>`}
       ${(x.partial_days || []).length ? html`<p class="small"><span class="status warn quiet">Not a record:</span> ${x.partial_days.map((p) => fmtDay(p.date, true) + ' shows at least ' + p.value + ' but was partly collected').join('; ')}</p>` : null}
-      <p class="small muted">${x.coverage}</p>
-      ${x.definition ? html`<details class="more"><summary>How this is counted</summary><p class="small">${x.definition}</p></details>` : null}</li>`)}</ul>`}</${Load}></section>`;
+      <details class="more"><summary>How this is counted</summary><p class="small muted">${x.coverage}</p>${x.definition ? html`<p class="small">${x.definition}</p>` : null}
+        ${r.coverage ? html`<p class="small muted">Only completely collected days ${r.coverage.label} count; the earliest day wins a tie.</p>` : null}</details></li>`)}</ul>`}</${Load}></section>`;
 }
 
 export function HistoryPage({ route }) {
@@ -83,7 +83,7 @@ export function HistoryPage({ route }) {
     return () => pageKeys.set({});
   }, [month]);
   return html`<${Desk} className="history-desk">
-    <${PageHead} title="History" sub="Your week and your best days, from the recorded evidence; today's next steps are on Today" />
+    <${PageHead} title="History" />
     <${Wins} day=${day} />
     ${month ? html`<${Calendar} ym=${month} />` : null}
     <${Records} />

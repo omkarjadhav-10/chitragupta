@@ -9,6 +9,7 @@ import { FocusBand, ActiveTickets } from '../lib/focus.js';
 
 const SAVED_WORD = { sent: 'Sent to Slack', nudged: 'Reminder sent', failed: 'Send failed', composed: 'Composed, not sent yet', none: 'Nothing to send' };
 
+function cap(s) { return s ? s[0].toUpperCase() + s.slice(1) : s; }
 function hhmm(ts) { return ts && ts.length >= 16 ? ts.slice(11, 16) : ts || ''; }
 
 function Lanes({ lanes, commits, slots, entries, isToday }) {
@@ -78,8 +79,7 @@ function PreviewButtons({ d, pv, onDone }) {
     ${d.jira_on ? html`<button type="button" class="btn" disabled=${!!busy} onClick=${() => run('worklog-refresh', () => 'Jira data refreshed')}
       title="One read-only Jira call within the daily MCP budget"><${Icon} name="reset" size=${15} />${busy === 'worklog-refresh' ? 'Reading Jira…' : 'Refresh from Jira'}</button>` : null}
     ${pv.pending_condense ? html`<button type="button" class="btn" disabled=${!!busy} onClick=${() => run('worklog-exact', (r) => r.model_calls ? 'Descriptions condensed as at 20:00' : 'Already exact')}
-      title="One condensing call within the daily MCP budget; the 20:00 message reuses its lines"><${Icon} name="check" size=${15} />${busy === 'worklog-exact' ? 'Condensing…' : 'Preview exactly'}</button>` : null}
-    <span class="muted small">One call per press, within the daily MCP budget.</span></div>`;
+      title="One condensing call within the daily MCP budget; the 20:00 message reuses its lines"><${Icon} name="check" size=${15} />${busy === 'worklog-exact' ? 'Condensing…' : 'Preview exactly'}</button>` : null}</div>`;
 }
 
 function Entries({ d, onReload }) {
@@ -106,8 +106,8 @@ function Entries({ d, onReload }) {
         <div class="fld desc"><span class="lab sr">Description</span>
           <div class="val txt"><span>${e.description}${!useSaved && e.pending_condense ? html` <span class="chip small" title="This line is shortened by the model when the message is composed at 20:00">condensed at ${pv.send_at || '20:00'}</span>` : null}</span><${CopyButton} text=${e.description} quiet what=${'description ' + what} /></div></div></div>`;
     })}</div>
-    <div class="entry-foot"><span class="muted small">${useSaved ? 'Version ' + (saved.version || 1) + '. '
-      : 'The message the sender would send now' + (pv.facts_as_of ? ' · ' + pv.facts_as_of : ' · no Jira data yet, so time already in Jira isn\'t subtracted') + (pv.pending_condense ? ' · marked lines are condensed at ' + (pv.send_at || '20:00') : '') + '. '}Copy each value into Jira; nothing is sent from this page.</span>
+    <div class="entry-foot"><span class="muted small" title="Copy each value into Jira; nothing is sent from this page.">${useSaved ? ''
+      : (pv.facts_as_of ? cap(pv.facts_as_of) : 'No Jira data yet, so time already in Jira isn\'t subtracted') + '.'}</span>
       ${text ? html`<${CopyButton} text=${text} label="Copy all" what="the whole Jira message" primary kbd="c" />` : null}</div>
     ${text ? html`<details class="more"><summary>Show the full message</summary><pre tabindex="0">${text}</pre></details>` : null}`;
   }
@@ -146,8 +146,8 @@ function SendAgain({ day }) {
 function SendHistory({ saved, day }) {
   const h = (saved && saved.history) || [];
   if (!h.length) return null;
-  return html`<div class="btnline" style="margin-top:12px"><${SendAgain} day=${day} /></div>
-    <details class="more" style="margin-top:12px"><summary>Send history (${plural(h.length, 'version')})</summary>
+  return html`<details class="more" style="margin-top:12px"><summary>Send history (${plural(h.length, 'version')}) and send again</summary>
+    <div class="btnline" style="margin:8px 0 12px"><${SendAgain} day=${day} /></div>
     <${Scroll} label="Send history"><table><caption class="sr">Every version of this day's message</caption>
       <thead><tr><th scope="col">Version</th><th scope="col">When</th><th scope="col">Why</th><th scope="col">Slack</th></tr></thead>
       <tbody>${h.map((x) => html`<tr key=${x.v}><td>${x.v}</td><td class="nowrap">${fmtTs(x.at)}</td><td>${x.why || x.kind || 'first'}</td>
@@ -155,6 +155,7 @@ function SendHistory({ saved, day }) {
     </table></${Scroll}></details>`;
 }
 
+const ALERTS_SHOWN = 3;  // the rest are one click away on the Tickets page, filtered to those that need you
 function Alerts({ tickets, owners }) {
   const rows = [], away = new Set();
   (tickets || []).forEach((t) => (t.alerts || []).forEach((a) => {
@@ -165,9 +166,9 @@ function Alerts({ tickets, owners }) {
   const bad = rows.some((r) => r.a.kind === 'lost' || r.a.kind === 'only-copy');
   return html`<div class=${'alert' + (bad ? ' bad' : '')} role="status"><${Icon} name=${bad ? 'bad' : 'warn'} size=${18} />
     <div class="grow"><strong>${plural(rows.length, 'delivery alert')}</strong>
-      <ul>${rows.slice(0, 6).map((r, i) => html`<li key=${i}><${TicketLink} k=${r.key} />: ${r.a.text}${r.a.repo ? html` <span class="muted">(${r.a.repo})</span>` : null}
-        · <a href=${'#/tickets/' + encodeURIComponent(r.key) + '?tab=branches'}>Review branches</a></li>`)}
-        ${rows.length > 6 ? html`<li class="muted">and ${rows.length - 6} more on the Tickets page</li>` : null}</ul></div></div>${left}`;
+      <ul>${rows.slice(0, ALERTS_SHOWN).map((r, i) => html`<li key=${i}><a class="tkey" href=${'#/tickets/' + encodeURIComponent(r.key) + '?tab=branches'}
+          title=${'Review ' + r.key + "'s branches" + (r.a.repo ? ' (' + r.a.repo + ')' : '')}>${r.key}</a>: ${r.a.text}</li>`)}
+        ${rows.length > ALERTS_SHOWN ? html`<li><a href="#/tickets?alerts=1">${rows.length - ALERTS_SHOWN} more</a></li>` : null}</ul></div></div>${left}`;
 }
 
 function ownersOf(list) {  // ticket key -> its ownership (profile.Policy, from /api/tickets)
@@ -230,15 +231,14 @@ export function TodayPage({ route }) {
       : html`<li class="muted small" style="padding:8px">No tickets yet.</li>`}</ul></section>`;
   return html`<${Desk} className="today-desk">
     <${Load} res=${res} lines=${8}>${(d) => html`
-      <${PageHead} title=${fmtDay(d.day)} sub=${d.closed ? 'Day closed' : 'Your work and next actions'}>
+      <${PageHead} title=${fmtDay(d.day)} sub=${d.closed ? 'Day closed' : null}>
         ${dayTools}
       </${PageHead}>
-      ${prog.data ? html`<${FocusBand} d=${prog.data} compact=${true}>${isToday ? html`<${ActiveTickets} t=${prog.data.tickets} limit=${5} />` : null}
-        <p class="small focus-more"><a href=${'#/progress' + (day ? '?date=' + day : '')}>My progress</a> · <a href="#/history">History</a></p></${FocusBand}>`
+      ${prog.data ? html`<${FocusBand} d=${prog.data} compact=${true}>${isToday ? html`<${ActiveTickets} t=${prog.data.tickets} limit=${5} quiet=${true} />` : null}</${FocusBand}>`
         : prog.error ? null : html`<div class="focus"><p class="muted small" aria-live="polite">Reading today's next steps…</p></div>`}
       <div class="day-total"><div><span class="tracked-total">${fmtMin(d.total_minutes)}</span><span class="total-target">${target ? 'of ' + fmtMin(target) : 'tracked'}</span></div>
         <p>${target ? d.total_minutes >= target ? 'Daily target reached.' : fmtMin(Math.max(0, target - d.total_minutes)) + ' to your daily target.' : ({ weekend: 'A weekend. No daily target.', holiday: 'A holiday. No daily target.', leave: 'On leave. No daily target.' }[dayKind] || 'No daily target.')}${d.updated_at ? html`<span class="updated-at">Updated ${fmtTs(d.updated_at)}</span>` : null}</p></div>
-      ${d.summary ? html`<p class="lede">${d.summary}</p>` : null}
+      ${d.summary ? html`<details class="more day-summary"><summary>Day summary</summary><p class="lede">${d.summary}</p></details>` : null}
       <div class="day-bottom"><div><${Entries} d=${Object.assign({ is_today: isToday }, d)} onReload=${res.reload} /></div>
         <aside class="day-margin" aria-label="Day notes"><h2>Needs you</h2><${Alerts} tickets=${day ? dayAlerts(d.alerts) : tks.data && tks.data.tickets} owners=${ownersOf(tks.data && tks.data.tickets)} /></aside></div>
       <details class="more day-records"><summary>Recorded activity · ${plural(d.sessions || 0, 'session')} · ${plural(d.commits || 0, 'commit')}</summary>

@@ -240,9 +240,13 @@ function CoreRecords({ t, jump, tabHref }) {
       ${!EXPORT ? html`<${RecordedKind} t=${t} kind=${kind} />` : null}</section>`)}
     ${!EXPORT ? html`<${RecordedKind} t=${t} kind="files" />` : null}`;
 }
+// The brief is the Overview; the ticket's key queries, tables and APIs sit one click below it (open in an export).
 function Overview({ t, jump, tabHref }) {
+  const core = t.core || {};
+  const n = (t.queries || []).length + (core.tables || []).length + (core.apis || []).length;
   return html`<${Brief} t=${t} jump=${jump} tabHref=${tabHref} />
-    ${t.focused ? html`<${CoreRecords} t=${t} jump=${jump} tabHref=${tabHref} />` : null}
+    ${t.focused ? html`<details class="more core-records" open=${EXPORT}><summary>Queries, tables and APIs${n ? ' (' + n + ')' : ''}</summary>
+      <${CoreRecords} t=${t} jump=${jump} tabHref=${tabHref} /></details>` : null}
     ${!(EXPORT && t.focused) ? html`<${AllFindings} t=${t} />` : null}`;
 }
 // Items recorded under this ticket that may be another ticket's (K8): never moved, resolved with an inbox line.

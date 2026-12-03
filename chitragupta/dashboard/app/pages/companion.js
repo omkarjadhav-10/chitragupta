@@ -258,8 +258,9 @@ function Planner({ data, sel, onSelect, onMore, onGroup, group, filter, setFilte
       <ul class="cmp-cards">${g.items.map((c) => html`<li key=${c.ticket} class=${'cmp-card' + (sel.ticket === c.ticket ? ' on' : '')}>
         <button type="button" class="btn quiet cmp-pick" aria-current=${sel.ticket === c.ticket ? 'true' : null} onClick=${() => onSelect(c)}>
           <span class="tkey">${c.ticket}</span> <span class="cmp-title">${c.title || 'Untitled task'}</span></button>
-        <p class="small">${c.action} · ${stageLabel(c.stage)} · Priority ${c.priority} · Jira ${c.jira_status}</p>
-        <details class="more cmp-task-details"><summary>Task details${c.blockers.length ? ' · ' + plural(c.blockers.length, 'blocker') : ''}</summary>
+        <p class="small muted">Priority ${c.priority}${c.jira_status ? ' · ' + c.jira_status : ''}${c.blockers.length ? html` · <strong>${plural(c.blockers.length, 'blocker')}</strong>` : null}</p>
+        <details class="more cmp-task-details"><summary>Task details</summary>
+        <p class="small">${c.action} · ${stageLabel(c.stage)}</p>
         <p class="small muted">${c.why}</p>
         <p class="small muted">${c.criteria.label}${c.blockers.length ? ' · Blocked: ' + c.blockers[0] : ''}</p>
         ${c.attempts.length ? html`<ul class="cmp-attempts" aria-label=${'Attempts of ' + c.ticket}>${c.attempts.map((a) => html`<li key=${a.workflow}>
