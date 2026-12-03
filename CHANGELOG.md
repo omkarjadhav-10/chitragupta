@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Changed
+- Companion CLI continuation commands retain the planner stage and privacy mode. Resume and changes show every entry on the returned page and provide a working continuation command.
 - `/cg:today` instructions use the configured send time and describe cached worklog previews accurately.
 - `/cg:check` rejects an invalid ticket argument before starting a repository check.
 - `/cg:trace` checks the current ticket scope before showing saved database flows or QA examples.
