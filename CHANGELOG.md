@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Changed
+- Browser Companion task cards keep supporting details expandable. Loaded-task search includes repositories, announces result counts, provides an empty state and supports Clear search and Escape.
 - `/cg:today` instructions use the configured send time and describe cached worklog previews accurately.
 - `/cg:check` rejects an invalid ticket argument before starting a repository check.
 - `/cg:trace` checks the current ticket scope before showing saved database flows or QA examples.
