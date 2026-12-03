@@ -91,6 +91,7 @@ def main(argv):
                 print(err)
                 return 2
             route = "day/" + day
+        print("Opening dashboard…", flush=True)
         r = ensure(timeout=1.5, wait=6.0)
         if r.get("status") not in ("started", "running", "replaced"):
             print("Dashboard not available: %s%s" % (r.get("status"), (" (%s)" % r["detail"]) if r.get("detail") else ""))

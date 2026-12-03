@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Changed
+- Dashboard startup defers database, Companion and graph page code until navigation. Opening prints immediate progress, and the page shows a reduced-motion-aware loading indicator during startup and deferred page loads.
 - Terminal Companion search includes repository names, shows loaded-match counts and offers Clear search. Task details expand to show rationale, criteria and blockers.
 - `/cg:today` instructions use the configured send time and describe cached worklog previews accurately.
 - `/cg:check` rejects an invalid ticket argument before starting a repository check.

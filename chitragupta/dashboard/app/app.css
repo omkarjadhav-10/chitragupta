@@ -897,3 +897,8 @@ dialog.palette { width: min(680px, calc(100vw - 32px)); margin-top: 10vh; }
 .dbx > *, .dbx .tabpanel, .dbx .tabpanel > div { min-width: 0; }
 .dbx-passport h3 { flex-wrap: wrap; justify-content: flex-start; }
 .dbx-passport h3 > *, .dbx-passport .tablewrap { min-width: 0; max-width: 100%; }
+
+.startup { min-height: 12rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1rem; }
+.startup-spinner { width: 1.5rem; height: 1.5rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: startup-spin .8s linear infinite; }
+@keyframes startup-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .startup-spinner { animation: none; } }

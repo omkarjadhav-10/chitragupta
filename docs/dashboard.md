@@ -223,3 +223,7 @@ Migrated tickets show a small set of queries, tables and APIs on Overview. Lists
 Ticket Overview answers the problem, current cause and certainty, changes, actual verification, remaining unknowns and next action. Each answer cites current evidence; missing verification says Nothing verified yet. Full brief opens the preserved seven-section explanation. Verification chips open their recorded proof. Epics show the same six answers on each child row. The hub, offline export, SessionStart context and MCP defaults use the same summary. Refresh brief continues to generate both views within the existing budget.
 
 JSON responses use standard-library gzip when the client accepts it and compression reduces the response. `Vary: Accept-Encoding`, explicit `gzip;q=0` and HEAD content lengths are preserved; event streams stay uncompressed.
+
+### Opening feedback
+
+`/cg:dashboard` prints opening progress immediately. The browser displays a loading indicator while the app starts. Database, Companion and Evidence Graph code loads when its page is opened, reducing the initial Today page work. A failed deferred page load offers Retry. Loading animation respects reduced-motion settings.

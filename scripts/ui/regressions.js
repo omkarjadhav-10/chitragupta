@@ -1,5 +1,27 @@
 // Focused browser regressions; also included in the full browser check.
 const cases = {
+  async startup(browser, base, check) {
+    const page = await browser.newPage();
+    const loaded = [];
+    page.on('request', request => loaded.push(request.url()));
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    try {
+      await page.route('**/app/main.js', async route => { await gate; await route.continue(); });
+      await page.goto(base + '#/today', { waitUntil: 'commit' });
+      await page.getByText('Opening Chitragupta…', { exact: true }).waitFor();
+      check(true, 'startup feedback appears before the app module loads');
+      release();
+      await page.locator('.day-total').waitFor();
+      check(!loaded.some(url => /pages\/(db|companion|graph)\.js/.test(url)), 'Today skips the three large feature modules');
+      await page.goto(base + '#/graph?ticket=ABC-1001');
+      await page.locator('.egx-columns .egx-col').first().waitFor();
+      check(loaded.some(url => url.endsWith('/pages/graph.js')), 'graph module loads when its route opens');
+      await page.goto(base + '#/today');
+      await page.locator('.day-total').waitFor();
+      check(await page.locator('.startup-spinner').count() === 0, 'loading animation clears after navigation');
+    } finally { release(); await page.close(); }
+  },
   async graphVisibility(browser, base, check) {
     const page = await browser.newPage();
     try {
