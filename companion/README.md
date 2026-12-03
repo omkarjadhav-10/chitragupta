@@ -142,3 +142,9 @@ claude plugin test companion
 The kit tests the hooks and the trees they return on each surface. It cannot prove that a pane is actually painted
 on screen, and it does not route a plugin's `$.ui.focus` to test hooks, so focus moves are asserted against the
 coordinator directly (`tests/focus.test.ts`).
+
+### Task search and details
+
+In Tasks, filter the loaded page by ticket key, title or repository. Matching counts refer to that loaded page. Use Clear search to restore the list. Task details expands the rationale, criteria and blockers while Use task remains available. Escape retains its host keyboard behavior.
+
+The portable renderer interaction check runs with `node --test companion/tests/task-search.test.mjs` from the checkout root. It covers search, clearing and detail toggles at 20, 28 and 40 columns.

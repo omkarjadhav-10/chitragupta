@@ -516,6 +516,8 @@ def check_headline(res):
 def cmd_check(a):
     from . import agent
     key = norm_key(a.key) if a.key else None
+    if a.key and key is None:
+        return 2
     res = agent.cmd_branch_check(key)
     if res.get("skipped"):
         out("Not checked: " + res["skipped"])
@@ -605,9 +607,7 @@ def database_configured(cfg):
 
 def cmd_trace(a):
     key = norm_key(a.key)
-    if not key:
-        return 0
-    if outside(key):  # the same personal scope as cli ticket: another person's DB flow and QA values stay out
+    if not key or outside(key):  # the same personal scope as cli ticket: another person's DB flow and QA values stay out
         return 0
     cfg = common.load_config()
     p = common.hp("tickets", key, "db-flow.md")

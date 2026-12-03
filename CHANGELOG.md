@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Changed
+- Companion CLI continuation commands retain the planner stage and privacy mode. Resume and changes show every entry on the returned page and provide a working continuation command.
+- Terminal Companion search includes repository names, shows loaded-match counts and offers Clear search. Task details expand to show rationale, criteria and blockers.
+- `/cg:today` instructions use the configured send time and describe cached worklog previews accurately.
+- `/cg:check` rejects an invalid ticket argument before starting a repository check.
+- `/cg:trace` checks the current ticket scope before showing saved database flows or QA examples.
+- Companion accepts explicitly configured repository symlinks when creating and reopening tasks by comparing resolved repository locations.
 - Ticket graphs open the first available requirement trace and show recorded catalog connections for tickets without criteria. The DB map resolves column references to their owning tables.
 - Offline ticket exports and selected share sections load their saved evidence before redaction. Focused ticket tabs show recorded counts before loading details. Session recall includes endpoint traces, and Gemini completion reviews preserve the description of each mapped evidence observation.
 - Knowledge Connections and ticket DB flow notes now trace an HTTP endpoint through its handler to each cited table operation, with repository, revision, file and line evidence. [Capture and navigation](docs/dashboard.md#knowledge-connections).
@@ -28,7 +34,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Background failures now reach a surface. A tick step that fails while the run still finishes (profile, activity, artifacts, curate, pathcheck, Jira worklog, MCP jobs, database ingest, Companion checkpoint, Evidence Graph, including tickets the graph could not index) is kept in `health.json` `step_errors` until it next succeeds and shows as a warning on Health, in `get_alerts` and at session start; before, it was only in `agent.log`. A Slack send that keeps failing joins those warnings. `/cg:doctor`'s *recent errors* row lists failed steps, each MCP job's last failure and a failing Slack send. Health shows **Job problems** (each background MCP job's last failure), and its *Last skip* line, which never appeared, now names the role and reason. The curate step no longer logs as "replay failed". [Run records](docs/scheduling.md#run-records).
 - `get_alerts` lists a commit or PR source whose last read failed, as Today's *Needs you* does.
 - Gemini Decision 1 reviews reach the CLI and doctor: `cli companion review` / `verification` print the review's setup gap, latest request and recorded answers; Source status, the Companion capabilities and the jobs budget include Gemini; `/cg:doctor` has a Gemini row. [Gemini Decision 1](docs/companion.md#gemini-decision-1).
-- Search finds endpoint traces (method and path, handler, host, repo and tables) as API results (index schema 3, rebuilt once). A catalog entry shared by several tickets stays findable when its first ticket is outside your personal scope but another is in it, labelled with the in-scope ticket. `cli trace` respects personal scope like the other ticket commands.
+- Search finds endpoint traces (method and path, handler, host, repo and tables) as API results (index schema 3, rebuilt once). A catalog entry shared by several tickets stays findable when its first ticket is outside your personal scope but another is in it, labelled with the in-scope ticket.
 - A ticket with endpoint traces but no DB-flow steps now counts its traces in `get_ticket`, `cli ticket` and the dashboard's ticket counts.
 - The nightly backup skipped any folder named `raw`, `logs`, `locks` or `sandbox` anywhere, including inside a ticket's artifacts, and included `.worklog/backups` and the cursor signing key `db-view.key`. It now skips Chitragupta's own folders by their place in the data home and leaves out the key and the migration backups.
 - `agent rebuild`'s backup now also copies the selected tickets' `data/history/<KEY>.jsonl` and `data/graph/<KEY>.json`.
