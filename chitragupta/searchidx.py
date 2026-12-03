@@ -54,7 +54,8 @@ import urllib.parse
 from . import common
 from .safety import paths
 
-SCHEMA = 2  # bump when units or tables change: every index is rebuilt on its next open (2: database units)
+SCHEMA = 3  # bump when units or tables change: every index is rebuilt on its next open (2: database units,
+#             3: endpoint traces as API units)
 DB_NAME = "search.sqlite"
 TYPES = [("ticket", "Tickets"), ("finding", "Findings"), ("query", "Queries"), ("request", "Requests"),
          ("artifact", "Artifacts"), ("branch", "Branches"), ("pr", "Pull requests"), ("api", "APIs"),
@@ -225,6 +226,14 @@ def ticket_units(key, tk, requests_md=""):
                              _j(a.get("purpose"), a.get("kind"), key), key, a.get("last") or a.get("date"),
                              base + "?tab=artifacts", apath, rs))
     out += _git_units(key, tk, grepos, base + "?tab=branches", readme)
+    if tk.get("endpoint_traces"):
+        from . import endpoint_traces  # the cited route -> handler -> table chains, hidden evidence left out
+        for row in endpoint_traces.visible(tk):
+            tables = [a.get("table") for a in row.get("accesses") or [] if isinstance(a, dict)]
+            out.append(_unit("api", "%s/trace/%s %s %s" % (key, row.get("repo"), row.get("method"), row.get("path")),
+                             "%s %s" % (row.get("method"), row.get("path")),
+                             _j(row.get("handler"), row.get("host"), row.get("repo"), *tables, key), key, last,
+                             "#/knowledge?tab=connections", record, row.get("repo") or rs))
     return out
 
 
@@ -724,12 +733,21 @@ def _outside():
         return []
 
 
+def _scope_fn(outside):
+    """The cg_in_scope(ticket, tickets) SQL function: 1 unless every ticket the unit is tied to (its first ticket and
+    the comma-joined rest) is outside your personal scope. A unit tied to no ticket is always in scope."""
+    out = frozenset(outside)
+
+    def in_scope(ticket, tickets):
+        keys = {k for k in [ticket or ""] + str(tickets or "").split(",") if k}
+        return 1 if not keys or keys - out else 0
+    return in_scope
+
+
 def _where(types, ticket, repo, frm, to, outside=()):
     conds, args = ["u.type IN (%s)" % ", ".join("?" * len(types))], list(types)
-    if outside:
-        marks = ", ".join("?" * len(outside))
-        conds.append("(u.ticket = '' OR u.ticket NOT IN (%s))" % marks)
-        args += list(outside)
+    if outside:  # _scope_fn registered on the connection: shown when any ticket the unit is tied to is in scope
+        conds.append("cg_in_scope(u.ticket, u.tickets) = 1")
     if ticket:
         conds.append("(u.ticket = ? OR instr(',' || u.tickets || ',', ',' || ? || ',') > 0)")
         args += [ticket, ticket]
@@ -808,7 +826,10 @@ def search(q, types=None, ticket=None, repo=None, frm=None, to=None, limit=40, e
 def _search(out, v, q, terms, wanted, ticket, repo, frm, to, limit, engine, t0):
     if engine == "fts5" and not v.fts:
         out["engine"] = engine = "scan"
-    where, args = _where(wanted, ticket, repo, frm, to, _outside())
+    outside = _outside()
+    with v.lock:
+        v.con.create_function("cg_in_scope", 2, _scope_fn(outside), deterministic=True)
+    where, args = _where(wanted, ticket, repo, frm, to, outside)
     matched = _match(v, engine, terms, where, args)
     if any(t in DB_TYPES for _, t in matched):  # the access decision on every database result, now
         from . import dbunits
@@ -848,6 +869,10 @@ def _search(out, v, q, terms, wanted, ticket, repo, frm, to, limit, engine, t0):
             for r in v.con.execute("SELECT id, %s FROM units WHERE id IN (%s)" % (", ".join(_COLS), ", ".join("?" * len(ids))),
                                    ids):
                 rows[r[0]] = dict(zip(_COLS, r[1:]))
+    hidden = set(outside)
+    for d in rows.values():  # a shared unit kept for an in-scope ticket is labelled with that ticket, not a hidden one
+        if d.get("ticket") in hidden:
+            d["ticket"] = next((k for k in str(d.get("tickets") or "").split(",") if k and k not in hidden), "")
     out["total"] = sum(counts.values())
     out["groups"] = [{"type": t, "label": LABELS[t], "count": counts[t],
                       "results": [_result(rows[i], terms) for i in cands[t] if i in chosen and i in rows]}

@@ -347,7 +347,7 @@ are validated and changed only through `/cg:setup` or the config file (the dashb
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `storage.push_paths` | list | `["daily/","README.md",".gitignore",".gitattributes"]` | What may be committed and pushed. The pre-commit hook refuses everything else. Widening this pushes more of your data, so think twice. |
-| `storage.local_backup_dir` | path | `""` | If set, a zip of the data home is written there each night after 21:00 (`worklog-kb-<day>.zip`, last 7 kept). Only files with that name may be written there. |
+| `storage.local_backup_dir` | path | `""` | If set, a zip of the data home is written there each night after 21:00 (`worklog-kb-<day>.zip`, last 7 kept). It leaves out Chitragupta's own working folders by their place (`.worklog/raw`, `logs`, `locks`, `sandbox`, `cache/db-jobs` and `backups`, so a ticket folder that happens to be named `logs` is kept), `.env` files and the dashboard's cursor signing key `.worklog/db-view.key`. Only files with that name may be written there. |
 
 ## `git`
 

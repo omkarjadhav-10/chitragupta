@@ -1205,6 +1205,12 @@ class Agent:
             warnings.append("Worklog recorder status: today's model spend $%.2f reached the $%.2f cap "
                             "(budget.model_daily_usd); supersession and briefs wait until tomorrow, extraction "
                             "continues." % (mb["usd"], mb["cap"]))
+        if h.get("send_warning"):
+            warnings.append("Worklog recorder status: " + str(h["send_warning"]))
+        for name, e in sorted((h.get("step_errors") or {}).items()):
+            if isinstance(e, dict):
+                warnings.append("Worklog recorder status: the %s step failed in the last run (%s); details in agent.log."
+                                % (e.get("label") or name, e.get("error") or "error"))
         h["warnings"] = warnings
         today = common.workday(common.now(), self.cfg)
         dd = self.store.day(today) if os.path.exists(storemod.day_path(today)) else None
@@ -1271,6 +1277,20 @@ class Agent:
                 self.steps = {}
             self.steps[name] = self.steps.get(name,0) + max(0,int((time.monotonic()-begin)*1000))
 
+    def _guarded(self, name, label, fn, *args, **kwargs):
+        """A tick step that must not stop the run: a failure is logged and kept in health.step_errors (the dashboard's
+        Health page, /cg:doctor, get_alerts and the SessionStart warning show it) until that step next succeeds."""
+        errs = self.health.setdefault("step_errors", {})
+        try:
+            out = self._timed(name, fn, *args, **kwargs)
+            errs.pop(name, None)
+            return out
+        except Exception:
+            tb = traceback.format_exc()
+            common.log("agent", "%s failed: %s" % (label, tb))
+            errs[name] = {"at": common.now_iso(), "label": label, "error": tb.strip().splitlines()[-1][:200]}
+            return None
+
     def tick(self):
         self.steps = {}
         h = self.health
@@ -1283,59 +1303,26 @@ class Agent:
             self._timed("extractions",self.run_extractions)
             self._timed("fallbacks",self.refresh_fallbacks)
             self._timed("sources",self.run_sources)
-            try:
-                from . import profile
-                self._timed("profile",profile.tick,self.store,self.cfg,self.state)  # identity changes, context line
-            except Exception:
-                common.log("agent", "profile failed: " + traceback.format_exc())
-            try:
-                from . import activity
-                self._timed("activity",activity.tick,self.store,self.cfg,self.state)  # your commits and PRs (progress)
-            except Exception:
-                common.log("agent", "activity failed: " + traceback.format_exc())
-            try:
-                if configstore.on(self.cfg, "artifacts.enabled"):  # off: queued files wait until it's back on
-                    self._timed("artifacts",self.features.process_artifacts)
-            except Exception:
-                common.log("agent", "artifacts failed: " + traceback.format_exc())
-            try:
-                self._timed("curate",self.features.curate_and_generate,self.force)
-            except Exception:
-                common.log("agent", "replay failed: " + traceback.format_exc())
-            try:
-                from . import pathcheck
-                self._timed("pathcheck",pathcheck.run,self.store,self.cfg)  # model-mentioned file paths checked against git (read-only)
-            except Exception:
-                common.log("agent", "pathcheck failed: " + traceback.format_exc())
+            self._guarded("profile", "profile", lambda: _mod("profile").tick(self.store, self.cfg, self.state))  # identity changes, context line
+            self._guarded("activity", "activity", lambda: _mod("activity").tick(self.store, self.cfg, self.state))  # your commits and PRs (progress)
+            if configstore.on(self.cfg, "artifacts.enabled"):  # off: queued files wait until it's back on
+                self._guarded("artifacts", "artifacts", self.features.process_artifacts)
+            self._guarded("curate", "curate and generate", self.features.curate_and_generate, self.force)
+            self._guarded("pathcheck", "pathcheck", lambda: _mod("pathcheck").run(self.store, self.cfg))  # model-mentioned file paths checked against git (read-only)
             self._timed("close_days",self.close_days)
-            try:
-                self._timed("worklog",self.jwl.tick)
-            except Exception:
-                common.log("agent", "jira worklog failed: " + traceback.format_exc())
-            try:
-                self._timed("jobs",self.jobs.tick)
-            except Exception:
-                common.log("agent", "mcp jobs failed: " + traceback.format_exc())
+            self._guarded("worklog", "jira worklog", self.jwl.tick)
+            self._guarded("jobs", "mcp jobs", self.jobs.tick)
         if self.cfg_dirty:
             common.save_config(self.cfg, base=self.cfg_base)
             self.cfg_base = copy.deepcopy(self.cfg)
         self._timed("save",self.store.save)
         if not paused:
-            try:
-                from . import dbingest  # the canonical database-flow records from saved files: no query, no model
-                self._timed("dbingest",dbingest.tick,self.cfg,self.state)
-            except Exception:
-                common.log("agent", "db ingest failed: " + traceback.format_exc())
-            try:
-                from . import companionevidence  # workflow evidence checkpoints from saved tickets: no model, no git
-                self._timed("companion",companionevidence.tick,self.cfg,set(self.store.dirty_tickets))
-            except Exception:
-                common.log("agent", "companion checkpoint failed: " + traceback.format_exc())
-            try:
-                from . import graphstore  # the Evidence Graph index from cached records: no process, network or model
-                self._timed("evidence_graph",graphstore.tick,self.cfg,set(self.store.dirty_tickets))
-            except Exception:
-                common.log("agent", "evidence graph failed: " + traceback.format_exc())
+            # the canonical database-flow records from saved files: no query, no model
+            self._guarded("dbingest", "db ingest", lambda: _mod("dbingest").tick(self.cfg, self.state))
+            # workflow evidence checkpoints from saved tickets: no model, no git
+            self._guarded("companion", "companion checkpoint", lambda: _mod("companionevidence").tick(self.cfg, set(self.store.dirty_tickets)))
+            # the Evidence Graph index from cached records: no process, network or model
+            self._guarded("evidence_graph", "evidence graph", lambda: _graph_tick(self.cfg, set(self.store.dirty_tickets)))
         self._timed("health",self.update_health)
         from . import kb5
         changed = self._timed("render",render.render_all,self.store,self.cfg,h, days=self.store.dirty_days, tickets=self.store.dirty_tickets,
@@ -1359,6 +1346,22 @@ class Agent:
         self._timed("prune",self.prune)
         h["last_tick_ok"] = common.now_iso()
         return changed
+
+
+def _mod(name):
+    """A tick step's module, imported inside its guard so an import failure is recorded like any other step failure."""
+    import importlib
+    return importlib.import_module("." + name, __package__)
+
+
+def _graph_tick(cfg, touched):
+    """The Evidence Graph step; tickets the sync could not index count as a step failure (named in the warning)."""
+    report = _mod("graphstore").tick(cfg, touched) or {}
+    errors = report.get("errors") or []
+    if errors:
+        raise RuntimeError("could not index %d ticket(s): %s; details in graphstore.log"
+                           % (len(errors), ", ".join(str(k) for k in errors[:5])))
+    return report
 
 
 def save_state(agent):

@@ -286,6 +286,7 @@ def ticket_files(key):
 
 def ticket_summary(key, tk):
     from . import render
+    from .dashboard import api
     items = list((tk.get("items") or {}).values())
     closed = [i for i in items if i.get("kind") not in render.OPEN_KINDS]
     opens = [i for i in items if i.get("kind") in render.OPEN_KINDS]
@@ -295,7 +296,8 @@ def ticket_summary(key, tk):
             "last": tk.get("last") or "", "minutes": render.total_minutes(tk), "tldr": tk.get("tldr") or "",
             "findings": len(closed), "open": len(opens), "queries": len(tk.get("queries") or {}),
             "apis": len(tk.get("apis") or {}), "requests": len((tk.get("replay") or {}).get("final") or []),
-            "dbflow_steps": len(tk.get("data_flow") or {}), "artifacts": len(tk.get("artifacts") or {}),
+            "dbflow_steps": len(tk.get("data_flow") or {}), "endpoint_traces": api._trace_count(tk),
+            "artifacts": len(tk.get("artifacts") or {}),
             "root_causes": [i.get("text") or "" for i in rcs[:3]],
             "recent_days": [{"day": d, "minutes": (v or {}).get("minutes") or 0, "line": (v or {}).get("line") or ""}
                             for d, v in timeline[:5]]}
@@ -342,8 +344,9 @@ def cmd_ticket(a):
     for rc in s["root_causes"]:
         out("- Root cause: " + rc)
     out()
-    out("Recorded: %d findings, %d open items, %d queries, %d APIs, %d saved requests, %d DB-flow steps, %d artifacts" % (
-        s["findings"], s["open"], s["queries"], s["apis"], s["requests"], s["dbflow_steps"], s["artifacts"]))
+    out("Recorded: %d findings, %d open items, %d queries, %d APIs, %d saved requests, %d DB-flow steps%s, %d artifacts" % (
+        s["findings"], s["open"], s["queries"], s["apis"], s["requests"], s["dbflow_steps"],
+        ", %d endpoint traces" % s["endpoint_traces"] if s["endpoint_traces"] else "", s["artifacts"]))
     if s["recent_days"]:
         out()
         out("Recent days:")
@@ -603,6 +606,8 @@ def database_configured(cfg):
 def cmd_trace(a):
     key = norm_key(a.key)
     if not key:
+        return 0
+    if outside(key):  # the same personal scope as cli ticket: another person's DB flow and QA values stay out
         return 0
     cfg = common.load_config()
     p = common.hp("tickets", key, "db-flow.md")

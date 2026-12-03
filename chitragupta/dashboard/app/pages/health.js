@@ -154,7 +154,10 @@ export function HealthPage() {
         <section class="card" aria-labelledby="mc-use"><h2 id="mc-use">Today's use${budgetHit ? html`<${Status} kind="warn">Budget reached</${Status}>` : html`<${Status} kind="ok">Within budget</${Status}>`}</h2>
           <div class="big">${mc.calls_today || 0}${mc.budget ? ' of ' + mc.budget : ''} jobs</div>
           <p>${(mc.tokens_in_today || 0).toLocaleString()} tokens in · ${(mc.tokens_out_today || 0).toLocaleString()} out${mc.cost_today ? ' · about $' + mc.cost_today : ''}</p>
-          ${typeof mc.last_skip_reason === 'string' && mc.last_skip_reason.trim() ? html`<p>Last skip: ${mc.last_skip_reason}</p>` : null}</section></div>
+          ${typeof mc.last_skip_reason === 'string' && mc.last_skip_reason.trim() ? html`<p>Last skip: ${mc.last_skip_reason}</p>` : null}</section>
+        ${Object.keys(mc.job_errors || {}).length ? html`<section class="card" aria-labelledby="mc-jerr"><h2 id="mc-jerr">Job problems<${Status} kind="warn">${Object.keys(mc.job_errors).length}</${Status}></h2>
+          <p class="sub">The last background job of each kind that failed; it clears when that job next succeeds</p>
+          <ul class="small">${Object.entries(mc.job_errors).sort().map(([job, e]) => html`<li key=${job}><span class="mono">${job}</span>${e && e.at ? ' · ' + fmtTs(e.at) : ''}: ${(e && e.error) || 'failed'}</li>`)}</ul></section>` : null}</div>
         ${live.length ? html`<details class="more"><summary>All servers Claude Code knows (${live.length})</summary><${Scroll} label="All MCP servers"><table><caption class="sr">MCP servers</caption>
           <thead><tr><th scope="col">Server</th><th scope="col">Status</th></tr></thead><tbody>${live.map((x) => html`<tr key=${x.name || x.server}><td class="mono">${x.name || x.server}</td>
           <td><${Status} kind=${x.status === 'connected' ? 'ok' : 'bad'}>${x.status}</${Status}></td></tr>`)}</tbody></table></${Scroll}></details>` : null}

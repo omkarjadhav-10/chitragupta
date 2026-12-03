@@ -124,6 +124,11 @@ class Projection(Home, unittest.TestCase):
             cli.main(["branches", "ABC-1999"])
         self.assertIn("outside your personal scope", buf.getvalue())
         self.assertNotIn("OUTSIDER", buf.getvalue())
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cli.main(["trace", "ABC-1999"])  # /cg:trace: the DB flow and QA values go through the same scope
+        self.assertIn("outside your personal scope", buf.getvalue())
+        self.assertNotIn("QA worked example", buf.getvalue())
 
     def test_profile_changes_take_effect_on_the_next_read(self):
         from chitragupta.dashboard import api

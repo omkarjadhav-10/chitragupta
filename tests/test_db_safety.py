@@ -288,6 +288,27 @@ class RawRows(Case):
         files = [p for ps in searchidx.sources().values() for p in ps]
         self.assertFalse([p for p in files if "db-jobs" in p or os.sep + "cache" + os.sep in p])
 
+    def test_backup_skips_its_own_folders_by_place_not_by_name(self):
+        from chitragupta import common, kbjobs
+        for parts, body in ((("tickets", "ABC-1001", "artifacts", "logs", "run.txt"), "kept"),
+                            ((".worklog", "logs", "agent.log"), "skipped"),
+                            ((".worklog", "backups", "old.json"), "skipped"),
+                            ((".worklog", "db-view.key"), "secret")):
+            p = os.path.join(self.home, *parts)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(body)
+        dest = os.path.join(self.home, "backups-out")
+        cfg = dict(self.cfg(), storage={"local_backup_dir": dest})
+        job = kbjobs.KBJobs(type("A", (), {"cfg": cfg, "health": {}})())
+        with mock.patch.object(kbjobs.common, "now", lambda: _dt.datetime(2026, 11, 6, 22, 0).astimezone()):
+            job.backup("2026-11-06", {})
+        with zipfile.ZipFile(os.path.join(dest, "worklog-kb-2026-11-06.zip")) as zf:
+            names = set(n.replace("\\", "/") for n in zf.namelist())
+        self.assertIn("tickets/ABC-1001/artifacts/logs/run.txt", names)
+        for gone in (".worklog/logs/agent.log", ".worklog/backups/old.json", ".worklog/db-view.key"):
+            self.assertNotIn(gone, names)
+
     def test_job_files_are_removed_with_the_job(self):
         from chitragupta import dbstore
         j = "j_ab12cd34ef56ab78"

@@ -24,6 +24,8 @@ The status says *current* when the job is exactly what setup would write now (fo
 
 Every background run appends one line to `.worklog\logs\ticks.jsonl`: `{"at", "outcome", "ms", "steps"}` (`steps`: milliseconds per tick step, which the slow-run warning reads), where `outcome` is `ok`, `error`, `skipped-busy` (another run held the agent lock) or `skipped-upgrade` (an upgrade was in progress). A skipped run can't write `health.json` (the run holding the lock owns it), so this file is where skips show; the run that holds the lock keeps it to the last 50 lines.
 
+A step that fails inside a run that still finishes (profile, activity, artifacts, curate, pathcheck, the Jira worklog, the MCP jobs, the database ingest, the Companion checkpoint, the Evidence Graph, including tickets the graph could not index) is logged to `agent.log` and kept in `health.json` `step_errors` until that step next succeeds. It shows as a warning on the Health page, in `get_alerts` and at session start, and in `/cg:doctor`'s *recent errors* row, which also lists each MCP job's last failure and a Slack send that keeps failing.
+
 When Claude Code hooks recorded events in the last hour but no background run has succeeded for over 30 minutes, SessionStart, `/cg:doctor` (the *last tick* row), the Health page and the MCP server's `get_alerts` show one warning line, with how the runs since the last good one ended (for example `skipped-busy x6`). A new install gets 30 minutes before it counts.
 
 ## What Chitragupta may run here
