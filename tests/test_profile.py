@@ -391,8 +391,11 @@ class Zone(Base, unittest.TestCase):
             self.skipTest("no time zone data on this machine")
         self.assertEqual(profile.day_of("2026-03-08T07:30:00+00:00", self.cfg, tz=z), "2026-03-07")
         self.assertEqual(profile.day_of("2026-03-08T08:30:00+00:00", self.cfg, tz=z), "2026-03-08")
-        s, e = profile.day_bounds("2026-03-08", self.cfg, tz=z)
+        # The workday starts at 04:00, so the transition falls in March 7's interval.
+        s, e = profile.day_bounds("2026-03-07", self.cfg, tz=z)
         self.assertEqual((e.astimezone(UTC) - s.astimezone(UTC)), dt.timedelta(hours=23))
+        s, e = profile.day_bounds("2026-03-08", self.cfg, tz=z)
+        self.assertEqual((e.astimezone(UTC) - s.astimezone(UTC)), dt.timedelta(hours=24))
 
     def test_offsets_and_window(self):
         from chitragupta import profile
