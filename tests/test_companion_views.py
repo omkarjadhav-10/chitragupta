@@ -513,6 +513,42 @@ class CliText(ViewBase):
         self.assertFalse(os.path.exists(common.wl("PAUSED")))
         self.assertEqual(before, tree(self.home, self.user_dir))
 
+    def test_changes_text_keeps_all_page_items_and_continuation(self):
+        from chitragupta import companioncli
+        rec = self.planned()
+        detail = self.read("detail", workflow=rec["id"])
+        changes = {"items": [{"change": "new", "kind": "test", "label": "Observation %d" % i,
+                              "provenance": "synthetic", "observed_at": None} for i in range(25)],
+                   "total": 30, "cursor": "next-page"}
+        text = "\n".join(companioncli.detail_text(detail, changes))
+        self.assertIn("Observation 24", text)
+        self.assertIn("More: cli companion changes %s --cursor next-page" % rec["id"], text)
+        changes.update(items=[], total=0, cursor=None)
+        self.assertNotIn("Observation", "\n".join(companioncli.detail_text(detail, changes)))
+
+    def test_printed_planner_continuation_runs_with_the_same_filter(self):
+        import shlex
+        self.planned()
+        self.planned(key="ABC-1002", repo=self.repo_b)
+        page = views._page
+        with mock.patch.object(views, "_page", side_effect=lambda rows, offset, build, limit=50:
+                               page(rows, offset, build, limit=1)):
+            code, text = self.cli("planner", "--group", "planned", "--privacy")
+            self.assertEqual(code, 0)
+            command = next(line.removeprefix("More: ") for line in text.splitlines() if line.startswith("More: "))
+            code, following = self.cli(*shlex.split(command)[2:])
+        self.assertEqual(code, 0, following)
+        self.assertNotIn("invalid cursor", following)
+        self.assertIn("Title hidden", following)
+
+    def test_planner_continuation_preserves_stage(self):
+        from chitragupta import companioncli
+        self.planned()
+        env = self.read("planner", group="planned")
+        env.update(cursor="next-page", privacy=True)
+        self.assertIn("More: cli companion planner --group planned --cursor next-page --privacy",
+                      "\n".join(companioncli.planner_text(env)))
+
     def test_several_attempts_are_listed_never_picked(self):
         self.planned()
         self.planned(repo=self.repo_b)
