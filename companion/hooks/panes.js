@@ -83,7 +83,7 @@ export const own = id => PANES.has(id);
 /** The session-local UI state of one pane (never workflow truth, never persisted to disk). */
 export function freshLocal(mod) {
   return { screen: mod.home, back: [], pages: {}, group: null, status: 'active', filter: 'all', filtersOpen: false,
-    draft: '', filterText: '', message: '', lookup: null, alert: null, attempts: null, dbDraft: '', dbNotice: '',
+    draft: '', filterText: '', taskDetails: null, message: '', lookup: null, alert: null, attempts: null, dbDraft: '', dbNotice: '',
     packet: '' };
 }
 
