@@ -80,6 +80,22 @@ class RuntimeTests(Isolated, unittest.TestCase):
         os.makedirs(self.rtp("99.0.0", "chitragupta"))
         self.assertFalse(self.rt.needs_refresh())
 
+    def test_differs_same_version_other_files(self):
+        """A plugin loaded from a checkout changes without a version bump: maintenance doesn't refresh the runtime, so
+        doctor must say the runtime copy is older than the /cg: commands' package."""
+        pkg = fake_plugin(self.src, "0.2.0")
+        self.assertFalse(self.rt.differs(pkg))  # nothing installed yet: the ordinary runtime row covers it
+        self.rt.install(pkg)
+        self.assertFalse(self.rt.differs(pkg))
+        self.assertFalse(self.rt.differs(self.rtp("0.2.0", "chitragupta")))  # the runtime copy itself
+        wr(os.path.join(pkg, "mod.py"), "X = 2\n")
+        self.assertTrue(self.rt.differs(pkg))
+        wr(os.path.join(pkg, "__init__.py"), '__version__ = "0.3.0"\n')  # a new version: needs_refresh's job
+        self.assertFalse(self.rt.differs(pkg))
+        wr(os.path.join(pkg, "__init__.py"), '__version__ = "0.2.0"\n')
+        self.rt.install(pkg)
+        self.assertFalse(self.rt.differs(pkg))
+
     def test_install_from_a_runtime_copy_keeps_its_launcher(self):
         self.rt.install(fake_plugin(self.src, "0.2.0"))
         res = self.rt.install(self.rtp("0.2.0", "chitragupta"))

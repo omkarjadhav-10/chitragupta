@@ -45,6 +45,11 @@ proposing additions. A reviewed plan still needs a clear request for the local c
 Then run exactly one command with the directive as the arguments, for example:
 `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli log leave: 2026-10-20`
 
+Put a `time:` line's text in double quotes, for example
+`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli log time: 2026-10-16 18:30 1h ABC-1234 "Reviewed the PR & merged it"`.
+Inside the quotes `&`, `( )`, `<`, `>`, `|` and `;` are fine; outside them the guard refuses the command. Use single
+quotes instead when the text has a `$`, and leave out backticks and double-quote characters.
+
 The command checks the line and appends it to `inbox.md`; report what it printed. If it says "Not added", fix the line from the grammar it prints and try once more, or ask. If the request is ambiguous (which ticket, which day, how long), ask instead of guessing. Never edit `inbox.md` or any other file yourself.
 
 ## Safety

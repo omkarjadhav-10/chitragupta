@@ -377,7 +377,39 @@ def slack_discover_reason(tool_name, tool_input):
 
 # --------------------------------------------------------------------------- session (/cg: commands)
 
-_META = re.compile(r"[;&|`$<>\r\n]|\$\(")
+# Shell syntax in a helper command line, read the way both shells (bash and PowerShell) would, and refused whenever
+# they could disagree. Outside quotes: chaining, redirects, variables and PowerShell's `( )` subexpressions and `{ }`
+# script blocks (`cli today (Get-Date)` runs Get-Date in PowerShell). Inside double quotes `$` still expands in both
+# shells, and `\"` ends the string in PowerShell but not in bash. Inside single quotes everything is literal in both.
+# Anywhere: a backtick (PowerShell's escape, bash's command substitution), a line break, and the typographic quotes
+# PowerShell also treats as quotes.
+_OUTSIDE = frozenset(";&|<>$(){}")
+_ALWAYS = frozenset("`\r\n‘’‚‛“”„")
+
+
+def _shell_syntax(cmd):
+    """True when a command line has shell syntax beyond one plain call: an operator outside quotes, `$` or `\\"` inside
+    double quotes, an unbalanced quote, or a character that is never safe."""
+    quote, prev = None, ""
+    for ch in cmd:
+        if ch in _ALWAYS:
+            return True
+        if quote is None:
+            if ch in "'\"":
+                quote = ch
+            elif ch in _OUTSIDE:
+                return True
+        elif quote == '"':
+            if ch == '"':
+                if prev == "\\":
+                    return True
+                quote = None
+            elif ch == "$":
+                return True
+        elif ch == "'":
+            quote = None
+        prev = ch
+    return quote is not None
 
 
 def _own_helper(path):
@@ -395,7 +427,7 @@ def helper_command(cmd):
     c = (cmd or "").strip()
     if c.startswith("& "):  # PowerShell call operator
         c = c[2:].strip()
-    if not c or _META.search(c):
+    if not c or _shell_syntax(c):
         return False
     try:
         tok = shlex.split(c, posix=False)
@@ -442,7 +474,8 @@ def session_reason(tool_name, tool_input, cfg, server_info=None):
     if tool_name in ("Bash", "PowerShell"):
         return None if helper_command(str(inp.get("command") or "")) else \
             "during a /cg: command only Chitragupta's own helper may run, exactly as the command gives it: " \
-            "no pipe (| head), redirect (2>&1) or second command; its output is already bounded"
+            "no pipe (| head), redirect (2>&1) or second command; its output is already bounded. Free text with " \
+            "& ( ) < > | ; goes inside quotes (single quotes when it has a $); backticks are never accepted"
     if tool_name == "Skill":
         s = str(inp.get("skill") or inp.get("name") or "")
         return None if s == "chitragupta" or s.startswith("cg:") else "only Chitragupta's skills"
