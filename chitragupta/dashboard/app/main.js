@@ -14,15 +14,34 @@ import { TicketsPage, TicketPage } from './pages/tickets.js';
 import { ReleasesPage } from './pages/releases.js';
 import { TimesheetPage } from './pages/timesheet.js';
 import { KnowledgePage } from './pages/knowledge.js';
-import { DbPage } from './pages/db.js';
-import { CompanionPage } from './pages/companion.js';
-import { GraphPage } from './pages/graph.js';
+const DbPage = lazyPage(() => import('./pages/db.js'), 'DbPage');
+const CompanionPage = lazyPage(() => import('./pages/companion.js'), 'CompanionPage');
+const GraphPage = lazyPage(() => import('./pages/graph.js'), 'GraphPage');
 import { TeamPage } from './pages/team.js';
 import { SearchPage } from './pages/search.js';
 import { HealthPage } from './pages/health.js';
 import { SetupPage } from './pages/setup.js';
 import { SettingsPage } from './pages/settings.js';
 import { healthIssues } from './lib/health.js';
+
+function lazyPage(load, name) {
+  return function DeferredPage(props) {
+    const [state, setState] = useState({ Page: null, error: false });
+    const [attempt, setAttempt] = useState(0);
+    useEffect(() => {
+      let active = true;
+      setState({ Page: null, error: false });
+      load().then(module => { if (active) setState({ Page: module[name], error: false }); },
+        () => { if (active) setState({ Page: null, error: true }); });
+      return () => { active = false; };
+    }, [attempt]);
+    if (state.Page) return html`<${state.Page} ...${props} />`;
+    return html`<${Desk}><div class="startup" role="status">
+      ${state.error ? html`<p>This page could not load.</p><button class="btn" onClick=${() => setAttempt(attempt + 1)}>Retry</button>`
+        : html`<span class="startup-book" aria-hidden="true"><span class="ledger-cover"></span><span class="ledger-page ledger-left"></span><span class="ledger-page ledger-right"></span><span class="ledger-page ledger-turn"></span><span class="ledger-ribbon"></span></span><p>Loading page…</p>`}
+    </div></${Desk}>`;
+  };
+}
 
 // ------------------------------------------------------------------ top bar
 function TopBar() {

@@ -5,6 +5,9 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Changed
+- Dashboard loading uses an opening daily ledger with turning pages and appearing record lines, with a still book for reduced-motion preferences.
+- Dashboard startup defers database, Companion and graph page code until navigation. Opening prints immediate progress, and the page shows a reduced-motion-aware loading indicator during startup and deferred page loads.
+
 - Today prioritizes next actions, active tickets, delivery alerts and the worklog. Activity counts and detailed timelines, ticket time lists and branch events are available on demand.
 - Browser Companion task cards keep supporting details expandable. Loaded-task search includes repositories, announces result counts, provides an empty state and supports Clear search and Escape.
 - Companion CLI continuation commands retain the planner stage and privacy mode. Resume and changes show every entry on the returned page and provide a working continuation command.
