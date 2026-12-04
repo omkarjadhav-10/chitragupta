@@ -124,7 +124,7 @@ export function KnowledgePage({ route }) {
         <span><span class="k" style="font-weight:500">${t.name}</span><span class="t">${t.db || ''}</span></span><span class="m" title=${v + ' of ' + n.length + ' links matched in a QA sample'}>${n.length ? v + '/' + n.length : ''}</span></a></li>`;
     })}</ul>` : null;
   return html`<${Desk} rail=${rail} railLabel="Tables">
-    <${PageHead} title="Knowledge" sub=${k ? plural(k.tables.length, 'table') + ' · ' + plural(k.apis.length, 'API') + ' · ' + plural(k.integrations.length, 'integration') : ''} />
+    <${PageHead} title="Knowledge" sub=${k ? plural(k.tables.length, 'table') + ' · ' + plural(k.apis.length, 'API') + ' · ' + plural(k.integrations.length, 'integration') : ''}><a class="btn" href="#/ticket-map">My ticket map</a></${PageHead}>
     <${Load} res=${res} lines=${8}>${(k) => html`
       <${Tabs} tabs=${TABS.map((t) => Object.assign({}, t, { count: t.id === 'db' ? k.tables.length : t.id === 'apis' ? k.apis.length : t.id === 'integrations' ? k.integrations.length : null }))} active=${tab}
         onChange=${(id) => setParams({ tab: id, q: '', table: '', node: '' })} label="Knowledge sections" idBase="kn" />
