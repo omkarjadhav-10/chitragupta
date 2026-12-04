@@ -240,6 +240,23 @@ class CliTest(Isolated, unittest.TestCase):
         self.assertIn("Not a ticket key", run_cli("ticket", "rm -rf")[1])
         self.assertIn("Not a ticket key", run_cli("ticket")[1])
 
+    def test_unsubstituted_skill_placeholder_means_no_argument(self):
+        """`/cg:ticket`, `/cg:trace` and `/cg:branches` inject `cli <cmd> '$0'`; typed without an argument, Claude Code
+        leaves `$0` as it is. That is no argument: `/cg:branches` shows the release overview, the others ask for a key."""
+        from unittest.mock import patch
+        for cmd in ("ticket", "trace"):
+            for ph in ("$0", "$ARGUMENTS", " $1 "):
+                with self.subTest(cmd=cmd, ph=ph):
+                    rc, output, _ = run_cli(cmd, ph)
+                    self.assertEqual(rc, 0)
+                    self.assertIn("Not a ticket key: none given", output)
+                    self.assertNotIn("$", output)
+        with patch("chitragupta.cli.cmd_releases", return_value=0) as releases:
+            self.assertEqual(run_cli("branches", "$0")[0], 0)
+        releases.assert_called_once()
+        self.assertEqual(releases.call_args[0][0].key, "")
+        self.assertIn("Not a ticket key: '$x'", run_cli("ticket", "$x")[1])  # only the exact placeholders
+
     def test_check_rejects_invalid_ticket_without_checking_all_repositories(self):
         from unittest.mock import patch
         with patch("chitragupta.agent.cmd_branch_check") as check:

@@ -159,6 +159,8 @@ The plugin folder moves on every plugin update. Anything that must keep working 
   maintenance.lock                   short-lived lock for the maintenance process
 ```
 
+Session-start maintenance refreshes the runtime only when the plugin brings a new version. A plugin loaded from a folder (a checkout added as a `directory` marketplace, or `--plugin-dir`) runs the `/cg:` commands from that folder's package, so its edits take effect at once while the scheduled task and the dashboard keep the runtime copy of the same version. `/cg:doctor` compares the two copies file by file and fails the runtime row with "same version, different files" until `setup apply` (or `runtime install`) copies the package again.
+
 `run.py` has two jobs:
 
 - **In the plugin**, it loads the package next to it.
