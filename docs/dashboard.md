@@ -231,3 +231,11 @@ JSON responses use standard-library gzip when the client accepts it and compress
 ### Focused Today view
 
 Today shows next actions, active tickets, tracked time, delivery alerts and the worklog. Expand Activity counts and evidence for metric details, or Recorded activity for timelines, ticket time lists, branch events and other work. Captured records remain available for ticket views, search and evidence drill-down.
+
+### My ticket map
+
+Open **Knowledge → My ticket map**, **More → My ticket map**, or `#/ticket-map` (shortcut **g then a**). Each dot represents a distinct visible ticket that entered a configured Done status while it was yours, including tickets explicitly included in your profile. The map reads saved evening Jira history from your tracking start. Gaps in collection or ownership history can leave tickets out. Reopening a ticket preserves its earlier completion. A later qualifying completion updates the date on the same dot.
+
+Select a dot for its recorded cause, fix or reproduction notes. Select a line or a **Compare** link to read the two tickets together. Solid lines come from explicit Jira links. Dashed lines connect tickets with the same recorded service, HTTP method and path, or database and table. Evidence used by more than eight mapped tickets is too broad to create a suggested connection. Shared evidence does not establish a common cause. Standalone tickets remain searchable.
+
+**Copy investigation brief** copies the selected tickets' keys, dates, summaries, current findings and connection evidence. You can paste it into a debugging session. Each selection has a bookmarkable address. Opening the map makes no Jira or model call.

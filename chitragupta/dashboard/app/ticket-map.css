@@ -1,0 +1,22 @@
+/* Personal ticket network. Each label gets its own space inside the scrollable map. */
+.map-tools, .ticket-neighbours { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s2); margin:var(--s3) 0; }
+.ticket-viewport { overflow:auto; position:relative; max-height:58vh; min-height:210px; border-block:1px solid var(--rule);
+  background:radial-gradient(circle,var(--rule) 1px,transparent 1px) 0 0 / 18px 18px; }
+.ticket-space, .ticket-world { position:relative; }
+.ticket-world { transform-origin:0 0; }
+.ticket-wires { position:absolute; inset:0; }
+.map-wire { stroke:var(--ink-3); stroke-width:1.5; cursor:pointer; }
+.map-wire.inferred { stroke-dasharray:5 4; }
+.map-wire.active, .map-wire:hover { stroke:var(--accent); stroke-width:3; }
+.map-wire .map-hit { stroke:transparent; stroke-width:18; stroke-dasharray:none; pointer-events:stroke; }
+.map-dot { width:44px; height:44px; position:absolute; transform:translate(-50%,-50%); display:grid; place-items:center; color:var(--ink); }
+.map-dot i { width:16px; height:16px; border-radius:50%; background:var(--dot); box-shadow:0 0 0 5px color-mix(in srgb,var(--dot) 16%,transparent); }
+.map-dot.chosen i,.map-dot:hover i { outline:2px solid var(--dot); outline-offset:7px; }
+.map-dot span { position:absolute; top:38px; width:max-content; max-width:145px; background:var(--surface); color:var(--ink); text-align:center; font:500 12px/1.4 var(--mono); }
+.map-dot small { display:block; max-width:145px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink-2); font:400 12px/1.4 var(--sans); }
+.map-dot.subdued i { background:var(--rule-strong); box-shadow:none; }
+.ticket-inspector { border-top:1px solid var(--rule); padding-block:var(--s4); overflow-wrap:anywhere; }
+.ticket-comparison { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:var(--s4); }
+.ticket-comparison article { border-inline-start:2px solid var(--rule); padding-inline-start:var(--s3); }
+.ticket-comparison p { margin-block:var(--s2); }
+.ticket-inspector > .btn { margin-block-start:var(--s3); }

@@ -44,6 +44,32 @@ const cases = {
       }
     } finally { await page.close(); }
   },
+  async ticketMap(browser, base, check) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, permissions: ['clipboard-read', 'clipboard-write'] });
+    const page = await ctx.newPage();
+    const nodes = ['Cart retry', 'Cart refresh', 'Normalize address'].map((title, i) => ({
+      key: 'ABC-' + (1001 + i), title, summary: '', notes: { fix: title }, day: '2026-03-10',
+    }));
+    const edges = [{ a: nodes[0].key, b: nodes[1].key, reasons: [{ kind: 'Shared table', text: 'warehouse / shop.cart' }] }];
+    try {
+      await page.route('**/api/ticket-map', r => r.fulfill({ json: { account: true, nodes, edges } }));
+      await page.goto(base + '#/knowledge');
+      await page.getByRole('link', { name: 'My ticket map', exact: true }).click();
+      await page.locator('.map-hit').click();
+      await page.getByRole('heading', { name: 'Why these tickets connect' }).waitFor();
+      await page.getByRole('button', { name: 'Copy investigation brief' }).click();
+      const brief = await page.evaluate(() => navigator.clipboard.readText());
+      check([nodes[0].key, nodes[1].key, 'shop.cart', 'Recorded fix: Cart retry'].every(s => brief.includes(s)),
+        'copy includes both tickets, recorded findings and the evidence connecting them');
+      await page.getByRole('searchbox').fill('address');
+      await page.getByRole('combobox').selectOption(nodes[2].key);
+      await page.getByText('No recorded connection to another completed ticket.').waitFor();
+      await page.reload();
+      await page.getByRole('heading', { name: 'Normalize address' }).waitFor();
+      check(await page.locator('.map-dot').count() === 3, 'standalone ticket survives navigation, search and reload');
+      check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'ticket map fits mobile width');
+    } finally { await ctx.close(); }
+  },
   async graphVisibility(browser, base, check) {
     const page = await browser.newPage();
     try {
@@ -110,6 +136,7 @@ const cases = {
       check(await map.getByRole('link', { name: /^API GET .*orders/ }).count() === 1,
         'a ticket links only to the recorded API host');
       await map.getByRole('link', { name: 'Table shop.orders', exact: true }).click();
+      await map.getByRole('heading', { name: 'shop.orders', exact: true }).waitFor();
       check(await map.getByText('Written by', { exact: true }).isVisible(), 'table shows the reverse write relationship');
       await map.locator('li').filter({ hasText: 'OrderService.create' }).getByText('Link evidence').click();
       check(await map.getByText('status · Set on insert').isVisible(), 'the write has its recorded column and change');
@@ -146,6 +173,7 @@ const cases = {
         'the unlinked filter removes items with recorded edges from the index');
       await page.getByLabel('Find an item').fill('Payment');
       await page.locator('.kn-index').getByRole('link', { name: /Payment gateway/ }).click();
+      await map.getByRole('heading', { name: 'Payment gateway', exact: true }).waitFor();
       check(await map.getByText('No connections recorded for this item.').isVisible(), 'isolated integration stays discoverable');
       check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'connection map fits mobile width');
     } finally { await ctx.close(); }
