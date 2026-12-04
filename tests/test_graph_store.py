@@ -886,6 +886,15 @@ class Sync(SyncBase):
         self.assertFalse(os.path.exists(gs.db_path()))
         self.assertFalse(os.path.exists(gs.history_path(A)))
 
+    def test_slow_start_still_advances_one_ticket(self):
+        clock = mock.Mock()
+        clock.monotonic.side_effect = [0.0, 3.0, 3.0]
+        with mock.patch.object(gs, "time", clock):
+            report = self.sync(keys=[A])
+        self.assertEqual(report["built"], [A], report)
+        self.assertTrue(report["more"])
+        self.assertIn(B, self.sync()["built"])
+
     def test_the_bound_and_the_rotating_cursor(self):
         report = self.sync(limit=1)
         self.assertEqual((report["built"], report["more"]), ([A], True))

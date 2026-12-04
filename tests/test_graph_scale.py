@@ -261,7 +261,7 @@ class FixtureB(ScaleBase):
         took = time.perf_counter() - t0
         peak = tracemalloc.get_traced_memory()[1]
         tracemalloc.stop()
-        self.assertEqual((built["built"], built["errors"]), ([BIG], []))
+        self.assertEqual((built["built"], built["errors"]), ([BIG], []), built)
         while gs.sync(self.cfg)["more"]:   # the base's two small tickets: catch up before measuring "no change"
             pass
         con = gs.open_write()

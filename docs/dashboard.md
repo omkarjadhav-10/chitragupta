@@ -194,7 +194,7 @@ The dashboard shows your worklog, so it is locked to your own browser on your ow
 
 ## Ticket export
 
-The same file comes from `/cg:ticket <KEY> --export [--mode shareable]`, which saves it under `tickets\<KEY>\exports\` (local only, never pushed; the nightly backup zip includes it). The file is the dashboard's own page with its styles and scripts inlined, the ticket's data, and Mermaid only when the ticket has a diagram (about 4 MB with it). It opens offline in any modern browser, has the same tabs, makes no requests (a Content-Security-Policy inside the file blocks them) and shows *Exported <date> · full|shareable*.
+The same file comes from `/cg:ticket <KEY> --export [--mode shareable]`, which saves it under `tickets\<KEY>\exports\` (local only, never pushed; the nightly backup zip includes it). The file embeds the dashboard’s ticket page, styles and saved ticket data. It follows the page’s JavaScript imports and includes Mermaid only when the ticket has a diagram (about 4 MB with it). It opens offline in any modern browser, has the same tabs, makes no requests (a Content-Security-Policy inside the file blocks them) and shows *Exported <date> · full|shareable*.
 
 ## Known gaps
 

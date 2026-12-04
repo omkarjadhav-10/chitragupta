@@ -181,6 +181,29 @@ class SafetyNetTests(ScopeCase):
     def rows(self):
         return [json.loads(l) for l in self.raw_lines()]
 
+    def test_active_transcript_is_recovered_after_initial_hook_grace(self):
+        from unittest import mock
+        from chitragupta import agent, common
+
+        checkout = _repo(self.work, "checkout")
+        sid = self.transcript(checkout)
+        path = os.path.join(self.tdir, "proj-1", sid + ".jsonl")
+        start = common.now().timestamp()
+        os.utime(path, (start, start))
+        with mock.patch.object(agent.time, "time", return_value=start):
+            a = self.run_net()
+        self.assertEqual(self.rows(), [])
+
+        # The session is still active at the next tick, past the grace deadline.
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "timestamp": common.now_iso(), "cwd": checkout,
+                                "message": {"content": "continue"}}) + "\n")
+        os.utime(path, (start + 200, start + 200))
+        with mock.patch.object(agent.time, "time", return_value=start + 201):
+            a.safety_net(False)
+            a.safety_net(False)
+        self.assertEqual([row["event"] for row in self.rows()], ["user-prompt", "stop", "user-prompt"])
+
     def test_home_folder_session_is_not_recovered(self):
         user_home = os.path.join(self.work, "me")  # the home folder itself: not a repo, not an included folder
         os.makedirs(user_home)

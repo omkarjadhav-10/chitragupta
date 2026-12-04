@@ -9,6 +9,7 @@ call. Envelopes reuse the Companion's (`companionviews._envelope` / `_finish`, 6
 """
 import json
 import re
+from functools import cache
 
 from . import common, graphmodel, graphstore, profile, workflowstore
 from . import companionviews as cv
@@ -110,7 +111,7 @@ def _scope(key, cfg):
             places.setdefault(row["repo_id"], set()).add(row["location"])
     return {"state": "ok", "generation": generation, "ticket": key, "meta": m, "source": source,
             "rows": (nodes, edges, statuses), "workflows": _workflow_ok(cfg, wids),
-            "location_ok": lambda location: bool(pol.repo_in_scope(location)), "places": places}
+            "location_ok": cache(pol.repo_in_scope), "places": places}
 
 
 def _filtered(rows, scope):
