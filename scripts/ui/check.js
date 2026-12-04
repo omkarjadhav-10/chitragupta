@@ -11,8 +11,10 @@ const { chromium } = require('playwright-core');
 const AXE = fs.readFileSync(path.join(__dirname, 'vendor', 'axe.min.js'), 'utf8');
 const [base, today, shots] = process.argv.slice(2);
 const lastMonth = (() => { const d = new Date(+today.slice(0, 4), +today.slice(5, 7) - 2, 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); })();
+const yesterday = (() => { const d = new Date(+today.slice(0, 4), +today.slice(5, 7) - 1, +today.slice(8, 10) - 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
 const PAGES = [['today', '#/today'], ['worklog', '#/worklog'], ['worklog-day', '#/worklog?date=' + today], ['worklog-week', '#/worklog?view=week&date=' + today],
-  ['worklog-month', '#/worklog?view=month&day=' + today], ['day', '#/day/' + today], ['tickets', '#/tickets'], ['ticket', '#/tickets/ABC-1001'],
+  ['worklog-month', '#/worklog?view=month&day=' + today], ['worklog-month-activity', '#/worklog?view=month&measure=activity'],
+  ['worklog-compare', '#/worklog?date=' + yesterday + '&compare=1'], ['day', '#/day/' + today], ['tickets', '#/tickets'], ['ticket', '#/tickets/ABC-1001'],
   ['releases', '#/releases'], ['releases-month', '#/releases?month=' + lastMonth],
   ['ticket-branches', '#/tickets/ABC-1001?tab=branches'], ['ticket-dbflow', '#/tickets/ABC-1001?tab=dbflow'],
   ['ticket-requests', '#/tickets/ABC-1001?tab=requests'], ['ticket-plan', '#/tickets/ABC-1001?tab=plan'], ['ticket-evidence', '#/tickets/ABC-1001?tab=evidence'], ['timesheet', '#/timesheet?day=' + today], ['knowledge', '#/knowledge'],
@@ -396,7 +398,7 @@ async function launch() {
   await page.goto(base + '#/timesheet?day=' + today);
   await page.locator('.markday').waitFor();
   check(page.url().includes('#/worklog?view=month&day=' + today), 'a Timesheet bookmark opens the Worklog month with its day');
-  check(await page.locator('.dcell[aria-pressed="true"]').count() === 1, 'calendar retains the selected day');
+  check(await page.locator('.dcell[aria-current="date"]').count() === 1, 'calendar retains the selected day');
   await page.locator('.markday select').selectOption('holiday');
   await page.getByRole('textbox', { name: 'Holiday name (optional)' }).fill('Synthetic holiday');
   await page.locator('.markday').getByRole('button', { name: 'Save', exact: true }).click();

@@ -28,8 +28,9 @@ Routes
   /api/tickets/<KEY>     one ticket: findings, requests (+ curl), DB flow, queries, artifacts, branches & PRs
   /api/tickets/<KEY>/export?mode=full|shareable   the ticket page as one self-contained HTML file (attachment;
                          built in memory, nothing is written). /api/ticket/<KEY>/export is the same.
-  /api/timesheet?period=week|month[&limit=N]   hours per ticket per ISO week / month, leave and holidays
-  /api/timesheet.csv?period=week|month         the same as CSV
+  /api/timesheet?period=week|month[&limit=N][&key=YYYY-Www|YYYY-MM]   hours per ticket per ISO week / month,
+                         leave and holidays; key keeps one period (400 when it doesn't match the period)
+  /api/timesheet.csv?period=week|month[&key=]  the same as CSV
   /api/graph?view=summary|trace|changes&ticket=&requirement=&workflow=&since=&cursor=&basis=&history=&privacy=
                          the Evidence Graph (graphviews): 403 with "revoke" outside the profile, 400 on bad input
   /api/status            health page data
@@ -599,12 +600,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8",
                               [("Content-Disposition", 'attachment; filename="%s"' % fname)])
         if path == "/api/timesheet":
-            return self.send_json(api.timesheet(q("period", "week"), _int(q("limit"), 12), cfg))
+            try:
+                return self.send_json(api.timesheet(q("period", "week"), _int(q("limit"), 12), cfg, only=q("key") or None))
+            except ValueError as e:
+                return self.send_json({"error": str(e)[:200]}, 400)
         if path == "/api/timesheet.csv":
             period = "month" if q("period") == "month" else "week"
-            body = api.timesheet_csv(period).encode("utf-8-sig")  # BOM: spreadsheet apps read UTF-8 correctly
+            key = q("key") or None  # one week (YYYY-Www) or month (YYYY-MM): the CSV placed with that period
+            try:
+                body = api.timesheet_csv(period, only=key).encode("utf-8-sig")  # BOM: spreadsheet apps read UTF-8
+            except ValueError as e:
+                return self.send_json({"error": str(e)[:200]}, 400)
             return self._send(200, body, "text/csv; charset=utf-8",
-                              [("Content-Disposition", 'attachment; filename="chitragupta-timesheet-%s.csv"' % period)])
+                              [("Content-Disposition", 'attachment; filename="chitragupta-timesheet-%s.csv"' % (key or period))])
         if path == "/api/status":
             info = dict(self.server.identity(), port=self.server.port, started_at=self.server.started_at)
             return self.send_json(api.status(cfg, server=info))

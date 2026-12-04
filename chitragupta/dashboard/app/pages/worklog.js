@@ -1,21 +1,23 @@
-// Worklog (#/worklog?view=day|week|month&date=YYYY-MM-DD): the end-of-day job on its own page. Day (the default) is
-// what Today used to carry: the tracked total against the day's target, the day's draft or saved Jira entries with a
-// copy button for each field and Copy all, Refresh from Jira / Preview exactly, the send history with Send again, and
-// under "Compare activity and entries" the Day Line, the day's tickets, branch and PR events, other
-// work and that day's delivery alerts. Week and Month are the Timesheet's parts (pages/timesheet.js). #/day/<date> and
+// Worklog (#/worklog?view=day|week|month&date=YYYY-MM-DD): the end-of-day job on its own page, with one heading,
+// period switcher and date picker for all three views. Day (the default) lists the day's draft or saved Jira entries
+// (start, ticket and description, duration) with a copy button for each field and Copy Jira entries, the actual
+// delivery state, the draft total against the tracked time with what explains a difference, the Jira read time and
+// the qualifications that limit the draft, Refresh from Jira / Preview exactly, the send history with Send again,
+// and under "Compare activity and entries" (?compare=1 keeps it open) the Day Line, recorded adjustments, the day's
+// tickets, branch and PR events, other work and that day's delivery alerts; "Mark this day" below it. Week and Month
+// are the Timesheet's parts (pages/timesheet.js): where the time went, and which day needs review. #/day/<date> and
 // #/timesheet open here (lib/core.js legacyHash).
 import { useEffect, useMemo, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
-import { useApi, fmtMin, fmtDay, fmtTs, mins, pad, addDays, slotFor, copyText, toast, plural, go, isoDay, runAction, href, monthName } from '../lib/core.js';
+import { useApi, fmtMin, fmtDay, fmtTs, parseTs, mins, pad, addDays, slotFor, copyText, toast, plural, go, isoDay, runAction, href, monthName, setParams } from '../lib/core.js';
 import { Icon, Status, CopyButton, Empty, Load, PageHead, TicketLink, Scroll, Dialog } from '../lib/ui.js';
 import { Desk, pageKeys } from '../lib/shell.js';
-import { SAVED_WORD, Alerts, ownersOf, dayAlerts } from './today.js';
-import { TimesheetMonth, TimesheetWeek, MonthNav, WeekNav, monthOf, weekStart } from './timesheet.js';
+import { SAVED_WORD, Alerts, ownersOf, dayAlerts, worklogOf } from './today.js';
+import { TimesheetMonth, TimesheetWeek, MarkDay, monthOf, weekStart, isoWeek, shiftMonth } from './timesheet.js';
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VIEWS = [['day', 'Day'], ['week', 'Week'], ['month', 'Month']];
 
-function cap(s) { return s ? s[0].toUpperCase() + s.slice(1) : s; }
 function hhmm(ts) { return ts && ts.length >= 16 ? ts.slice(11, 16) : ts || ''; }
 
 function Lanes({ lanes, commits, slots, entries, isToday }) {
@@ -88,39 +90,102 @@ function PreviewButtons({ d, pv, onDone }) {
       title="One condensing call within the daily MCP budget; the 20:00 message reuses its lines"><${Icon} name="check" size=${15} />${busy === 'worklog-exact' ? 'Condensing…' : 'Preview exactly'}</button>` : null}</div>`;
 }
 
-function Entries({ d, onReload }) {
-  const saved = d.worklog_saved, pv = d.worklog_preview || {};
-  const useSaved = saved && saved.entries && saved.entries.length;
-  const entries = useSaved ? saved.entries : (pv.entries || []);
-  const text = useSaved ? saved.text : (pv.text || '');
-  const total = entries.reduce((a, e) => a + (e.minutes || 0), 0);
-  let state;
-  if (useSaved) state = html`<${Status} kind=${saved.status === 'sent' || saved.status === 'nudged' ? 'ok' : saved.status === 'failed' ? 'bad' : 'info'}>${SAVED_WORD[saved.status] || saved.status}${saved.sent_at ? ' at ' + fmtTs(saved.sent_at) : ''}</${Status}>`;
-  else if (pv.kind === 'message') state = html`<${Status} kind="wait">Draft · sends at ${pv.send_at || '20:00'}</${Status}>`;
-  else state = null;
+// The delivery state from what was actually saved: the saved message's status (sent, reminder, failed, composed), a
+// draft that still sends tonight, or a past day's draft that was never composed. A saved reminder beside a newer draft
+// (time logged after it went out) is shown as well, so neither state hides the other.
+function DeliveryState({ w, isToday }) {
+  const { useSaved, saved, pv, entries } = w;
+  const savedState = saved && saved.status ? html`<${Status} kind=${saved.status === 'sent' || saved.status === 'nudged' ? 'ok' : saved.status === 'failed' ? 'bad' : saved.status === 'none' ? 'off' : 'info'}
+    quiet=${!useSaved && entries.length > 0}>${SAVED_WORD[saved.status] || saved.status}${saved.sent_at ? ' at ' + fmtTs(saved.sent_at) : ''}</${Status}>` : null;
+  if (useSaved) return savedState;
+  let draft = null;
+  if (entries.length && pv.kind === 'message') {
+    draft = isToday ? html`<${Status} kind="wait">Draft · sends at ${pv.send_at || '20:00'}</${Status}>`
+      : html`<${Status} kind="off">Draft · ${saved ? 'not sent as shown' : 'never composed or sent'}</${Status}>`;
+  }
+  return html`${draft}${savedState}`;
+}
+
+// When the Jira read affects the draft: its time, or that there is none (so time already in Jira isn't subtracted).
+// A read older than two hours on the current day, or from before the day, is flagged as possibly out of date.
+function jiraRead(w, d, isToday) {
+  const pv = w.pv;
+  if (w.useSaved || pv.kind !== 'message' || !w.entries.length) return null;
+  if (!d.jira_on) return { text: "Jira isn't read for the worklog, so time already logged in Jira isn't subtracted", stale: false, at: null };
+  const at = parseTs(pv.facts_at);
+  if (!at) return { text: "No Jira data yet, so time already logged in Jira isn't subtracted", stale: false, at: null };
+  const stale = isoDay(at) < d.day || (isToday && Date.now() - at.getTime() > 2 * 3600 * 1000);
+  return { text: 'Jira data as of ' + fmtTs(pv.facts_at), stale, at };
+}
+
+// Why the entries' total differs from the tracked time, from what is recorded: the sender's own note, time logged by
+// hand, and the target the 20:00 message fills (or the rounding of a day off). Otherwise the reason isn't recorded.
+function gapReasons(w, d) {
+  const reasons = [];
+  if (!w.useSaved && w.pv.note) reasons.push(w.pv.note);
+  const manual = w.entries.filter((e) => e.manual).reduce((a, e) => a + (e.minutes || 0), 0);
+  if (manual) reasons.push(fmtMin(manual) + ' logged by hand with /cg:log is in the entries but not in the tracked time.');
+  const tgt = w.useSaved ? (w.saved || {}).target : w.pv.target;
+  if (tgt && w.total === tgt && !/stretched/i.test(w.useSaved ? '' : w.pv.note || '')) {
+    reasons.push(['weekend', 'holiday', 'leave'].indexOf(d.day_kind) >= 0 ? 'The entries round the tracked time to whole steps (' + fmtMin(tgt) + ').'
+      : "The entries fill the day's target of " + fmtMin(tgt) + ': the 20:00 message stretches or trims the tracked time to it.');
+  }
+  return reasons;
+}
+
+function EntryRow({ e, i, title, pending, sendAt }) {
+  const what = 'for entry ' + (i + 1) + ' (' + e.ticket + ')';
+  return html`<li class="wl-row">
+    <div class="wl-start"><span class="sr">Start </span><span class="wl-num">${e.start || '—'}</span>${e.start ? html`<${CopyButton} text=${e.start} quiet what=${'start ' + what} />` : null}</div>
+    <div class="wl-main"><p class="wl-tk"><${TicketLink} k=${e.ticket} />${title ? html` <span class="wl-title">${title}</span>` : null}${e.manual ? html` <span class="chip small">Logged by hand</span>` : null}</p>
+      <div class="wl-desc"><span class="sr">Description </span><span class="wl-text">${e.description || html`<span class="muted">No description</span>`}${pending && e.pending_condense ? html` <span class="chip small" title="This line is shortened by the model when the message is composed at 20:00">condensed at ${sendAt}</span>` : null}</span>${e.description ? html`<${CopyButton} text=${e.description} quiet what=${'description ' + what} />` : null}</div></div>
+    <div class="wl-dur"><span class="sr">Duration </span><span class="wl-num">${e.duration || fmtMin(e.minutes)}</span><${CopyButton} text=${e.duration || fmtMin(e.minutes)} quiet what=${'duration ' + what} /></div></li>`;
+}
+
+// The day's Jira entries as a scannable list (start, ticket and description, duration), with a copy button for each
+// field and Copy Jira entries for the whole message; the delivery state; the draft total against the tracked time and
+// what explains a difference; and the qualifications that change how far the draft can be trusted.
+function Entries({ d, isToday, timelineGone, onReload, onCompare }) {
+  const w = worklogOf(d);
+  const { useSaved, saved, pv, entries, text, total } = w;
+  const titles = {};
+  (d.tickets || []).forEach((t) => { titles[t.key] = t.title; });
+  const sendAt = pv.send_at || '20:00';
+  const read = jiraRead(w, d, isToday);
+  const tracked = d.total_minutes || 0, diff = total - tracked;
+  const quals = [];
+  if (!useSaved && pv.kind === 'message' && entries.length && isToday) quals.push(html`Built from the activity recorded ${d.last_activity ? 'up to ' + d.last_activity : 'so far'}; the day isn't over, so the entries can still change.`);
+  if (read && !read.at) quals.push(read.text + '.');
+  if (read && read.stale) quals.push(html`<${Status} kind="warn" quiet>${read.text}: it may be out of date.</${Status}> Time logged in Jira since then isn't subtracted. ${d.preview_buttons && d.jira_on ? 'Refresh from Jira below before you copy.' : ''}`);
+  const pending = !useSaved ? entries.filter((e) => e.pending_condense).length : 0;
+  if (pending) quals.push(html`${plural(pending, 'description')} ${pending === 1 ? 'is' : 'are'} shortened when the message is composed at ${sendAt}.`);
+  if (timelineGone && entries.length) quals.push("This day's recorded activity is gone: only its totals remain, so the entries can't be checked against the times worked.");
+  const unplaced = entries.filter((e) => !/^\d{1,2}:\d{2}$/.test(e.start || '')).length;
+  if (unplaced) quals.push(html`${plural(unplaced, 'entry', 'entries')} ${unplaced === 1 ? 'has' : 'have'} no recorded start time.`);
+  if (saved && saved.status === 'failed' && saved.last_error) quals.push(html`<${Status} kind="bad" quiet>Slack answered: ${saved.last_error}</${Status}>${(saved.history || []).length ? ' Send it again from Send history below.' : ''}`);
   let body;
   if (!entries.length) {
-    const why = pv.kind === 'nudge' ? (d.is_today === false ? 'Nothing was tracked that day.' : 'Nothing tracked yet today.') : pv.kind === 'error' ? pv.reason : pv.reason ? 'No Jira worklog for this day: ' + pv.reason + '.' : 'No Jira worklog yet.';
-    body = html`<${Empty} title=${why} icon="timesheet">Leave, holidays and weekends have no entries. Log time by hand with /cg:log.</${Empty}>`;
+    const why = pv.kind === 'nudge' ? (isToday ? 'Nothing tracked yet today.' : 'Nothing was tracked that day.') : pv.kind === 'error' ? pv.reason : pv.reason ? 'No Jira worklog for this day: ' + pv.reason + '.' : 'No Jira worklog yet.';
+    body = html`<${Empty} title=${why} icon="timesheet">${['weekend', 'holiday', 'leave'].indexOf(d.day_kind) >= 0 ? 'A day off has no daily target, so nothing is padded to one. ' : ''}Leave, holidays and weekends have no entries. Log time by hand with /cg:log.</${Empty}>`;
   } else {
-    body = html`<div class="entries">${entries.map((e, i) => {
-      const what = 'for entry ' + (i + 1) + ' (' + e.ticket + ')';
-      return html`<div class="entry" key=${i}>
-        <div class="fld"><span class="lab">Start</span><div class="val"><span>${e.start}</span><${CopyButton} text=${e.start} quiet what=${'start ' + what} /></div></div>
-        <div class="entry-ticket"><${TicketLink} k=${e.ticket} />${e.manual ? html`<span class="muted small">Logged by hand</span>` : null}</div>
-        <div class="fld"><span class="lab">Duration</span><div class="val"><span>${e.duration}</span><${CopyButton} text=${e.duration} quiet what=${'duration ' + what} /></div></div>
-        <div class="fld desc"><span class="lab sr">Description</span>
-          <div class="val txt"><span>${e.description}${!useSaved && e.pending_condense ? html` <span class="chip small" title="This line is shortened by the model when the message is composed at 20:00">condensed at ${pv.send_at || '20:00'}</span>` : null}</span><${CopyButton} text=${e.description} quiet what=${'description ' + what} /></div></div></div>`;
-    })}</div>
-    <div class="entry-foot"><span class="muted small" title="Copy each value into Jira; nothing is sent from this page.">${useSaved ? ''
-      : (pv.facts_as_of ? cap(pv.facts_as_of) : 'No Jira data yet, so time already in Jira isn\'t subtracted') + '.'}</span>
-      ${text ? html`<${CopyButton} text=${text} label="Copy Jira entries" what="the whole Jira message" primary kbd="c" />` : null}</div>
-    ${text ? html`<details class="more"><summary>Show the full message</summary><pre tabindex="0">${text}</pre></details>` : null}`;
+    const reasons = diff ? gapReasons(w, d) : [];
+    body = html`
+      ${diff ? html`<div class="wl-why"><p><strong>${fmtMin(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'} in the entries than the tracked time.</strong>
+        ${reasons.length ? reasons.map((r, k) => html`<span key=${k}> ${r}</span>`) : html`<span> The reason for this difference isn't recorded.</span>`}</p>
+        <button type="button" class="btn quiet" onClick=${onCompare}><${Icon} name="day" size=${15} />Compare activity and entries</button></div>` : null}
+      ${quals.length ? html`<ul class="wl-qual">${quals.map((q, k) => html`<li key=${k}>${q}</li>`)}</ul>` : null}
+      <div class="wl-cols" aria-hidden="true"><span>Start</span><span>Ticket and description</span><span>Duration</span></div>
+      <ol class="wl-list" aria-label=${(useSaved ? 'Jira entries' : 'Draft Jira entries') + ' for ' + fmtDay(d.day)}>${entries.map((e, i) => html`<${EntryRow} key=${i} e=${e} i=${i} title=${titles[e.ticket] || ''} pending=${!useSaved} sendAt=${sendAt} />`)}</ol>
+      <div class="entry-foot"><span class="muted small">Copy each value into Jira; nothing is sent to Jira from this page.</span>
+        ${text ? html`<${CopyButton} text=${text} label="Copy Jira entries" what=${'the Jira entries for ' + fmtDay(d.day)} primary kbd="c" />` : null}</div>
+      ${text ? html`<details class="more"><summary>Show the full message</summary><pre tabindex="0">${text}</pre></details>` : null}`;
   }
   if (!useSaved) body = html`${body}<${PreviewButtons} d=${d} pv=${pv} onDone=${onReload} />`;
   body = html`${body}<${SendHistory} saved=${saved} day=${d.day} />`;
-  return html`<section class="sec worklog-ledger" aria-labelledby="sec-jira"><div class="sec-head"><h2 id="sec-jira">${d.is_today === false ? 'Worklog' : "Tonight's worklog"}</h2>
-    <p class="sub">${entries.length ? (useSaved ? 'Jira total ' : 'Draft Jira total ') + fmtMin(total) + ' in ' + plural(entries.length, 'entry', 'entries') : ''}${pv.target ? ' · target ' + fmtMin(pv.target) : ''}</p><span class="grow"></span>${state}</div>${body}</section>`;
+  const sub = entries.length ? [(useSaved ? 'Jira total ' : 'Draft Jira total ') + fmtMin(total) + ' in ' + plural(entries.length, 'entry', 'entries'),
+    diff ? null : 'matches the tracked time', read && read.at && !read.stale ? read.text : null].filter(Boolean).join(' · ') : '';
+  return html`<section class="sec worklog-ledger" aria-labelledby="sec-jira"><div class="sec-head"><h2 id="sec-jira">${isToday ? "Tonight's worklog" : 'Worklog'}</h2>
+    <p class="sub">${sub}</p><span class="grow"></span><span class="wl-state"><${DeliveryState} w=${w} isToday=${isToday} /></span></div>${body}</section>`;
 }
 
 function DayEvents({ events }) {
@@ -162,11 +227,11 @@ function SendHistory({ saved, day }) {
 }
 
 // The day, as Today used to show it (and #/day/<date> before that): totals, the entries to copy, and the captured
-// activity behind them folded under one comparison link.
-function DayView({ date, tabs }) {
+// activity behind them folded under one comparison link (?compare=1 keeps it open on reload).
+function DayView({ date, compare }) {
   const res = useApi(date ? '/api/day/' + encodeURIComponent(date) : '/api/today');
-  const tks = useApi('/api/tickets');
   const d = res.data;
+  const tks = useApi(d && (d.alerts || []).length ? '/api/tickets' : null);  // ownership for the day's delivery alerts, read only when there are some
   // Stretches come from activity blocks; minutes come from the day file, like the summary, the
   // Timesheet and the ticket totals, so every number on the page agrees.
   const lanes = useMemo(() => {
@@ -179,48 +244,55 @@ function DayView({ date, tabs }) {
     return out.filter((l) => l.minutes > 0 || (l.spans || []).length).sort((x, y) => y.minutes - x.minutes);
   }, [d]);
   const slots = useMemo(() => slotFor(lanes.map((l) => l.ticket || '')), [lanes.map((l) => l.ticket).join()]);
-  const shown = d ? d.day : date || isoDay(new Date());
+  const today = isoDay(new Date());
+  const shown = d ? d.day : date || today;
   useEffect(() => { document.title = 'Worklog · ' + fmtDay(shown) + ' · Chitragupta'; }, [shown]);
   useEffect(() => {
-    const text = d ? ((d.worklog_saved && d.worklog_saved.entries && d.worklog_saved.entries.length && d.worklog_saved.text) || (d.worklog_preview || {}).text || '') : '';
+    const text = worklogOf(d).text;  // the same text Copy Jira entries and the palette copy
     const keys = {
-      p: { label: 'Previous day', run: () => shown && go(href('worklog', '', { date: addDays(shown, -1) })) },
-      n: { label: 'Next day', run: () => shown && go(href('worklog', '', { date: addDays(shown, 1) })) },
+      p: { label: 'Previous day', run: () => shown && go(dayHref(addDays(shown, -1), today)) },
+      n: { label: 'Next day', run: () => shown && shown < today && go(dayHref(addDays(shown, 1), today)) },
     };
-    if (text) keys.c = { label: 'Copy the whole Jira message', run: () => copyText(text).then(() => toast('Copied the whole Jira message', 'ok')) };
+    if (text) keys.c = { label: 'Copy the Jira entries', run: () => copyText(text).then(() => toast('Copied the Jira entries for ' + fmtDay(shown), 'ok'), () => toast("Couldn't copy. Use Copy Jira entries: it shows the text to select.", 'bad')) };
     pageKeys.set(keys);
     return () => pageKeys.set({});
   }, [d, shown]);
+  const openCompare = () => {
+    setParams({ compare: '1' });
+    requestAnimationFrame(() => {
+      const el = document.getElementById('wl-compare');
+      if (!el) return;
+      el.open = true;
+      el.scrollIntoView({ block: 'start' });
+      const s = el.querySelector('summary');
+      if (s) s.focus({ preventScroll: true });
+    });
+  };
   const dayKind = d && d.day_kind;
   const suppliedTarget = d && (d.target_minutes ?? (d.worklog_preview || {}).target);
   const target = suppliedTarget ?? (['weekend', 'holiday', 'leave'].includes(dayKind) ? 0 : 480);
   const isToday = d ? d.is_today !== false && !date : !date;
-  const dayTools = html`<div class="day-tools"><div class="daynav">
-        <a class="btn" href=${href('worklog', '', { date: addDays(shown, -1) })}><${Icon} name="left" size=${16} />Previous day</a>
-        ${date ? html`<a class="btn" href="#/worklog">Today</a>` : null}
-        ${date ? html`<a class="btn" href=${href('worklog', '', { date: addDays(shown, 1) })}>Next<${Icon} name="right" size=${16} /></a>` : null}
-      </div>
-      <label class="field"><span class="sr">Go to a day</span>
-        <input type="date" value=${shown || ''} max=${isoDay(new Date())} onChange=${(e) => { const v = e.currentTarget.value; if (DAY_RE.test(v)) go(href('worklog', '', { date: v })); }} /></label></div>`;
+  const timelineGone = lanes.length > 0 && !lanes.some((l) => (l.spans || []).length);
   const ticketSummary = html`<section class="sec day-tickets"><h2>${isToday ? "Today's tickets" : 'Tickets that day'}</h2>
     <ul class="rlist">${lanes.length ? lanes.map((l) => html`<li key=${l.ticket || 'other'}>${l.ticket
       ? html`<a href=${'#/tickets/' + encodeURIComponent(l.ticket)} class=${slots[l.ticket]}><span class="sw"></span><span><span class="k">${l.ticket}</span><span class="t">${l.title || ''}</span></span><span class="m">${fmtMin(l.minutes)}</span></a>`
       : html`<div class="ritem to"><span class="sw"></span><span><span class="k">Other work</span><span class="t">No ticket</span></span><span class="m">${fmtMin(l.minutes)}</span></div>`}</li>`)
       : html`<li class="muted small" style="padding:8px">No tickets yet.</li>`}</ul></section>`;
   return html`
-    <${PageHead} title="Worklog" sub=${fmtDay(shown) + (d && d.closed ? ' · Day closed' : '')}>${dayTools}</${PageHead}>
-    ${tabs}
+    <${WorklogHead} view="day" anchor=${shown} today=${today} />
+    <${ViewTabs} view="day" anchor=${shown} today=${today} />
     <${Load} res=${res} lines=${8}>${(d) => html`
       <div class="day-total"><div><span class="total-label">Tracked time</span><span class="tracked-total">${fmtMin(d.total_minutes)}</span><span class="total-target">${target ? 'of ' + fmtMin(target) : 'tracked'}</span></div>
-        <p>${target ? d.total_minutes >= target ? 'Daily target reached.' : fmtMin(Math.max(0, target - d.total_minutes)) + ' to your daily target.' : ({ weekend: 'A weekend. No daily target.', holiday: 'A holiday. No daily target.', leave: 'On leave. No daily target.' }[dayKind] || 'No daily target.')}${d.updated_at ? html`<span class="updated-at">Updated ${fmtTs(d.updated_at)}</span>` : null}</p></div>
+        <p>${target ? d.total_minutes >= target ? 'Daily target reached.' : fmtMin(Math.max(0, target - d.total_minutes)) + ' to your daily target.' : ({ weekend: 'A weekend. No daily target.', holiday: 'A holiday. No daily target.', leave: 'On leave. No daily target.' }[dayKind] || 'No daily target.')}${d.closed ? ' Day closed.' : ''}${d.updated_at ? html`<span class="updated-at">Updated ${fmtTs(d.updated_at)}</span>` : null}</p></div>
       ${d.summary ? html`<details class="more day-summary"><summary>Day summary</summary><p class="lede">${d.summary}</p></details>` : null}
-      <${Entries} d=${Object.assign({ is_today: isToday }, d)} onReload=${res.reload} />
-      <details class="more day-records wl-compare"><summary>Compare activity and entries<span class="muted"> · ${plural(d.sessions || 0, 'session')} · ${plural(d.commits || 0, 'commit')}</span></summary>
+      <${Entries} d=${Object.assign({ is_today: isToday }, d)} isToday=${isToday} timelineGone=${timelineGone} onReload=${res.reload} onCompare=${openCompare} />
+      <details id="wl-compare" class="more day-records wl-compare" open=${!!compare} onToggle=${(e) => { const o = e.currentTarget.open; if (o !== !!compare) setParams({ compare: o ? '1' : '' }); }}>
+      <summary>Compare activity and entries<span class="muted"> · ${plural(d.sessions || 0, 'session')} · ${plural(d.commits || 0, 'commit')}</span></summary>
       ${!(d.tickets || []).length && !(d.other || []).length && !d.worklog_saved ? html`<${Empty} title=${'Nothing was recorded on ' + fmtDay(d.day)} icon="day">
         No Claude Code sessions, commits or Jira entries for this day. Use the date picker or previous and next to move; <a href="#/worklog">go to today</a>.</${Empty}>` : html`
       <section class="sec dayline-section" aria-labelledby="sec-day"><div class="sec-head"><h2 id="sec-day">The day line</h2>
         <p class="sub">${fmtMin(d.total_minutes)} tracked${d.other && d.other.length ? ', ' + fmtMin(d.other.reduce((a, o) => a + o.minutes, 0)) + ' without a ticket' : ''}</p></div>
-        <${Lanes} lanes=${lanes} commits=${d.commit_list || []} slots=${slots} entries=${(d.worklog_saved && d.worklog_saved.entries && d.worklog_saved.entries.length ? d.worklog_saved.entries : (d.worklog_preview || {}).entries) || []} isToday=${isToday} /></section>`}
+        <${Lanes} lanes=${lanes} commits=${d.commit_list || []} slots=${slots} entries=${worklogOf(d).entries} isToday=${isToday} /></section>`}
       <${Adjustments} d=${d} />
       ${ticketSummary}
       <${DayEvents} events=${d.branch_events} />
@@ -229,24 +301,75 @@ function DayView({ date, tabs }) {
       ${(d.alerts || []).length ? html`<section class="sec day-alerts" aria-labelledby="sec-dalerts"><h2 id="sec-dalerts">Delivery alerts of ${isToday ? "today's" : "that day's"} tickets</h2>
         <${Alerts} tickets=${dayAlerts(d.alerts)} owners=${ownersOf(tks.data && tks.data.tickets)} /></section>` : null}
       </details>
+      <${MarkThisDay} day=${d.day} />
     `}</${Load}>`;
 }
 
 // Time logged by hand (/cg:log, inbox.md) for the day: the recorded adjustments behind a difference between the
 // captured activity and the entries.
 function Adjustments({ d }) {
-  const saved = d.worklog_saved, pv = d.worklog_preview || {};
-  const list = ((saved && saved.entries && saved.entries.length ? saved.entries : pv.entries) || []).filter((e) => e.manual);
+  const list = worklogOf(d).entries.filter((e) => e.manual);
   return html`<section class="sec" aria-labelledby="sec-adj"><div class="sec-head"><h2 id="sec-adj">Recorded adjustments</h2><p class="sub">Time logged by hand with /cg:log</p></div>
     ${list.length ? html`<ul class="other-list">${list.map((e, i) => html`<li key=${i}><span><${TicketLink} k=${e.ticket} /> ${e.description || ''}</span><span>${e.duration || fmtMin(e.minutes)}</span></li>`)}</ul>`
       : html`<p class="muted small">None recorded for this day. A difference not explained here or by the Day Line has no recorded reason.</p>`}</section>`;
 }
 
-// The Day / Week / Month switch: links, so every view has its own address; the anchor date carries across.
-function ViewTabs({ view, anchor }) {
-  const to = (v) => v === 'day' ? href('worklog', '', { date: anchor })
-    : v === 'week' ? href('worklog', '', { view: 'week', date: anchor })
-      : href('worklog', '', { view: 'month', month: anchor ? anchor.slice(0, 7) : '' });
+// Mark the day as leave, a half day, a holiday or an extra workday: the Timesheet's own form (one inbox line, the same
+// as /cg:log), read for this one day only when the fold opens.
+function MarkThisDay({ day }) {
+  const [open, setOpen] = useState(false);
+  return html`<details class="more wl-mark" onToggle=${(e) => setOpen(e.currentTarget.open)}><summary>Mark this day: leave, half day, holiday or extra workday</summary>
+    ${open ? html`<${MarkLoader} day=${day} />` : null}</details>`;
+}
+function MarkLoader({ day }) {
+  const res = useApi('/api/calendar?from=' + day + '&to=' + day, { live: false });
+  return html`<${Load} res=${res} lines=${2}>${(c) => c.days && c.days[0] ? html`<${MarkDay} key=${day + c.days[0].kind} d=${c.days[0]} />` : null}</${Load}>`;
+}
+
+// Addresses: today's day view is #/worklog; a week is named by its Monday, a month by YYYY-MM.
+function dayHref(day, today) { return day === today ? '#/worklog' : href('worklog', '', { date: day }); }
+function weekHref(start) { return href('worklog', '', { view: 'week', date: start }); }
+function monthHref(ym) { return href('worklog', '', { view: 'month', month: ym }); }
+
+// The same heading, period switcher and date picker in every view, in the same place, so moving between days, weeks,
+// months or views never shifts them: Previous, Today and Next (Next is unavailable past today), and a date to jump to.
+function WorklogHead({ view, anchor, today }) {
+  const unit = view === 'day' ? 'day' : view;
+  let sub, prev, next, cur, nextOk;
+  if (view === 'day') {
+    sub = fmtDay(anchor);
+    prev = dayHref(addDays(anchor, -1), today); next = dayHref(addDays(anchor, 1), today);
+    nextOk = anchor < today; cur = anchor === today;
+  } else if (view === 'week') {
+    const end = addDays(anchor, 6);
+    const dm = (x) => fmtDay(x, true).replace(/^\S+ /, '');  // "30 Nov"
+    sub = 'Week ' + +isoWeek(anchor).slice(6) + ' · ' + dm(anchor) + ' to ' + dm(end) + ' ' + end.slice(0, 4);
+    prev = weekHref(addDays(anchor, -7)); next = weekHref(addDays(anchor, 7));
+    nextOk = addDays(anchor, 7) <= today; cur = anchor === weekStart(today);
+  } else {
+    const ym = anchor.slice(0, 7);
+    sub = monthName(ym);
+    prev = monthHref(shiftMonth(ym, -1)); next = monthHref(shiftMonth(ym, 1));
+    nextOk = shiftMonth(ym, 1) <= today.slice(0, 7); cur = ym === today.slice(0, 7);
+  }
+  const home = view === 'day' ? '#/worklog' : view === 'week' ? weekHref(weekStart(today)) : monthHref(today.slice(0, 7));
+  const pick = (v) => go(view === 'day' ? dayHref(v, today) : view === 'week' ? weekHref(weekStart(v)) : monthHref(v.slice(0, 7)));
+  return html`<${PageHead} title="Worklog" sub=${sub}><div class="day-tools wl-nav"><div class="daynav">
+      <a class="btn" href=${prev}><${Icon} name="left" size=${16} />Previous<span class="sr"> ${unit}</span></a>
+      ${cur ? html`<span class="btn" aria-disabled="true">Today</span>` : html`<a class="btn" href=${home}>Today</a>`}
+      ${nextOk ? html`<a class="btn" href=${next}>Next<span class="sr"> ${unit}</span><${Icon} name="right" size=${16} /></a>`
+        : html`<span class="btn" aria-disabled="true">Next<span class="sr"> ${unit}</span><${Icon} name="right" size=${16} /></span>`}
+    </div>
+    <label class="field"><span class="sr">${view === 'day' ? 'Go to a day' : 'Go to the ' + unit + ' of a day'}</span>
+      <input type="date" value=${anchor} max=${today} onChange=${(e) => { const v = e.currentTarget.value; if (DAY_RE.test(v)) pick(v); }} /></label></div></${PageHead}>`;
+}
+
+// The Day / Week / Month switch: links, so every view has its own address; the date carries across (a week or month
+// that holds today opens today).
+function ViewTabs({ view, anchor, today }) {
+  const day = view === 'week' ? (anchor <= today && today <= addDays(anchor, 6) ? today : anchor)
+    : view === 'month' ? (anchor.slice(0, 7) === today.slice(0, 7) ? today : anchor) : anchor;
+  const to = (v) => v === 'day' ? dayHref(day, today) : v === 'week' ? weekHref(weekStart(day)) : monthHref(day.slice(0, 7));
   return html`<nav class="wl-views" aria-label="Worklog period">${VIEWS.map(([v, l]) => html`<a key=${v} href=${to(v)} aria-current=${view === v ? 'page' : null}>${l}</a>`)}</nav>`;
 }
 
@@ -255,29 +378,24 @@ export function WorklogPage({ route }) {
   const view = p.view === 'week' || p.view === 'month' ? p.view : 'day';
   const date = DAY_RE.test(p.date || '') ? p.date : '';
   const today = isoDay(new Date());
-  const anchor = date || (DAY_RE.test(p.day || '') ? p.day : '') || (/^\d{4}-\d{2}$/.test(p.month || '') ? p.month + '-01' : '');
   if (view === 'day') {
-    return html`<${Desk} className="worklog-desk"><${DayView} key=${date || 'today'} date=${date} tabs=${html`<${ViewTabs} view="day" anchor=${date} />`} /></${Desk}>`;
+    return html`<${Desk} className="worklog-desk"><${DayView} key=${date || 'today'} date=${date} compare=${p.compare === '1'} /></${Desk}>`;
   }
   if (view === 'week') {
-    const start = weekStart(date || today);
-    return html`<${Desk} className="worklog-desk"><${WeekHead} start=${start} />
-      <${ViewTabs} view="week" anchor=${anchor} />
-      <${TimesheetWeek} route=${route} start=${start} /></${Desk}>`;
+    const start = weekStart(date || (DAY_RE.test(p.day || '') ? p.day : '') || today);
+    return html`<${Desk} className="worklog-desk"><${PeriodTitle} label=${'Week of ' + fmtDay(start, true)} />
+      <${WorklogHead} view="week" anchor=${start} today=${today} />
+      <${ViewTabs} view="week" anchor=${start} today=${today} />
+      <${TimesheetWeek} route=${route} start=${start} dayHref=${(d) => dayHref(d, today)} /></${Desk}>`;
   }
   const ym = monthOf(p);
-  return html`<${Desk} className="timesheet-desk worklog-desk"><${MonthHead} ym=${ym} />
-    <${ViewTabs} view="month" anchor=${anchor} />
-    <${TimesheetMonth} route=${route} ym=${ym} dayHref=${(day) => href('worklog', '', { view: 'month', month: ym, day })} /></${Desk}>`;
+  return html`<${Desk} className="timesheet-desk worklog-desk"><${PeriodTitle} label=${monthName(ym)} />
+    <${WorklogHead} view="month" anchor=${ym + '-01'} today=${today} />
+    <${ViewTabs} view="month" anchor=${ym + '-01'} today=${today} />
+    <${TimesheetMonth} route=${route} ym=${ym} dayHref=${(d) => dayHref(d, today)} selHref=${(day) => href('worklog', '', { view: 'month', month: ym, day })} /></${Desk}>`;
 }
 
-function WeekHead({ start }) {
-  const label = 'Week of ' + fmtDay(start, true);
+function PeriodTitle({ label }) {
   useEffect(() => { document.title = 'Worklog · ' + label + ' · Chitragupta'; }, [label]);
-  return html`<${PageHead} title="Worklog" sub=${label + ' to ' + fmtDay(addDays(start, 6), true)}><${WeekNav} start=${start} /></${PageHead}>`;
-}
-
-function MonthHead({ ym }) {
-  useEffect(() => { document.title = 'Worklog · ' + monthName(ym) + ' · Chitragupta'; }, [ym]);
-  return html`<${PageHead} title="Worklog" sub=${monthName(ym)}><${MonthNav} ym=${ym} /></${PageHead}>`;
+  return null;
 }

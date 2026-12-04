@@ -16,6 +16,18 @@ import { SourceLine, MetricRow, ActiveTickets, KIND_WORD, actionTarget } from '.
 
 export const SAVED_WORD = { sent: 'Sent to Slack', nudged: 'Reminder sent', failed: 'Send failed', composed: 'Composed, not sent yet', none: 'Nothing to send' };
 
+// One reading of a day's worklog (/api/today or /api/day/<D>) for every place that shows or copies it: the Worklog's
+// Day view, its c shortcut, Today's Worklog line and c, and the palette's "Copy tonight's Jira message". The saved
+// message wins when it has entries, else the preview; `text` is what Copy Jira entries copies (empty when there is no
+// entry to copy); `saved` is the actual saved delivery state even when its message had no entries (a reminder).
+export function worklogOf(d) {
+  const saved = (d && d.worklog_saved) || null, pv = (d && d.worklog_preview) || {};
+  const useSaved = !!(saved && saved.entries && saved.entries.length);
+  const entries = useSaved ? saved.entries : (pv.entries || []);
+  const text = entries.length ? (useSaved ? saved.text : pv.text) || '' : '';
+  return { useSaved, saved, pv, entries, text, total: entries.reduce((a, e) => a + (e.minutes || 0), 0) };
+}
+
 // The delivery alerts of tickets that aren't assigned to someone else (the same rule as get_alerts), and those left out.
 export function alertRows(tickets, owners) {
   const rows = [], away = new Set();
@@ -104,9 +116,8 @@ function WorklogLine({ res }) {
   if (!d) {
     line = res.error ? html`<span class="muted">Worklog not available: ${res.error.message}</span>` : html`<span class="muted">Reading today's worklog…</span>`;
   } else {
-    const saved = d.worklog_saved, pv = d.worklog_preview || {};
-    const useSaved = saved && saved.entries && saved.entries.length;
-    const n = useSaved ? saved.entries.length : (pv.entries || []).length;
+    const { useSaved, saved, entries } = worklogOf(d);
+    const n = entries.length;
     const state = useSaved ? (SAVED_WORD[saved.status] || saved.status) + (saved.sent_at ? ' at ' + fmtTs(saved.sent_at) : '')
       : n ? plural(n, 'draft entry', 'draft entries') : 'no draft entries yet';
     line = html`<strong>${d.total_minutes ? fmtMin(d.total_minutes) + ' tracked' : 'Nothing tracked yet'}</strong> · ${state}`;
@@ -216,7 +227,7 @@ export function TodayPage() {
   const day = (d && d.day) || (p && p.date) || isoDay(new Date());
   useEffect(() => { document.title = 'Today · Chitragupta'; }, []);
   useEffect(() => {
-    const text = d ? ((d.worklog_saved && d.worklog_saved.entries && d.worklog_saved.entries.length && d.worklog_saved.text) || (d.worklog_preview || {}).text || '') : '';
+    const text = worklogOf(d).text;
     const keys = { p: { label: "Previous day's worklog", run: () => go(href('worklog', '', { date: addDays(day, -1) })) } };
     if (text) keys.c = { label: 'Copy the whole Jira message', run: () => copyText(text).then(() => toast('Copied the whole Jira message', 'ok'), () => toast("Couldn't copy. Open the worklog and select the text.", 'bad')) };
     pageKeys.set(keys);

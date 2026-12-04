@@ -6,7 +6,7 @@ import { html } from './lib/html.js';
 import { route, useStore, useApi, go, href, startLive, connection, api, EXPORT, toast, copyText } from './lib/core.js';
 import { Icon, Toasts, Dialog, themeMode } from './lib/ui.js';
 import { NAV, NAV_END, paletteOpen, keysOpen, morePagesOpen, pageKeys, setTheme, Desk } from './lib/shell.js';
-import { TodayPage } from './pages/today.js';
+import { TodayPage, worklogOf } from './pages/today.js';
 import { ProgressPage } from './pages/progress.js';
 import { HistoryPage } from './pages/history.js';
 import { ProfilePage } from './pages/profile.js';
@@ -101,11 +101,10 @@ const ACTIONS = [
   { id: 'theme-light', title: 'Use the light theme', sub: 'Appearance', run: () => setTheme('light') },
   { id: 'theme-dark', title: 'Use the dark theme', sub: 'Appearance', run: () => setTheme('dark') },
   { id: 'labels', title: 'Show or hide more pages', sub: 'Shortcut [', run: () => morePagesOpen.set(!morePagesOpen.get()) },
-  { id: 'copy-worklog', title: "Copy tonight's Jira message", sub: 'From the Today page', run: () => api('/api/today').then((d) => {
-    const s = d.worklog_saved, p = d.worklog_preview || {};
-    const text = (s && s.text) || p.text || '';
+  { id: 'copy-worklog', title: "Copy tonight's Jira message", sub: "Today's Jira entries, as the Worklog shows them", run: () => api('/api/today?view=summary').then((d) => {
+    const text = worklogOf(d).text;  // the same reading as the Worklog's Day view and its Copy Jira entries
     if (!text) { toast('There is no Jira message for today yet.', 'info'); return; }
-    return copyText(text).then(() => toast("Copied tonight's Jira message", 'ok'));
+    return copyText(text).then(() => toast("Copied tonight's Jira message", 'ok'), () => toast("Couldn't copy. Open the Worklog and select the text there.", 'bad'));
   }) },
   { id: 'csv', title: 'Download the timesheet as CSV', sub: 'Hours per ticket per week', run: () => { location.href = '/api/timesheet.csv?period=week'; } },
   { id: 'keys', title: 'Show keyboard shortcuts', sub: 'Shortcut ?', run: () => keysOpen.set(true) },

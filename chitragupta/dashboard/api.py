@@ -764,9 +764,16 @@ def calendar_days(cal=None):
     return out, manual
 
 
-def timesheet(period="week", limit=12, cfg=None):
-    """Minutes per ticket per ISO week (YYYY-Www) or month (YYYY-MM), newest `limit` periods; calendar entries."""
+PERIOD_KEY = {"week": re.compile(r"^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$"), "month": re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")}
+
+
+def timesheet(period="week", limit=12, cfg=None, only=None):
+    """Minutes per ticket per ISO week (YYYY-Www) or month (YYYY-MM), newest `limit` periods; calendar entries.
+    `only` (a YYYY-Www or YYYY-MM key of that period kind) keeps just that one period, recorded or not; ValueError
+    when it doesn't match the period kind."""
     period = "month" if period == "month" else "week"
+    if only is not None and not PERIOD_KEY[period].match(str(only)):
+        raise ValueError("bad %s (%s)" % (period, "YYYY-Www" if period == "week" else "YYYY-MM"))
     per = {}  # period -> ticket -> minutes
     titles = {}
     for day, dd in all_days():
@@ -786,25 +793,26 @@ def timesheet(period="week", limit=12, cfg=None):
         if m.get("ticket"):
             b = per.setdefault(p, {})
             b[m["ticket"]] = b.get(m["ticket"], 0) + int(m.get("minutes") or 0)
-    periods = sorted(per, reverse=True)[:max(1, int(limit))]
-    keys = sorted({k for p in periods for k in per[p]}, key=lambda k: (k == "", k))
+    periods = [only] if only else sorted(per, reverse=True)[:max(1, int(limit))]
+    keys = sorted({k for p in periods for k in per.get(p, {})}, key=lambda k: (k == "", k))
     for k in keys:
         if k:
             titles[k] = _title(k)
     rows = []
     for k in keys:
-        cells = {p: per[p].get(k, 0) for p in periods}
+        cells = {p: per.get(p, {}).get(k, 0) for p in periods}
         rows.append({"ticket": k, "title": titles.get(k, "") if k else "Other work (no ticket)", "minutes": cells,
                      "total": sum(cells.values())})
     rows.sort(key=lambda r: (r["ticket"] == "", -r["total"], r["ticket"]))
-    totals = {p: sum(per[p].values()) for p in periods}
+    totals = {p: sum(per.get(p, {}).values()) for p in periods}
     in_range = [c for c in cal_rows if periods and _period(c["date"], period) in periods]
     return {"period": period, "periods": periods, "rows": rows, "totals": totals,
             "calendar": in_range if periods else cal_rows[:30], "manual": manual[:50]}
 
 
-def timesheet_csv(period="week", limit=104):
-    ts = timesheet(period, limit)
+def timesheet_csv(period="week", limit=104, only=None):
+    """The timesheet in long format; `only` limits it to one week or month (see timesheet())."""
+    ts = timesheet(period, limit, only=only)
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
     w.writerow(["period", "ticket", "title", "minutes", "hours"])
@@ -827,6 +835,7 @@ def _csv_safe(s):
 # --------------------------------------------------------------------------- calendar (year heatmap)
 
 CALENDAR_MAX_DAYS = 400
+CALENDAR_MAX_TITLES = 200  # a week or month names its tickets; a year-long range leaves the titles out
 
 
 def _date_arg(s, name):
@@ -837,8 +846,9 @@ def _date_arg(s, name):
 
 
 def calendar(frm=None, to=None, cfg=None):
-    """Minutes per day and per ticket with each day's kind and target, for a year heatmap. Default range: the 365
-    days ending today; longer ranges keep their last 400 days. ValueError on a malformed or reversed range.
+    """Minutes per day and per ticket with each day's kind and target, for a year heatmap, plus `titles` (ticket ->
+    title, for up to 200 tickets in the range). Default range: the 365 days ending today; longer ranges keep their
+    last 400 days. ValueError on a malformed or reversed range.
     kind: workday | weekend | leave | half_day | holiday | extra_workday (a calendar `workday:` on a day off)."""
     from .. import timesheet as T
     cfg = cfg or common.load_config()
@@ -879,8 +889,10 @@ def calendar(frm=None, to=None, cfg=None):
         days.append({"date": iso, "minutes": sum(per.values()) + other, "tickets": {k: v for k, v in per.items() if v},
                      "kind": kind, "note": note, "target": target})
         d += _dt.timedelta(days=1)
+    keys = sorted({k for r in days for k in r["tickets"] if k})
     return {"from": start.isoformat(), "to": end.isoformat(), "hours_per_day": int(hours) if hours == int(hours) else hours,
-            "workdays": list(ts.get("workdays") or []), "days": days}
+            "workdays": list(ts.get("workdays") or []), "days": days,
+            "titles": {k: _title(k) for k in keys} if len(keys) <= CALENDAR_MAX_TITLES else {}}
 
 
 # --------------------------------------------------------------------------- knowledge (catalog + DB link map)

@@ -1,19 +1,17 @@
 // History: looking back rather than at today. Weekly wins (a factual summary with links, copied with its coverage
-// qualifications), the activity calendar and personal records, each with its definition, coverage and ties; a record
-// is only held by a completely collected day, and a partly collected day that shows more is listed with it.
-// #/history?date=YYYY-MM-DD picks the week; ?month=YYYY-MM the calendar.
+// qualifications) and personal records, each with its definition, coverage and ties; a record is only held by a
+// completely collected day, and a partly collected day that shows more is listed with it. A record's day opens that
+// day in the Worklog. The activity calendar moved into the Worklog's month (one calendar with the hours); a link here
+// opens it. #/history?date=YYYY-MM-DD picks the week; ?month=YYYY-MM the month that link opens.
 import { useEffect } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
-import { useApi, setParams, fmtDay, monthName, pad, plural, parseDay } from '../lib/core.js';
-import { Icon, Load, PageHead, CopyButton, Markdown } from '../lib/ui.js';
+import { useApi, setParams, fmtDay, monthName, plural, isoDay, addDays } from '../lib/core.js';
+import { Load, PageHead, CopyButton, Markdown } from '../lib/ui.js';
+import { weekStart } from './timesheet.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
-const KIND = { workday: 'Workday', half_day: 'Half day', leave: 'Leave', holiday: 'Holiday', weekend: 'Weekend', extra_workday: 'Extra workday' };
-const WDS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-
-function shiftMonth(ym, n) { const p = ym.split('-').map(Number); const d = new Date(p[0], p[1] - 1 + n, 1); return d.getFullYear() + '-' + pad(d.getMonth() + 1); }
 
 function Wins({ day }) {
   const res = useApi('/api/progress/wins' + (day ? '?date=' + day : ''));
@@ -23,37 +21,13 @@ function Wins({ day }) {
     <${Load} res=${res} lines=${4}>${(w) => html`<div class="pwins"><${Markdown} text=${w.markdown} /></div>`}</${Load}></section>`;
 }
 
-function cellLabel(c) {
-  const head = fmtDay(c.date) + (c.kind && c.kind !== 'workday' ? ', ' + (KIND[c.kind] || c.kind) : '');
-  if (c.activity == null) return head + ': not known (outside the collected history or no source)';
-  if (!c.activity) return head + ': no commits or PRs recorded';
-  const parts = [];
-  if (c.commits) parts.push(plural(c.commits, 'commit'));
-  if (c.prs_raised) parts.push(plural(c.prs_raised, 'PR') + ' raised');
-  if (c.prs_merged) parts.push(plural(c.prs_merged, 'PR') + ' merged');
-  if (c.tickets_completed) parts.push(plural(c.tickets_completed, 'ticket') + ' completed');
-  return head + ': ' + plural(c.activity, 'activity event') + ' (' + parts.join(', ') + ')' + (c.status === 'partial' ? ', partly collected' : '');
-}
-
-function Calendar({ ym }) {
-  const res = useApi('/api/progress/calendar?month=' + ym);
-  const prev = shiftMonth(ym, -1), next = shiftMonth(ym, 1);
-  return html`<section class="sec" aria-labelledby="sec-cal"><div class="sec-head"><h2 id="sec-cal">Activity calendar</h2>
-      <p class="sub">${monthName(ym)}</p>
-      <span class="grow"></span><div class="month-actions">
-        <button type="button" class="btn quiet" onClick=${() => setParams({ month: prev })} aria-label=${'Previous month: ' + monthName(prev)}><${Icon} name="left" size=${16} />${monthName(prev).split(' ')[0]}</button>
-        <button type="button" class="btn quiet" onClick=${() => setParams({ month: next })} aria-label=${'Next month: ' + monthName(next)}>${monthName(next).split(' ')[0]}<${Icon} name="right" size=${16} /></button></div></div>
-    <${Load} res=${res} lines=${5}>${(cal) => html`<div class="heat pcal" role="grid" aria-label=${'Activity per day in ' + monthName(cal.month)}>
-      <div role="row" style="display:contents"><span role="columnheader" class="wd"><span class="sr">Week</span></span>${WDS.map((w) => html`<span role="columnheader" class="wd" key=${w}>${w}</span>`)}</div>
-      ${cal.weeks.map((wk, i) => html`<div role="row" style="display:contents" key=${i}><span role="rowheader" class="wk"><span class="sr">Week ${i + 1}</span></span>
-        ${wk.map((c, j) => !c ? html`<span role="gridcell" class="dcell out" key=${'x' + j}></span>`
-          : html`<span role="gridcell" key=${c.date}><a class=${'dcell' + (c.level ? ' h' + c.level : '') + (c.activity == null ? ' unknown' : '') + (c.kind === 'weekend' || c.kind === 'leave' || c.kind === 'holiday' ? ' weekend' : '')}
-            href=${'#/progress?date=' + c.date} aria-label=${cellLabel(c) + '. Open that day'}>
-            <span class="dn">${parseDay(c.date).getDate()}</span>
-            ${c.kind && ['leave', 'holiday', 'half_day'].indexOf(c.kind) >= 0 ? html`<span class="dk">${KIND[c.kind]}</span>` : null}
-            <span class="dh">${c.activity == null ? '?' : String(c.activity) + (c.status === 'partial' ? '+' : '')}</span></a></span>`)}</div>`)}
-    </div>
-    <details class="more"><summary>What the numbers mean</summary><p class="heatkey">Commits, PRs and completed tickets per day: a count, not a score. Each day shows its count of distinct activity events; “?” is not known (before the collected history, or a source that isn’t set up) and “+” partly collected (the count may be higher). Days off are striped; nothing is expected on them.</p></details>`}</${Load}></section>`;
+// The activity calendar now lives in the Worklog's month (pages/timesheet.js ActivityCalendar, "Commits and PRs"), one
+// calendar with the hours and leave; History keeps a link to it, and ?month= still names the month it opens.
+function CalendarMoved({ ym }) {
+  const to = '#/worklog?view=month&month=' + ym + '&measure=activity';
+  return html`<section class="sec" aria-labelledby="sec-cal"><div class="sec-head"><h2 id="sec-cal">Activity calendar</h2><p class="sub">${monthName(ym)}</p></div>
+    <p class="small">The month calendar is on the Worklog: hours against each day's target, leave and holidays, the days that need review, and commits and PRs per day. Each day opens its entries.</p>
+    <p class="small pagelink"><a href=${to}>Open ${monthName(ym)} in the Worklog <span aria-hidden="true">›</span></a></p></section>`;
 }
 
 function Records() {
@@ -63,7 +37,7 @@ function Records() {
     <${Load} res=${res} lines=${4}>${(r) => html`<ul class="precords">${r.records.map((x) => html`<li key=${x.id}>
       <h3>${x.label}</h3>
       ${x.value ? html`<p class="ptile-v">${x.value}</p>
-        <p class="small"><a href=${'#/progress?date=' + x.date}>${fmtDay(x.date, true)}</a>${x.ties ? ' · tied with ' + plural(x.ties, 'other day') : ''}</p>
+        <p class="small"><a href=${'#/worklog?date=' + x.date} aria-label=${'Open the worklog of ' + fmtDay(x.date)}>${fmtDay(x.date, true)}</a>${x.ties ? ' · tied with ' + plural(x.ties, 'other day') : ''}</p>
         ${x.breakdown ? html`<p class="small muted">${plural(x.breakdown.commits || 0, 'commit')} · ${x.breakdown.prs_raised || 0} raised · ${x.breakdown.prs_merged || 0} merged${x.breakdown.tickets_completed ? ' · ' + plural(x.breakdown.tickets_completed, 'ticket') + ' completed' : ''}</p>` : null}`
         : html`<p class="small muted">${x.why || 'None yet'}</p>`}
       ${(x.partial_days || []).length ? html`<p class="small"><span class="status warn quiet">Not a record:</span> ${x.partial_days.map((p) => fmtDay(p.date, true) + ' shows at least ' + p.value + ' but was partly collected').join('; ')}</p>` : null}
@@ -73,19 +47,19 @@ function Records() {
 
 export function HistoryPage({ route }) {
   const day = DAY_RE.test(route.params.date || '') ? route.params.date : '';
-  const ym = MONTH_RE.test(route.params.month || '') ? route.params.month : (day ? day.slice(0, 7) : '');
-  const now = useApi('/api/progress/calendar' + (ym ? '?month=' + ym : ''), { live: false });
-  const month = ym || (now.data && now.data.month) || '';
+  const today = isoDay(new Date());
+  const ym = MONTH_RE.test(route.params.month || '') ? route.params.month : (day || today).slice(0, 7);
   useEffect(() => { document.title = 'History · Chitragupta'; }, []);
-  useEffect(() => {
-    if (!month) return undefined;
-    pageKeys.set({ p: { label: 'Previous month', run: () => setParams({ month: shiftMonth(month, -1) }) }, n: { label: 'Next month', run: () => setParams({ month: shiftMonth(month, 1) }) } });
+  useEffect(() => {  // p / n move the weekly wins a week
+    const start = weekStart(day || today);
+    pageKeys.set({ p: { label: 'Previous week', run: () => setParams({ date: addDays(start, -7), month: '' }) },
+      n: { label: 'Next week', run: () => setParams({ date: addDays(start, 7) > today ? '' : addDays(start, 7), month: '' }) } });
     return () => pageKeys.set({});
-  }, [month]);
+  }, [day]);
   return html`<${Desk} className="history-desk">
-    <${PageHead} title="History" />
+    <${PageHead} title="History" sub="Weekly wins and personal records" />
     <${Wins} day=${day} />
-    ${month ? html`<${Calendar} ym=${month} />` : null}
     <${Records} />
+    <${CalendarMoved} ym=${ym} />
   </${Desk}>`;
 }

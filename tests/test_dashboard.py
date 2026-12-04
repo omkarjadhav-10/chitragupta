@@ -314,6 +314,19 @@ class TestApi(Base):
         self.assertTrue(csv_text.startswith("period,ticket,title,minutes,hours\r\n"))
         self.assertIn("%s,ABC-1002,Checkout timeout,300,5.00" % self.days["old"][:7], csv_text)
         self.assertIn("(leave)", csv_text)
+        # one period only: the Worklog's week and month place their own CSV with that period
+        one = api.timesheet("week", only=today_week)
+        self.assertEqual(one["periods"], [today_week])
+        self.assertEqual(next(r for r in one["rows"] if r["ticket"] == TICKET)["minutes"][today_week],
+                         row["minutes"][today_week])
+        week_csv = api.timesheet_csv("week", only=today_week)
+        self.assertTrue(all(line.startswith((today_week + ",", "period,", self.days["day"][:4]))
+                            for line in week_csv.splitlines()), week_csv)
+        self.assertNotIn(self.days["old"][:7] + ",", week_csv)
+        self.assertEqual(api.timesheet("month", only="1999-01")["rows"], [])  # a period with nothing recorded
+        for period, bad in (("week", "2026-13"), ("month", "2026-W01"), ("week", "x")):
+            with self.assertRaises(ValueError):
+                api.timesheet(period, only=bad)
 
     def test_status(self):
         from chitragupta.dashboard import api
@@ -547,6 +560,19 @@ class TestHttp(Base):
         self.assertTrue(self.alive())
         with open(os.path.join(self.user_dir, "dashboard", "%d.token" % self.port), encoding="utf-8") as f:
             self.assertEqual(json.load(f)["token"], self.srv.token)
+
+    def test_timesheet_one_period(self):
+        from chitragupta.dashboard import api
+        week = api._iso_week(self.days["day"])
+        r, body = self.get("/api/timesheet.csv?period=week&key=" + week)
+        self.assertEqual(r.status, 200)
+        self.assertIn('filename="chitragupta-timesheet-%s.csv"' % week, r.getheader("Content-Disposition"))
+        self.assertIn(week + ",ABC-1001,", body.decode("utf-8-sig"))
+        self.assertEqual(json.loads(self.get("/api/timesheet?period=month&key=" + self.days["day"][:7])[1])["periods"],
+                         [self.days["day"][:7]])
+        for bad in ("/api/timesheet.csv?period=month&key=2026-W01", "/api/timesheet?period=week&key=nope",
+                    "/api/timesheet.csv?period=week&key=2026-W54"):
+            self.assertEqual(self.get(bad)[0].status, 400, bad)
 
     def test_read_only(self):
         before = snapshot(self.home)

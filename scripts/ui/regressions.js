@@ -288,6 +288,215 @@ const cases = {
       check(text.includes('ABC-1001: move GET /sessions ABC-1002'), 'record review includes additive move command');
     } finally { await ctx.close(); }
   },
+  // Worklog: the Day list, copy matching the selected date, capture against Jira and its states, Week and Month,
+  // History's links, and a stable switcher, at 320/390/768/1440 px.
+  async worklogViews(browser, base, check) {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    // a clipboard that records what was copied (and claims success), so copies can be compared with the worklog
+    await ctx.addInitScript(() => {
+      window.__copied = [];
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: (t) => { window.__copied.push(t); return Promise.resolve(); } } });
+    });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    const copied = () => page.evaluate(() => window.__copied.slice());
+    const reading = (d) => {  // pages/today.js worklogOf(): the saved message when it has entries, else the preview
+      const s = d.worklog_saved, p = d.worklog_preview || {};
+      const useSaved = !!(s && s.entries && s.entries.length);
+      const entries = useSaved ? s.entries : (p.entries || []);
+      return { entries, text: entries.length ? (useSaved ? s.text : p.text) || '' : '' };
+    };
+    try {
+      const today = await (await page.request.get(base + 'api/today')).json();
+      const yday = (() => { const d = new Date(+today.day.slice(0, 4), +today.day.slice(5, 7) - 1, +today.day.slice(8, 10) - 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
+      const past = await (await page.request.get(base + 'api/day/' + yday)).json();
+      const want = reading(today);
+
+      // the Day list: one row per entry, start and duration right-aligned in tabular numerals, the description widest
+      await page.goto(base + '#/worklog');
+      await page.locator('.wl-row').first().waitFor();
+      check(await page.locator('.wl-row').count() === want.entries.length, 'Day lists one row per Jira entry');
+      const cols = await page.evaluate(() => {
+        const r = document.querySelector('.wl-row'), q = (s) => r.querySelector(s);
+        const w = (s) => q(s).getBoundingClientRect().width;
+        return { start: getComputedStyle(q('.wl-start')).justifyContent, dur: getComputedStyle(q('.wl-dur')).justifyContent,
+          nums: getComputedStyle(q('.wl-num')).fontVariantNumeric, widest: w('.wl-main') > w('.wl-start') && w('.wl-main') > w('.wl-dur') };
+      });
+      check(/end$/.test(cols.start) && /end$/.test(cols.dur) && /tabular-nums/.test(cols.nums) && cols.widest,
+        'start and duration are right-aligned tabular numerals and the description is the widest column');
+      check(await page.locator('.wl-row').first().getByRole('button', { name: /^Copy (start|duration|description) for entry 1/ }).count() === 3,
+        'every entry keeps a copy button for its start, duration and description');
+
+      // copied content matches the worklog of the selected date: the button, the c shortcut and the palette action
+      await page.getByRole('button', { name: /^Copy Jira entries/ }).click();
+      await page.waitForFunction(() => window.__copied.length === 1);
+      check((await copied())[0] === want.text && want.text.length > 0, 'Copy Jira entries copies the current worklog for today');
+      check(await page.locator('.entry-foot .btn.copy.done').count() === 1, 'the copy is confirmed on the button itself');
+      await page.locator('#page-title').focus();
+      await page.keyboard.press('c');
+      await page.waitForFunction(() => window.__copied.length === 2);
+      check((await copied())[1] === want.text, 'c copies the same text as Copy Jira entries');
+      await page.keyboard.press('Control+k');
+      await page.locator('dialog[open] input[role="combobox"]').fill("Copy tonight's Jira message");
+      await page.locator('dialog[open] [role="option"]').filter({ has: page.getByText("Copy tonight's Jira message", { exact: true }) }).click();  // by name: tickets and search results arrive while typing
+      await page.waitForFunction(() => window.__copied.length === 3, null, { polling: 100 });  // timed polling: animation frames can stall while the palette closes
+      check((await copied())[2] === want.text, "the palette's Copy tonight's Jira message copies what the Day view shows");
+      const pastText = reading(past).text;
+      await page.goto(base + '#/worklog?date=' + yday);
+      await page.locator('.worklog-ledger').waitFor();
+      if (pastText) {
+        await page.getByRole('button', { name: /^Copy Jira entries/ }).click();
+        await page.waitForFunction(() => window.__copied.length === 4);
+        check((await copied())[3] === pastText && pastText !== want.text, 'a past date copies that date\'s worklog, not today\'s');
+      } else {
+        check(await page.getByRole('button', { name: /^Copy Jira entries/ }).count() === 0, 'a past date without entries offers nothing to copy');
+      }
+
+      // capture against Jira: both totals labelled, the difference said, the comparison opened from it and kept on reload
+      await page.goto(base + '#/worklog');
+      await page.locator('.worklog-ledger').waitFor();
+      const ledger = await page.locator('.worklog-ledger').innerText();
+      check((await page.locator('.day-total').innerText()).includes('TRACKED TIME') || (await page.locator('.total-label').first().innerText()).toLowerCase() === 'tracked time', 'Tracked time is labelled');
+      check(/Draft Jira total|Jira total/.test(ledger), 'the draft Jira total is labelled');
+      const totals = { tracked: today.total_minutes, draft: want.entries.reduce((a, e) => a + (e.minutes || 0), 0) };
+      if (totals.tracked !== totals.draft) {
+        check(/(more|less) in the entries than the tracked time/.test(ledger), 'a difference between tracked time and the entries is stated with its size');
+        await page.locator('.wl-why').getByRole('button', { name: 'Compare activity and entries' }).click();
+        await page.waitForFunction(() => document.getElementById('wl-compare').open && /compare=1/.test(location.hash));
+        check(await page.locator('.dayline-section').isVisible() && await page.locator('#sec-adj').isVisible(), 'Compare activity and entries opens the Day Line and the recorded adjustments');
+        await page.reload();
+        await page.locator('.worklog-ledger').waitFor();
+        check(await page.evaluate(() => document.getElementById('wl-compare').open), 'the opened comparison stays open on reload');
+      }
+
+      // the states: stale Jira, failed send, activity gone, an unknown reason, zero entries, a leave day without a target
+      let variant;
+      await page.route('**/api/today', (r) => r.fulfill({ json: variant }));
+      const five = new Date(Date.now() - 5 * 3600 * 1000).toISOString();
+      variant = { ...today, jira_on: true, worklog_saved: null, worklog_preview: { ...today.worklog_preview, facts_at: five, facts_as_of: 'Jira data as of then' } };
+      await page.goto(base + '#/worklog');
+      await page.reload();
+      await page.locator('.worklog-ledger').waitFor();
+      check((await page.locator('.wl-qual').innerText()).includes('may be out of date'), 'stale Jira data is flagged beside the entries');
+      variant = { ...today, jira_on: true, worklog_saved: null, worklog_preview: { ...today.worklog_preview, facts_at: null } };
+      await page.reload();
+      await page.locator('.worklog-ledger').waitFor();
+      check((await page.locator('.wl-qual').innerText()).includes("No Jira data yet"), 'a draft without a Jira read says time in Jira is not subtracted');
+      variant = { ...today, worklog_saved: { entries: want.entries.map((e) => ({ ...e, manual: false })), text: want.text, status: 'failed', sent_at: null, last_error: 'channel_not_found', target: null,
+        history: [{ v: 1, at: today.day + 'T20:00:00', kind: 'first', why: '', sent: false, error: 'channel_not_found', state: '' }] } };
+      await page.reload();
+      await page.locator('.worklog-ledger').waitFor();
+      const failed = await page.locator('.worklog-ledger').innerText();
+      check(failed.includes('Send failed') && failed.includes('Slack answered: channel_not_found') && !failed.includes('sends at'), 'a failed send shows the saved state and Slack\'s answer, not a draft');
+      check(failed.includes("The reason for this difference isn't recorded") || totals.tracked === totals.draft, 'an unexplained difference says its reason is not recorded');
+      variant = { ...today, lanes: (today.lanes || []).map((l) => ({ ...l, spans: [] })) };
+      await page.reload();
+      await page.locator('.worklog-ledger').waitFor();
+      check((await page.locator('.wl-qual').innerText()).includes('recorded activity is gone'), 'a day whose timeline is gone says the entries cannot be checked against it');
+      variant = { ...today, total_minutes: 0, tickets: [], other: [], lanes: [], worklog_saved: null, day_kind: 'workday', target_minutes: 480, worklog_preview: { kind: 'nudge', entries: [], text: 'Nothing was tracked.' } };
+      await page.reload();
+      await page.locator('.worklog-ledger').waitFor();
+      check(await page.locator('.wl-row').count() === 0 && await page.getByRole('button', { name: /^Copy Jira entries/ }).count() === 0
+        && (await page.locator('.worklog-ledger').innerText()).includes('Nothing tracked yet today'), 'a day with zero entries says so and offers nothing to copy');
+      await page.locator('#page-title').focus();
+      const before = (await copied()).length;
+      await page.keyboard.press('c');
+      await page.waitForTimeout(200);
+      check((await copied()).length === before, 'c copies nothing on a day without entries');
+      variant = { ...variant, day_kind: 'leave', target_minutes: null, worklog_preview: { kind: 'none', reason: 'leave', entries: [] } };
+      await page.reload();
+      await page.locator('.day-total').waitFor();
+      check((await page.locator('.day-total').innerText()).includes('On leave. No daily target.') && !(await page.locator('.day-total').innerText()).includes('of 8h'),
+        'a leave day has no invented target');
+      await page.unroute('**/api/today');
+
+      // the switcher: the same place in every view and on every date
+      const navBox = async () => { await page.locator('.wl-nav').waitFor(); const b = await page.locator('.wl-nav').boundingBox(); return Math.round(b.x) + ',' + Math.round(b.y) + ',' + Math.round(b.width); };
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        const boxes = [];
+        for (const h of ['#/worklog', '#/worklog?date=' + yday, '#/worklog?view=week', '#/worklog?view=month']) {
+          await page.goto(base + h);
+          boxes.push(await navBox());
+        }
+        check(boxes.every((b) => b === boxes[0]), 'the date switcher stays in one place across views and dates at ' + width + ' px' + (boxes.every((b) => b === boxes[0]) ? '' : ' — ' + boxes.join(' | ')));
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+
+      // Week: totals by ticket and by day, the week's own CSV, a day opens its entries
+      await page.goto(base + '#/worklog?view=week');
+      await page.locator('.week-day').first().waitFor();
+      const csvHref = await page.locator('#sec-wt').locator('xpath=..').getByRole('link', { name: /^Download CSV for/ }).getAttribute('href');
+      check(/period=week&key=\d{4}-W\d{2}$/.test(csvHref || ''), 'the week places its own CSV with it');
+      const wcsv = await page.request.get(base + csvHref.replace(/^\//, ''));
+      check(wcsv.ok() && (await wcsv.text()).replace(/^﻿/, '').startsWith('period,ticket,title,minutes,hours'), 'the week CSV downloads');
+      check(await page.locator('.wl-week-tickets tbody tr').count() > 0 && await page.locator('.wl-week-tickets thead th a').count() === 7, 'Where the time went lists tickets against the seven days');
+      await page.locator('a.week-day').nth(Math.max(0, (new Date(today.day).getDay() + 6) % 7)).click();
+      await page.waitForFunction(() => /^#\/worklog(\?date=\d{4}-\d{2}-\d{2})?$/.test(location.hash));
+      await page.locator('.worklog-ledger').waitFor();
+      check(true, 'selecting a day in the week opens its entries');
+      await page.goto(base + '#/worklog?view=week');
+      await page.locator('.wl-week-tickets').waitFor();
+      check(await page.locator('a[href^="#/history?date="]').count() === 1, 'the week links to its weekly wins and records on History');
+
+      // Month: review marks in words and symbols, the month's own CSV, a date opens its entries, both measures
+      const reads = [];
+      page.on('request', (r) => { if (/\/api\/(timesheet\?|tickets$)/.test(r.url())) reads.push(r.url()); });
+      await page.goto(base + '#/worklog?view=month');
+      await page.locator('.heat a.dcell').first().waitFor();
+      await page.waitForTimeout(300);
+      check(!reads.length, 'the month reads only its own days until Hours per ticket is opened' + (reads.length ? ' — ' + reads.join(' | ') : ''));
+      await page.locator('summary', { hasText: 'Hours per ticket' }).click();
+      await page.locator('#sec-pt').waitFor();
+      check(reads.some((u) => /\/api\/timesheet\?period=week/.test(u)), 'opening Hours per ticket reads the per-ticket table');
+      const marks = await page.evaluate(() => Array.from(document.querySelectorAll('.heat a.dcell.rv-missing, .heat a.dcell.rv-partial')).map((a) => ({
+        cls: a.className, label: a.getAttribute('aria-label'), sym: (a.querySelector('.rv-sym') || {}).textContent })));
+      check(marks.every((m) => (/rv-missing/.test(m.cls) ? m.sym === '?' && /Needs review: missing/.test(m.label) : m.sym === '+' && /Needs review: partial/.test(m.label))),
+        'missing and partial days carry a symbol and words besides colour (' + marks.length + ' marked)');
+      check(await page.locator('.wl-review li').count() === marks.length, 'Needs review lists every marked day');
+      const leaveCells = await page.evaluate(() => Array.from(document.querySelectorAll('.heat a.dcell')).filter((a) => /, (Leave|Holiday|Half day)/.test(a.getAttribute('aria-label'))).map((a) => a.textContent));
+      check(leaveCells.every((t) => /Leave|Holiday|Half day/.test(t)), 'days off are named in words in the calendar');
+      const mcsv = await page.getByRole('link', { name: /^Download CSV for / }).getAttribute('href');
+      check(/period=month&key=\d{4}-\d{2}$/.test(mcsv || ''), 'the month places its own CSV with it');
+      await page.locator('.heat a.dcell').first().click();
+      await page.waitForFunction(() => /^#\/worklog(\?date=\d{4}-\d{2}-\d{2})?$/.test(location.hash));
+      await page.locator('.worklog-ledger').waitFor();
+      check(true, 'selecting a date in the month opens its entries');
+      await page.goto(base + '#/worklog?view=month');
+      await page.getByRole('button', { name: 'Commits and PRs', exact: true }).click();
+      await page.locator('.pcal a.dcell').first().waitFor();
+      check(/measure=activity/.test(page.url()) && /^#\/worklog/.test(await page.locator('.pcal a.dcell').first().getAttribute('href')), 'the month folds in the activity calendar, whose days open their entries');
+
+      // History: wins and records stay; its day links and its calendar lead to the Worklog
+      await page.goto(base + '#/history?month=' + today.day.slice(0, 7));
+      await page.locator('#sec-rec').waitFor();
+      await page.locator('.precords').waitFor();
+      check(await page.locator('.pcal').count() === 0 && await page.locator('a[href="#/worklog?view=month&month=' + today.day.slice(0, 7) + '&measure=activity"]').count() === 1,
+        'History links to its month in the Worklog instead of a second calendar');
+      const recLinks = await page.locator('.precords a[href*="date="]').evaluateAll((as) => as.map((a) => a.getAttribute('href')));
+      check(recLinks.length > 0 && recLinks.every((h) => h.startsWith('#/worklog?date=')), 'History\'s record days open the Worklog day');
+
+      // widths: no horizontal scroll, Copy Jira entries within reach beside the entries, stacked rows on phones
+      for (const width of [320, 390, 768, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        for (const h of ['#/worklog', '#/worklog?view=week', '#/worklog?view=month']) {
+          await page.goto(base + h);
+          await page.locator('.day-total').waitFor();
+          await page.waitForFunction(() => !document.querySelector('.skeleton'));
+          check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), h + ' fits ' + width + ' px');
+        }
+        await page.goto(base + '#/worklog');
+        await page.locator('.wl-row').first().scrollIntoViewIfNeeded();
+        const copyBox = await page.getByRole('button', { name: /^Copy Jira entries/ }).boundingBox();
+        check(!!copyBox && copyBox.y >= 0 && copyBox.y + copyBox.height <= 800 && copyBox.x + copyBox.width <= width, 'Copy Jira entries stays in view beside the entries at ' + width + ' px');
+        const stacked = await page.evaluate(() => { const r = document.querySelector('.wl-row'); const s = r.querySelector('.wl-start').getBoundingClientRect(), m = r.querySelector('.wl-main').getBoundingClientRect(), d = r.querySelector('.wl-dur').getBoundingClientRect(); return s.bottom <= m.top + 1 && d.bottom <= m.top + 1; });
+        check(width < 640 ? stacked : !stacked, width < 640 ? 'start time and duration stack above the description at ' + width + ' px' : 'start, description and duration share one row at ' + width + ' px');
+      }
+      check(!errors.length, 'Worklog views raise no errors' + (errors.length ? ' — ' + errors.join(' | ') : ''));
+    } finally { await ctx.close(); }
+  },
   async dayline(browser, base, check) {
     const ctx = await browser.newContext();
     try {

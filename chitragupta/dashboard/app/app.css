@@ -993,6 +993,55 @@ dialog.palette { width: min(680px, calc(100vw - 32px)); margin-top: 10vh; }
 .wd-k { color: var(--ink-3); overflow-wrap: anywhere; }
 .wd-h { font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 600px) { .week-day { grid-template-columns: minmax(0, 1fr) auto; } .wd-k { grid-column: 1 / -1; grid-row: 2; } }
+/* Worklog stage 3: one switcher for every view, the Day's entry list, capture against Jira, review marks. */
+.wl-nav .daynav { flex-wrap: nowrap; }
+.wl-nav .btn[aria-disabled="true"] { color: var(--ink-3); background: none; cursor: default; }
+.wl-nav .btn[aria-disabled="true"]:active { transform: none; }
+.wl-state { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+.wl-why { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 16px 0 0; padding: 12px 16px; background: var(--sunk); border-radius: var(--r-card); font-size: var(--fs-s); }
+.wl-why p { margin: 0; flex: 1 1 320px; min-width: 0; }
+.wl-qual { margin: 12px 0 0; padding-left: 18px; font-size: var(--fs-s); color: var(--ink-2); }
+.wl-qual li + li { margin-top: 4px; }
+.wl-cols, .wl-row { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr) 7.5rem; gap: 4px 20px; }
+.wl-cols { padding: 20px 0 8px; border-bottom: 1px solid var(--rule); font: 600 11px var(--sans); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); }
+.wl-cols > span:first-child, .wl-cols > span:last-child { text-align: right; padding-right: 30px; }
+.wl-list { list-style: none; margin: 0; padding: 0; }
+.wl-row { align-items: start; padding: 14px 0; border-bottom: 1px solid var(--rule); }
+.wl-start, .wl-dur { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 2px; min-height: 28px; }
+.wl-num { font-size: 15px; font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
+.wl-main { min-width: 0; }
+.wl-tk { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 4px 0 6px; font-size: 14px; }
+.wl-title { color: var(--ink-2); overflow-wrap: anywhere; }
+.wl-desc { display: flex; align-items: flex-start; gap: 4px; }
+.wl-text { flex: 0 1 auto; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
+.wl-row .copy-fallback { flex-basis: 100%; }
+.worklog-ledger .entry-foot { position: sticky; bottom: 0; z-index: 3; margin-top: 0; padding: 12px 0; background: var(--canvas); border-top: 1px solid var(--rule); }
+.wl-mark { margin: 24px 0 0; }
+.wl-review { margin-bottom: 28px; }
+.rv-sym { font: 700 13px var(--sans); margin-left: 2px; }
+/* a day that is a link: no underline, and the cell's own text colour (kept low in specificity so .dcell.h3 / .h4 keep their heat ink) */
+:where(.heat, .pcal) a.dcell { text-decoration: none; color: var(--ink); }
+.dcell[aria-current] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.dcell.rv-missing { border: 1px dashed var(--warn); }
+.dcell.rv-partial { border-color: var(--warn); }
+.dcell .dk.rv { font-weight: 600; }
+.rv-key { gap: 4px 16px; }
+a.week-day { text-decoration: none; }
+.week-day[aria-current] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.week-day.rv-missing { border-style: dashed; border-color: var(--warn); }
+.week-day.rv-partial { border-color: var(--warn); }
+.wl-week-tickets th a { color: inherit; }
+@media (max-width: 640px) {
+  .wl-cols { display: none; }
+  .worklog-ledger .entry-foot > .muted { display: none; }
+  .wl-row { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "start dur ." "main main main"; gap: 2px 16px; }
+  .wl-start { grid-area: start; justify-content: flex-start; }
+  .wl-dur { grid-area: dur; justify-content: flex-start; }
+  .wl-main { grid-area: main; }
+  .wl-nav .daynav { gap: 4px; }
+  .month-layout .dcell { overflow: hidden; }
+  .dcell .dk.rv { display: none; }
+}
 
 /* One ticket workspace: list rows, header states, the Actions menu, Where it stands, folds and the Evidence tab. */
 .tk-row-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2); }
