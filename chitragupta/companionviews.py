@@ -385,6 +385,20 @@ def _slug(value, limit=60):
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", str(value or "")).strip("-")[:limit] or "none"
 
 
+# Where a task's attention item is resolved: the task view and section (the Companion route values).
+TASK_SECTION = {"blocked": ("resume", "recovery"), "stale": ("resume", "changes"),
+                "execution_status_unknown": ("handoff", "outcome")}
+
+
+def _attempt(rec, view, section):
+    return {"workflow": rec["id"], "repository": _repo(rec["binding"]["location"]), "view": view, "section": section}
+
+
+def task_link(key, task):
+    """The ticket page's Plan & verify tab at this exact attempt, task view and section (`#/tickets/KEY?tab=plan&…`)."""
+    return "#/tickets/%s?tab=plan&w=%s&view=%s&section=%s" % (key, task["workflow"], task["view"], task["section"])
+
+
 def _attention_items(cfg, rows, idx):
     """(items, left out): one item per stable source ID, with the generation of its material evidence (FLOW-07), from
     the same ticket alerts/reminders get_alerts reads plus workflow overlays. A delivery reminder about UAT carries
@@ -395,10 +409,12 @@ def _attention_items(cfg, rows, idx):
     records = api._ticket_records()
     found = {}
 
-    def add(iid, material, kind, ticket, label, text, source):
+    def add(iid, material, kind, ticket, label, text, source, task=None):
         if iid not in found:
             found[iid] = {"id": iid, "generation": model.digest(material)[:16], "kind": kind, "ticket": ticket,
                           "label": label, "text": scrub(text, 240), "source": source}
+            if task:  # a task item names its exact attempt, so a reader can open it there (never a guess by ticket)
+                found[iid]["task"] = task
     for t in yours:
         alerts = {}
         for a in t["alerts"]:
@@ -430,12 +446,13 @@ def _attention_items(cfg, rows, idx):
                 o = (r.get("overlays") or {}).get(name)
                 if isinstance(o, dict):
                     add("workflow:%s:%s" % (r["id"][:14], name), [o.get("reason"), o.get("at")], "workflow", key,
-                        RECOVERY_LABEL.get(name, "Review task"), o.get("reason"), "task workflow")
+                        RECOVERY_LABEL.get(name, "Review task"), o.get("reason"), "task workflow",
+                        _attempt(r, *TASK_SECTION[name]))
             unknown = sorted(k for k, j in (r.get("jobs") or {}).items()
                              if isinstance(j, dict) and j.get("status") == "outcome_unknown")
             if unknown:
                 add("job:%s" % r["id"][:14], unknown, "job", key, "Review job outcome", "Plan job outcome unknown",
-                    "local job")
+                    "local job", _attempt(r, "plan", "job"))
     left = sum(1 for t in rows if t not in yours and (t["alerts"] or t.get("reminders")))
     return list(found.values()), left
 
@@ -498,7 +515,9 @@ def attention(args):
                offset=offset, more=offset + len(page) < len(pool),
                items=[dict(i, text=scrub(i["text"], 240), label=safe(i["label"], 80),
                            links={"manage": "#/companion?view=updates&alert=" + i["id"],
-                                  "ticket": "#/tickets/" + i["ticket"] if i.get("ticket") else None})
+                                  "ticket": "#/tickets/" + i["ticket"] if i.get("ticket") else None,
+                                  "task": task_link(i["ticket"], i["task"]) if i.get("task") and i.get("ticket")
+                                  else None})
                       for i in page],
                required_quiet=sum(1 for i in quiet if i["required"]), left_out=left, coverage="partial",
                semantics="Recorded alerts and reminders across your tasks. Acknowledging or snoozing changes only "

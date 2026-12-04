@@ -141,7 +141,7 @@ coordinator directly with a stand-in host for focus moves and late replies. `tes
 covers the selection-scoped next action, the suggestion, the paged `attention` read, the browser guard
 (`safety/browser.py`) and `companion_open_workspace` with the dashboard lifecycle and the launcher stubbed. The
 browser check (`python scripts/ui/companion.py notes/local-tests/companion-redesign`) also lands every `view` and
-`section` deep link and pages a 50-alert Updates fixture.
+`section` deep link and pages a 50-alert Updates fixture. The ticket's embedded Plan & verify tab, the three ticket tabs, the earlier `?tab=` addresses, the Actions menu, the list's Back behaviour and Today's task rows are walked by the `workspace` and `todayTask` cases of `scripts/ui/regressions.js` (`CG_UI_FOCUS=workspace python scripts/ui/run.py --no-db` runs one case alone).
 
 ### Evidence Graph
 

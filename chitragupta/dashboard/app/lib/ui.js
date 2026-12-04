@@ -167,6 +167,29 @@ export function Dialog({ open, title, onClose, children, wide, className }) {
   </dialog>`;
 }
 
+// ------------------------------------------------------------------ menu (a labelled group of actions behind one button)
+// Opens with a title and focus on its first action; Escape or a click outside closes it and gives focus back to the
+// button. A dialog opened from inside (Share…) keeps the menu open beneath it, so Escape closes the dialog first.
+export function Menu({ id, label, title, children }) {
+  const [open, setOpen] = useState(false);
+  const btn = useRef(null), panel = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const first = panel.current && panel.current.querySelector('a[href], button:not([disabled])');
+    if (first) first.focus();
+    const away = (e) => { if (!e.target.closest || (!e.target.closest('#' + id) && !e.target.closest('dialog'))) setOpen(false); };
+    document.addEventListener('pointerdown', away);
+    return () => document.removeEventListener('pointerdown', away);
+  }, [open]);
+  const close = () => { setOpen(false); if (btn.current) btn.current.focus(); };
+  const key = (e) => { if (open && e.key === 'Escape' && !document.querySelector('dialog[open]')) { e.preventDefault(); e.stopPropagation(); close(); } };
+  return html`<div class="menu" id=${id} onKeyDown=${key}>
+    <button ref=${btn} type="button" class="btn" aria-haspopup="true" aria-expanded=${open ? 'true' : 'false'} aria-controls=${id + '-panel'}
+      onClick=${() => setOpen(!open)}>${label}<${Icon} name=${open ? 'up' : 'down'} size=${14} /></button>
+    <div class="menu-panel" id=${id + '-panel'} role="group" aria-labelledby=${id + '-title'} hidden=${!open} ref=${panel}>
+      <p class="menu-title" id=${id + '-title'}>${title}</p>${children}</div></div>`;
+}
+
 // ------------------------------------------------------------------ sortable table with optional virtual scrolling
 // columns: [{id, label, value(row) for sorting, render(row), num, cls, hideSm}]
 const ROW_H = 44;

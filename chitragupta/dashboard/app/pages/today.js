@@ -3,7 +3,8 @@
 // and the delivery alerts of tickets that aren't someone else's), one Worklog line linking to #/worklog, and the
 // sources, the day's numbers, the milestone and your active tickets under "Sources and activity". A quiet day says
 // "All caught up" only when every source is current; while the first collection runs it says "Collecting activity";
-// a new profile gets "Set up tracking". It reads /api/today?view=summary (no lanes, commits or timeline). The day's
+// a new profile gets "Set up tracking". It reads /api/today?view=summary (no lanes, commits or timeline), and once the
+// next steps are shown, one page of the Companion's attention items (task attempts that need a decision). The day's
 // entries, Day Line and history live on Worklog.
 import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
@@ -116,7 +117,24 @@ function WorklogLine({ res }) {
 
 function keyOf(c) { return c ? [c.kind, c.ticket || '', c.text].join('|') : ''; }
 
-function Focus({ p, tickets }) {
+// Companion attention items about a task attempt (blocked, stale, a handoff or job outcome unknown): the same bounded,
+// profile-scoped read the Updates list uses, one page. Each opens its ticket's Plan & verify tab at the exact attempt,
+// view and section. Branch and release items are left out: they are already the delivery alerts and next actions.
+export function taskRows(att) {
+  const seen = new Set(), out = [];
+  ((att && att.items) || []).forEach((i) => {
+    const t = i.task, link = i.links && i.links.task;
+    if (!t || !link || !i.ticket) return;
+    const k = i.ticket + '|' + t.workflow + '|' + i.label;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push({ ticket: i.ticket, label: 'Task', text: i.label + ' · ' + t.repository + (i.text ? ': ' + i.text : ''), why: i.text,
+      target: { href: link, verb: i.label, external: false }, task: true });
+  });
+  return out;
+}
+
+function Focus({ p, tickets, att }) {
   const na = p.next_actions || {}, st = p.status || {};
   const acts = na.actions || [];
   const firstUse = st.state === 'setup';
@@ -138,10 +156,16 @@ function Focus({ p, tickets }) {
   let rows = rest.map((a) => ({ ticket: a.ticket, label: KIND_WORD[a.kind] || 'Next', text: bare(a.ticket, a.text || ''), target: actionTarget(a) }))
     .concat(alerts.filter((r) => !acts.some((a) => sameAlert(a, r.key, r.a)))
       .map((r) => ({ ticket: r.key, text: r.a.text, target: { href: '#/tickets/' + encodeURIComponent(r.key) + '?tab=branches', verb: 'Review delivery' } })));
+  const tasks = taskRows(att).filter((r) => !rest.concat(acts).some((a) => a.ticket === r.ticket && a.text && a.text.indexOf(r.target.verb) >= 0));
   if (!primary && rows.length && !na.day_off && !firstUse) {  // no next action, but a delivery alert: it is the first thing to look at
     const r = rows.shift();
     primary = { kind: 'delivery', label: KIND_WORD.delivery, ticket: r.ticket, text: r.text, why: 'A delivery alert on this ticket', target: r.target };
   }
+  if (!primary && tasks.length && !na.day_off && !firstUse) {  // nothing else ranked: a task that needs a decision
+    const r = tasks.shift();
+    primary = { kind: 'task', label: 'Task', ticket: r.ticket, text: r.target.verb, why: r.text, target: r.target, verb: r.target.verb };
+  }
+  rows = rows.concat(tasks);
   // Keep the focused action stable while live updates arrive: a new first action waits until focus leaves the panel.
   const held = useRef(null);
   const [, setTick] = useState(0);
@@ -186,6 +210,8 @@ export function TodayPage() {
   const res = useApi('/api/today?view=summary');  // totals and the worklog only: no lanes, commits or timeline
   const tks = useApi('/api/tickets');
   const prog = useApi('/api/progress');
+  // read only after the next steps arrive, so it never delays the first view; a failure or 403 just leaves it out
+  const att = useApi(prog.data && (prog.data.status || {}).state !== 'setup' ? '/api/companion?operation=attention&status=active' : null);
   const d = res.data, p = prog.data;
   const day = (d && d.day) || (p && p.date) || isoDay(new Date());
   useEffect(() => { document.title = 'Today · Chitragupta'; }, []);
@@ -198,7 +224,7 @@ export function TodayPage() {
   }, [d, day]);
   return html`<${Desk} className="today-desk">
     <div class="pagehead today-head"><h1 id="page-title" tabindex="-1">Today</h1><p class="today-date">${fmtDay(day)}</p></div>
-    ${p ? html`<${Focus} p=${p} tickets=${tks.data && tks.data.tickets} />`
+    ${p ? html`<${Focus} p=${p} tickets=${tks.data && tks.data.tickets} att=${att.data} />`
       : html`<div class="today-focus"><section class="cont quiet loading" aria-labelledby="cont-h"><h2 id="cont-h" class="cont-h">${prog.error ? 'Next steps are not available' : 'Reading today’s next steps…'}</h2>
         ${prog.error ? html`<p class="cont-why">${prog.error.message}</p>` : null}</section></div>`}
     <${WorklogLine} res=${res} />

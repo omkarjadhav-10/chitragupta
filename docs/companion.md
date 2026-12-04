@@ -207,6 +207,31 @@ to the profile, scope, filter and content). Its `active_total` is the profile-wi
 count. **Evidence** shows the attempt's three measures and criteria and the ticket-wide
 [Evidence Graph](evidence-graph.md) trace (*All repository attempts*), selected by stable requirement ID, qualified
 when the graph is behind its inputs, and never showing an unexplained passing run beside a failing combination.
+## On the ticket page
+
+A ticket's **Plan & verify** tab (`#/tickets/KEY?tab=plan`) is the same task workspace as this page (one loader, one
+protected action path, the same drafts), limited to that ticket and driven by the ticket address: `w=` the attempt,
+`view=` the task view, `section=` the section, `new_attempt=1` the another-repository form. Without `view` it opens on
+the view where the task's stage is decided (Plan for a new task, Review for a drafted plan, Handoff once approved,
+Evidence while verifying, Overview otherwise). A stage guide leads: the current stage, the version, the unresolved
+decision and one action in the workflow's own verb (**Confirm requirements**, **Review plan**, **Edit plan** or **Review
+a candidate improvement**, **Prepare coding handoff**, **Copy prompt for Claude Code**, **Inspect verification evidence**);
+each only opens a view, where confirming a baseline, generating a candidate, approving a version and copying a handoff
+stay separate buttons, the optional paid calls with their budget beside them. It shows *2 of 3 requirements covered by
+plan v2* and the first unresolved requirement, *Implementation evidence* and *Verification* apart, and earlier stages
+and plan versions in folds. The copy button there reads **Copy prompt for Claude Code** and confirms *Prompt copied*
+once the clipboard accepts it; you paste it into your own Claude Code session. The ledger says *No test run recorded for
+AC-n* when a criterion has no test, CI or acceptance run among its source events. Opening the tab, refreshing or the
+15-second check never generates, evaluates or approves anything. Unsaved drafts and forms are kept for the browser tab
+(session storage, with the profile generation they were typed under) and survive a reload, as do the scroll position and
+focus; a version conflict keeps your text and shows the newest saved version beside it; a revocation or a profile change
+clears them. A ticket without a task shows the requirement-baseline form. Every `#/companion` route the native mod opens
+is unchanged.
+
+Attention items about a task attempt (blocked, stale, a handoff or plan job outcome unknown) carry the attempt
+(`task`: workflow, repository, view and section) and `links.task`, the ticket's Plan & verify address for it, so
+Today and Updates open the exact attempt.
+
 ## Known limits
 
 - Live Jev is blocked by policy (above); the manual review path is not a Jev evaluation.

@@ -225,10 +225,13 @@ const cases = {
       await page.goto(base + '#/tickets/ABC-1001');
       await page.getByText(/^Queries, tables and APIs/).click();
       await page.getByRole('heading', { name: 'Recorded tables (not yet ranked)', exact: true }).waitFor();
-      check(await page.locator('#tk-tab-requests .tabcount').innerText() === '3' &&
-        await page.locator('#tk-tab-artifacts .tabcount').innerText() === '2', 'lazy tabs show recorded counts on Overview');
       check(loads.length === 0, 'focused Overview does not fetch heavy evidence or hub text');
-      await page.getByRole('tab', { name: /^Queries/ }).click();
+      await page.getByRole('tab', { name: 'Evidence', exact: true }).click();
+      await page.locator('#f-requests .tabcount').waitFor();
+      check(await page.locator('#f-requests .tabcount').innerText() === '3' &&
+        await page.locator('#f-artifacts .tabcount').innerText() === '2', 'closed evidence folds show recorded counts without loading them');
+      check(loads.length === 0, 'opening the Evidence tab fetches no section until a fold opens');
+      await page.locator('#f-queries > summary').click();
       await page.locator('#q-core').waitFor();
       check(await page.getByRole('heading', { name: 'Also used', exact: true }).isVisible(), 'context queries have their own default section');
       check(await page.locator('#q-context').isVisible(), 'context pick stays uncollapsed');
@@ -237,7 +240,8 @@ const cases = {
       await page.locator('#q-review').waitFor();
       check((await page.locator('[id^=q-]').evaluateAll(es => es.map(e => e.id))).slice(0, 2).join(',') === 'q-core,q-context', 'loading all evidence preserves key then context order');
       check(loads.includes('queries') && await page.locator('#q-noise').isVisible(), 'All recorded fetches and exposes retained query evidence');
-      await page.getByRole('tab', { name: /^Notes/ }).click();
+      await page.getByRole('tab', { name: /^Overview/ }).click();
+      await page.locator('#f-notes > summary').click();
       await page.getByText('Synthetic lazy owner note', { exact: true }).waitFor();
       check(loads.includes('notes'), 'hub text is fetched when My notes opens');
     } finally { await ctx.close(); }
@@ -405,6 +409,98 @@ const cases = {
       check(rows.length > 0 && rows.every((r) => !r.includes('ABC-1002')), 'Only mine now hides a ticket assigned to someone else');
     } finally { await ctx.close(); }
   },
+  async workspace(browser, base, check) {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    try {
+      const page = await ctx.newPage(), errors = [], posts = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+      page.on('request', (r) => { if (r.method() !== 'GET' && r.method() !== 'HEAD') posts.push(r.url()); });
+      await page.goto(base + '#/tickets/ABC-1001');
+      await page.locator('#page-title').waitFor();
+      const tabs = await page.getByRole('tab').allInnerTexts();
+      check(tabs.length === 3 && /^Overview/.test(tabs[0]) && /^Plan & verify/.test(tabs[1]) && /^Evidence/.test(tabs[2]), 'a ticket has three tabs: Overview, Plan & verify, Evidence');
+      check(/Jira · /.test(await page.locator('.tk-states').innerText()), 'the header labels the Jira status explicitly');
+      const resume = await page.locator('.tk-resume').innerText();
+      check(/Goal/.test(resume) && /Checkpoint/.test(resume) && /Changes since review/.test(resume) && /Next action/.test(resume), 'Overview opens with goal, checkpoint, changes since review and next action');
+      // the labelled Actions menu: title, focus on its first action, Escape closes it and returns focus
+      await page.getByRole('button', { name: 'Actions', exact: true }).click();
+      await page.locator('#tk-actions-panel:not([hidden])').waitFor();
+      check(await page.locator('#tk-actions-title').innerText() === 'Actions for ABC-1001'
+        && await page.evaluate(() => !!document.activeElement.closest('#tk-actions-panel')), 'the Actions menu has a title and focuses its first action');
+      check(await page.locator('#tk-actions-panel a[href*="/export?mode=full"]').count() === 1 && await page.locator('#tk-actions-panel').getByRole('button', { name: /Share/ }).count() === 1,
+        'Export and Share sit in the Actions menu');
+      await page.keyboard.press('Escape');
+      check(await page.locator('#tk-actions-panel').isHidden() && await page.evaluate(() => document.activeElement.matches('#tk-actions > button')), 'Escape closes the menu and returns focus to its button');
+      // earlier tab addresses open their new tab with the exact section, and stay open on reload
+      await page.goto(base + '#/tickets/ABC-1001?tab=queries');
+      await page.locator('#f-queries[open]').waitFor();
+      check(/tab=evidence/.test(page.url()) && /open=queries/.test(page.url())
+        && await page.getByRole('tab', { name: 'Evidence', exact: true }).getAttribute('aria-selected') === 'true', 'a ?tab=queries link opens Evidence with Queries unfolded');
+      await page.reload();
+      await page.locator('#page-title').waitFor();
+      check(await page.locator('#f-queries[open]').count() === 1, 'a directly linked section stays open on reload');
+      await page.goto(base + '#/tickets/ABC-1001?tab=notes');
+      await page.locator('#f-notes[open]').waitFor();
+      check(await page.getByRole('tab', { name: /^Overview/ }).getAttribute('aria-selected') === 'true', 'a ?tab=notes link opens Overview with your notes unfolded');
+      await page.goto(base + '#/tickets/ABC-1001?tab=evidence');
+      await page.getByRole('heading', { name: 'Which requirements hold?', exact: true }).waitFor();
+      check(await page.locator('.ev a[href="#/graph?ticket=ABC-1001"]').count() >= 1, 'Evidence offers the evidence graph');
+      // an evidence link moves with a history entry; Back returns to the Overview it was followed from
+      await page.goto(base + '#/tickets/ABC-1001');
+      await page.locator('nav.alld').waitFor();
+      await page.locator('nav.alld').getByRole('link', { name: 'Queries', exact: true }).click();
+      await page.locator('#f-queries[open]').waitFor();
+      await page.goBack();
+      await page.waitForFunction(() => !/tab=evidence/.test(location.hash));
+      check(await page.getByRole('tab', { name: /^Overview/ }).getAttribute('aria-selected') === 'true', 'Back returns from the evidence to the Overview claim');
+      // Plan & verify embeds the task view; opening and polling never act
+      await page.goto(base + '#/tickets/ABC-1001?tab=plan');
+      await page.locator('.cmp-embed').waitFor();
+      await page.locator('.cmp-guide, #cmp-new-h, #cmp-choose-h').first().waitFor({ timeout: 8000 });
+      check(posts.length === 0, 'opening Plan & verify submits nothing');
+      // the list: an empty filtered result offers Clear filters; search survives opening a ticket and going back
+      await page.goto(base + '#/tickets?q=zz-no-such-ticket');
+      await page.locator('.tk-none').waitFor();
+      await page.locator('.tk-none').getByRole('button', { name: 'Clear filters', exact: true }).click();
+      await page.waitForFunction(() => !/q=/.test(location.hash));
+      check(true, 'an empty filtered list offers Clear filters');
+      await page.goto(base + '#/tickets?q=ABC-100&sort=title:asc');
+      await page.locator('a.tk-row-t').first().waitFor();
+      const opened = await page.locator('a.tk-row-t').first().getAttribute('data-key');
+      await page.locator('a.tk-row-t').first().click();
+      await page.locator('#page-title').waitFor();
+      await page.goBack();
+      await page.locator('a.tk-row-t').first().waitFor();
+      await page.waitForTimeout(400);
+      check(/q=ABC-100/.test(page.url()) && /sort=title%3Aasc|sort=title:asc/.test(page.url()) && await page.locator('th[aria-sort="ascending"]').innerText() === 'Title',
+        'search and sort survive opening a ticket and going back');
+      check(await page.evaluate((k) => document.activeElement && document.activeElement.getAttribute('data-key') === k, opened), 'focus returns to the ticket that was opened');
+      const list = await (await page.request.get(base + 'api/tickets')).json();
+      check(!list.releases || await page.locator('.pagehead a[href="#/releases"]').count() === 1, 'Tickets offers the release overview when release tracking is on');
+      check(!errors.length, 'the ticket workspace logs no errors' + (errors.length ? ': ' + errors.slice(0, 3).join(' | ') : ''));
+    } finally { await ctx.close(); }
+  },
+  async todayTask(browser, base, check) {
+    const ctx = await browser.newContext();
+    try {
+      const page = await ctx.newPage();
+      const link = '#/tickets/ABC-1001?tab=plan&w=w_0123456789abcdef&view=handoff&section=outcome';
+      await page.route('**/api/progress', async (route) => {
+        const data = await (await route.fetch()).json();
+        await route.fulfill({ json: { ...data, status: { ...data.status, state: 'ok' }, next_actions: { ...data.next_actions, day_off: false, actions: [], more: 0 } } });
+      });
+      await page.route('**/api/tickets', (r) => r.fulfill({ json: { tickets: [] } }));
+      await page.route('**/api/companion?operation=attention*', (r) => r.fulfill({ json: { items: [
+        { id: 'workflow:w_0123456789ab:execution_status_unknown', kind: 'workflow', ticket: 'ABC-1001', label: 'Record handoff outcome', text: 'Synthetic outcome unknown',
+          task: { workflow: 'w_0123456789abcdef', repository: 'shop-api', view: 'handoff', section: 'outcome' }, links: { task: link } },
+        { id: 'alert:ABC-1001:missing:shop-api', kind: 'branch', ticket: 'ABC-1001', label: 'Review branch alert', text: 'Synthetic branch alert', links: {} }] } }));
+      await page.goto(base + '#/today');
+      await page.locator('.cont a.btn.primary').waitFor();
+      check(await page.locator('.cont a.btn.primary').getAttribute('href') === link, 'a Companion task item opens its ticket\'s Plan & verify tab at the exact attempt and section');
+      check(!(await page.locator('.today-focus').innerText()).includes('Synthetic branch alert'), 'branch and release attention items are left to the delivery rows');
+    } finally { await ctx.close(); }
+  },
   async releases(browser, base, check) {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     try {
@@ -436,7 +532,7 @@ const cases = {
       await page.goto(base + '#/tickets/ABC-1001');
       await page.locator('.relline a').click();
       await page.locator('#release-plan').waitFor();
-      check(/tab=branches/.test(page.url()), 'the header\'s release line opens the release plan on Branches & PRs');
+      check(/open=delivery/.test(page.url()) && !/tab=/.test(page.url()), 'the header\'s release line opens the release plan in Overview\'s delivery details');
       const brief = await page.locator('#release-plan').innerText();
       check(/Development base/.test(brief) && /Development PR target/.test(brief) && /Next step/.test(brief),
         'release plan leads with the base, PR target and next step per repository');
@@ -447,7 +543,8 @@ const cases = {
       check(await page.locator('#release-plan .status.ok', { hasText: /^Ready$/ }).count() === 0, 'release plan never claims Ready for an unready ticket');
       await page.goto(base + '#/tickets/ABC-1003?tab=branches');
       await page.locator('#page-title').waitFor();
-      check(await page.locator('#release-plan').count() === 1, 'every tracked ticket has its plan');
+      await page.locator('#release-plan').waitFor({ timeout: 5000 }).catch(() => null);
+      check(await page.locator('#release-plan').count() === 1, 'every tracked ticket has its plan (the earlier Branches & PRs address)');
       await page.route('**/api/tickets/ABC-1001', async (route) => {
         const ticket = await (await route.fetch()).json();
         await route.fulfill({ json: { ...ticket, release_plan: null, release_brief: [] } });

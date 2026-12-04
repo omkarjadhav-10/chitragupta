@@ -15,7 +15,7 @@ const PAGES = [['today', '#/today'], ['worklog', '#/worklog'], ['worklog-day', '
   ['worklog-month', '#/worklog?view=month&day=' + today], ['day', '#/day/' + today], ['tickets', '#/tickets'], ['ticket', '#/tickets/ABC-1001'],
   ['releases', '#/releases'], ['releases-month', '#/releases?month=' + lastMonth],
   ['ticket-branches', '#/tickets/ABC-1001?tab=branches'], ['ticket-dbflow', '#/tickets/ABC-1001?tab=dbflow'],
-  ['ticket-requests', '#/tickets/ABC-1001?tab=requests'], ['timesheet', '#/timesheet?day=' + today], ['knowledge', '#/knowledge'],
+  ['ticket-requests', '#/tickets/ABC-1001?tab=requests'], ['ticket-plan', '#/tickets/ABC-1001?tab=plan'], ['ticket-evidence', '#/tickets/ABC-1001?tab=evidence'], ['timesheet', '#/timesheet?day=' + today], ['knowledge', '#/knowledge'],
   ['connections', '#/knowledge?tab=connections'], ['knowledge-apis', '#/knowledge?tab=apis'], ['search', '#/search?q=order'], ['health', '#/health'], ['setup', '#/setup'],
   ['settings', '#/settings'], ['db', '#/db'], ['db-table', '#/db/shop.orders'], ['team', '#/team'],
   ['progress', '#/progress'], ['progress-day', '#/progress?date=' + today], ['profile', '#/profile'], ['history', '#/history']]
@@ -138,7 +138,7 @@ async function launch() {
   await page.focus('[role="tab"][aria-selected="true"]');
   await page.keyboard.press('ArrowRight');
   await page.waitForTimeout(200);
-  check(/tab=branches/.test(page.url()), 'arrow keys move between ticket tabs');
+  check(/tab=plan/.test(page.url()), 'arrow keys move between ticket tabs');
   await page.keyboard.press('Shift+Slash');
   await page.waitForTimeout(200);
   check(await page.locator('dialog[open] h2:has-text("Keyboard shortcuts")').count() === 1, '? lists the shortcuts');

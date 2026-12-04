@@ -230,7 +230,12 @@ def tickets(q=None, cfg=None):
         ql = q.strip().lower()
         out = [t for t in out if ql in ("%s %s %s %s" % (t["key"], t["title"], t["title_hint"], t["tldr"])).lower()]
     out.sort(key=lambda t: (t["last"], t["key"]), reverse=True)
-    return {"tickets": out, "count": len(out), "q": q or "", "outside": hidden}
+    try:  # the Tickets page offers the monthly release overview only while release tracking is on
+        from .. import release
+        releases = bool(release.enabled(cfg))
+    except Exception:  # noqa: BLE001 - a broken release setting never blanks the ticket list
+        releases = False
+    return {"tickets": out, "count": len(out), "q": q or "", "outside": hidden, "releases": releases}
 
 
 def _items(tk):
