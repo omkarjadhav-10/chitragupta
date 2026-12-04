@@ -327,7 +327,7 @@ class Policy:
                 self._bots.append(re.compile(rx, re.I))
             except (re.error, TypeError):
                 continue
-        self._repos = {common.norm_path(r) for r in self.p["repos"]}
+        self._resolved_repos = None
         self._projects = set(self.p["projects"])
         self._jira_ids = {str(a.get("id") or "").strip() for a in self.p.get("jira_accounts") or [] if a.get("id")}
 
@@ -570,7 +570,11 @@ class Policy:
 
     # ---- scope
     def repo_in_scope(self, path):
-        return common.norm_path(path) in self._repos
+        if not path or not os.path.isabs(path):
+            return False
+        if self._resolved_repos is None:
+            self._resolved_repos = {os.path.normcase(os.path.realpath(repo)) for repo in self.p["repos"]}
+        return os.path.normcase(os.path.realpath(path)) in self._resolved_repos
 
     def project_in_scope(self, key):
         if not self._projects:

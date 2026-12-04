@@ -312,6 +312,7 @@ class TestExport(Base):
         self.assertNotRegex(html, r"(?i)<script[^>]+src\s*=\s*[\"']?(?:https?:|//)")
         self.assertNotRegex(html, r"(?i)<link[^>]+href\s*=\s*[\"']?(?:https?:|//)")
         self.assertNotRegex(html, r"(?i)<(?:img|iframe)[^>]+src\s*=\s*[\"']?(?:https?:|//)")
+        self.assertNotRegex(html, r'<link[^>]+href="/app/')
         self.assertEqual(html.count('<script id="cg-export"'), 1)
         self.assertNotIn("<!-- cg:export-data -->", html)
         self.assertNotIn("url('/app/fonts/", html)

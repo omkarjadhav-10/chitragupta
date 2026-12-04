@@ -17,7 +17,7 @@ runs under your normal Claude Code permissions; Chitragupta only notices its act
    *In development*, *Paused*, *Awaiting verification*, *PR review* and *Completed* (collapsed). Each row says why it is
    suggested (pinned, blocked, resumable, priority, recent activity). Jira status and the task stage are kept apart: a
    Done ticket or an open PR doesn't complete a task. Selecting a ticket changes only what you are looking at, never
-   who did earlier work.
+   who did earlier work. When a configured repository uses a directory link or a Windows short path, the planner and Resume match the saved task by its resolved repository location.
 2. **Requirements.** A new task starts from a requirement baseline proposed from the cached Jira card: configured
    criteria fields first (`companion.criteria_fields`), then cited bullet lines under an *Acceptance criteria* heading.
    You confirm it before it counts. The card keeps at most 3,000 description characters and ten comments, so a
