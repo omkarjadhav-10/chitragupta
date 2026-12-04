@@ -1,7 +1,7 @@
 {
   "name": "cg-companion",
-  "version": "0.3.0",
-  "description": "Optional Chitragupta native companion: one pane over cached projections that opens exact local dashboard pages on request; requires the adjacent Chitragupta checkout.",
+  "version": "0.3.1",
+  "description": "Optional Chitragupta native companion: one pane over cached projections that opens exact local dashboard pages on request; uses the runtime installed by /cg:setup.",
   "author": { "name": "Chitragupta contributors" },
   "userConfig": {
     "auto_open": {

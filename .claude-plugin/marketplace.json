@@ -13,6 +13,14 @@
       "description": "Keeps a worklog of your Claude Code sessions, with an evening Jira-worklog summary and a local dashboard.",
       "version": "0.6.0",
       "category": "productivity"
+    },
+    {
+      "name": "cg-companion",
+      "displayName": "Chitragupta Companion",
+      "source": "./companion",
+      "description": "Open saved tasks, plans and evidence in a Claude Code pane. Requires cg setup.",
+      "version": "0.3.1",
+      "category": "productivity"
     }
   ]
 }

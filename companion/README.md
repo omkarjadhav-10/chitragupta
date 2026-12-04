@@ -93,8 +93,8 @@ remote or mobile surface cannot reach this machine's loopback address: copy it i
 
 - Tested with Claude Code **2.1.302** (`claude --version`). The offline kit also passes under **2.1.306**. Earlier
   versions are not tested.
-- The mod runs `server.py`, which imports the adjacent checkout's `chitragupta` package. Keep this folder inside the
-  Chitragupta checkout.
+- In a local Claude Desktop **Code** session, install the core `cg` plugin and run `/cg:setup`. Run `/plugin install cg-companion --marketplace omkarjadhav-10/chitragupta`, reload plugins, then enter `/cg-panel`. Run `/status` in that session to check its Claude Code version. For the browser view, use `/cg:dashboard companion`.
+- The marketplace copy loads the stable runtime installed by setup. A development checkout uses its adjacent engine.
 - To try it for one session, run `claude --plugin-dir <checkout>/companion`.
 - To load it in sessions you cannot pass a flag to, name the same folder in `CLAUDE_CODE_PLUGIN_DIRS`.
 - Nothing opens at startup. Every option defaults to off, and the companion never edits your Claude settings.
