@@ -44,7 +44,18 @@ class CompanionTest(Isolated, unittest.TestCase):
         rec = companion.create("ABC-1001", alias, "https://jira.acme.test",
                                [{"id": "ac1", "text": "Expected behavior"}])
         self.assertEqual(rec["binding"]["location"], os.path.realpath(self.repo))
-        self.assertEqual(companion.get(rec["id"])["id"], rec["id"])
+        saved = companion.save_plan(rec["id"], rec["revision"], plan_body())
+        card, = companionviews.snapshot()["items"]
+        self.assertEqual((card["workflow"], card["action"]), (rec["id"], "Resume Task"))
+        self.assertEqual(companion.resume(card["workflow"])["plan"], saved["selected_plan"])
+
+        other = os.path.join(common.home(), "other-repo")
+        os.mkdir(other)
+        os.unlink(alias)
+        os.symlink(other, alias, target_is_directory=True)
+        self.assertIsNone(companionviews.snapshot()["items"][0]["workflow"])
+        with self.assertRaises(PermissionError):
+            companion.get(rec["id"])
 
     def test_restart_restores_exact_manual_plan_and_resume_is_read_only(self):
         rec = self.create()

@@ -336,9 +336,12 @@ class Agent:
                 continue
             if size <= st["offset"]:
                 continue
-            # don't race the hooks: give a brand-new transcript 3 minutes for its SessionStart hook to land
-            if not st.get("captured") and time.time() - mtime < 180 and st["offset"] == 0:
-                continue
+            # Give the SessionStart hook a grace period once, even while new messages keep updating mtime.
+            if not st.get("captured") and st["offset"] == 0:
+                now = time.time()
+                first_seen = st.setdefault("first_seen", min(mtime, now))
+                if now - first_seen < 180:
+                    continue
             events, new_off, meta = sources.transcript_events(path, st["offset"])
             cwd = meta.get("cwd") or st.get("cwd")
             st["cwd"] = cwd
