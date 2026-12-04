@@ -28,9 +28,9 @@ function kit(el, cols, p) {
   const line = (key, s, style) => el.Box({ key, flexDirection: 'column', children: [text(s, style)] });
   const accent = p.accent === 'none' ? { bold: true } : { bold: true, color: p.accent };
   const button = (key, label, onPress, extra) => el.Button({ key, label: clean(label, 200), onPress, ...(extra || {}) });
-  const row = (key, children) => {
+  const row = (key, children, wrap = false) => {
     const kids = keep(children);
-    return kids.length ? el.Box({ key, flexDirection: narrow ? 'column' : 'row', flexWrap: 'wrap', columnGap: 1, children: kids }) : null;
+    return kids.length ? el.Box({ key, flexDirection: narrow && !wrap ? 'column' : 'row', flexWrap: 'wrap', columnGap: 1, children: kids }) : null;
   };
   const col = (key, children) => el.Box({ key, flexDirection: 'column', rowGap: gap, children: keep(children) });
   return {
@@ -177,13 +177,12 @@ function navRows(k, view, local, act) {
       k.button('nav-task', on('task') + 'Task', act.go(view, 'task')),
       k.button('nav-tasks', on('tasks') + 'Tasks', act.go(view, 'tasks')),
       k.button('nav-updates', on('updates') + 'Updates' + (n ? ' (' + n + ')' : ''), act.go(view, 'updates')),
-    ]),
+    ], true),
     k.row('utilities', [
       k.button('more', on('more') + 'More', act.go(view, 'more')),
-      refresh === 'Refresh' ? k.col('refresh-wrap', [k.button('refresh', 'Refresh', act.refresh()), k.dim('refresh-hint', 'Saved data')])
-        : k.button('refresh', refresh, act.refresh()),
+      k.button('refresh', refresh, act.refresh()),
       k.button('close', 'Close', act.close(view)),
-    ]),
+    ], true),
   ];
 }
 
@@ -464,13 +463,12 @@ function moreScreen(k, view, act, af) {
   const snap = S.snapshot;
   const w = snap && snap.workflow_context;
   const wid = S.select && S.select.workflow;
-  const out = [k.head('more-head', 'More')];
-  out.push(w && w.has_plan ? k.button('more-plan', 'Plan details', act.go(view, 'plan_details', 'more-plan'))
-    : k.dim('more-plan-none', 'Plan details: available once a plan is saved for the selected task.'));
-  out.push(wid ? k.browser('more-drafts', 'Drafts', act.browser('handoff', { workflow: wid, section: 'drafts' }, 'Handoff drafts'))
-    : k.dim('more-drafts-none', 'Drafts: choose a task with a saved workflow first.'));
-  out.push(wid ? k.browser('more-actions', 'Task actions', act.browser('task', { workflow: wid, section: 'actions' }, 'Task actions'))
-    : k.dim('more-actions-none', 'Task actions: choose a task with a saved workflow first.'));
+  const out = [];
+  if (wid) {
+    if (w && w.has_plan) out.push(k.button('more-plan', 'Plan details', act.go(view, 'plan_details', 'more-plan')));
+    out.push(k.browser('more-drafts', 'Drafts', act.browser('handoff', { workflow: wid, section: 'drafts' }, 'Handoff drafts')),
+      k.browser('more-actions', 'Task actions', act.browser('task', { workflow: wid, section: 'actions' }, 'Task actions')));
+  } else out.push(k.dim('more-task-hint', 'Choose a saved task to see its plan, drafts and actions.'));
   out.push(k.button('more-database', 'Database', act.go(view, 'database', 'more-database'), af ? { autoFocus: true } : undefined),
     k.button('more-sources', 'Source status', act.go(view, 'sources', 'more-sources')),
     k.button('more-appearance', 'Appearance', act.go(view, 'appearance', 'more-appearance')),
