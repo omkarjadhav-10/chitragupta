@@ -18,7 +18,7 @@ export function SetupPage() {
       <span><span class="k" style="font-weight:500">${i.label}</span><span class="t">${WORD[i.status] || i.status}</span></span><span class="m"></span></a></li>`)}</ul>` : null;
   return html`<${Desk} rail=${rail} railLabel="Steps">
     <${PageHead} title="Setup" sub=${d ? (n ? plural(n, 'step') + ' to look at' : 'Everything is set up') + ' · checked ' + fmtTs(d.checked_at) : ''} />
-    <p class="lede">The same checks as /cg:doctor. Buttons that fix things from this page arrive with the Settings update; until then, copy the step and run it in Claude Code.</p>
+    <p class="lede">The same checks as /cg:doctor. What the dashboard can repair itself (resume capture, check the MCP servers again, register the background job again) sits beside each failing connection in <a href="#/settings?group=connections">Settings → Connections and capture</a>; for the rest, copy the step and run it in Claude Code.</p>
     <${Load} res=${res} lines=${8}>${(d) => html`<ol class="findings" style="list-style:none">${d.items.map((i) => html`<li key=${i.id} id=${'step-' + i.id} tabindex="-1">
       <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><strong style="flex:1">${i.label}</strong><${Status} kind=${i.status}>${WORD[i.status] || i.status}</${Status}></div>
       ${i.detail ? html`<div class="d">${i.detail}</div>` : null}

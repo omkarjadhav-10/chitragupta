@@ -407,7 +407,7 @@ async function launch() {
   const csv = await page.request.get(base + 'api/timesheet.csv?period=month');
   check(csv.ok() && (await csv.text()).includes('ABC-1001'), 'timesheet CSV still exports recorded tickets');
 
-  await page.goto(base + '#/settings');
+  await page.goto(base + '#/settings?group=capture');  // Day starts at, in Connections and capture
   const sendAt = page.locator('input[type="time"]').first();
   const originalTime = await sendAt.inputValue();
   const changedTime = originalTime === '20:15' ? '20:30' : '20:15';

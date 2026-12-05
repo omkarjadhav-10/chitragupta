@@ -1,13 +1,16 @@
-// Settings: every setting from the server's schema, grouped; edits collect into a review (old → new) before "Save
-// changes"; saves go through the same write path as /cg:setup and are recorded, and the last one can be undone.
+// Settings: every setting from the server's schema, grouped into four sections (identity and scope, connections and
+// capture, worklog delivery, appearance) plus Other settings; a failing connection has its repair beside it (only the
+// existing allowlisted actions, or a link). Edits collect into a review (old → new) before "Save changes"; saves go
+// through the same write path as /cg:setup and are recorded, and the last one can be undone.
 // Appearance is per browser. Locked items (safety rules, MCP tools, secrets, data folder, GitHub repo) are only shown.
 import { useEffect, useMemo, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
-import { useStore, useApi, write, runAction, toast, fmtTs } from '../lib/core.js';
+import { useStore, useApi, write, runAction, toast, fmtTs, setParams, plural } from '../lib/core.js';
 import { Icon, Status, PageHead, Dialog, Load, Empty, themeMode, Scroll } from '../lib/ui.js';
 import { Desk, pageKeys, appearance } from '../lib/shell.js';
 import { McpStatusPanel } from '../lib/mcpstatus.js';
-import { SchedulerPanel } from '../lib/scheduler.js';
+import { SchedulerPanel, schedulerState } from '../lib/scheduler.js';
+import { healthIssues } from '../lib/health.js';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -248,7 +251,7 @@ function Appearance() {
   const density = document.documentElement.getAttribute('data-density') || 'comfortable';
   const motion = document.documentElement.getAttribute('data-motion') || 'system';
   const rerender = () => themeMode.set(themeMode.get());
-  return html`<section class="sec setgroup" id="g-appearance" aria-labelledby="h-appearance"><h2 id="h-appearance">Appearance</h2>
+  return html`<section class="sec setgroup" id="g-appearance" aria-labelledby="h-appearance"><h2 id="h-appearance" tabindex="-1">Appearance</h2>
     <p class="muted small">Saved in this browser only; takes effect at once.</p>
     <${Choice} legend="Theme" value=${theme} options=${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onChange=${appearance.setTheme} />
     <${Choice} legend="Density" value=${density} options=${[['comfortable', 'Comfortable'], ['compact', 'Compact']]} onChange=${(v) => { appearance.setDensity(v); rerender(); }} />
@@ -270,7 +273,7 @@ function masked(key, v) {
 }
 function History({ rows, onUndo, busy }) {
   const mine = rows.filter((r) => r.source === 'dashboard' && !r.undo_of && r.kind !== 'action');
-  return html`<section class="sec setgroup" id="g-history" aria-labelledby="h-history"><div class="sec-head"><h2 id="h-history">Change history</h2><span class="grow"></span>
+  return html`<section class="sec setgroup" id="g-history" aria-labelledby="h-history"><div class="sec-head"><h2 id="h-history" tabindex="-1">Change history</h2><span class="grow"></span>
     <button type="button" class="btn" disabled=${!mine.length || busy} onClick=${onUndo}><${Icon} name="reset" size=${16} />Undo last change</button></div>
     <p class="muted small">Every change from this page, from /cg:setup and from the engine is recorded in settings-history.jsonl in your Chitragupta folder.</p>
     ${rows.length ? html`<${Scroll} label="Change history"><table><caption class="sr">Recent changes</caption>
@@ -280,14 +283,115 @@ function History({ rows, onUndo, busy }) {
       : html`<${Empty} title="No changes recorded yet" icon="settings" />`}</section>`;
 }
 
-export function SettingsPage() {
+// The page in four sections, as the daily questions come (identity and scope, connections and capture, worklog
+// delivery, appearance), and Other settings for the rest. A server group not named here lands in Other settings, so a
+// new group is never out of reach. `#/settings?group=<section or group>` opens a section (and scrolls to the group).
+const SECTIONS = [
+  { id: 'identity', label: 'Identity and scope', groups: ['profile'], about: 'Who you are and which work counts as yours.' },
+  { id: 'connections', label: 'Connections and capture', groups: ['connections', 'capture', 'jira', 'database', 'mcp', 'scheduler', 'push'],
+    about: 'What Chitragupta reads, with the repair beside anything that is failing.' },
+  { id: 'delivery', label: 'Worklog delivery', groups: ['worklog'], about: 'When and how the evening Jira worklog is composed and sent.' },
+  { id: 'appearance', label: 'Appearance', groups: ['appearance', 'dashboard'], about: 'How this dashboard looks and starts.' },
+  { id: 'other', label: 'Other settings', groups: null, about: 'Branches, releases, artifacts, models and budget, data, sharing and the locked rules.' },
+];
+const PAGE_GROUPS = { connections: 'Connection status', mcp: 'MCP status', scheduler: 'Background job', appearance: 'Appearance', history: 'Change history' };
+
+// One row per connection: its state in words and an icon, why, and, only when it is failing, the repair beside it:
+// an allowlisted action (Resume capture, Check again, Repair) or a link to the page that fixes it. Optional
+// integrations that are switched off are not failures.
+export function connectionRows(s, sched) {
+  const rows = [];
+  const add = (id, name, kind, word, why, fix) => rows.push({ id, name, kind, word, why, fix });
+  const hk = (s.hooks || {}).minutes_ago;
+  if (s.paused) add('capture', 'Capture', 'warn', 'Paused', 'New work is not recorded until you resume.', { action: 'capture-resume', label: 'Resume capture', done: 'Capture resumed.' });
+  else if (hk == null) add('capture', 'Capture', 'bad', 'No events yet', 'No Claude Code session has been captured. Start one in a work repo.', { href: '#/setup', label: 'Open setup' });
+  else add('capture', 'Capture', 'ok', 'Recording', 'Last event ' + fmtTs(s.hooks.last_event) + '.');
+  const tk = (s.tick || {}).minutes_ago;
+  const sst = schedulerState(sched);
+  if (sched && sst[0] !== 'ok') {
+    add('tick', 'Background job', 'bad', sst[1], sched.detail || 'The job that turns events into your worklog is not registered as setup would write it.',
+      { action: 'scheduler-repair', label: 'Repair', done: 'Background job checked and registered.' });
+  } else if (tk == null || tk > 15) {
+    add('tick', 'Background runs', tk == null ? 'bad' : 'warn', tk == null ? 'Never ran' : 'Late',
+      tk == null ? 'No background run has been recorded.' : 'The last run was ' + fmtTs(s.tick.last_tick) + '.', { href: '#/health', label: 'Diagnostics on Health' });
+  } else add('tick', 'Background runs', 'ok', 'Running', 'Last run ' + fmtTs(s.tick.last_tick) + '.');
+  const mc = s.mcp || {};
+  const live = (mc.live && (mc.live.servers || mc.live.rows)) || [];
+  (mc.configured || []).forEach((c) => {
+    const name = c.role === 'database' ? 'Database MCP' : 'Jira MCP';
+    if (!c.enabled) { add('mcp-' + c.role, name, 'off', 'Switched off', 'Optional: your worklog is recorded without it.'); return; }
+    const hit = live.find((x) => (x.name || x.server) === c.server) || (mc.servers || []).find((x) => x.server === c.server);
+    if (hit && hit.status === 'connected') { add('mcp-' + c.role, name, 'ok', 'Connected', 'Server ' + (c.server || '—') + '.'); return; }
+    const st = hit ? String(hit.status || 'unknown') : 'not seen by the last check';
+    const why = /sign|auth/i.test(st) ? 'Signed out: sign in again in Claude Code with /mcp, then check again.'
+      : !hit || /not listed|missing/i.test(st) ? 'Not found: add it with /cg:setup, then check again.' : 'Connection: ' + st + '.';
+    add('mcp-' + c.role, name, 'bad', 'Needs a look', why, { action: 'mcp-check', label: 'Check again', done: 'MCP check done.' });
+  });
+  const sl = s.slack || {};
+  if (sl.send_warning) add('slack', 'Slack worklog', 'bad', 'Failing', sl.send_warning, { href: '#/worklog', label: 'Resend from the Worklog' });
+  else if (sl.enabled === false || sl.status === 'not_connected' || !sl.configured) {
+    add('slack', 'Slack worklog', 'off', sl.enabled === false ? 'Off' : 'Not connected', 'Optional: the worklog is still written to the daily file. Connect it with /cg:setup.');
+  } else add('slack', 'Slack worklog', 'ok', 'Connected', sl.send_at ? 'Sends at ' + sl.send_at + '.' : '');
+  const pu = s.push || {};
+  if (pu.error) add('push', 'Daily push', 'bad', 'Failing', pu.error, { href: '#/health', label: 'Diagnostics on Health' });
+  else if (!pu.remote_set) add('push', 'Daily push', 'off', 'Off', 'No GitHub remote set; everything stays on this machine.');
+  else add('push', 'Daily push', 'ok', 'Working', pu.last_push ? 'Last push ' + fmtTs(pu.last_push) + '.' : '');
+  const ps = s.personal || {};
+  [['git', 'Your commits', ps.git]].concat((ps.hosts || []).map((h, i) => ['host-' + i, 'Your pull requests on ' + h.instance, h])).forEach(([id, name, c]) => {
+    if (!c) return;
+    if (c.state === 'failing') {
+      add(id, name, 'bad', 'Last read failed', (c.why ? c.why + ' ' : '') + 'Earlier results are kept and marked; run /cg:check after fixing the sign-in.',
+        { href: '#/profile?section=identity', label: 'Review on Profile' });
+    } else if (c.state === 'stale' || c.state === 'partial') add(id, name, 'warn', c.state === 'stale' ? 'Not read recently' : 'Partly read', c.why || 'The next background run reads it again.');
+    else if (c.state === 'ok') add(id, name, 'ok', 'Last read worked', '');
+  });
+  return rows;
+}
+
+function ConnectionStatus({ st }) {
+  const sched = useApi('/api/scheduler');
+  const [busy, setBusy] = useState('');
+  const s = st.data;
+  if (!s) return html`<p class="muted">Reading the connection status…</p>`;
+  const rows = connectionRows(s, sched.data);
+  const failing = rows.filter((r) => r.fix);
+  const run = (r) => {
+    setBusy(r.id);
+    runAction(r.fix.action).then(() => { toast(r.fix.done, 'ok'); st.reload(); sched.reload(); }, (e) => toast(e.message, 'bad')).finally(() => setBusy(''));
+  };
+  return html`<p class="muted small">${failing.length ? (failing.length === 1 ? 'One connection needs' : failing.length + ' connections need') + ' a look; the repair is beside it.' : 'Nothing is failing. Optional integrations may be switched off.'}</p>
+    <ul class="conn-list">${rows.map((r) => html`<li key=${r.id} class=${'conn-row' + (r.fix ? ' failing' : '')}>
+      <div class="conn-name"><strong id=${'conn-' + r.id}>${r.name}</strong><${Status} kind=${r.kind}>${r.word}</${Status}></div>
+      ${r.why ? html`<p class="conn-why">${r.why}</p>` : null}
+      ${r.fix ? html`<div class="conn-fix">${r.fix.action
+        ? html`<button type="button" class="btn" aria-describedby=${'conn-' + r.id} disabled=${busy === r.id} onClick=${() => run(r)}><${Icon} name="reset" size=${15} />${busy === r.id ? 'Working…' : r.fix.label}</button>`
+        : html`<a href=${r.fix.href}>${r.fix.label}<span class="sr"> for ${r.name}</span></a>`}</div>` : null}</li>`)}</ul>
+    <p class="muted small">Every component's detail and the diagnostics to copy are on <a href="#/health">Health</a>.</p>`;
+}
+
+function IdentitySummary({ g }) {
+  const v = {};
+  (g.items || []).forEach((it) => { v[it.key] = it.value; });
+  const n = (x) => (Array.isArray(x) ? x.length : 0);
+  return html`<p>Your identity, confirmed emails and accounts, scope, time zone and progress preferences are edited on the <a href="#/profile">Profile page</a>, which shows the effect of a change before saving it and keeps emails and account ids hidden unless you show them.</p>
+    <dl class="kv identity-kv">
+      <dt>Display name</dt><dd>${v['profile.display_name'] || '(not set)'}</dd>
+      <dt>Commit emails</dt><dd>${n(v.git_author_emails) ? plural(n(v.git_author_emails), 'confirmed email') : 'None confirmed yet'}</dd>
+      <dt>Accounts</dt><dd>${n(v['profile.accounts']) ? plural(n(v['profile.accounts']), 'confirmed account') : 'None confirmed yet'}</dd>
+      <dt>Repositories</dt><dd>${n(v['profile.repos']) ? plural(n(v['profile.repos']), 'repository', 'repositories') + ' in scope' : 'None in scope yet'}</dd>
+      <dt>Jira projects</dt><dd>${n(v['profile.jira_projects']) ? v['profile.jira_projects'].join(', ') : 'Any'}</dd>
+      <dt>Time zone</dt><dd>${v['profile.timezone'] || "This machine's zone"}</dd></dl>
+    <p class="small identity-links"><a href="#/profile?section=identity">Edit identity</a> · <a href="#/profile?section=scope">Edit scope</a> · <a href="#/setup">Setup checklist</a></p>`;
+}
+
+export function SettingsPage({ route }) {
   const res = useApi('/api/settings');
   const st = useApi('/api/status');
   const [pending, setPending] = useState({});
   const [errors, setErrors] = useState({});
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [group, setGroup] = useState('');
+  const want = ((route && route.params) || {}).group || '';
   useEffect(() => { document.title = 'Settings · Chitragupta'; pageKeys.set({}); }, []);
   const d = res.data;
   const items = useMemo(() => {
@@ -301,6 +405,31 @@ export function SettingsPage() {
     setErrors((e) => Object.assign({}, e, { [k]: problem(items[k], v) }));
   };
   const local = keys.map((k) => [k, problem(items[k], pending[k])]).filter((x) => x[1]);
+  // every group, server and page-made, by id; the sections hold them in order and Other settings takes the rest
+  const groups = useMemo(() => {
+    const m = {};
+    ((d && d.groups) || []).forEach((g) => { m[g.id] = g; });
+    Object.keys(PAGE_GROUPS).forEach((id) => { if (!m[id]) m[id] = { id, label: PAGE_GROUPS[id], page: true }; });
+    return m;
+  }, [d]);
+  const sections = useMemo(() => {
+    const named = new Set();
+    SECTIONS.forEach((x) => (x.groups || []).forEach((id) => named.add(id)));
+    return SECTIONS.map((x) => Object.assign({}, x, {
+      groups: (x.groups || Object.keys(groups).filter((id) => !named.has(id) && id !== 'history').concat(['history'])).filter((id) => groups[id]) }));
+  }, [groups]);
+  const sectionOf = (id) => (sections.find((x) => x.id === id) || sections.find((x) => x.groups.indexOf(id) >= 0) || {}).id;
+  const cur = want === 'all' ? 'all' : sectionOf(want) || 'identity';
+  const section = sections.find((x) => x.id === cur);
+  const focusGroup = (id) => setTimeout(() => {
+    const el = document.getElementById(id === 'all' || sections.some((x) => x.id === id) ? 'page-title' : 'g-' + id);
+    if (!el) return;
+    el.scrollIntoView({ block: 'start' });
+    (el.id === 'page-title' ? el : el.querySelector('h2') || el).focus({ preventScroll: true });
+  }, 0);
+  const pick = (id) => { setParams({ group: id === 'identity' ? '' : id }); focusGroup(id); };
+  // a link to one group (a repair link, a refused value) scrolls to that group once the settings have loaded
+  useEffect(() => { if (d && want && want !== 'all' && !sections.some((x) => x.id === want)) focusGroup(want); }, [!!d, want]);
   const save = () => {
     setBusy(true);
     const changes = {};
@@ -314,7 +443,7 @@ export function SettingsPage() {
       if (e.fields) {
         setErrors(Object.assign({}, errors, e.fields));
         const g = d.groups.find((x) => x.items.some((it) => it.key in e.fields));  // show the refused value's group
-        if (g && group !== 'all') setGroup(g.id);
+        if (g && cur !== 'all') setParams({ group: g.id });
       }
       toast(e.message, 'bad');
     }).finally(() => setBusy(false));
@@ -324,29 +453,15 @@ export function SettingsPage() {
     write('POST', '/api/settings/undo', {}).then(() => { toast('Undid the last change', 'ok'); res.reload(); },
       (e) => toast(e.message, 'bad')).finally(() => setBusy(false));
   };
-  // One group at a time keeps the page short; "All settings" shows every group, as before. Unsaved edits live in
-  // `pending`, so switching groups never loses them, and the rail marks each group that has some.
-  const all = d ? d.groups.concat([{ id: 'mcp', label: 'MCP status' }, { id: 'scheduler', label: 'Background job' }, { id: 'appearance', label: 'Appearance' }, { id: 'history', label: 'Change history' }]) : [];
-  const firstGroup = (d && (d.groups.find((g) => g.id !== 'profile') || d.groups[0]) || {}).id || 'mcp';
-  const cur = all.some((g) => g.id === group) || group === 'all' ? group : firstGroup;
-  const showing = (id) => cur === 'all' || cur === id;
-  const pick = (id) => {
-    setGroup(id);
-    setTimeout(() => { const el = document.getElementById(id === 'all' ? 'page-title' : 'g-' + id); if (el) { el.scrollIntoView({ block: 'start' }); (id === 'all' ? el : el.querySelector('h2')).focus(); } }, 0);
-  };
-  const rail = d ? html`<h2>Groups</h2><ul class="rlist">${all.concat([{ id: 'all', label: 'All settings' }]).map((g) => html`<li key=${g.id}>
-    <a href=${'#g-' + g.id} aria-current=${cur === g.id ? 'true' : null} onClick=${(e) => { e.preventDefault(); pick(g.id); }}>
-      <span class="sw" style=${{ background: (g.id === 'all' ? keys.length : g.items && g.items.some((it) => keys.indexOf(it.key) >= 0)) ? 'var(--accent)' : 'var(--rule)' }}></span>
-      <span class="k" style="font-weight:500">${g.label}</span><span class="m"></span></a></li>`)}</ul>` : null;
-  return html`<${Desk} rail=${rail} railLabel="Setting groups">
-    <${PageHead} title="Settings" />
-    <p class="sr" aria-live="polite">${keys.length ? keys.length + ' unsaved changes' : ''}</p>
-    <${Load} res=${res} lines=${12}>${(d) => html`
-      ${d.groups.filter((g) => showing(g.id)).map((g) => g.id === 'profile' ? html`<section class="sec setgroup" key=${g.id} id=${'g-' + g.id} aria-labelledby=${'h-' + g.id}>
-        <h2 id=${'h-' + g.id} tabindex="-1">${g.label}</h2>
-        <p>Your identity, confirmed emails and accounts, scope, time zone and progress preferences are edited on the
-          <a href="#/profile">Profile page</a>, which shows the effect of a change before saving it and keeps emails and account ids hidden unless you show them.</p></section>`
-        : html`<section class="sec setgroup" key=${g.id} id=${'g-' + g.id} aria-labelledby=${'h-' + g.id}>
+  const problems = healthIssues(st.data);
+  const unsaved = (x) => (x.id === 'all' ? keys.length > 0 : x.groups.some((id) => (groups[id].items || []).some((it) => keys.indexOf(it.key) >= 0)));
+  const rail = d ? html`<h2>Sections</h2><ul class="rlist">${sections.concat([{ id: 'all', label: 'All settings', groups: [] }]).map((x) => html`<li key=${x.id}>
+    <a href=${'#/settings' + (x.id === 'identity' ? '' : '?group=' + x.id)} aria-current=${cur === x.id ? 'true' : null} onClick=${(e) => { e.preventDefault(); pick(x.id); }}>
+      <span class="sw" style=${{ background: unsaved(x) ? 'var(--accent)' : x.id === 'connections' && problems.length ? 'var(--bad)' : 'var(--rule)' }}></span>
+      <span><span class="k" style="font-weight:500">${x.label}</span>${x.groups.length ? html`<span class="t">${x.groups.map((id) => groups[id].label).join(', ')}</span>` : null}</span>
+      <span class="m">${x.id === 'connections' && problems.length ? html`<span class="sr">, </span>${problems.length}<span class="sr"> ${problems.length === 1 ? 'problem' : 'problems'}</span>`
+        : unsaved(x) ? html`<span class="sr">, unsaved changes</span>` : ''}</span></a></li>`)}</ul>` : null;
+  const settingGroup = (g) => html`<section class="sec setgroup" key=${g.id} id=${'g-' + g.id} aria-labelledby=${'h-' + g.id}>
         <h2 id=${'h-' + g.id} tabindex="-1">${g.label}</h2>
         ${g.items.filter((it) => !it.repo).map((it) => html`<${Item} key=${it.key} it=${it} value=${it.key in pending ? pending[it.key] : it.value}
           onChange=${(v) => set(it.key, v)} err=${errors[it.key]} />`)}
@@ -357,13 +472,26 @@ export function SettingsPage() {
             ${busyRepo ? html`<span class="small muted">unsaved changes</span>` : null}</summary>
           <div role="group" aria-labelledby=${'repo-' + repo}>${rows.map((it) => html`<${Item} key=${it.key} it=${it} value=${it.key in pending ? pending[it.key] : it.value}
             onChange=${(v) => set(it.key, v)} err=${errors[it.key]} />`)}</div></details>`;
-        })}</section>`)}
-      ${showing('mcp') ? html`<section class="sec setgroup" id="g-mcp" aria-labelledby="h-mcp"><h2 id="h-mcp" tabindex="-1">MCP status</h2>
-        ${st.data ? html`<${McpStatusPanel} mc=${st.data.mcp || {}} onChecked=${st.reload} headingLevel=${3} />` : null}</section>` : null}
-      ${showing('scheduler') ? html`<section class="sec setgroup" id="g-scheduler" aria-labelledby="h-scheduler"><h2 id="h-scheduler" tabindex="-1">Background job</h2>
-        <p class="muted small">Status and Repair only: setup registers it, uninstall removes it.</p><${SchedulerPanel} /></section>` : null}
-      ${showing('appearance') ? html`<${Appearance} />` : null}
-      ${showing('history') ? html`<${History} rows=${d.history || []} onUndo=${undo} busy=${busy} />` : null}`}</${Load}>
+        })}</section>`;
+  const pageGroup = (id, body, sub) => html`<section class="sec setgroup" key=${id} id=${'g-' + id} aria-labelledby=${'h-' + id}>
+    <h2 id=${'h-' + id} tabindex="-1">${groups[id].label}</h2>${sub ? html`<p class="muted small">${sub}</p>` : null}${body}</section>`;
+  const render = (d, id) => {
+    const g = groups[id];
+    if (id === 'profile') return pageGroup(id, html`<${IdentitySummary} g=${g} />`);
+    if (id === 'connections') return pageGroup(id, html`<${ConnectionStatus} st=${st} />`);
+    if (id === 'mcp') return pageGroup(id, st.data ? html`<${McpStatusPanel} mc=${st.data.mcp || {}} onChecked=${st.reload} headingLevel=${3} />` : null);
+    if (id === 'scheduler') return pageGroup(id, html`<${SchedulerPanel} />`, 'Status and Repair only: setup registers it, uninstall removes it.');
+    if (id === 'appearance') return html`<${Appearance} key=${id} />`;
+    if (id === 'history') return html`<${History} key=${id} rows=${d.history || []} onUndo=${undo} busy=${busy} />`;
+    return g.items ? settingGroup(g) : null;
+  };
+  return html`<${Desk} rail=${rail} railLabel="Setting sections">
+    <${PageHead} title="Settings" sub=${cur === 'all' ? 'Every section on one page' : section ? section.label + ' · ' + section.about : ''} />
+    <p class="sr" aria-live="polite">${keys.length ? keys.length + ' unsaved changes' : ''}</p>
+    ${problems.length && cur !== 'connections' ? html`<p class="note settings-alert"><${Icon} name="warn" size=${15} />
+      <span>${problems.length === 1 ? 'One thing needs' : problems.length + ' things need'} a look: ${problems.map((p) => p.title).join('; ')}.
+      <a href="#/settings?group=connections" onClick=${(e) => { e.preventDefault(); pick('connections'); }}>Repair in Connections and capture</a></span></p>` : null}
+    <${Load} res=${res} lines=${12}>${(d) => (cur === 'all' ? sections : [section]).filter(Boolean).map((x) => x.groups.map((id) => render(d, id)))}</${Load}>
     ${keys.length ? html`<div class="settings-save" role="region" aria-label="Unsaved changes"><div><strong>${keys.length} unsaved change${keys.length === 1 ? '' : 's'}</strong>
       <p class="muted small">Review your changes before saving.</p></div><span class="grow"></span>
       <button type="button" class="btn quiet" onClick=${() => { setPending({}); setErrors({}); }}>Discard</button>

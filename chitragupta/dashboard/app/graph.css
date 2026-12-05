@@ -1,9 +1,9 @@
 /* Evidence graph page (#/graph): tokens from app.css only. Every status is an icon plus a word, never colour alone.
    Long wording wraps; nothing scrolls the root sideways. */
 .egx-desk .pane { min-width: 0; }
-.egx-picker { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); color: var(--ink-2); font-size: var(--fs-s); }
+.egx-picker { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); color: var(--ink-2); font-size: var(--fs-s); min-width: 0; max-width: 100%; }
 .egx-picker select { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--rule-strong);
-  border-radius: var(--r-control); padding: 6px 8px; max-width: 28rem; min-width: 0; }
+  border-radius: var(--r-control); padding: 6px 8px; max-width: min(28rem, calc(100vw - 32px)); min-width: 0; }
 .egx-source { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); align-items: baseline; margin: 0 0 var(--s3);
   color: var(--ink-2); font-size: var(--fs-s); }
 .egx-next { margin: 0 0 var(--s4); padding: var(--s3); border: 1px solid var(--rule); border-radius: var(--r-card);

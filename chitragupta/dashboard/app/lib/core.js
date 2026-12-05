@@ -34,17 +34,29 @@ export const prefs = {
 export class ApiError extends Error {
   constructor(msg, status) { super(msg); this.status = status; }
 }
+// Reads already on the way are shared: the top bar and a page asking for the same address at once make one request.
+// Each caller still gets its own parsed copy, so no caller can change another's data.
+const inflight = new Map();
 export function api(path) {
   if (EXPORT) {
     if (path.indexOf('/api/tickets/') === 0) return Promise.resolve(EXPORT);
     return Promise.reject(new ApiError('Not part of this export', 0));
   }
-  return fetch(path, { headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin' }).then(
-    (r) => r.json().catch(() => ({})).then((j) => {
-      if (!r.ok) throw new ApiError(j.error || 'The dashboard answered ' + r.status, r.status);
-      return j;
-    }),
-    () => { throw new ApiError("The dashboard server isn't answering. Start it with /cg:dashboard.", 0); });
+  let read = inflight.get(path);
+  if (!read) {
+    read = fetch(path, { headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin' }).then(
+      (r) => r.text().catch(() => '').then((text) => ({ ok: r.ok, status: r.status, text })),
+      () => { throw new ApiError("The dashboard server isn't answering. Start it with /cg:dashboard.", 0); });
+    inflight.set(path, read);
+    const done = () => { if (inflight.get(path) === read) inflight.delete(path); };
+    read.then(done, done);
+  }
+  return read.then((r) => {
+    let j = {};
+    try { j = JSON.parse(r.text); } catch (e) { /* not JSON */ }
+    if (!r.ok) throw new ApiError(j.error || 'The dashboard answered ' + r.status, r.status);
+    return j;
+  });
 }
 
 // Writes: JSON only, with the per-start token the server put in the page (see dashboard/writes.py).
@@ -72,7 +84,15 @@ export const cursor = store(null);
 export const connection = store(EXPORT ? 'export' : 'connecting');  // live | polling | offline | export
 let es = null, pollTimer = null, backoff = 3000;
 
-function setCursor(c) { if (c && c !== cursor.get()) cursor.set(c); }
+// The first cursor only says where the stream starts: the page has just read its data, so reading it all again at
+// once would double every first view's requests. Later cursors mean something changed, and pages refetch.
+let lastCursor = null;
+function setCursor(c) {
+  if (!c || c === lastCursor) return;
+  const first = lastCursor === null;
+  lastCursor = c;
+  if (!first) cursor.set(c);
+}
 function poll() {
   clearTimeout(pollTimer);
   if (document.hidden) return;

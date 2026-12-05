@@ -45,6 +45,8 @@ function lazyPage(load, name) {
 }
 
 // ------------------------------------------------------------------ top bar
+// Ctrl K everywhere; on a Mac the label says Command K (both work on every system).
+const MAC = /Mac|iPhone|iPad/.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '');
 function TopBar() {
   const st = useApi(EXPORT ? null : '/api/status');
   const conn = useStore(connection);
@@ -83,8 +85,8 @@ function TopBar() {
       <nav class="side-nav" aria-label="Search and settings">${side.map((n) => item(n, 'side'))}</nav>
       <button type="button" class="btn quiet more-pages" aria-expanded=${more ? 'true' : 'false'} aria-controls=${more ? 'more-pages' : null}
         onClick=${() => morePagesOpen.set(!more)}><span class="desktop-more">More</span><span class="mobile-more">Pages</span><${Icon} name=${more ? 'up' : 'down'} size=${14} /></button>
-      <button type="button" class="cmd" onClick=${() => paletteOpen.set(true)} aria-haspopup="dialog" aria-label="Go to a page, ticket, or command" aria-keyshortcuts="Control+K">
-        <span>Go to</span><kbd>Ctrl K</kbd></button>
+      <button type="button" class="cmd" onClick=${() => paletteOpen.set(true)} aria-haspopup="dialog" aria-label="Go to a page, ticket, or command" aria-keyshortcuts="Control+K Meta+K">
+        <span>Go to</span><kbd>${MAC ? '⌘ K' : 'Ctrl K'}</kbd></button>
       <button type="button" class="btn quiet icon" title=${'Theme: ' + theme} onClick=${() => setTheme(next)} aria-label=${'Theme: ' + theme + '. Switch to ' + next}>
         <${Icon} name=${theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'system'} size=${16} /></button>
     </div>
@@ -176,7 +178,7 @@ function Palette() {
 
 // ------------------------------------------------------------------ keyboard shortcuts
 const GLOBAL_KEYS = [
-  ['Ctrl K or /', 'Open the command palette'], ['?', 'Show this list'],
+  ['Ctrl K or ⌘ K', 'Open the command palette'], ['/', 'Open the command palette'], ['?', 'Show this list'],
   ['g then t', 'Today'], ['g then k', 'Tickets'], ['g then w', 'Worklog'], ['g then r', 'Releases'], ['g then y', 'History'], ['g then p', 'My progress'], ['g then s', 'Timesheet (Worklog month)'], ['g then n', 'Knowledge'], ['g then b', 'Database'], ['g then c', 'Companion'], ['g then v', 'Evidence graph'], ['g then f', 'Search'], ['g then m', 'Team notes'],
   ['g then h', 'Health'], ['g then i', 'Profile'], ['g then u', 'Setup'], ['g then e', 'Settings'],
   ['j / k', 'Next / previous item in the side list'], ['[', 'Show or hide more pages'], ['Esc', 'Close a dialog'],
@@ -188,7 +190,7 @@ function KeysDialog() {
   return html`<${Dialog} open=${open} title="Keyboard shortcuts" onClose=${() => keysOpen.set(false)}>
     <table class="keys-table"><caption class="sr">Keyboard shortcuts</caption><thead><tr><th scope="col">Keys</th><th scope="col">Does</th></tr></thead>
     <tbody>${rows.map((r) => html`<tr key=${r[0]}><td>${r[0].split(' ').map((p) => (p === 'then' || p === 'or' || p === '/' && r[0] !== '/' ? html`<span class="muted"> ${p} </span>` : html`<kbd>${p}</kbd>`))}</td><td>${r[1]}</td></tr>`)}</tbody></table>
-    <p class="muted small" style="margin-top:12px">Shortcuts are off while you type in a field. Ctrl K always works.</p></${Dialog}>`;
+    <p class="muted small" style="margin-top:12px">Shortcuts are off while you type in a field. Ctrl K (⌘ K on a Mac) always works.</p></${Dialog}>`;
 }
 function typing(t) { return t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)); }
 function railStep(dir) {

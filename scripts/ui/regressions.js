@@ -692,12 +692,14 @@ const cases = {
   },
   async todayTask(browser, base, check) {
     const ctx = await browser.newContext();
+    const page = await ctx.newPage();
     try {
-      const page = await ctx.newPage();
       const link = '#/tickets/ABC-1001?tab=plan&w=w_0123456789abcdef&view=handoff&section=outcome';
       await page.route('**/api/progress', async (route) => {
-        const data = await (await route.fetch()).json();
-        await route.fulfill({ json: { ...data, status: { ...data.status, state: 'ok' }, next_actions: { ...data.next_actions, day_off: false, actions: [], more: 0 } } });
+        // a refetch can still be in flight when the case ends; its route.fetch then fails with the page, harmlessly
+        const data = await route.fetch().then((r) => r.json()).catch(() => null);
+        if (!data) return route.abort().catch(() => null);
+        await route.fulfill({ json: { ...data, status: { ...data.status, state: 'ok' }, next_actions: { ...data.next_actions, day_off: false, actions: [], more: 0 } } }).catch(() => null);
       });
       await page.route('**/api/tickets', (r) => r.fulfill({ json: { tickets: [] } }));
       await page.route('**/api/companion?operation=attention*', (r) => r.fulfill({ json: { items: [
@@ -708,7 +710,188 @@ const cases = {
       await page.locator('.cont a.btn.primary').waitFor();
       check(await page.locator('.cont a.btn.primary').getAttribute('href') === link, 'a Companion task item opens its ticket\'s Plan & verify tab at the exact attempt and section');
       check(!(await page.locator('.today-focus').innerText()).includes('Synthetic branch alert'), 'branch and release attention items are left to the delivery rows');
-    } finally { await ctx.close(); }
+    } finally {
+      // unroute first: a handler still waiting on route.fetch must not fail the run once the context closes
+      await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => null);
+      await ctx.close();
+    }
+  },
+  async discovery(browser, base, check) {
+    // Stage 4: Search offers browse links before you type, Settings is grouped with repairs beside failing connections,
+    // bookmarks and shortcuts still land, layouts hold at 320-1440 px and 200 % zoom, reduced motion is respected and a
+    // cold first view asks for each address once.
+    const noScroll = (p) => p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1);
+    const ready = async (p) => {
+      await p.locator('#page-title').waitFor({ timeout: 15000 });
+      await p.waitForFunction(() => !document.querySelector('.skeleton'), null, { timeout: 15000 }).catch(() => null);
+    };
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    try {
+      // Search: browse links on an empty query, with no search request
+      const searched = [];
+      page.on('request', (r) => { if (r.url().includes('/api/search')) searched.push(r.url()); });
+      await page.goto(base + '#/search');
+      await ready(page);
+      const browse = page.locator('section.browse');
+      await browse.waitFor();
+      const heads = await browse.locator('h3').allInnerTexts();
+      check(['Knowledge', 'Database investigations', 'Team notes'].every((h) => heads.some((x) => x.trim() === h)), 'empty Search offers Knowledge, Database investigations and Team notes');
+      const hrefs = await browse.locator('a').evaluateAll((as) => as.map((a) => a.getAttribute('href')));
+      check(['#/knowledge', '#/knowledge?tab=apis', '#/db', '#/team'].every((h) => hrefs.includes(h)), 'browse links open the catalog, the investigation workspace and the team notes');
+      check(!searched.length, 'an empty Search makes no search request');
+      await browse.getByRole('link', { name: /Investigation workspace/ }).click();
+      await page.waitForFunction(() => location.hash.startsWith('#/db'));
+      check(true, 'a browse link opens the database investigation workspace');
+      await page.goBack();
+      await page.waitForFunction(() => location.hash.startsWith('#/search'));
+      await page.locator('section.browse').waitFor();
+      // a result, then Back: the query and that result come back with focus
+      await page.goto(base + '#/search?q=order');
+      const first = page.locator('.results a').first();
+      await first.waitFor();
+      const want = await first.getAttribute('href');
+      await first.click();
+      await page.waitForFunction((h) => location.hash !== '' && !location.hash.startsWith('#/search'), want);
+      await page.goBack();
+      await page.waitForFunction((h) => document.activeElement && document.activeElement.getAttribute('href') === h, want, { timeout: 5000 }).catch(() => null);
+      check(/q=order/.test(page.url()) && await page.evaluate(() => document.activeElement.getAttribute('href')) === want, 'Back from a result keeps the search and focuses that result');
+
+      // Ctrl+K and Cmd+K open the palette
+      for (const combo of ['Control+k', 'Meta+k']) {
+        await page.locator('#page-title').focus();
+        await page.keyboard.press(combo);
+        const opened = await page.getByRole('dialog', { name: 'Go to or run' }).waitFor({ timeout: 5000 }).then(() => true, () => false);
+        await page.waitForFunction(() => document.activeElement && document.activeElement.getAttribute('role') === 'combobox', null, { timeout: 5000 }).catch(() => null);
+        check(opened && await page.evaluate(() => document.activeElement.getAttribute('role') === 'combobox'), combo.replace('Control', 'Ctrl').replace('Meta', 'Cmd') + ' opens the palette');
+        await page.keyboard.press('Escape');
+        await page.getByRole('dialog', { name: 'Go to or run' }).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => null);
+      }
+
+      // Settings: four sections plus Other settings; the old address opens Identity and scope
+      await page.goto(base + '#/settings');
+      await ready(page);
+      await page.locator('#g-profile').waitFor();
+      const rail = (await page.locator('.rail .rlist .k').allInnerTexts()).map((t) => t.trim());
+      check(['Identity and scope', 'Connections and capture', 'Worklog delivery', 'Appearance', 'Other settings', 'All settings'].every((t) => rail.includes(t)),
+        'Settings groups identity and scope, connections and capture, worklog delivery, appearance and the rest');
+      check(await page.locator('#g-appearance').count() === 0 && await page.locator('#g-profile a[href="#/profile"]').count() === 1, 'identity sits apart from appearance and links to the Profile page');
+      await page.locator('.rail').getByRole('link', { name: /Worklog delivery/ }).click();
+      await page.locator('#g-worklog').waitFor();
+      check(/group=delivery/.test(page.url()) && await page.locator('#g-capture').count() === 0, 'a section is kept in the address');
+      await page.goto(base + '#/settings?group=appearance');
+      await ready(page);
+      check(await page.getByRole('radiogroup', { name: 'Theme' }).count() === 1, 'a section bookmark opens Appearance');
+      await page.goto(base + '#/settings?group=jira');
+      await ready(page);
+      await page.locator('#g-jira').waitFor();
+      check(await page.locator('#g-connections').count() === 1 && await page.locator('.rail a[aria-current="true"]', { hasText: 'Connections and capture' }).count() === 1,
+        'a group address opens its section');
+
+      // failing connections: the repair sits beside each one, wired to the existing allowlisted actions
+      const actions = [];
+      await page.route('**/api/status', async (route) => {
+        const data = await (await route.fetch()).json();
+        const mcp = data.mcp || {};
+        await route.fulfill({ json: { ...data, paused: true,
+          mcp: { ...mcp, configured: [{ role: 'jira', enabled: true, server: 'jira-test' }], live: { servers: [{ name: 'jira-test', server: 'jira-test', role: 'jira', status: 'unreachable' }], checked_at: new Date().toISOString() } } } });
+      });
+      await page.route('**/api/actions/**', async (route) => {
+        actions.push(new URL(route.request().url()).pathname);
+        await route.fulfill({ json: { ok: true, paused: false, seconds: 1, changed: false } });
+      });
+      await page.goto(base + '#/settings');
+      await page.reload();  // a hash change alone keeps the page; the routed status needs a fresh load
+      await ready(page);
+      const alert = page.locator('.settings-alert');
+      await alert.waitFor();
+      check((await alert.innerText()).includes('Capture is paused'), 'a problem shows on every Settings section with a link to its repair');
+      await alert.getByRole('link', { name: /Repair in Connections and capture/ }).click();
+      await page.locator('.conn-list').waitFor();
+      const capture = page.locator('.conn-row', { has: page.locator('strong', { hasText: /^Capture$/ }) });
+      const jira = page.locator('.conn-row', { has: page.locator('strong', { hasText: /^Jira MCP$/ }) });
+      check(await capture.getByRole('button', { name: 'Resume capture' }).count() === 1, 'paused capture has Resume capture beside it');
+      check(await jira.getByRole('button', { name: 'Check again' }).count() === 1 && (await jira.innerText()).includes('Needs a look'), 'a failing MCP server has Check again beside it');
+      check(await page.locator('.conn-row:not(.failing) .conn-fix').count() === 0, 'healthy and switched-off connections have no repair');
+      actions.length = 0;
+      await capture.getByRole('button', { name: 'Resume capture' }).click();
+      await page.waitForTimeout(300);
+      check(actions.includes('/api/actions/capture-resume'), 'Resume capture runs the allowlisted capture-resume action');
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await page.goto(base + '#/health');
+      await ready(page);
+      check(await page.locator('.health-problem a[href="#/settings?group=connections"]').count() === await page.locator('.health-problem').count(), 'every Health problem links to its repair in Settings');
+
+      // bookmarks and g shortcuts still land
+      const day = await page.evaluate(() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); });
+      for (const [from, to] of [['#/day/' + day, '#/worklog?view=day&date=' + day], ['#/timesheet', '#/worklog?view=month'], ['#/tickets/ABC-1001?tab=branches', '#/tickets/ABC-1001'], ['#/search?q=order', '#/search?q=order']]) {
+        await page.goto(base + from);
+        await ready(page);
+        check(decodeURIComponent(new URL(page.url()).hash).startsWith(to), 'bookmark ' + from + ' lands on ' + to);
+      }
+      const keys = { t: 'today', k: 'tickets', w: 'worklog', r: 'releases', y: 'history', p: 'progress', n: 'knowledge', b: 'db', c: 'companion', v: 'graph', f: 'search', m: 'team', h: 'health', i: 'profile', u: 'setup', e: 'settings' };
+      const missed = [];
+      for (const [k, name] of Object.entries(keys)) {
+        await page.locator('#page-title').focus().catch(() => null);
+        await page.keyboard.press('g');
+        await page.keyboard.press(k);
+        await page.waitForFunction((n) => location.hash.startsWith('#/' + n), name, { timeout: 5000 }).catch(() => missed.push('g ' + k));
+        await ready(page).catch(() => null);
+      }
+      check(!missed.length, 'every g shortcut opens its page' + (missed.length ? ': missed ' + missed.join(', ') : ''));
+      check(!errors.length, 'discovery logs no page errors' + (errors.length ? ': ' + errors.slice(0, 3).join(' | ') : ''));
+    } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => null); await ctx.close(); }
+
+    // cold first view: each address once, and no more requests than the page needs
+    for (const [hash, most] of [['#/today', 7], ['#/search', 3], ['#/settings', 4]]) {
+      const cold = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const p = await cold.newPage();
+      const reqs = [];
+      p.on('request', (r) => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/')) reqs.push(u.pathname + u.search); });
+      await p.goto(base + hash);
+      await ready(p);
+      await p.waitForTimeout(1500);
+      const twice = reqs.filter((u, i) => reqs.indexOf(u) !== i && u !== '/api/events');
+      check(!twice.length && reqs.length <= most, 'cold ' + hash + ': ' + reqs.length + ' requests, each once' + (twice.length ? ' (again: ' + twice.join(', ') + ')' : ''));
+      await cold.close();
+    }
+
+    // layouts at 320, 390, 768 and 1440 px, and 200 % zoom (a 1280 px window is 640 CSS px at 2x)
+    const pages = ['#/today', '#/tickets', '#/tickets/ABC-1001', '#/worklog', '#/worklog?view=month', '#/search', '#/search?q=order', '#/settings', '#/settings?group=connections',
+      '#/settings?group=all', '#/health', '#/setup', '#/knowledge', '#/db', '#/team', '#/graph?ticket=ABC-1001'];
+    for (const [width, scale] of [[320, 1], [390, 1], [768, 1], [1440, 1], [640, 2]]) {
+      const c = await browser.newContext({ viewport: { width, height: 800 }, deviceScaleFactor: scale });
+      const p = await c.newPage();
+      const wide = [];
+      for (const hash of pages) {
+        await p.goto(base + hash);
+        await ready(p).catch(() => null);
+        if (!(await noScroll(p))) wide.push(hash);
+      }
+      check(!wide.length, (scale === 2 ? '200% zoom' : width + ' px') + ': no horizontal scroll' + (wide.length ? ' on ' + wide.join(', ') : ''));
+      await c.close();
+    }
+
+    // reduced motion: the system preference and the Settings choice both still transitions and animations
+    const rm = await browser.newContext({ reducedMotion: 'reduce' });
+    const rp = await rm.newPage();
+    await rp.goto(base + '#/settings?group=connections');
+    await ready(rp);
+    await rp.locator('.switch .knob').first().waitFor();
+    check(await rp.locator('.switch .knob').first().evaluate((el) => parseFloat(getComputedStyle(el).transitionDuration) === 0), 'reduced motion: switches do not animate');
+    await rm.close();
+    const mm = await browser.newContext({ reducedMotion: 'no-preference' });
+    await mm.addInitScript(() => { try { localStorage.setItem('cg-motion', 'reduce'); } catch (e) { /* ignore */ } });
+    const mp = await mm.newPage();
+    await mp.goto(base + '#/settings?group=connections');
+    await ready(mp);
+    await mp.locator('.switch .knob').first().waitFor();
+    check(await mp.locator('.switch .knob').first().evaluate((el) => parseFloat(getComputedStyle(el).transitionDuration) === 0)
+      && await mp.evaluate(() => { const s = document.createElement('div'); s.className = 'skeleton'; s.innerHTML = '<span></span>'; document.body.appendChild(s); const d = getComputedStyle(s.firstChild).animationDuration; s.remove(); return parseFloat(d) < 0.001; }),
+    'Motion: Reduce in Settings stills transitions and the loading shimmer');
+    await mm.close();
   },
   async releases(browser, base, check) {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });

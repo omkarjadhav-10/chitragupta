@@ -330,7 +330,7 @@ dialog.dlg[open] { animation: pop var(--dur-2) var(--ease); }
 .findings li { padding: var(--s3) 0; border-bottom: 1px solid var(--rule); }
 .findings li:last-child { border-bottom: 0; }
 .findings .t { font-weight: 600; }
-.findings .d { color: var(--ink-2); margin-top: 2px; white-space: pre-wrap; }
+.findings .d { color: var(--ink-2); margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }  /* long paths wrap on a phone */
 .findings .m { font-size: var(--fs-xs); color: var(--ink-3); margin-top: 4px; }
 .kindgroup { margin-bottom: var(--s5); }
 .kindgroup > h2 { display: flex; gap: var(--s2); align-items: center; font-size: 16px; margin-bottom: var(--s1); }
@@ -1086,3 +1086,42 @@ a.week-day { text-decoration: none; }
 .ev-graph { margin-top: var(--s5); }
 .ev-claim.hit, .tk-fold.hit { outline: 2px solid var(--focus); outline-offset: 4px; }
 @media print { .menu { display: none !important; } }
+
+/* ------------------------------------------------------------ Search: browse before typing */
+.search-hint { margin: 0 0 var(--s6); max-width: 72ch; }
+.browse > h2 { font-size: var(--fs-l); margin-bottom: var(--s3); }
+.browse-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--s5) var(--s6); }
+.browse-group { min-width: 0; border-top: 1px solid var(--rule); padding-top: var(--s3); }
+.browse-group h3 { display: flex; gap: var(--s2); align-items: center; font-size: 17px; margin-bottom: var(--s2); }
+.browse-group .results { margin: 0; }
+.browse-group .results li a { padding-left: 0; padding-right: 0; min-height: 44px; }
+.browse-group .results li a:hover, .browse-group .results li a:focus-visible { padding-left: var(--s2); padding-right: var(--s2); }
+
+/* ------------------------------------------------------------ Settings: sections and connection repairs */
+.settings-alert { display: flex; gap: var(--s2); align-items: flex-start; max-width: 920px; margin: 0 0 var(--s6); border-left-color: var(--bad); }
+.settings-alert > .ic, .settings-alert > svg { flex: none; margin-top: 3px; color: var(--bad); }
+.conn-list { list-style: none; margin: var(--s3) 0; padding: 0; }
+.conn-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s1) var(--s4); align-items: center; padding: var(--s3) 0; border-top: 1px solid var(--rule); }
+.conn-row:last-child { border-bottom: 1px solid var(--rule); }
+.conn-name { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); align-items: center; min-width: 0; }
+.conn-why { grid-column: 1; margin: 0; color: var(--ink-2); font-size: var(--fs-s); overflow-wrap: anywhere; }
+.conn-fix { grid-column: 2; grid-row: 1 / span 2; justify-self: end; }
+.conn-fix a { display: inline-flex; align-items: center; min-height: 44px; }
+.conn-row.failing { box-shadow: inset 3px 0 0 var(--bad); padding-left: var(--s3); }
+.identity-kv { margin: var(--s3) 0; max-width: 560px; }
+.identity-links a, .health-links a { display: inline-flex; align-items: center; min-height: 24px; }
+@media (max-width: 600px) {
+  .conn-row { grid-template-columns: minmax(0, 1fr); }
+  .conn-fix { grid-column: 1; grid-row: auto; justify-self: start; }
+  .identity-kv { grid-template-columns: minmax(0, 1fr); } .identity-kv dd { margin-bottom: var(--s2); }
+}
+
+/* ------------------------------------------------------------ motion: the Reduce setting and the system preference */
+/* Every transition uses --dur-1/--dur-2 (zero above); this also stills any animation or smooth scroll a page adds. */
+:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after {
+  animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0ms !important; scroll-behavior: auto !important; }
+:root[data-motion="reduce"] .ledger-turn { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) *, :root:not([data-motion="full"]) *::before, :root:not([data-motion="full"]) *::after {
+    animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0ms !important; scroll-behavior: auto !important; }
+}
