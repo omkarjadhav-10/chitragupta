@@ -1,7 +1,7 @@
 // The shell: top navigation, command palette, theme, page rail and content, routing, the command
 // palette (Ctrl+K), keyboard shortcuts (?) and live updates.
 import { render } from '/vendor/preact.module.js';
-import { useEffect, useState, useRef, useMemo } from '/vendor/hooks.module.js';
+import { useEffect, useLayoutEffect, useState, useRef, useMemo } from '/vendor/hooks.module.js';
 import { html } from './lib/html.js';
 import { route, useStore, useApi, go, href, startLive, connection, api, EXPORT, toast, copyText } from './lib/core.js';
 import { Icon, Toasts, Dialog, themeMode } from './lib/ui.js';
@@ -17,6 +17,7 @@ import { WorklogPage } from './pages/worklog.js';
 import { KnowledgePage } from './pages/knowledge.js';
 const DbPage = lazyPage(() => import('./pages/db.js'), 'DbPage');
 const CompanionPage = lazyPage(() => import('./pages/companion.js'), 'CompanionPage');
+const TicketMapPage = lazyPage(() => import('./pages/ticket-map.js'), 'TicketMapPage');
 const GraphPage = lazyPage(() => import('./pages/graph.js'), 'GraphPage');
 import { TeamPage } from './pages/team.js';
 import { SearchPage } from './pages/search.js';
@@ -118,7 +119,9 @@ function Palette() {
   const [tickets, setTickets] = useState([]);
   const [found, setFound] = useState(null);
   const input = useRef(null);
-  useEffect(() => {
+  // a layout effect: the reset lands before anything can be typed, even when animation frames are slow (an effect
+  // could run after the first keystrokes and wipe them)
+  useLayoutEffect(() => {
     if (!open) return;
     setQ(''); setActive(0); setFound(null);
     api('/api/tickets').then((d) => setTickets(d.tickets || []), () => setTickets([]));
@@ -166,7 +169,7 @@ function Palette() {
         ${items.map((it, i) => {
           const head = it.group !== lastGroup ? html`<li role="presentation" class="pal-group">${it.group}</li>` : null;
           lastGroup = it.group;
-          return [head, html`<li id=${'pal-' + i} role="option" class="pal-opt" aria-selected=${i === active ? 'true' : 'false'}
+          return [head, html`<li key=${it.id} id=${'pal-' + i} role="option" class="pal-opt" aria-selected=${i === active ? 'true' : 'false'}
             onClick=${() => pick(it)} onMouseMove=${() => setActive(i)}><${Icon} name=${it.icon} size=${16} /><span class="pt">${it.title}</span><span class="ps">${it.sub || ''}</span></li>`];
         })}
         ${!items.length ? html`<li role="presentation" class="pal-group">Nothing matches. Try fewer words.</li>` : null}
@@ -179,7 +182,7 @@ function Palette() {
 // ------------------------------------------------------------------ keyboard shortcuts
 const GLOBAL_KEYS = [
   ['Ctrl K or ⌘ K', 'Open the command palette'], ['/', 'Open the command palette'], ['?', 'Show this list'],
-  ['g then t', 'Today'], ['g then k', 'Tickets'], ['g then w', 'Worklog'], ['g then r', 'Releases'], ['g then y', 'History'], ['g then p', 'My progress'], ['g then s', 'Timesheet (Worklog month)'], ['g then n', 'Knowledge'], ['g then b', 'Database'], ['g then c', 'Companion'], ['g then v', 'Evidence graph'], ['g then f', 'Search'], ['g then m', 'Team notes'],
+  ['g then t', 'Today'], ['g then k', 'Tickets'], ['g then w', 'Worklog'], ['g then r', 'Releases'], ['g then y', 'History'], ['g then p', 'My progress'], ['g then s', 'Timesheet (Worklog month)'], ['g then n', 'Knowledge'], ['g then b', 'Database'], ['g then c', 'Companion'], ['g then a', 'My ticket map'], ['g then v', 'Evidence graph'], ['g then f', 'Search'], ['g then m', 'Team notes'],
   ['g then h', 'Health'], ['g then i', 'Profile'], ['g then u', 'Setup'], ['g then e', 'Settings'],
   ['j / k', 'Next / previous item in the side list'], ['[', 'Show or hide more pages'], ['Esc', 'Close a dialog'],
 ];
@@ -255,6 +258,7 @@ function Page() {
     case 'knowledge': return html`<${KnowledgePage} route=${r} />`;
     case 'db': return html`<${DbPage} route=${r} />`;
     case 'companion': return html`<${CompanionPage} />`;
+    case 'ticket-map': return html`<${TicketMapPage} route=${r} />`;
     case 'graph': return html`<${GraphPage} route=${r} />`;
     case 'team': return html`<${TeamPage} route=${r} />`;
     case 'search': return html`<${SearchPage} route=${r} />`;

@@ -228,9 +228,8 @@ _ABS_IMPORT = re.compile(r"""(\bfrom\s*|\bimport\s*\(?\s*)(['"])(/(?:app|vendor)
 # imports them) and render nothing; the ones only stubbed pages import are left out.
 _STUBBED = {"/app/pages/" + p + ".js" for p in ("today", "worklog", "timesheet", "knowledge", "db", "team", "search", "health",
                                                "setup", "settings", "releases", "profile", "progress", "history",
-                                               "companion", "graph", "ticketlist")} | \
+                                               "companion", "graph", "ticketlist", "ticket-map")} | \
     {"/app/lib/share.js"}
-_UNUSED = {"/app/lib/mcpstatus.js", "/app/lib/scheduler.js", "/app/lib/dbx.js", "/app/lib/focus.js"}
 _EXPORTED = re.compile(r"^export\s+(?:function|const|let)\s+(\w+)", re.M)
 
 
@@ -242,30 +241,29 @@ def app_modules():
     """{"@cg/app/…js" | "@cg/vendor/…js": source} — every ES module the page loads, each import rewritten to those bare
     names so an import map can point every one at a blob: URL (the export has no server to resolve paths against)."""
     from .dashboard import server
-    app = os.path.dirname(server.PAGE)
     mods = {}
-    for root, _dirs, files in os.walk(app):
-        for fn in sorted(files):
-            if not fn.endswith(".js") or fn == "theme.js":
-                continue
-            key = "/app/" + os.path.relpath(os.path.join(root, fn), app).replace(os.sep, "/")
-            base = posixpath.dirname(key)
-            if key in _UNUSED:
-                continue
-            src = common.read_text(os.path.join(root, fn))
-            if key in _STUBBED:
-                mods[key] = _stub(src)
-                continue
+    pending = ["/app/main.js"]
+    while pending:
+        key = pending.pop()
+        if "@cg" + key in mods:
+            continue
+        if key in server.VENDOR:
+            src = common.read_text(server.vendor_path(*server.VENDOR[key]))
+        else:
+            src = _app_file(key.removeprefix("/app/"))
+        if key in _STUBBED:
+            src = _stub(src)
 
-            def absolute(m, base=base):
-                return m.group(1) + m.group(2) + posixpath.normpath(posixpath.join(base, m.group(3))) + m.group(2)
-            mods[key] = _REL_IMPORT.sub(absolute, src)
-    for path, (sub, name) in server.VENDOR.items():
-        p = server.vendor_path(sub, name)
-        mods[path] = common.read_text(p) if p else ""
-    # a blob: module can't resolve "/x.js" against its own URL, so every specifier becomes a bare "@cg/x.js" name
-    return {"@cg" + k: _ABS_IMPORT.sub(lambda m: m.group(1) + m.group(2) + "@cg" + m.group(3) + m.group(2), v)
-            for k, v in mods.items()}
+        def absolute(match):
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(key), match[3]))
+            return match[1] + match[2] + path + match[2]
+
+        def bundle(match):
+            pending.append(match[3])
+            return match[1] + match[2] + "@cg" + match[3] + match[2]
+
+        mods["@cg" + key] = _ABS_IMPORT.sub(bundle, _REL_IMPORT.sub(absolute, src))
+    return mods
 
 
 # A classic script: blob: URLs for every module, an import map in front of them, then the entry module.
@@ -280,10 +278,7 @@ _LOADER = """(function () {
 EXPORT_CSP = ("default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; "
               "font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'")
 _PAGE_TAGS = (r'<link rel="icon"[^>]*>\n?', r'<link rel="manifest"[^>]*>\n?', r'<script src="/app/theme.js"></script>\n?',
-              r'<link rel="stylesheet" href="/app/app.css">\n?', r'<script type="module" src="/app/main.js"></script>\n?',
-              r'<link rel="stylesheet" href="/app/db.css">\n?',  # the database page is stubbed: its styles aren't needed
-              r'<link rel="stylesheet" href="/app/companion.css">\n?',  # so is the Companion page
-              r'<link rel="stylesheet" href="/app/graph.css">\n?')  # and the Evidence graph page
+              r'<link rel="stylesheet" href="/app/[^"]+\.css">\n?', r'<script type="module" src="/app/main.js"></script>\n?')
 
 
 def _mermaid_js():

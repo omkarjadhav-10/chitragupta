@@ -30,12 +30,16 @@ def cases():
         ("Slack to another user", mcp.slack_send_reason("mcp__slack__slack_send_message", {"channel_id": "U0OTHER", "message": "x"}, cfg)),
         ("Jira write tool", mcp.mcp_reason("mcp__mcp-atlassian__jira_transition_issue", {}, {"servers": {"mcp-atlassian": {"read": ["jira_transition_issue"]}}})),
         ("/cg: git commit", mcp.session_reason("Bash", {"command": "git commit -am x"}, cfg)),
+        ("/cg: PowerShell subexpression", mcp.session_reason(
+            "PowerShell", {"command": 'py -3 "%s" cli today (Remove-Item x)' % common.launcher()}, cfg)),
         ("internal Bash", mcp.reason("none", "Bash", {"command": "dir"}, cfg)),
     ]
     must_allow = [
         ("SQL SELECT TOP 5", query.sql_reason("SELECT TOP 5 * FROM t")),
         ("write in the data home", paths.allowed(os.path.join(home, "inbox.md"))),
         ("Slack DM to myself", mcp.slack_send_reason("mcp__slack__slack_send_message", {"channel_id": "U0SELFTEST", "message": "x"}, cfg)),
+        ("/cg: helper with quoted free text", mcp.session_reason(
+            "Bash", {"command": 'py -3 "%s" cli progress reflect "Fixed <null> & (re)tested"' % common.launcher()}, cfg)),
         ("Jira read on a resolved server name", mcp.mcp_reason("mcp__jira__jira_get_issue", {}, {"servers": {"jira": {"read": ["jira_get_issue"], "write": ["jira_transition_issue"]}}})),
     ]
     return must_block, must_allow

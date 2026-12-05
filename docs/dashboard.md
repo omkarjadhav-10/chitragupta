@@ -199,7 +199,7 @@ The dashboard shows your worklog, so it is locked to your own browser on your ow
 
 ## Ticket export
 
-The same file comes from `/cg:ticket <KEY> --export [--mode shareable]`, which saves it under `tickets\<KEY>\exports\` (local only, never pushed; the nightly backup zip includes it). The file is the dashboard's own page with its styles and scripts inlined, the ticket's data, and Mermaid only when the ticket has a diagram (about 4 MB with it). It opens offline in any modern browser, has the same three tabs (Plan & verify says the task view is not part of an export; the folds open from the embedded data), makes no requests (a Content-Security-Policy inside the file blocks them) and shows *Exported <date> · full|shareable*.
+The same file comes from `/cg:ticket <KEY> --export [--mode shareable]`, which saves it under `tickets\<KEY>\exports\` (local only, never pushed; the nightly backup zip includes it). The file embeds the dashboard’s ticket page, styles and saved ticket data. It follows the page’s JavaScript imports and includes Mermaid only when the ticket has a diagram (about 4 MB with it). It opens offline in any modern browser, has the same three tabs (Plan & verify says the task view is not part of an export; the folds open from the embedded data), makes no requests (a Content-Security-Policy inside the file blocks them) and shows *Exported <date> · full|shareable*.
 
 ## Known gaps
 
@@ -236,3 +236,11 @@ JSON responses use standard-library gzip when the client accepts it and compress
 ### Focused Today view
 
 Today shows one next-action panel, what else needs you (other next actions and delivery alerts), one Worklog row and *Browse tickets*. Expand *Sources and activity* for the source line, metric details, the milestone and active tickets. The worklog entries are on the Worklog page; expand *Compare activity and entries* there for timelines, ticket time lists, branch events and other work. Captured records remain available for ticket views, search and evidence drill-down.
+
+### My ticket map
+
+Open **Knowledge → My ticket map**, **More → My ticket map**, or `#/ticket-map` (shortcut **g then a**). Each dot represents a distinct visible ticket that entered a configured Done status while it was yours, including tickets explicitly included in your profile. The map reads saved evening Jira history from your tracking start. Gaps in collection or ownership history can leave tickets out. Reopening a ticket preserves its earlier completion. A later qualifying completion updates the date on the same dot.
+
+Select a dot for its recorded cause, fix or reproduction notes. Select a line or a **Compare** link to read the two tickets together. Solid lines come from explicit Jira links. Dashed lines connect tickets with the same recorded service, HTTP method and path, or database and table. Evidence used by more than eight mapped tickets is too broad to create a suggested connection. Shared evidence does not establish a common cause. Standalone tickets remain searchable.
+
+**Copy investigation brief** copies the selected tickets' keys, dates, summaries, current findings and connection evidence. You can paste it into a debugging session. Each selection has a bookmarkable address. Opening the map makes no Jira or model call.

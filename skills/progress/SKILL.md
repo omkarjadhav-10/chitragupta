@@ -33,7 +33,7 @@ With arguments (`$ARGUMENTS`):
 
 - `week`, `month`, `records` or `wins` (optionally followed by a date): run `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli progress <period> [--date <YYYY-MM-DD>]` and show that instead. `wins` is ready to copy: it has no email or account id.
 - A date alone: run `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli progress today --date <YYYY-MM-DD>`.
-- `reflect "<note>"`: run `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli progress reflect "<note>"` (add `--date <YYYY-MM-DD>` for another day). It saves the user's own note for the day on this machine only, labelled self-reported. Pass their words unchanged.
+- `reflect "<note>"`: run `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli progress reflect "<note>"` (add `--date <YYYY-MM-DD>` for another day). It saves the user's own note for the day on this machine only, labelled self-reported. Pass their words unchanged, inside one pair of double quotes: `&`, `( )`, `<`, `>`, `|` and `;` are fine there. Use single quotes instead when the note has a `$`; a backtick or a double-quote character is refused by the guard, so ask before leaving one out.
 
 If the output says no commit email or account is confirmed, point to the Profile page of the dashboard or `/cg:setup`. If Chitragupta isn't set up, say so in one line and suggest `/cg:setup`. Don't edit any file.
 

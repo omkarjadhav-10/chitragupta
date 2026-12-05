@@ -791,6 +791,35 @@ class SessionGuardTests(SafetyCase):
             with self.subTest(tool=tool):
                 self.assertHookAllows("session", self.data(tool, inp))
 
+    def test_helper_free_text_inside_quotes_passes(self):
+        """/cg:progress reflect and /cg:log pass the user's own words: & ( ) < > | ; inside quotes are literal in bash and
+        PowerShell alike, and so is $ inside single quotes."""
+        self.expand("P1", name="cg:progress")
+        launch = 'py -3 "%s" ' % RUN_PY
+        for tool, rest in (("Bash", 'cli progress reflect "Paired on the <null> total & re-tested (QA); done"'),
+                           ("PowerShell", "cli progress reflect 'Saved $200 a month | finally'"),
+                           ("PowerShell", 'cli log time: 2026-12-03 1h ABC-1001 "Reviewed the PR & merged it"'),
+                           ("Bash", "cli progress reflect \"it's done\""),
+                           ("Bash", "cli branches '$0'")):
+            with self.subTest(tool=tool, rest=rest):
+                self.assertHookAllows("session", self.data(tool, {"command": launch + rest}))
+
+    def test_helper_shell_syntax_is_refused(self):
+        """Whatever either shell would run besides the helper: operators outside quotes, PowerShell subexpressions and
+        script blocks, $ or \\" inside double quotes, backticks, typographic quotes, line breaks, unbalanced quotes."""
+        self.expand("P1", name="cg:today")
+        launch = 'py -3 "%s" ' % RUN_PY
+        for rest in ("cli today (Remove-Item x)", "cli today @(Remove-Item x)", "cli today {Remove-Item x}",
+                     'cli today "x"(Remove-Item x)', "cli today; git push", "cli today & git push", "cli today | more",
+                     "cli today > out.txt", "cli today $env:USERPROFILE", 'cli today "$(git push)"', 'cli today "$x"',
+                     "cli today `git push`", 'cli today "a`" & git push"', 'cli today "a\\" & git push & \\"b"',
+                     'cli today "a\\\\" & git push "', 'cli today "x“ & git push & ”y"',
+                     "cli today 'x’ & git push'", 'cli today "unbalanced', "cli today 'unbalanced",
+                     "cli today\ngit push", 'cli today "a\r\nb"'):
+            for tool in ("Bash", "PowerShell"):
+                with self.subTest(tool=tool, rest=rest):
+                    self.assertHookDenies("session", self.data(tool, {"command": launch + rest}))
+
     def test_my_own_work_is_untouched_outside_cg_commands(self):
         for tool, inp in (("Bash", {"command": "git commit -am x"}), ("Bash", {"command": "git push --force"}),
                           ("Edit", {"file_path": os.path.join(self.repo, "a.txt")}),

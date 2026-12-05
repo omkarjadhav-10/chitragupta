@@ -56,6 +56,8 @@ from .safety import paths
 from . import timesheet as T
 
 KEY_RX = re.compile(r"^[A-Za-z][A-Za-z0-9]{1,9}-\d{1,6}$")
+# The /cg: skills inject `cli ticket '$0'`; typed without an argument, Claude Code leaves the placeholder as it is.
+SKILL_PLACEHOLDER = re.compile(r"^\$(?:\d+|ARGUMENTS(?:\[\d+\])?)$")
 GRAMMAR = """Accepted lines (one per call):
   time: [YYYY-MM-DD] [HH:MM] <2h|1h 30m|45m> <TICKET> <what you did>
   leave: YYYY-MM-DD[..YYYY-MM-DD]
@@ -110,6 +112,9 @@ def outside(key):
 def norm_key(key):
     """Upper-cased ticket key, or None (after saying so) when it isn't one."""
     key = (key or "").strip()
+    if not key:
+        out("Not a ticket key: none given (expected something like ABC-1234).")
+        return None
     if not KEY_RX.match(key):
         out("Not a ticket key: %r (expected something like ABC-1234)." % key)
         return None
@@ -1290,6 +1295,8 @@ def _check_date(s):
 
 def main(argv):
     a = parser().parse_args(argv)
+    if isinstance(getattr(a, "key", None), str) and SKILL_PLACEHOLDER.match(a.key.strip()):
+        a.key = ""  # no argument typed: `/cg:branches` is then the release overview, `/cg:ticket` asks for a key
     _check_date(getattr(a, "date", None))
     return a.fn(a)
 

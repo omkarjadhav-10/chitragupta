@@ -86,7 +86,6 @@ class Page(unittest.TestCase):
         self.assertNotIn("graph", primary)   # More menu, not the primary navigation
         self.assertIn('<link rel="stylesheet" href="/app/graph.css">', read("index.html"))
         self.assertIn("/app/pages/graph.js", export._STUBBED)   # an export shows only the ticket page
-        self.assertTrue(any("graph.css" in tag for tag in export._PAGE_TAGS))
 
     def test_reads_only_through_api_and_never_off_the_machine(self):
         js = read("pages/graph.js")

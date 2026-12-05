@@ -489,6 +489,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(api.calendar(q("from") or None, q("to") or None, cfg))
             except ValueError as e:
                 return self.send_json({"error": str(e)[:200]}, 400)
+        if path == "/api/ticket-map":
+            from .ticketmap import ticket_map
+            return self.send_json(ticket_map(cfg))
         if path == "/api/knowledge":
             return self.send_json(api.knowledge())
         if path == "/api/search":

@@ -226,12 +226,12 @@ def _status(cov, value):
     return st, why
 
 
-def owned_at(ctx, key, tk, when):
+def ticket_owned_at(policy, key, tk, when):
     """True / False / None: was the ticket yours (assigned in Jira, per the recorded history, or included by you) at
     `when`? None when no assignee was recorded before then."""
-    if str(key).upper() in ctx.pol.p["include"]:
+    if str(key).upper() in policy.p["include"]:
         return True
-    _, hist = ctx.pol.ownership_of(tk)  # only what was recorded against the Jira account confirmed now
+    _, hist = policy.ownership_of(tk)  # only what was recorded against the Jira account confirmed now
     t = common.parse_ts(when)
     state = None
     for h in sorted(hist, key=lambda h: str(h.get("at"))):
@@ -241,6 +241,10 @@ def owned_at(ctx, key, tk, when):
     if state is None:
         return None
     return state == "you"
+
+
+def owned_at(ctx, key, tk, when):
+    return ticket_owned_at(ctx.pol, key, tk, when)
 
 
 def _status_changes(ctx, day):

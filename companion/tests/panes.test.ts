@@ -352,8 +352,11 @@ test('narrow and wide: 40, 28 and 20 body columns keep every action, never short
     expect((await ui.find({ key: 'refresh' }))?.props.label).toBe(refresh);
     expect((await ui.find({ key: 'primary' }))?.props.label).toBe(cols - 4 >= 'Use LONGPROJECTKEY-123456'.length + 4 ? 'Use LONGPROJECTKEY-123456' : 'Use task');
     expect(await drawn(ui)).toContain('LONGPROJECTKEY-123456');
-    if (cols - 4 < 30) expect((await ui.find({ key: 'nav' }))?.props.flexDirection).toBe('column');
+    expect((await ui.find({ key: 'nav' }))?.props.flexWrap).toBe('wrap');
     await ui.unmount();
   }
+  const desktop = await mountPane($, 'cg-companion', 'desktop', 80, 30);
+  expect((await desktop.find({ key: 'title' }))?.text).toBe('Chitragupta · Task');
+  await desktop.unmount();
   clean(h);
 });

@@ -201,6 +201,21 @@ def status():
             "versions": versions(), "needs_refresh": needs_refresh(), "path": runtime_dir()}
 
 
+def differs(pkg_dir=None):
+    """True when the runtime holds this package's version but other files: a plugin loaded from a folder (a checkout)
+    changed without a version bump. Maintenance refreshes only on a new version, so the background tick and the
+    dashboard would keep running the older copy while the /cg: commands run the new one. Reads every file of both
+    copies (about half a second): for /cg:doctor, not for session start."""
+    src = os.path.abspath(pkg_dir or common.PACKAGE_DIR)
+    cur = current_version()
+    if not cur or cur != package_version(src):
+        return False
+    target = os.path.join(runtime_dir(), cur, "chitragupta")
+    if os.path.normcase(os.path.realpath(src)) == os.path.normcase(os.path.realpath(target)):
+        return False  # this is the runtime copy itself
+    return os.path.isdir(target) and not same_tree(src, target)
+
+
 def main(argv):
     cmd = argv[0] if argv else "status"
     if cmd == "install":

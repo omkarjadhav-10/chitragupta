@@ -234,7 +234,7 @@ synthetic home. These are one-run observations; the design targets remain unmet 
 
 The 50-item and 64-KiB response caps held, including 36 pages for the large ticket. Large-ticket reads still
 materialize the ticket's graph for each page, so the read latency target is substantially missed. The background
-run checks its two-second budget between tickets, and a single large build can overrun it. A bounded run that
+run processes its first ticket even if opening or preparing the index takes two seconds. It checks the time budget before starting each subsequent ticket. A bounded run that
 stops before scanning all tickets writes its progress cursor; the no-write measurement above gave the complete
 scan a 30-second budget.
 

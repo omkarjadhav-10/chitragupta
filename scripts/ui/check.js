@@ -18,7 +18,7 @@ const PAGES = [['today', '#/today'], ['worklog', '#/worklog'], ['worklog-day', '
   ['releases', '#/releases'], ['releases-month', '#/releases?month=' + lastMonth],
   ['ticket-branches', '#/tickets/ABC-1001?tab=branches'], ['ticket-dbflow', '#/tickets/ABC-1001?tab=dbflow'],
   ['ticket-requests', '#/tickets/ABC-1001?tab=requests'], ['ticket-plan', '#/tickets/ABC-1001?tab=plan'], ['ticket-evidence', '#/tickets/ABC-1001?tab=evidence'], ['timesheet', '#/timesheet?day=' + today], ['knowledge', '#/knowledge'],
-  ['connections', '#/knowledge?tab=connections'], ['knowledge-apis', '#/knowledge?tab=apis'], ['search', '#/search?q=order'], ['health', '#/health'], ['setup', '#/setup'],
+  ['ticket-map', '#/ticket-map'], ['connections', '#/knowledge?tab=connections'], ['knowledge-apis', '#/knowledge?tab=apis'], ['search', '#/search?q=order'], ['health', '#/health'], ['setup', '#/setup'],
   ['settings', '#/settings'], ['db', '#/db'], ['db-table', '#/db/shop.orders'], ['team', '#/team'],
   ['progress', '#/progress'], ['progress-day', '#/progress?date=' + today], ['profile', '#/profile'], ['history', '#/history']]
   .concat(process.env.CG_UI_GRAPH ? [['graph', '#/graph?ticket=ABC-1001'], ['graph-empty', '#/graph?ticket=ABC-1002']] : []);
@@ -348,7 +348,7 @@ async function launch() {
   await page.getByRole('button', { name: 'Pages', exact: true }).click();
   // every page in shell.js's NAV and NAV_END lists (read from the source, so the page itself is left untouched)
   const shellSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'chitragupta', 'dashboard', 'app', 'lib', 'shell.js'), 'utf8');
-  const navPages = (shellSrc.match(/^\s*\{ id: '[a-z]+', label: /gm) || []).length;
+  const navPages = (shellSrc.match(/^\s*\{ id: '[a-z-]+', label: /gm) || []).length;
   check(await page.locator('#more-pages a').count() === navPages, 'compact navigation exposes every page');
   await page.keyboard.press('Escape');
   const closedFromTrigger = await page.locator('#more-pages').waitFor({ state: 'detached', timeout: 2000 }).then(() => true, () => false);

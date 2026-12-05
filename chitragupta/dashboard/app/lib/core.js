@@ -145,7 +145,7 @@ export function useApi(path, opts) {
 }
 
 // ------------------------------------------------------------------ routing (hash URLs)
-export const PAGES = ['today', 'tickets', 'timesheet', 'worklog', 'knowledge', 'search', 'health', 'setup', 'settings', 'day', 'db', 'team', 'releases', 'progress', 'profile', 'history', 'companion', 'graph'];
+export const PAGES = ['today', 'tickets', 'timesheet', 'worklog', 'knowledge', 'search', 'health', 'setup', 'settings', 'day', 'db', 'team', 'releases', 'progress', 'profile', 'history', 'companion', 'graph', 'ticket-map'];
 // Earlier addresses keep working: #/day/YYYY-MM-DD is the Worklog's day view for that date and #/timesheet its month
 // (or week) view, with every parameter kept. legacyHash() gives the address they now live at, or '' when it is current.
 export function legacyHash(hash) {

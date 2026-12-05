@@ -118,7 +118,7 @@ function paneReads() {
   const out = [];
   const seen = new Set();
   for (const view of S.views.values()) {
-    if (!view.open) continue;
+    if (!view.open || !view.placed) continue;
     for (const req of viewReads(view)) {
       const key = readKey(req);
       if (!seen.has(key)) {

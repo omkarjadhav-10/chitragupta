@@ -799,7 +799,8 @@ def _sync_run(con, cfg, keys, limit, budget_s, began, report):
         cursor = meta(con).get("cursor") or ""
         done, last = 0, ""
         for key in _order(everyone, first, cursor):
-            if done >= limit or time.monotonic() - began >= budget_s:
+            # A slow index open or purge must not starve the first ticket on every tick.
+            if done >= limit or budget_s <= 0 or (last and time.monotonic() - began >= budget_s):
                 report["more"] = True
                 break
             last = key
