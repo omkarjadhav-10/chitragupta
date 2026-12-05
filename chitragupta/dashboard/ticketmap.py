@@ -1,15 +1,27 @@
 """A personal ticket network projected from saved Jira completions and ticket evidence.
 
 A completion comes from the saved evening Jira status history first ("evening history"); a visible ticket whose cached
-Jira card is in a done status, with a resolution date in the tracked window, counts too ("Jira card") when it was yours
-then, or, with no ownership recorded before that date, when the card's assignee is your confirmed Jira account."""
+Jira card is in a done status, completed in the tracked window, counts too ("Jira card"): its completion time is the
+last move into a done status in the completions job's changelog, else the resolution date (else the status category
+change). A completed ticket is on the map when you contributed to it; each node says why (`basis`):
+  "included"          you included it in your profile;
+  "assigned at Done"  assigned to your confirmed Jira account when completed (recorded ownership history, Jira's
+                      assignee changelog, or, with neither covering that time, the card's current assignee);
+  "was assigned"      assigned to you at some earlier time before completion (the same two histories);
+  "your work"         your own work is recorded on it (progress.own_work): commits authored by a confirmed email on
+                      the ticket or a ticket branch, time you logged in Jira up to the completion day, or at least
+                      progress.contribution_minutes of your session time on it up to the completion day.
+A ticket only viewed or mentioned in your sessions stays off."""
 from collections import defaultdict
 from itertools import combinations
+import math
 import os
 import re
 
 from .. import common, companionplanning, profile, progress, relevance, store, supersede
 from . import api
+
+BASIS = ("assigned at Done", "was assigned", "your work", "included")
 
 
 def _card(key):
@@ -17,16 +29,83 @@ def _card(key):
     return card if isinstance(card, dict) and not card.get("error") else None
 
 
-def _card_completion(cfg, policy, key, tk, card, statuses, start, today, why):
-    """The completion day when the cached card shows a completion of yours inside start..today; else None, counting
-    in `why` the gap that keeps a done card off the map (waiting for a re-read, outside the window, not yours)."""
-    from .. import mcpjobs
+def _comp(card):
+    """The completions job's block of a cached card ({} when there is none)."""
+    comp = (card or {}).get("completion")
+    return comp if isinstance(comp, dict) else {}
+
+
+def _done_at(card, statuses):
+    """The last move into a done status in the completions job's status changelog, when it is the newest status move
+    there (the ticket is still done as far as that read knows); else None."""
+    moves = [m for m in _comp(card).get("status_history") or [] if isinstance(m, dict) and common.parse_ts(m.get("at"))]
+    if not moves:
+        return None
+    last = max(moves, key=lambda m: common.parse_ts(m["at"]))
+    return last["at"] if str(last.get("to") or "").strip().lower() in statuses else None
+
+
+def _jira_minutes(policy, card, logged, until_day, cfg):
+    """Minutes you logged in Jira on a ticket on days up to `until_day`: the evening facts' worklogs of yours (`logged`:
+    [(started, minutes)]) and your worklogs on the card's evening copy (author compared with your confirmed account)."""
+    total, seen = 0, set()
+    rows = [(started, minutes) for started, minutes in logged or []]
+    ev = (card or {}).get("evening") if isinstance((card or {}).get("evening"), dict) else {}
+    for w in ((ev.get("worklog") or {}).get("worklogs") or []) if isinstance(ev.get("worklog"), dict) else []:
+        if isinstance(w, dict) and policy.person_mine(w.get("author")) is True:
+            try:
+                rows.append((w.get("started"), int(math.ceil(max(0, int(w.get("timeSpentSeconds") or 0)) / 60.0))))
+            except (TypeError, ValueError):
+                continue
+    for started, minutes in rows:  # one worklog may be in several evening files and on the card: counted once
+        at, day = common.parse_ts(started), profile.day_of(started, cfg)
+        if at is None or at in seen or not day or day > until_day:
+            continue
+        seen.add(at)
+        try:
+            total += max(0, int(minutes or 0))
+        except (TypeError, ValueError):
+            continue
+    return total
+
+
+def _basis(cfg, policy, key, tk, when, day, card, view, logged, min_minutes):
+    """Why a ticket completed at `when` (profile day `day`) is yours on the map -> (basis, evidence, None), or
+    (None, [], gap) with gap "unknown" (no assignee read yet and no other contribution) or "none"."""
+    if str(key).upper() in policy.p["include"]:
+        return "included", [], None
+    comp = _comp(card)
+    changes = comp.get("assignee_history") if isinstance(comp.get("assignee_history"), list) else None
+    mine = progress.ticket_owned_at(policy, key, tk, when)
+    if mine is None and changes:
+        mine = progress.assigned_at(policy, changes, when)
+    unknown = False
+    if mine is None and view is not None:  # nothing recorded for that time: the card's current assignee decides
+        if view["assignee_read"]:
+            mine = policy.person_mine(view["assignee"]) is True
+        else:
+            unknown = True
+    if mine:
+        return "assigned at Done", [], None
+    if progress.was_assigned(policy, key, tk, when, changes or ()):
+        return "was assigned", [], None
+    work = progress.own_work(policy, tk, day, _jira_minutes(policy, card, logged, day, cfg), min_minutes)
+    if work:
+        return "your work", work, None
+    return None, [], ("unknown" if unknown else "none")
+
+
+def _card_completion(cfg, policy, key, tk, card, statuses, start, today, why, logged=(), min_minutes=30):
+    """(day, basis, evidence) when the cached card shows a completion inside start..today that you contributed to;
+    else None, counting in `why` the gap that keeps a done card off the map (waiting for a re-read, outside the window,
+    no contribution found)."""
+    from .. import kbjobs, mcpjobs
     if card is None:
         return None
     f = mcpjobs.card_completion(card)  # the newest read: the completions job's block, else the card's issue
     if f["status"].lower() not in statuses:
         return None
-    when = f["resolutiondate"] or f["statuscategorychangedate"]
+    when = _done_at(card, statuses) or f["resolutiondate"] or f["statuscategorychangedate"]
     no_owner = not f["assignee_read"]
     if not isinstance(when, str) or not when:
         if f["date_read"]:
@@ -40,17 +119,18 @@ def _card_completion(cfg, policy, key, tk, card, statuses, start, today, why):
     if not day or not (start <= day <= today):
         why["outside"] += 1
         return None
-    mine = progress.ticket_owned_at(policy, key, tk, when)
-    if mine is None:  # nothing recorded before the completion: the card's current assignee decides
-        if no_owner:
-            why["waiting"] += 1
-            why["no_assignee"] += 1
-            return None
-        mine = policy.person_mine(f["assignee"]) is True
-    if not mine:
+    basis, evidence, gap = _basis(cfg, policy, key, tk, when, day, card, f, logged, min_minutes)
+    if basis:
+        return day, basis, evidence
+    if gap == "unknown":
+        why["waiting"] += 1
+        why["no_assignee"] += 1
+    elif "assignee_history" in kbjobs.card_needs(card, cfg, policy, statuses):
+        why["waiting"] += 1  # Jira's assignee history may still show it was yours (mcpjobs.jira_completions)
+        why["no_history"] += 1
+    else:
         why["not_yours"] += 1
-        return None
-    return day
+    return None
 
 
 def _evening_state():
@@ -89,15 +169,19 @@ def _empty_reason(why):
     waiting = why["waiting"]
     lines = []
     if waiting:
-        lines.append("Waiting for %d done Jira card%s to be read again for %s." % (
-            waiting, "" if waiting == 1 else "s", "their assignee and resolution date" if why["no_date"] and
-            why["no_assignee"] else ("their resolution date" if why["no_date"] else "their assignee")))
+        parts = [p for p, n in (("resolution date", why["no_date"]), ("assignee", why["no_assignee"]),
+                                ("assignee history", why["no_history"])) if n]
+        lines.append("Waiting for %d done Jira card%s to be read again for their %s." % (
+            waiting, "" if waiting == 1 else "s", " and ".join(parts) if len(parts) < 3 else
+            ", ".join(parts[:-1]) + " and " + parts[-1]))
     if why["jira_no_date"]:
-        lines.append("%d done card%s carry no resolution date in Jira." % (why["jira_no_date"],
-                                                                          "" if why["jira_no_date"] == 1 else "s"))
+        n = why["jira_no_date"]
+        lines.append("%d done card%s no resolution date in Jira." % (n, " carries" if n == 1 else "s carry"))
     if why["not_yours"]:
-        lines.append("%d done ticket%s were not assigned to your Jira account when completed." % (
-            why["not_yours"], "" if why["not_yours"] == 1 else "s"))
+        lines.append("%d done ticket%s show no contribution of yours: never assigned to your Jira account before "
+                     "completion, with no commits, Jira worklogs or %d minutes of your session time on %s." % (
+                         why["not_yours"], "" if why["not_yours"] == 1 else "s", why["min_minutes"],
+                         "it" if why["not_yours"] == 1 else "them"))
     if why["outside"]:
         lines.append("%d done ticket%s were completed before your tracking start." % (
             why["outside"], "" if why["outside"] == 1 else "s"))
@@ -110,39 +194,55 @@ def _empty_reason(why):
                                                                     failure["error"]))
     return {"text": " ".join(lines), "done_cards": why["done"], "waiting_for_reread": waiting,
             "waiting_for_date": why["no_date"], "waiting_for_assignee": why["no_assignee"],
+            "waiting_for_history": why["no_history"],
             "no_date_in_jira": why["jira_no_date"], "not_yours": why["not_yours"], "outside_window": why["outside"],
             "evening_files": files, "last_history_day": last_history, "last_evening_day": last_any,
             "evening_failure": failure}
 
 
 def _completion_days(cfg, policy, records, why=None):
-    """{key: (day, source)}: evening history first, the cached card where history has none."""
+    """{key: (day, source, basis, evidence)}: evening history first, the cached card where history has none (or
+    where no completion in it shows a contribution of yours)."""
     today = profile.today(cfg)
     start = profile.tracking_start(cfg) or ""
-    statuses = set(profile.progress_settings(cfg)["done_statuses"])
-    days = {}
+    ps = profile.progress_settings(cfg)
+    statuses, min_minutes = set(ps["done_statuses"]), ps["contribution_minutes"]
+    moves, logged = defaultdict(list), defaultdict(list)
     folder = common.hp("data", "jira", "_evening")
     for name in api._listdir(folder):
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}\.json", name):
             continue
         saved = api.read_json_cached(os.path.join(folder, name))
-        if not isinstance(saved, dict) or saved.get("changelogs") is None:
+        if not isinstance(saved, dict):
             continue
         facts = saved.get("facts") or {}
+        for w in facts.get("worklogs") or []:  # yours only (mcpjobs.evening_facts)
+            key = str((w or {}).get("ticket") or "").upper() if isinstance(w, dict) else ""
+            if key in records:
+                logged[key].append((w.get("started"), w.get("minutes")))
+        if saved.get("changelogs") is None:
+            continue
         changes = facts.get("status_history")
         for change in (changes if changes is not None else facts.get("status_changes")) or []:
             key = str(change.get("ticket") or "").upper()
             if key not in records or str(change.get("to") or "").strip().lower() not in statuses:
                 continue
-            when = change.get("time")
-            day = profile.day_of(when, cfg)
-            if day and start <= day <= today and day >= days.get(key, ""):
-                if progress.ticket_owned_at(policy, key, records[key], when):
-                    days[key] = day
-    out = {k: (d, "evening history") for k, d in days.items()}
+            day = profile.day_of(change.get("time"), cfg)
+            if day and start <= day <= today:
+                moves[key].append((day, change.get("time")))
+    out = {}
+    for key, found in moves.items():
+        card = _card(key)
+        for day, when in sorted(found, reverse=True):  # the latest completion that shows a contribution of yours
+            basis, evidence, _ = _basis(cfg, policy, key, records[key], when, day, card, None, logged.get(key),
+                                        min_minutes)
+            if basis:
+                out[key] = (day, "evening history", basis, evidence)
+                break
     why = why if why is not None else {}
-    for k in ("done", "waiting", "no_date", "jira_no_date", "no_assignee", "not_yours", "outside"):
+    for k in ("done", "waiting", "no_date", "jira_no_date", "no_assignee", "no_history", "not_yours", "outside"):
         why.setdefault(k, 0)
+    why["min_minutes"] = min_minutes
     from .. import kbjobs
     for key in sorted(records):
         card = _card(key)
@@ -150,9 +250,10 @@ def _completion_days(cfg, policy, records, why=None):
             why["done"] += 1
         if key in out:
             continue
-        day = _card_completion(cfg, policy, key, records[key], card, statuses, start, today, why)
-        if day:
-            out[key] = (day, "Jira card")
+        got = _card_completion(cfg, policy, key, records[key], card, statuses, start, today, why, logged.get(key),
+                               min_minutes)
+        if got:
+            out[key] = (got[0], "Jira card", got[1], got[2])
     return out
 
 
@@ -196,13 +297,13 @@ def ticket_map(cfg):
     visible = {k: r for k, r in records.items() if scope[k]["visible"] and scope[k]["basis"] != "context"}
     why = {}
     found = _completion_days(cfg, policy, visible, why)
-    days = {k: d for k, (d, _) in found.items()}
+    days = {k: v[0] for k, v in found.items()}
     pairs, signals = defaultdict(set), defaultdict(set)
     for key in sorted(days):
         tk = visible[key]
         result["nodes"].append({"key": key, "day": days[key], "title": store.display_title(tk) or tk.get("title_hint") or "",
                                 "summary": str(tk.get("tldr") or "")[:500], "notes": _findings(tk),
-                                "source": found[key][1]})
+                                "source": found[key][1], "basis": found[key][2], "evidence": found[key][3]})
         for signal in _signals(tk):
             signals[signal].add(key)
         card = _card(key)

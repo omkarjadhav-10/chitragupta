@@ -234,13 +234,77 @@ def ticket_owned_at(policy, key, tk, when):
     _, hist = policy.ownership_of(tk)  # only what was recorded against the Jira account confirmed now
     t = common.parse_ts(when)
     state = None
-    for h in sorted(hist, key=lambda h: str(h.get("at"))):
-        at = common.parse_ts(h.get("at"))
-        if at is not None and t is not None and at <= t:
+    # by time, not text: entries from Jira's changelog and from card reads may carry different UTC offsets
+    for at, h in sorted(((common.parse_ts(h.get("at")), h) for h in hist if common.parse_ts(h.get("at"))),
+                        key=lambda p: p[0]):
+        if t is not None and at <= t:
             state = h.get("state")
     if state is None:
         return None
     return state == "you"
+
+
+# ---- contribution: a completed ticket you worked on although Jira had moved it on (the ticket map's rule; personal
+# progress still counts only tickets owned at completion, ticket_owned_at)
+
+def assigned_at(policy, changes, when):
+    """True / False / None: per Jira's assignee changelog (`changes`: [{"at", "from_id", "to_id"}], account ids), was
+    the ticket assigned to one of your confirmed Jira accounts at `when`? The last change at or before then decides;
+    before the first change, that change's `from_id`. None without a changelog, a time or a confirmed account."""
+    ids, t = policy.jira_ids(), common.parse_ts(when)
+    rows = sorted(((common.parse_ts(c.get("at")), c) for c in changes or [] if isinstance(c, dict)
+                   and common.parse_ts(c.get("at"))), key=lambda p: p[0])
+    if not rows or t is None or not ids:
+        return None
+    before = [c for at, c in rows if at <= t]
+    holder = before[-1].get("to_id") if before else rows[0][1].get("from_id")
+    return bool(holder) and str(holder) in ids
+
+
+def was_assigned(policy, key, tk, when, changes=()):
+    """Was the ticket assigned to you at any time up to `when`: a recorded ownership entry "you" at or before then
+    (Policy.ownership_of: bound to the Jira accounts confirmed now), or in Jira's assignee changelog a change to or
+    away from one of your accounts at or before then, or your account holding it before the first change."""
+    t = common.parse_ts(when)
+    if t is None:
+        return False
+    _, hist = policy.ownership_of(tk)
+    if any(h.get("state") == "you" and common.parse_ts(h.get("at")) and common.parse_ts(h.get("at")) <= t for h in hist):
+        return True
+    ids = policy.jira_ids()
+    for c in changes or []:
+        at = common.parse_ts(c.get("at")) if isinstance(c, dict) else None
+        if at is not None and at <= t and ids & {str(c.get("to_id") or ""), str(c.get("from_id") or "")}:
+            return True
+    return assigned_at(policy, changes, when) is True
+
+
+def own_work(policy, tk, until_day=None, jira_minutes=0, min_minutes=30):
+    """Your own work recorded on a ticket, the evidence the ticket map counts as a contribution (being merely viewed or
+    mentioned is not): commits on the ticket authored by one of your confirmed emails; your commits on a ticket branch
+    whose own range was found (fewer than gitcmd.MAX_OWN commits: a range cut off at that limit isn't the ticket's);
+    time you logged in Jira (`jira_minutes`, the caller's sum of your worklogs up to `until_day`); or at least
+    `min_minutes` (progress.contribution_minutes) of your recorded Claude Code session time on the ticket on days up to
+    `until_day` (the ticket record's timeline, the same minutes as the day files). -> [evidence] (empty: none)."""
+    from .gitcmd import MAX_OWN
+    tk = tk or {}
+    out = []
+    if policy.commits_mine(tk):
+        out.append("your commits")
+    if policy.branch_commits_mine(tk, below=MAX_OWN):
+        out.append("your commits on a ticket branch")
+    if jira_minutes and jira_minutes > 0:
+        out.append("%d min logged in Jira" % jira_minutes)
+    mins = 0
+    for d, v in (tk.get("timeline") or {}).items():
+        if isinstance(v, dict) and (until_day is None or str(d) <= until_day):
+            try:
+                mins += max(0, int(v.get("minutes") or 0))
+            except (TypeError, ValueError):
+                continue
+    if mins >= max(1, int(min_minutes or 1)):
+        out.append("%d min in your sessions" % mins)
+    return out
 
 
 def owned_at(ctx, key, tk, when):

@@ -39,8 +39,10 @@ COMPLETION_CALLS_PER_DAY = 2  # batched completions jobs (KBJobs.jira_completion
 def card_needs(rec, cfg, pol=None, done=None):
     """Fields a cached Jira record (data/jira/<KEY>.json) lacks because neither the card job nor the completions job
     asked for them (mcpjobs.card_completion, newest read first): "assignee" once a Jira account is confirmed,
-    "resolutiondate" for a ticket in a done status. Reads only. What was asked decides, so a ticket is read once even
-    when Jira has no value."""
+    "resolutiondate" for a ticket in a done status, and "assignee_history" (the completions job's changelog) for a
+    done ticket once a Jira account is confirmed, asked again only after a failed changelog and at most
+    mcpjobs.HISTORY_TRIES times. Reads only. What was asked decides, so a ticket is read once even when Jira has no
+    value."""
     from . import profile
     rec = rec if isinstance(rec, dict) else {}
     if not rec.get("completion") and (not rec.get("raw") or not (rec.get("card") or {}).get("found")):
@@ -53,6 +55,10 @@ def card_needs(rec, cfg, pol=None, done=None):
         out.append("assignee")
     if f["status"].lower() in done and not f["date_read"]:
         out.append("resolutiondate")
+    comp = rec.get("completion") if isinstance(rec.get("completion"), dict) else {}
+    if pol.jira_account() and f["status"].lower() in done and "assignee_history" not in comp \
+            and int(comp.get("history_tries") or 0) < mcpjobs.HISTORY_TRIES:
+        out.append("assignee_history")
     return out
 
 

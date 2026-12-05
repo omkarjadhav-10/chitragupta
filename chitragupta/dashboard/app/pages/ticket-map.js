@@ -7,18 +7,21 @@ import { Load, PageHead } from '../lib/ui.js';
 
 const mapLink = (key, peer) => href('ticket-map', '', { ticket: key, peer });
 const labels = { root_cause: 'Recorded cause', fix: 'Recorded fix', repro_test: 'Reproduction / test note' };
-const basis = n => n.source === 'Jira card' ? 'from the Jira card' : 'from evening Jira history';
+const origin = n => n.source === 'Jira card' ? 'from the Jira card' : 'from evening Jira history';
+// Why a completed ticket counts as yours (the API's `basis`), with the work evidence when that is the reason.
+const reasons = { 'assigned at Done': 'assigned to you at Done', 'was assigned': 'assigned to you before Done', 'included': 'included by you' };
+const why = n => n.basis === 'your work' ? 'your work' + ((n.evidence || []).length ? ': ' + n.evidence.join(', ') : '') : (reasons[n.basis] || 'yours');
 
 // An empty map says why: cards still to be read again, the last saved history, the evening job's last failure.
 function Empty({ data }) {
   if (!data.account) return html`<p>Confirm your Jira account in Profile to see your completed tickets. <a href="#/profile">Open profile</a></p>`;
   const e = data.empty || {};
   return html`<section class="ticket-empty" aria-label="Why the map is empty">
-    <p>No personal completions found yet. A ticket appears after a recorded Done transition, or a Done Jira card with a resolution date, while it was yours.</p>
+    <p>No personal completions found yet. A ticket appears after a recorded Done transition, or a Done Jira card with a resolution date, when you contributed to it: assigned to you at or before Done, your commits or Jira worklogs on it, or enough of your session time.</p>
     <ul>
       ${e.waiting_for_reread ? html`<li>Waiting for ${e.waiting_for_reread} Jira card${e.waiting_for_reread === 1 ? '' : 's'} to be read again (a few each day, within the Jira budget).</li>` : null}
       ${e.no_date_in_jira ? html`<li>${e.no_date_in_jira} done card${e.no_date_in_jira === 1 ? '' : 's'} carry no resolution date in Jira.</li>` : null}
-      ${e.not_yours ? html`<li>${e.not_yours} done ticket${e.not_yours === 1 ? '' : 's'} were assigned to someone else when completed.</li>` : null}
+      ${e.not_yours ? html`<li>${e.not_yours} done ticket${e.not_yours === 1 ? '' : 's'} show no contribution of yours (never assigned to you before Done, no commits, Jira worklogs or enough session time).</li>` : null}
       ${e.outside_window ? html`<li>${e.outside_window} done ticket${e.outside_window === 1 ? '' : 's'} were completed before your tracking start.</li>` : null}
       <li>${e.last_history_day ? 'Evening Jira history last saved for ' + e.last_history_day + '.' : 'No evening Jira history has been saved yet.'}</li>
       ${e.evening_failure ? html`<li>The evening Jira job last failed: ${e.evening_failure.error}</li>` : null}
@@ -84,7 +87,7 @@ function Investigation({ selected, peer, edge, incident }) {
   const tickets = peer ? [selected, peer] : [selected];
   function copy() {
     const rows = ['Investigation brief', ...tickets.flatMap(n => [
-      n.key + ' · ' + (n.title || 'Ticket') + ' · completed ' + n.day + ' (' + basis(n) + ')',
+      n.key + ' · ' + (n.title || 'Ticket') + ' · completed ' + n.day + ' (' + origin(n) + '; ' + why(n) + ')',
       n.summary, ...Object.entries(n.notes).map(([kind, text]) => labels[kind] + ': ' + text),
     ].filter(Boolean))];
     if (edge) rows.push('Connection evidence', ...edge.reasons.map(r => r.kind + ': ' + r.text));
@@ -94,7 +97,7 @@ function Investigation({ selected, peer, edge, incident }) {
     ${edge ? html`<h2>Why these tickets connect</h2><ul>${edge.reasons.map(r => html`<li><strong>${r.kind}</strong> · ${r.text}</li>`)}</ul>` : null}
     <div class="ticket-comparison">${tickets.map(n => html`<article key=${n.key}>
       <a href=${href('tickets', n.key)}>${n.key}</a><h2>${n.title || 'Ticket details'}</h2>
-      <p class="muted small">Completed ${n.day} · ${basis(n)}</p>${n.summary ? html`<p>${n.summary}</p>` : null}
+      <p class="muted small">Completed ${n.day} · ${origin(n)} · ${why(n)}</p>${n.summary ? html`<p>${n.summary}</p>` : null}
       ${Object.entries(n.notes).map(([kind, text]) => html`<p><strong>${labels[kind]}</strong> · ${text}</p>`)}
       <a href=${href('graph', '', { ticket: n.key })}>Trace requirement evidence</a>
     </article>`)}</div>

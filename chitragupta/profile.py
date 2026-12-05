@@ -40,6 +40,8 @@ PROGRESS_DEFAULTS = {
                       "vendor/**", "node_modules/**", "dist/**", "build/**", "out/**", "target/**", "*.min.js",
                       "*.min.css", "*.map", "*.generated.*", "*.g.cs", "*.designer.cs", "*_pb2.py", "*.pb.go"],
     "done_statuses": ["done", "closed", "resolved"],
+    # The ticket map's "your work" basis: at least this much recorded session time on a ticket up to its completion day
+    "contribution_minutes": 30,
 }
 EMAIL = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
                    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
@@ -84,6 +86,7 @@ def progress_settings(cfg):
         if k in raw:
             s[k] = _coerce(s[k], raw[k])
     s["done_statuses"] = [str(x).strip().lower() for x in s["done_statuses"] if str(x).strip()]
+    s["contribution_minutes"] = min(480, max(1, s["contribution_minutes"]))
     return s
 
 
@@ -506,6 +509,36 @@ class Policy:
                 "history": [{"at": h.get("at"), "state": h.get("state")} for h in hist][-10:]}
 
     # ---- the personal projection: what of a ticket record may appear on your surfaces
+    def commits_mine(self, tk):
+        """True when a commit recorded on the ticket has one of your confirmed emails as its author."""
+        return any(isinstance(c, dict) and self.email_mine(c.get("ae")) for c in ((tk or {}).get("commits") or {}).values())
+
+    @staticmethod
+    def _ticket_branches(tk):
+        """Each repository's branch records of a ticket (git.repos.<repo>.branches), as lists of dicts."""
+        repos = (((tk or {}).get("git") or {}).get("repos")) if isinstance((tk or {}).get("git"), dict) else None
+        for x in (repos.values() if isinstance(repos, dict) else []):
+            branches = (x or {}).get("branches") if isinstance(x, dict) else None
+            yield [b for b in (branches if isinstance(branches, list) else []) if isinstance(b, dict)]
+
+    @staticmethod
+    def _branch_mine(b):
+        """A ticket branch carries commits of yours: a branch record's `own` is its list of commits; the delivery view
+        keeps counts (`own`, `mine`)."""
+        if isinstance(b.get("own"), list):
+            return any(isinstance(c, dict) and c.get("mine") is True for c in b["own"])
+        return isinstance(b.get("mine"), int) and not isinstance(b.get("mine"), bool) and b["mine"] > 0
+
+    def branch_commits_mine(self, tk, below=None):
+        """True when a ticket branch carries commits authored by one of your confirmed emails. With `below`, only a
+        branch whose own commits number fewer than that counts: a range cut off at the listing limit (gitcmd.MAX_OWN)
+        means its fork point wasn't found, so its commits aren't specific to the ticket."""
+        def precise(b):
+            own = b.get("own")
+            n = len(own) if isinstance(own, list) else own if isinstance(own, int) and not isinstance(own, bool) else None
+            return below is None or (n is not None and n < below)
+        return any(self._branch_mine(b) and precise(b) for bl in self._ticket_branches(tk) for b in bl)
+
     def own_evidence(self, tk):
         """Why a ticket record carries your own work, independent of who Jira assigns it to now: time from your Claude
         Code sessions or your own logged time, findings / queries / requests extracted from your sessions and notes,
@@ -521,18 +554,10 @@ class Policy:
             out.append("files, artifacts, saved requests or knowledge from your own sessions")
         if any(isinstance(b, str) and b and not b.startswith("refs/") for b in tk.get("branches") or []):
             out.append("branches you worked on in your own sessions")
-        if any(isinstance(c, dict) and self.email_mine(c.get("ae")) for c in (tk.get("commits") or {}).values()):
+        if self.commits_mine(tk):
             out.append("your commits")
-        repos = ((tk.get("git") or {}).get("repos")) if isinstance(tk.get("git"), dict) else None
-        for x in (repos.values() if isinstance(repos, dict) else []):
-            branches = (x or {}).get("branches") if isinstance(x, dict) else None
-            # a branch record's `own` is its list of commits; the delivery view keeps counts (`own`, `mine`)
-            def mine_on(b):
-                if isinstance(b.get("own"), list):
-                    return any(isinstance(c, dict) and c.get("mine") is True for c in b["own"])
-                return isinstance(b.get("mine"), int) and not isinstance(b.get("mine"), bool) and b["mine"] > 0
-            bl = [b for b in (branches if isinstance(branches, list) else []) if isinstance(b, dict)]
-            if any(mine_on(b) for b in bl):
+        for bl in self._ticket_branches(tk):
+            if any(self._branch_mine(b) for b in bl):
                 out.append("your commits on a ticket branch")
                 break
             if any(b.get("local") and (b.get("link") if isinstance(b.get("link"), str) else (b.get("link") or {}).get("how"))
@@ -631,13 +656,48 @@ def record_ownership(tk, state, at, account):
 def owner_from_card(pol, tk, rec):
     """Ticket ownership from a Jira record (data/jira/<KEY>.json), when the assignee was asked for: by the card job
     (its issue, kept as {"result": "<issue JSON>"}) or the completions job (`completion`), whichever read is newer.
-    Used by both jobs and, after the Jira account changes, by reconcile on the cached record. -> changed."""
+    Used by both jobs and, after the Jira account changes, by reconcile on the cached record. The completions job's
+    assignee changelog, when it read one, is added to the history at the times of the changes. -> changed."""
     from .mcpjobs import card_completion
     f = card_completion(rec)
+    comp = (rec or {}).get("completion") if isinstance((rec or {}).get("completion"), dict) else {}
+    added = ownership_from_changelog(pol, tk, comp.get("assignee_history"))
     if not f["assignee_read"]:
-        return False
+        return bool(added)
     return record_ownership(tk, pol.assignee_state(f["assignee"]), f["at"] or (rec or {}).get("fetched_at") or
-                            common.now_iso(), pol.jira_id())
+                            common.now_iso(), pol.jira_id()) or bool(added)
+
+
+def ownership_from_changelog(pol, tk, changes):
+    """Add Jira's assignee changes (the completions job's `assignee_history`: [{"at", "from_id", "to_id"}]) to a
+    ticket's ownership history at the times they happened, compared with your confirmed Jira accounts and bound to
+    them like every other entry (Policy.bound), so progress.ticket_owned_at can answer for any time the changelog
+    covers. The current state is left to the card reads; an entry already recorded is not added twice; the other
+    person is never named. -> the number of entries added."""
+    account = pol.jira_id()
+    if not account or not isinstance(tk, dict) or not changes:
+        return 0
+    own = tk.get("ownership") if isinstance(tk.get("ownership"), dict) else {}
+    hist = [h for h in own.get("history") or [] if isinstance(h, dict)]
+    seen = {(str(h.get("at")), h.get("state"), h.get("account")) for h in hist}
+    added = 0
+    for ch in changes:
+        if not isinstance(ch, dict) or not common.parse_ts(ch.get("at")):
+            continue
+        to = str(ch.get("to_id") or "").strip()
+        state = pol.assignee_state({"account_id": to}) if to else "unassigned"
+        row = (str(ch["at"]), state, account)
+        if state is None or row in seen:
+            continue
+        seen.add(row)
+        hist.append({"at": row[0], "state": state, "account": account, "source": "changelog"})
+        added += 1
+    if added:
+        epoch = common.parse_ts("1970-01-01T00:00:00+00:00")
+        hist.sort(key=lambda h: common.parse_ts(h.get("at")) or epoch)
+        own["history"] = hist[-HISTORY_MAX:]
+        tk["ownership"] = own
+    return added
 
 
 # --------------------------------------------------------------------------- status

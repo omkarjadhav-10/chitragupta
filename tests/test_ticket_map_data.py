@@ -210,7 +210,8 @@ class Cards(Isolated, unittest.TestCase):
                 rec = common.read_json(path, {})
                 rec["completion"] = {"status": kbjobs.card_status(rec), "assignee": {"account_id": JIRA["id"]},
                                      "resolutiondate": "2026-03-05T10:00:00.000+0000", "statuscategorychangedate": None,
-                                     "fetched_at": local_iso("2026-03-10", 10, 0), "fields": mcpjobs.COMPLETION_FIELDS}
+                                     "fetched_at": local_iso("2026-03-10", 10, 0), "fields": mcpjobs.COMPLETION_FIELDS,
+                                     "assignee_history": [], "status_history": []}
                 common.write_json(path, rec)
                 out[k] = rec
             return out
