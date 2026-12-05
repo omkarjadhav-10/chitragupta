@@ -1,4 +1,5 @@
-/* Personal ticket network. Each label gets its own space inside the scrollable map. */
+/* Personal ticket network. Each label gets its own space inside the scrollable map. A stage has a colour, a dot shape
+   and a text marker, so it never rests on colour alone. */
 .map-tools, .ticket-neighbours { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s2); margin:var(--s3) 0; }
 .ticket-viewport { overflow:auto; position:relative; max-height:58vh; min-height:210px; border-block:1px solid var(--rule);
   background:radial-gradient(circle,var(--rule) 1px,transparent 1px) 0 0 / 18px 18px; }
@@ -10,11 +11,27 @@
 .map-wire.active, .map-wire:hover { stroke:var(--accent); stroke-width:3; }
 .map-wire .map-hit { stroke:transparent; stroke-width:18; stroke-dasharray:none; pointer-events:stroke; }
 .map-dot { width:44px; height:44px; position:absolute; transform:translate(-50%,-50%); display:grid; place-items:center; color:var(--ink); }
-.map-dot i { width:16px; height:16px; border-radius:50%; background:var(--dot); box-shadow:0 0 0 5px color-mix(in srgb,var(--dot) 16%,transparent); }
+.map-dot i { width:16px; height:16px; box-sizing:border-box; border-radius:50%; background:var(--dot); box-shadow:0 0 0 5px color-mix(in srgb,var(--dot) 16%,transparent); }
 .map-dot.chosen i,.map-dot:hover i { outline:2px solid var(--dot); outline-offset:7px; }
 .map-dot span { position:absolute; top:38px; width:max-content; max-width:145px; background:var(--surface); color:var(--ink); text-align:center; font:500 12px/1.4 var(--mono); }
 .map-dot small { display:block; max-width:145px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink-2); font:400 12px/1.4 var(--sans); }
-.map-dot.subdued i { background:var(--rule-strong); box-shadow:none; }
+.map-dot.subdued i { background:var(--rule-strong); box-shadow:none; border-color:var(--rule-strong); }
+.stage-done { --dot:var(--ok); }
+.stage-in_release { --dot:var(--accent); }
+.stage-in_progress { --dot:var(--warn); }
+.stage-not_started { --dot:var(--ink-3); }
+.stage-unknown { --dot:var(--to); }
+.map-dot.stage-in_release i, .map-legend .stage-in_release i { border-radius:2px; transform:rotate(45deg) scale(.85); }
+.map-dot.stage-in_progress i, .map-legend .stage-in_progress i { background:linear-gradient(90deg,var(--dot) 50%,var(--surface) 50%); border:2px solid var(--dot); }
+.map-dot.stage-not_started i, .map-legend .stage-not_started i { background:var(--surface); border:2px solid var(--dot); }
+.map-dot.stage-unknown i, .map-legend .stage-unknown i { background:var(--surface); border:2px dashed var(--dot); }
+.map-mark { color:var(--dot); font-weight:600; }
+.map-dot span .map-mark { font:600 12px/1 var(--sans); }
+.map-legend { list-style:none; display:flex; flex-wrap:wrap; gap:var(--s2) var(--s4); margin:0 0 var(--s3); padding:0; font-size:var(--fs-xs); }
+.map-legend li { display:flex; align-items:center; gap:var(--s1); }
+.map-legend i { display:inline-block; width:12px; height:12px; border-radius:50%; background:var(--dot); box-sizing:border-box; flex:none; }
+.map-stages { flex-wrap:wrap; }
+.map-status { margin-block:var(--s1); font-weight:500; }
 .ticket-inspector { border-top:1px solid var(--rule); padding-block:var(--s4); overflow-wrap:anywhere; }
 .ticket-comparison { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:var(--s4); }
 .ticket-comparison article { border-inline-start:2px solid var(--rule); padding-inline-start:var(--s3); }

@@ -76,8 +76,10 @@ const cases = {
   async ticketMap(browser, base, check) {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, permissions: ['clipboard-read', 'clipboard-write'] });
     const page = await ctx.newPage();
+    const stages = [['done', 'Done', 'completed'], ['in_release', 'Ready for UAT', 'reached status'], ['unknown', '', 'last worked']];
     const nodes = ['Cart retry', 'Cart refresh', 'Normalize address'].map((title, i) => ({
       key: 'ABC-' + (1001 + i), title, summary: '', notes: { fix: title }, day: '2026-03-10',
+      stage: stages[i][0], status: stages[i][1], day_kind: stages[i][2], source: 'worklog', basis: 'in your worklog', evidence: [],
     }));
     const edges = [{ a: nodes[0].key, b: nodes[1].key, reasons: [{ kind: 'Shared table', text: 'warehouse / shop.cart' }] }];
     try {
@@ -88,14 +90,21 @@ const cases = {
       await page.getByRole('heading', { name: 'Why these tickets connect' }).waitFor();
       await page.getByRole('button', { name: 'Copy investigation brief' }).click();
       const brief = await page.evaluate(() => navigator.clipboard.readText());
-      check([nodes[0].key, nodes[1].key, 'shop.cart', 'Recorded fix: Cart retry'].every(s => brief.includes(s)),
-        'copy includes both tickets, recorded findings and the evidence connecting them');
+      check([nodes[0].key, nodes[1].key, 'shop.cart', 'Recorded fix: Cart retry', 'Ready for UAT · Release/UAT',
+        'completed 2026-03-10', 'in your worklog'].every(s => brief.includes(s)),
+        'copy includes both tickets, their status, stage, day and basis, recorded findings and the evidence connecting them');
       await page.getByRole('searchbox').fill('address');
       await page.getByRole('combobox').selectOption(nodes[2].key);
-      await page.getByText('No recorded connection to another completed ticket.').waitFor();
+      await page.getByText('No recorded connection to another ticket on the map.').waitFor();
       await page.reload();
       await page.getByRole('heading', { name: 'Normalize address' }).waitFor();
       check(await page.locator('.map-dot').count() === 3, 'standalone ticket survives navigation, search and reload');
+      check(await page.locator('.map-stages button[aria-pressed=true]').innerText() === 'All 3', 'the stage filter starts at All');
+      await page.locator('.map-stages button', { hasText: 'Release/UAT' }).click();
+      check(await page.locator('.map-dot').count() === 1 && await page.locator('.map-dot.stage-in_release').count() === 1,
+        'a stage chip shows only that stage, kept in the address');
+      check(page.url().includes('stage=in_release'), 'the stage filter is in the address');
+      await page.locator('.map-stages button', { hasText: 'All' }).click();
       check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'ticket map fits mobile width');
     } finally { await ctx.close(); }
   },
