@@ -21,6 +21,7 @@ import fnmatch
 import os
 import re
 import shutil
+import threading
 import time
 
 from .. import common
@@ -203,7 +204,7 @@ def write_text(path, text, caller="", newline="\n"):
     except OSError:
         pass
     makedirs(os.path.dirname(path), caller)
-    tmp = "%s.%d.tmp" % (path, os.getpid())
+    tmp = _tmp_name(path)
     with open(tmp, "w", encoding="utf-8", newline=newline) as f:
         f.write(text)
     _replace_retry(tmp, path)
@@ -213,10 +214,15 @@ def write_text(path, text, caller="", newline="\n"):
 def write_bytes(path, data, caller=""):
     check(path, caller=caller)
     makedirs(os.path.dirname(path), caller)
-    tmp = "%s.%d.tmp" % (path, os.getpid())
+    tmp = _tmp_name(path)
     with open(tmp, "wb") as f:
         f.write(data)
     _replace_retry(tmp, path)
+
+
+def _tmp_name(path):
+    # per process and thread: two dashboard threads writing one file (two MCP checks at once) never share a temp file
+    return "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
 
 
 def _replace_retry(tmp, path):

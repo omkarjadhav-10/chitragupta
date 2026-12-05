@@ -131,6 +131,31 @@ class Updates(ViewBase):
                          [i["id"] for i in reply["result"]["structuredContent"]["items"]])
 
 
+class TaskAttention(ViewBase):
+    """A task's attention item names its exact attempt, and the Updates read links it to the ticket's Plan & verify tab
+    at that attempt, task view and section (what Today's rows open). Branch and release items carry no task."""
+
+    def test_task_items_carry_their_attempt_and_a_plan_tab_link(self):
+        from chitragupta.dashboard import api
+        rec = {"id": "w_" + "a" * 24, "binding": {"location": "C:/work/shop-api", "ticket": "ABC-1001"},
+               "overlays": {"execution_status_unknown": {"reason": "Handoff outcome unknown", "at": "2026-01-01T09:00:00"}},
+               "jobs": {"j1": {"status": "outcome_unknown"}}}
+        with mock.patch.object(api, "_ticket_records", return_value={}):
+            found, left = views._attention_items({}, [], {"ABC-1001": [rec]})
+        by = {i["kind"]: i for i in found}
+        self.assertEqual(by["workflow"]["task"], {"workflow": rec["id"], "repository": "shop-api", "view": "handoff",
+                                                  "section": "outcome"})
+        self.assertEqual((by["job"]["task"]["view"], by["job"]["task"]["section"]), ("plan", "job"))
+        self.assertEqual(views.task_link("ABC-1001", by["workflow"]["task"]),
+                         "#/tickets/ABC-1001?tab=plan&w=%s&view=handoff&section=outcome" % rec["id"])
+        raw = list(found) + items(1)
+        with mock.patch.object(views, "_attention_items", lambda cfg, rows, idx: (list(raw), 0)):
+            out = self.read("attention")
+        links = {i["kind"]: i["links"] for i in out["items"]}
+        self.assertEqual(links["workflow"]["task"], views.task_link("ABC-1001", by["workflow"]["task"]))
+        self.assertIsNone(links["alert"]["task"], "a branch alert names no task")
+
+
 class BrowserGuard(unittest.TestCase):
     def test_only_the_loopback_dashboard_at_its_port_is_accepted(self):
         ok = ("http://127.0.0.1:7419/", "http://127.0.0.1:7419/#/companion?w=w_" + "a" * 64 + "&view=plan",

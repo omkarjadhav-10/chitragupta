@@ -65,23 +65,29 @@ export function Status({ kind, children, quiet }) {
 }
 
 // ------------------------------------------------------------------ copy
+// Success is shown only once the clipboard confirms it; focus stays on the button. When the clipboard refuses, the
+// text appears beside the button, selectable, so it can still be copied by hand.
 export function CopyButton({ text, label, what, quiet, primary, kbd }) {
   const [done, setDone] = useState(false);
+  const [failed, setFailed] = useState(false);
   const timer = useRef(0);
   useEffect(() => () => clearTimeout(timer.current), []);
   const go = (e) => {
     e.preventDefault();
     copyText(text == null ? '' : String(text)).then(() => {
       setDone(true);
+      setFailed(false);
       toast('Copied' + (what ? ' ' + what : '') + ' to the clipboard', 'ok');
       clearTimeout(timer.current);
       timer.current = setTimeout(() => setDone(false), 1600);
-    }, () => toast("Couldn't copy. Select the text and press Ctrl+C.", 'bad'));
+    }, () => { setFailed(true); toast("Couldn't copy. The text is shown beside the button: select it and press Ctrl+C.", 'bad'); });
   };
   const word = done ? 'Copied' : (label || 'Copy');
   return html`<button type="button" class=${'btn copy' + (quiet ? ' quiet' : '') + (primary ? ' primary' : '') + (done ? ' done' : '')}
     onClick=${go} aria-label=${quiet ? word + (what ? ' ' + what : '') : null}>
-    <${Icon} name=${done ? 'check' : 'copy'} size=${15} />${quiet ? null : html`<span>${word}</span>`}${kbd ? html`<kbd>${kbd}</kbd>` : null}</button>`;
+    <${Icon} name=${done ? 'check' : 'copy'} size=${15} />${quiet ? null : html`<span>${word}</span>`}${kbd ? html`<kbd>${kbd}</kbd>` : null}</button>
+    ${failed ? html`<textarea class="copy-fallback" readonly rows="2" aria-label=${'Text to copy' + (what ? ': ' + what : '')}
+      onFocus=${(e) => e.currentTarget.select()} value=${text == null ? '' : String(text)}></textarea>` : null}`;
 }
 
 export function CodeBlock({ code, label, what }) {
@@ -159,6 +165,29 @@ export function Dialog({ open, title, onClose, children, wide, className }) {
     ${open ? html`<div class="dlg-in"><div class="dlg-head"><h2 id="dlg-title">${title}</h2>
       <button type="button" class="btn quiet icon" onClick=${() => ref.current.close()} aria-label="Close"><${Icon} name="close" /></button></div>${children}</div>` : null}
   </dialog>`;
+}
+
+// ------------------------------------------------------------------ menu (a labelled group of actions behind one button)
+// Opens with a title and focus on its first action; Escape or a click outside closes it and gives focus back to the
+// button. A dialog opened from inside (Share…) keeps the menu open beneath it, so Escape closes the dialog first.
+export function Menu({ id, label, title, children }) {
+  const [open, setOpen] = useState(false);
+  const btn = useRef(null), panel = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const first = panel.current && panel.current.querySelector('a[href], button:not([disabled])');
+    if (first) first.focus();
+    const away = (e) => { if (!e.target.closest || (!e.target.closest('#' + id) && !e.target.closest('dialog'))) setOpen(false); };
+    document.addEventListener('pointerdown', away);
+    return () => document.removeEventListener('pointerdown', away);
+  }, [open]);
+  const close = () => { setOpen(false); if (btn.current) btn.current.focus(); };
+  const key = (e) => { if (open && e.key === 'Escape' && !document.querySelector('dialog[open]')) { e.preventDefault(); e.stopPropagation(); close(); } };
+  return html`<div class="menu" id=${id} onKeyDown=${key}>
+    <button ref=${btn} type="button" class="btn" aria-haspopup="true" aria-expanded=${open ? 'true' : 'false'} aria-controls=${id + '-panel'}
+      onClick=${() => setOpen(!open)}>${label}<${Icon} name=${open ? 'up' : 'down'} size=${14} /></button>
+    <div class="menu-panel" id=${id + '-panel'} role="group" aria-labelledby=${id + '-title'} hidden=${!open} ref=${panel}>
+      <p class="menu-title" id=${id + '-title'}>${title}</p>${children}</div></div>`;
 }
 
 // ------------------------------------------------------------------ sortable table with optional virtual scrolling

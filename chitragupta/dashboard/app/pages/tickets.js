@@ -1,83 +1,16 @@
-// Tickets: a filterable, sortable list; and one ticket with a sticky header and tabs (Overview · Branches & PRs ·
-// DB flow · Requests · Queries · Artifacts · Timeline · Notes), plus the export links.
-import { useEffect, useMemo, useRef, useState } from '/vendor/hooks.module.js';
+// Tickets: a filterable, sortable list (title, checkpoint or blocker, next action); and one ticket workspace with a
+// header (goal, key, Jira status, task stage, attempts, an Actions menu) and three tabs: Overview (where it stands, the
+// brief, your notes, delivery details: the earlier Branches & PRs and Notes tabs), Plan & verify (the Companion's task
+// view, embedded) and Evidence (requirements and findings with their sources; Requests, DB flow, Queries, Artifacts
+// and Timeline grouped by the question they answer). Every earlier ?tab= address still opens its exact section.
+import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
-import { useApi, fmtMin, fmtTs, fmtDay, setParams, href, plural, isHttp, EXPORT, parseDay, isoDay, notYours } from '../lib/core.js';
-import { Icon, Status, CopyButton, CodeBlock, Empty, Load, PageHead, TicketLink, Chip, Tabs, TabPanel, DataTable, Markdown, Diagram, Scroll } from '../lib/ui.js';
+import { useApi, fmtMin, fmtTs, fmtDay, setParams, href, plural, isHttp, EXPORT, parseDay, isoDay, notYours, route as routeStore, parseRoute } from '../lib/core.js';
+import { Icon, Status, CopyButton, CodeBlock, Empty, Load, PageHead, TicketLink, Chip, Tabs, TabPanel, DataTable, Markdown, Diagram, Scroll, Skeleton, Menu } from '../lib/ui.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 import { ShareButton } from '../lib/share.js';
 import { Brief, BriefMeta } from './brief.js';
 import { ReleasePlan, ReleaseLine } from '../lib/release.js';
-
-// ------------------------------------------------------------------ list
-const SINCE = [['', 'Any time'], ['7', '7 days'], ['30', '30 days'], ['90', '90 days']];
-function sinceDay(n) { const d = new Date(); d.setDate(d.getDate() - n); return isoDay(d); }
-function filterTickets(list, p) {
-  const q = (p.q || '').trim().toLowerCase();
-  return list.filter((t) => (!q || (t.key + ' ' + t.title + ' ' + (t.title_hint || '') + ' ' + t.tldr).toLowerCase().indexOf(q) >= 0)
-    && (!p.status || (t.status || 'No status') === p.status)
-    && (!p.repo || (t.repos || []).indexOf(p.repo) >= 0)
-    && (!p.alerts || ((t.alerts || []).length && !notYours(t.ownership)))
-    && (!p.mine || (t.ownership && t.ownership.current))
-    && (!p.since || (t.last || '') >= sinceDay(+p.since)));
-}
-// Why a ticket is (or isn't) yours, in words: profile.Policy's state. Unknown says nothing (no Jira account / no card).
-const OWN = { assigned: 'Yours: assigned to you in Jira', included: 'Yours: included by you', reassigned: 'Reassigned in Jira: your earlier work is kept',
-  other: 'Assigned to someone else in Jira', unassigned: 'Unassigned in Jira' };
-function Ownership({ o }) {
-  const label = o && OWN[o.state];
-  return label ? html`<div class="muted small" title=${o.reason || ''}>${label}</div>` : null;
-}
-function counts(list, f) {
-  const m = {};
-  list.forEach((t) => [].concat(f(t)).forEach((v) => { m[v] = (m[v] || 0) + 1; }));
-  return Object.keys(m).sort((a, b) => m[b] - m[a] || a.localeCompare(b)).map((k) => [k, m[k]]);
-}
-function TicketFilters({ list, p }) {
-  const statuses = counts(list, (t) => t.status || 'No status');
-  const repos = counts(list, (t) => t.repos || []);
-  const active = p.q || p.status || p.repo || p.alerts || p.since || p.mine;
-  return html`<div class="ticket-filters">
-      <label class="sr" for="tk-q">Filter tickets</label>
-      <input id="tk-q" type="search" placeholder="Filter by key, title or summary" value=${p.q || ''} autocomplete="off"
-        onInput=${(e) => setParams({ q: e.currentTarget.value })} />
-      <label>Last active<select value=${p.since || ''} onChange=${(e) => setParams({ since: e.currentTarget.value })}>${SINCE.map(([v, l]) => html`<option key=${v} value=${v}>${l}</option>`)}</select></label>
-      <label>Status<select value=${p.status || ''} onChange=${(e) => setParams({ status: e.currentTarget.value })}><option value="">Any status</option>${statuses.map(([v, n]) => html`<option key=${v} value=${v}>${v} (${n})</option>`)}</select></label>
-      <label>Repo<select value=${p.repo || ''} onChange=${(e) => setParams({ repo: e.currentTarget.value })}><option value="">Any repo</option>${repos.map(([v, n]) => html`<option key=${v} value=${v}>${v} (${n})</option>`)}</select></label>
-      <label class="check"><input type="checkbox" checked=${!!p.alerts} onChange=${(e) => setParams({ alerts: e.currentTarget.checked ? '1' : '' })} />Only those that need you</label>
-      <label class="check"><input type="checkbox" checked=${!!p.mine} onChange=${(e) => setParams({ mine: e.currentTarget.checked ? '1' : '' })} />Only mine now</label>
-      ${active ? html`<button type="button" class="btn quiet" onClick=${() => setParams({ q: '', status: '', repo: '', alerts: '', since: '', mine: '' })}><${Icon} name="close" size=${15} />Clear filters</button>` : null}
-    </div>`;
-}
-
-export function TicketsPage({ route }) {
-  const res = useApi('/api/tickets');
-  const p = route.params;
-  useEffect(() => { document.title = 'Tickets · Chitragupta'; pageKeys.set({}); }, []);
-  const all = (res.data && res.data.tickets) || [];
-  const shown = useMemo(() => filterTickets(all, p), [all, p.q, p.status, p.repo, p.alerts, p.since, p.mine]);
-  const cols = [
-    { id: 'key', label: 'Ticket', value: (t) => t.key, render: (t) => html`<${TicketLink} k=${t.key} />${(t.alerts || []).length ? html` <${Icon} name="warn" size=${15} label=${plural(t.alerts.length, 'delivery alert')} />` : null}
-      ${(t.reminders || []).length ? html`<div><${Chip} icon="release" title=${t.reminders.map((r) => r.text).join(' | ')}>${plural(t.reminders.length, 'reminder')}</${Chip}></div>` : null}
-      <${Ownership} o=${t.ownership} />` },
-    { id: 'title', label: 'Title', cls: 'wide', value: (t) => (t.title || '').toLowerCase(), render: (t) => html`<div>${t.title || html`<${Hint} t=${t} />`}</div>${t.tldr ? html`<div class="muted small">${t.tldr.length > 120 ? t.tldr.slice(0, 117) + '…' : t.tldr}</div>` : null}` },
-    { id: 'status', label: 'Status and repos', hideSm: true, value: (t) => t.status || '', render: (t) => html`${t.status ? html`<${StatusChips} t=${t} />` : html`<span class="muted">No status</span>`}
-      ${(t.repos || []).length ? html`<div class="muted small" style="margin-top:4px;overflow-wrap:anywhere">${t.repos.join(', ')}</div>` : null}` },
-    { id: 'last', label: 'Last active', hideSm: true, value: (t) => t.last || '', render: (t) => html`<span class="nowrap">${t.last ? fmtDay(t.last, true) : '—'}</span>` },
-    { id: 'minutes', label: 'Time', num: true, value: (t) => t.minutes, render: (t) => fmtMin(t.minutes) },
-    { id: 'findings', label: 'Findings', num: true, hideSm: true, value: (t) => (t.counts || {}).findings || 0, render: (t) => (t.counts || {}).findings || 0 },
-    { id: 'requests', label: 'Requests', num: true, hideSm: true, value: (t) => (t.counts || {}).requests || 0, render: (t) => (t.counts || {}).requests || 0 },
-  ];
-  return html`<${Desk} className="tickets-desk">
-    <${PageHead} title="Tickets" sub=${res.data ? (shown.length === all.length ? plural(all.length, 'ticket') : shown.length + ' of ' + plural(all.length, 'ticket')) + ', newest activity first' : ''} />
-    <${TicketFilters} list=${all} p=${p} />
-    <${Load} res=${res} lines=${10}>${() => (all.length
-      ? html`<p class="sr" aria-live="polite">${shown.length} tickets shown</p>
-        <${DataTable} columns=${cols} rows=${shown} rowKey=${(t) => t.key} caption="Tickets" virtual sort=${{ id: 'last', dir: 'desc' }}
-          empty=${html`<${Empty} title="No ticket matches these filters">Clear the filters above, or search everything with Ctrl K.</${Empty}>`} />`
-      : html`<${Empty} title="No tickets recorded yet" icon="tickets">Work on a branch or mention a ticket key in Claude Code, and the ticket appears here.</${Empty}>`)}</${Load}>
-  </${Desk}>`;
-}
 
 // ------------------------------------------------------------------ branches & PRs (tk.git from branch tracking)
 const DSYM = { in: '✓', same: '✓', squash: '✓', open: '…', missing: '✗', reverted: '↩', check: '?' };
@@ -161,7 +94,7 @@ function Hint({ t }) {
   return t.title_hint ? html`<span class="muted small" title="A guess from the work or the branch name, not the Jira title">hint: ${t.title_hint}</span>` : '—';
 }
 // The Jira status and the status inferred from the work, each labelled; never one passed off as the other.
-function StatusChips({ t }) {
+export function StatusChips({ t }) {
   const js = t.jira_status, inf = t.status_inferred;
   if (!js && !inf) return t.status ? html`<${Chip} title="Status">${t.status}</${Chip}>` : null;
   return html`${js ? html`<${Chip} title="Jira status">Jira: ${js}</${Chip}>` : null}
@@ -240,9 +173,22 @@ function CoreRecords({ t, jump, tabHref }) {
       ${!EXPORT ? html`<${RecordedKind} t=${t} kind=${kind} />` : null}</section>`)}
     ${!EXPORT ? html`<${RecordedKind} t=${t} kind="files" />` : null}`;
 }
-function Overview({ t, jump, tabHref }) {
-  return html`<${Brief} t=${t} jump=${jump} tabHref=${tabHref} />
-    ${t.focused ? html`<${CoreRecords} t=${t} jump=${jump} tabHref=${tabHref} />` : null}
+// Overview: where the work stands (goal, checkpoint, changes since review, next action), then the brief, your notes
+// and the delivery details (Branches & PRs with the release plan), each fold loading its detail when opened; the
+// ticket's key queries, tables and APIs and every finding sit one click below (open in an export).
+function Overview({ t, jump, tabHref, task, fold }) {
+  const core = t.core || {};
+  const n = (t.queries || []).length + (core.tables || []).length + (core.apis || []).length;
+  const g = t.git || {};
+  const nb = Object.values(g.repos || {}).reduce((a, e) => a + (e.branches || []).length, 0);
+  return html`<${Resume} t=${t} task=${task} jump=${jump} />
+    <${Brief} t=${t} jump=${jump} tabHref=${tabHref} />
+    ${fold('notes', 'Your notes', null, () => html`<${Notes} t=${t} />`)}
+    ${fold('delivery', 'Delivery: branches, PRs and release', (t.lazy && !EXPORT && !t.git_loaded ? (t.record_counts || {}).branches : nb) || null,
+      () => html`<${ReleasePlan} plan=${t.release_plan} brief=${t.release_brief} k=${t.key} /><${GitTab} g=${t.git} />`,
+      (g.alerts || []).length > 0 || ((t.release_plan || {}).reminders || []).some((r) => r.severity === 'alert'))}
+    ${t.focused ? html`<details class="more core-records" open=${EXPORT}><summary>Queries, tables and APIs${n ? ' (' + n + ')' : ''}</summary>
+      <${CoreRecords} t=${t} jump=${jump} tabHref=${tabHref} /></details>` : null}
     ${!(EXPORT && t.focused) ? html`<${AllFindings} t=${t} />` : null}`;
 }
 // Items recorded under this ticket that may be another ticket's (K8): never moved, resolved with an inbox line.
@@ -305,7 +251,7 @@ function Artifacts({ list }) {
 function Timeline({ days }) {
   if (!days.length) return html`<${Empty} title="No days recorded yet" icon="day" />`;
   return html`<${Scroll} label="Timeline"><table><caption class="sr">Days worked on this ticket</caption><thead><tr><th scope="col">Day</th><th scope="col" class="num">Time</th><th scope="col">What happened</th></tr></thead>
-    <tbody>${days.map((d) => html`<tr key=${d.day}><td class="nowrap">${EXPORT ? fmtDay(d.day, true) : html`<a href=${'#/day/' + d.day}>${fmtDay(d.day, true)}</a>`}</td><td class="num">${fmtMin(d.minutes)}</td><td>${d.line}</td></tr>`)}</tbody></table></${Scroll}>`;
+    <tbody>${days.map((d) => html`<tr key=${d.day}><td class="nowrap">${EXPORT ? fmtDay(d.day, true) : html`<a href=${href('worklog', '', { date: d.day })}>${fmtDay(d.day, true)}</a>`}</td><td class="num">${fmtMin(d.minutes)}</td><td>${d.line}</td></tr>`)}</tbody></table></${Scroll}>`;
 }
 function Notes({ t }) {
   const paths = Object.keys(t.paths || {});
@@ -322,8 +268,162 @@ function DbFlow({ df }) {
   return html`${df.qa_trace ? html`<p class="small muted">QA worked example from ${df.qa_trace.env || 'QA'}${df.qa_trace.fetched_at ? ', fetched ' + fmtTs(df.qa_trace.fetched_at) : ''}.</p>` : null}<${Markdown} text=${df.markdown} />`;
 }
 
-const TABS = ['overview', 'branches', 'dbflow', 'requests', 'queries', 'artifacts', 'timeline', 'notes'];
+// ------------------------------------------------------------------ one ticket: three tabs
+// Overview · Plan & verify · Evidence. The earlier tab addresses keep working: each opens its new tab with the exact
+// section unfolded (and the address is rewritten in place to the new one, so a reload keeps it open).
+const TABS = ['overview', 'plan', 'evidence'];
+const LEGACY_TABS = { branches: ['overview', 'delivery'], notes: ['overview', 'notes'], dbflow: ['evidence', 'dbflow'],
+  requests: ['evidence', 'requests'], queries: ['evidence', 'queries'], artifacts: ['evidence', 'artifacts'], timeline: ['evidence', 'timeline'] };
+// The folds whose detail loads on demand (`/api/tickets/<KEY>?section=`), and the section each reads.
+const SECTION_OF = { delivery: 'branches', notes: 'notes', dbflow: 'dbflow', requests: 'requests', artifacts: 'artifacts' };
+export function placeOf(p) {
+  const legacy = LEGACY_TABS[p.tab];
+  if (legacy) return { tab: legacy[0], open: legacy[1] };
+  return { tab: TABS.indexOf(p.tab) >= 0 ? p.tab : 'overview', open: p.open || '' };
+}
 function Plain({ children }) { return children; }
+// The claim a reader leaves from when an evidence link moves them: its own id, or its section's heading.
+function claimOf(el) {
+  if (!el || !el.closest) return '';
+  const own = el.closest('li[id], .step[id], [data-claim]');
+  if (own && own.id) return own.id;
+  const sec = el.closest('section, li');
+  const h = sec && (sec.id ? sec : sec.querySelector('h2[id], h3[id], [id]'));
+  return h ? h.id : '';
+}
+// A Companion address becomes this ticket's Plan & verify tab with the same task, view and section.
+function taskHref(key, target) {
+  if (!target || target.indexOf('#/companion?') !== 0) return target || '';
+  const q = new URLSearchParams(target.slice('#/companion?'.length));
+  if (q.get('view') === 'updates') return target;
+  const out = { tab: 'plan' };
+  ['w', 'view', 'section'].forEach((k) => { if (q.get(k)) out[k] = q.get(k); });
+  return href('tickets', key, out);
+}
+// A missing release decision that blocks the work: it leads the checkpoint.
+function releaseBlock(t) {
+  return ((t.release_plan || {}).reminders || []).find((r) => r.severity === 'alert' || r.kind === 'mapping') || null;
+}
+
+// Goal -> checkpoint -> changes since review -> next action, from the brief and (when the ticket has a task) the
+// Companion's saved checkpoint. One filled action at most.
+function Resume({ t, task, jump }) {
+  const sum = (t.brief || {}).summary;
+  const sec = (id) => sum && (sum.sections || []).find((s) => s.id === id);
+  const first = (s) => (s && (s.claims || [])[0] ? s.claims[0].text : '');
+  const goal = first(sec('problem')) || t.tldr || t.title || '';
+  const wc = task && task.wc, na = task && task.next;
+  const rel = releaseBlock(t);
+  const stale = (t.brief || {}).stale;
+  const last = (t.timeline || []).slice().sort((a, b) => (a.day < b.day ? 1 : -1))[0];
+  const k = t.key;
+  const planHref = href('tickets', k, Object.assign({ tab: 'plan' }, task && task.w ? { w: task.w } : {}));
+  const next = na && na.label ? html`<strong>${na.label}</strong>${na.text ? ' · ' + na.text : ''}` : first(sec('next_action')) || 'Not recorded yet';
+  return html`<section class="tk-resume" aria-labelledby="tk-resume-h"><h2 id="tk-resume-h" class="tk-resume-h">Where it stands</h2>
+    <dl class="tk-resume-dl">
+      <dt>Goal</dt><dd>${goal || 'Not recorded yet'}</dd>
+      <dt>Checkpoint</dt><dd>${rel ? html`<p class="tk-rel-block"><${Status} kind="warn">Release decision needed</${Status}> ${rel.text}
+          ${EXPORT ? null : html` <a href=${href('tickets', k, { open: 'delivery', item: 'release-plan' })} onClick=${(e) => { e.preventDefault(); jump('branches', 'release-plan'); }}>Review the release plan</a>`}</p>` : null}
+        ${wc ? html`<span>Task · ${wc.stage_label}${wc.summary ? ': ' + wc.summary : ''}</span> <span class="muted small">· ${wc.repository} · saved ${fmtTs(wc.checkpoint && wc.checkpoint.at)}</span>`
+          : last ? html`<span>Last worked ${fmtDay(last.day, true)}${last.line ? ': ' + last.line : ''}</span>` : html`<span class="muted">No checkpoint recorded yet</span>`}</dd>
+      <dt>Changes since review</dt><dd>${wc ? (wc.unread ? (EXPORT ? plural(wc.unread, 'change') : html`<a href=${href('tickets', k, { tab: 'plan', w: task.w, view: 'resume', section: 'changes' })}>${plural(wc.unread, 'change')} since your last review</a>`)
+          : 'Nothing new since your last review')
+        : stale ? 'New findings since ' + fmtTs(stale.since) + (stale.new ? ' (' + plural(stale.new, 'item') + ')' : '') : html`<span class="muted">No task review recorded</span>`}</dd>
+      <dt>Next action</dt><dd>${next}</dd>
+    </dl>
+    ${EXPORT ? null : html`<p class="tk-resume-go">${na && na.target && wc ? html`<a class="btn primary" href=${taskHref(k, na.target)}>${na.label}</a>`
+      : html`<a class="btn" href=${planHref}>${wc ? 'Open Plan & verify' : 'Plan this work'}</a>`}</p>`}
+  </section>`;
+}
+
+// ------------------------------------------------------------------ Evidence: by the question each source supports
+const PLAN_KIND = { Covered: 'ok', Partial: 'warn', Missing: 'bad', Unverified: 'info' };
+const IMPL_KIND = { Linked: 'ok', Partial: 'warn', 'Unverified association': 'warn', None: 'off' };
+const VER_KIND = { 'Verified within recorded scope': 'ok', Partial: 'warn', Failed: 'bad', 'Historical only': 'warn', Unverified: 'info' };
+function stateOf(r, dim) { return (((r.statuses || {}).combined || {})[dim] || {}).state || 'Unknown'; }
+function ReqClaims({ k, graph, task }) {
+  const link = html`<a href=${'#/graph?ticket=' + encodeURIComponent(k)}>Open the evidence graph</a>`;
+  if (EXPORT) return html`<p class="small muted">Requirement traces live in the dashboard's evidence graph; they are not part of this export.</p>`;
+  if (!graph.data) return graph.error ? html`<p class="small muted">Requirement traces are not available: ${graph.error.message}. ${link}</p>` : html`<${Skeleton} lines=${2} />`;
+  const rows = graph.data.rows || [];
+  if (!rows.length) return html`<p class="small muted">${graph.data.next_action || 'No requirement traced for this ticket yet.'} ${link}</p>`;
+  const verify = task && task.w ? href('tickets', k, { tab: 'plan', w: task.w, view: 'verify', section: 'ledger' }) : '';
+  return html`<ul class="ev-list">${rows.map((r) => html`<li key=${r.id} class="ev-claim" id=${'ev-req-' + r.id} tabindex="-1">
+      <p class="ev-what"><strong>${r.alias || r.id}</strong> ${r.text || ''}</p>
+      <p class="ev-says"><span><span class="ev-l">Plan coverage</span> <${Status} kind=${PLAN_KIND[stateOf(r, 'plan_coverage')] || 'info'} quiet>${stateOf(r, 'plan_coverage')}</${Status}></span>
+        <span><span class="ev-l">Implementation evidence</span> <${Status} kind=${IMPL_KIND[stateOf(r, 'implementation')] || 'info'} quiet>${stateOf(r, 'implementation')}</${Status}></span>
+        <span><span class="ev-l">Verification</span> <${Status} kind=${VER_KIND[stateOf(r, 'verification')] || 'info'} quiet>${stateOf(r, 'verification')}</${Status}></span></p>
+      <p class="ev-src small"><a href=${'#/graph?ticket=' + encodeURIComponent(k) + '&req=' + encodeURIComponent(r.id)}>${(r.alias || r.id) + ' · requirement trace'}</a>
+        ${verify ? html` · <a href=${verify}>${(r.alias || r.id) + ' · verification ledger'}</a>` : null}</p></li>`)}</ul>
+    ${graph.data.more_available || graph.data.next_cursor ? html`<p class="small muted">More requirements in the graph. ${link}</p>` : null}`;
+}
+const CLAIM_KINDS = ['root_cause', 'finding', 'fix', 'decision', 'blocker', 'repro_test'];
+function FindingClaims({ t, jump }) {
+  const cur = (t.findings || []).filter((i) => !i.archived && !i.review && i.status !== 'superseded' && i.status !== 'done' && CLAIM_KINDS.indexOf(i.kind) >= 0);
+  if (!cur.length) return html`<p class="small muted">No current findings recorded yet.</p>`;
+  const shown = cur.slice(0, 8);
+  return html`<ul class="ev-list">${shown.map((i) => {
+    const src = [].concat(i.evidence || [])[0] || i.ref || '';
+    const label = (KIND[i.kind] || i.kind).replace(/s$/, '') + (i.date ? ' · ' + fmtDay(i.date, true) : '');
+    return html`<li key=${i.id} class="ev-claim" id=${'ev-i-' + i.id} tabindex="-1">
+      <p class="ev-what"><strong>${KIND[i.kind] ? (KIND[i.kind] === 'Findings' ? 'Finding' : KIND[i.kind]) : i.kind}</strong> ${i.title}</p>
+      ${i.detail ? html`<p class="ev-says small">${i.detail.length > 160 ? i.detail.slice(0, 157) + '…' : i.detail}</p>` : null}
+      <p class="ev-src small">${src ? html`<span class="mono">${src}</span> · ` : null}<a href=${href('tickets', t.key, { item: 'i-' + i.id })}
+        onClick=${(e) => { e.preventDefault(); jump('overview', 'i-' + i.id); }}>${label}</a></p></li>`;
+  })}</ul>
+  ${cur.length > shown.length ? html`<p class="small"><a href=${href('tickets', t.key, { item: 'all-findings' })} onClick=${(e) => { e.preventDefault(); jump('overview', 'all-findings'); }}>All findings (${cur.length})</a></p>` : null}`;
+}
+const QUESTIONS = [['How was it reproduced?', [['requests', 'Requests'], ['dbflow', 'DB flow']]],
+  ['What does the data show?', [['queries', 'Queries']]], ['What was produced?', [['artifacts', 'Artifacts']]],
+  ['When did the work happen?', [['timeline', 'Timeline']]]];
+function EvidenceTab({ t, fold, jump, graph, task }) {
+  const c = t.counts || {}, pend = (id) => t.lazy && !EXPORT && !t['_' + id];
+  const count = { requests: pend('requests') ? c.requests : t.requests.steps.length, dbflow: null,
+    queries: t.queries.filter((q) => q.sent !== false).length, artifacts: pend('artifacts') ? c.artifacts : t.artifacts.length, timeline: t.timeline.length };
+  const epic = t.epic ? html`<${Empty} title=${t.epic_note} icon="info">Open a child ticket from the Overview for its DB flow, requests and queries.</${Empty}>` : null;
+  const body = {
+    requests: () => (t.epic ? epic : html`<${Requests} rq=${t.requests} />`),
+    dbflow: () => (t.epic ? epic : html`<${DbFlow} df=${t.dbflow} />`),
+    queries: () => (t.epic ? epic : html`<${Queries} qs=${t.queries} t=${t} />`),
+    artifacts: () => html`<${Artifacts} list=${t.artifacts} />`,
+    timeline: () => html`<${Timeline} days=${t.timeline} />`,
+  };
+  const verify = task && task.w ? href('tickets', t.key, { tab: 'plan', w: task.w, view: 'verify', section: 'ledger' }) : href('tickets', t.key, { tab: 'plan' });
+  return html`<div class="ev">
+    <section class="ev-q" aria-labelledby="ev-req-h"><h2 id="ev-req-h">Which requirements hold?</h2><${ReqClaims} k=${t.key} graph=${graph} task=${task} /></section>
+    <section class="ev-q" aria-labelledby="ev-find-h"><h2 id="ev-find-h">What did the work find?</h2><${FindingClaims} t=${t} jump=${jump} /></section>
+    ${QUESTIONS.map(([q, parts], n) => html`<section class="ev-q" key=${q} aria-labelledby=${'ev-q' + n}><h2 id=${'ev-q' + n}>${q}</h2>
+      ${parts.map(([id, label]) => html`<div key=${id}>${fold(id, label, count[id], body[id])}</div>`)}</section>`)}
+    <section class="ev-q" aria-labelledby="ev-dv-h"><h2 id="ev-dv-h">Is it delivered and verified?</h2>
+      <ul class="ev-links small"><li><a href=${href('tickets', t.key, { open: 'delivery' })} onClick=${(e) => { e.preventDefault(); jump('branches', null); }}>Delivery details · branches, PRs and release</a></li>
+        ${EXPORT ? null : html`<li><a href=${verify}>Verification · Plan & verify</a></li>`}</ul></section>
+    ${EXPORT ? null : html`<p class="ev-graph"><a class="btn" href=${'#/graph?ticket=' + encodeURIComponent(t.key)} title="Each requirement traced to plan, code, tests, pull requests and release">Open the evidence graph</a></p>`}
+  </div>`;
+}
+
+// ------------------------------------------------------------------ Plan & verify: the Companion's task view, embedded
+// Loaded when the tab opens (the Companion module stays out of the first load); an export has no task data.
+function PlanVerify({ k, params }) {
+  const [mod, setMod] = useState(null), [err, setErr] = useState(false), [n, setN] = useState(0);
+  useEffect(() => {
+    if (EXPORT) return undefined;
+    let live = true;
+    import('./companion.js').then((m) => { if (live) setMod(m); }, () => { if (live) setErr(true); });
+    return () => { live = false; };
+  }, [n]);
+  if (EXPORT) return html`<${Empty} title="Plan & verify is not part of this export" icon="info">Open ${k} in the dashboard for its task, plan versions, handoff and verification.</${Empty}>`;
+  if (err) return html`<p role="alert">The Plan & verify view could not load. <button type="button" class="btn" onClick=${() => { setErr(false); setN(n + 1); }}>Retry</button></p>`;
+  if (!mod) return html`<${Skeleton} lines=${5} />`;
+  return html`<${mod.TicketTask} ticket=${k} params=${params} />`;
+}
+
+// Several attempts (a task per repository): each with its repository and saved checkpoint, chosen explicitly.
+function Attempts({ list, w }) {
+  if (!list || list.length < 2) return null;
+  return html`<div class="tk-attempts" role="group" aria-labelledby="tk-att-h"><p id="tk-att-h" class="small"><strong>${list.length} attempts</strong> · choose one; choosing only changes what you look at</p>
+    <ul>${list.map((c) => html`<li key=${c.workflow}><button type="button" class=${'btn' + (c.workflow === w ? ' on' : ' quiet')} aria-pressed=${c.workflow === w ? 'true' : 'false'}
+      onClick=${() => setParams({ w: c.workflow, view: '', section: '' })}>${c.repository} · ${c.stage_label || c.stage} · saved ${fmtTs(c.saved_at)}</button></li>`)}</ul></div>`;
+}
 
 // Only this slim bar stays in view: the tabs, plus the key and title once the page heading has scrolled away. The
 // full header above it scrolls normally, so a small window keeps most of its height for the content.
@@ -354,22 +454,36 @@ export function TicketPage({ route }) {
   const res = useApi('/api/tickets/' + encodeURIComponent(key));
   const list = useApi(EXPORT ? null : '/api/tickets');
   const [railQ, setRailQ] = useState('');
-  const [expTab, setExpTab] = useState('overview');  // an export file has no router: tabs live in component state
-  const tab = EXPORT ? expTab : TABS.indexOf(route.params.tab) >= 0 ? route.params.tab : 'overview';
-  const setTab = EXPORT ? setExpTab : (id) => setParams({ tab: id === 'overview' ? '' : id });
+  const [exp, setExp] = useState({ tab: 'overview', open: '' });  // an export file has no router: its place lives in component state
+  const place = EXPORT ? exp : placeOf(route.params);
+  const tab = place.tab;
+  const [opened, setOpened] = useState(() => new Set(place.open ? [place.open] : []));
   useEffect(() => { document.title = key + ' · Chitragupta'; }, [key]);
-  // An evidence chip or an "All details" link: switch tab, then show the element (opening the details around it).
-  const tabHref = (id) => (EXPORT ? '#' : href('tickets', key, Object.assign({}, route.params, { tab: id === 'overview' ? '' : id })));
-  const jump = (id, el) => {
-    setTab(id);
+  // An earlier tab address (?tab=branches, …) is rewritten in place to its new tab and open section.
+  useEffect(() => {
+    const l = LEGACY_TABS[route.params.tab];
+    if (l && !EXPORT) setParams({ tab: l[0] === 'overview' ? '' : l[0], open: l[1] });
+  }, [route.params.tab]);
+  useEffect(() => { if (place.open) setOpened((o) => (o.has(place.open) ? o : new Set([...o, place.open]))); }, [place.open]);
+  const setTab = EXPORT ? (id) => setExp((e) => Object.assign({}, e, { tab: id })) : (id) => setParams({ tab: id === 'overview' ? '' : id, open: '', item: '' });
+  const toggle = (id, on) => {
+    if (on === opened.has(id)) return;
+    setOpened((o) => { const n = new Set(o); if (on) n.add(id); else n.delete(id); return n; });
+    if (!EXPORT) setParams({ open: on ? id : (route.params.open === id ? '' : route.params.open || '') });
+  };
+  const tabHref = (id) => {
+    if (EXPORT) return '#';
+    const pl = placeOf({ tab: id });
+    return href('tickets', key, { tab: pl.tab === 'overview' ? '' : pl.tab, open: pl.open });
+  };
+  // Show one element: unfold the details around it, scroll it into view, mark it and focus it (waiting for a fold's
+  // detail to load).
+  const reveal = (el, fallback) => {
     const deadline = performance.now() + 5000;
     const show = () => {
-      const e = el ? document.getElementById(el) : document.getElementById('tk-panel');
+      const e = el ? document.getElementById(el) : document.getElementById(fallback || 'tk-panel');
       if (!e) {
-        if (id === 'queries' && el && el.startsWith('q-')) {
-          const recorded = document.getElementById('all-queries');
-          if (recorded) recorded.open = true;
-        }
+        if (el && el.startsWith('q-')) { const recorded = document.getElementById('all-queries'); if (recorded) recorded.open = true; }
         if (performance.now() < deadline) requestAnimationFrame(show);
         return;
       }
@@ -377,18 +491,75 @@ export function TicketPage({ route }) {
       if (e.tagName === 'DETAILS') e.open = true;
       e.scrollIntoView({ block: el ? 'center' : 'start' });
       if (el) { e.classList.add('hit'); setTimeout(() => e.classList.remove('hit'), 2000); }
+      if (!e.matches('a, button, summary, input, select, textarea, [tabindex]')) e.setAttribute('tabindex', '-1');
       e.focus({ preventScroll: true });
     };
     requestAnimationFrame(show);
   };
+  // An evidence chip or an "All details" link (earlier tab names are understood): open the tab and the fold, then
+  // show the element. The page first remembers the claim the reader came from, then moves with a history entry, so
+  // Back returns to that claim.
+  const jump = (id, el) => {
+    const pl = placeOf({ tab: id });
+    if (pl.open) setOpened((o) => (o.has(pl.open) ? o : new Set([...o, pl.open])));
+    if (EXPORT) setExp({ tab: pl.tab, open: pl.open });
+    else {
+      const claim = claimOf(document.activeElement);
+      try { history.replaceState({ claim, y: window.scrollY }, '', location.hash); } catch (e) { /* ignore */ }
+      const h = href('tickets', key, Object.assign({}, route.params, { tab: pl.tab === 'overview' ? '' : pl.tab, open: pl.open, item: el || '' }));
+      try { history.pushState(null, '', h); } catch (e) { /* ignore */ }
+      routeStore.set(parseRoute(h));
+    }
+    reveal(el, pl.open ? 'f-' + pl.open : null);
+  };
+  // Back: return to the claim the evidence link was followed from.
+  useEffect(() => {
+    if (EXPORT) return undefined;
+    const back = (e) => {
+      const st = e.state;
+      if (!st || (!st.claim && st.y == null)) return;
+      setTimeout(() => {
+        const el = st.claim ? document.getElementById(st.claim) : null;
+        if (el) {
+          for (let d = el.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true;
+          el.scrollIntoView({ block: 'center' });
+          if (!el.matches('a, button, summary, [tabindex]')) el.setAttribute('tabindex', '-1');
+          el.focus({ preventScroll: true });
+        } else window.scrollTo({ top: st.y || 0, behavior: 'instant' });
+      }, 150);
+    };
+    window.addEventListener('popstate', back);
+    return () => window.removeEventListener('popstate', back);
+  }, [key]);
+  // A directly linked item (?item=…) is shown once its ticket has loaded.
+  const itemShown = useRef('');
+  useEffect(() => {
+    const it = route.params.item;
+    if (!it || !res.data || itemShown.current === it) return;
+    itemShown.current = it;
+    reveal(it, place.open ? 'f-' + place.open : null);
+  }, [res.data, route.params.item]);
   useEffect(() => {
     const k = {};
     TABS.forEach((id, i) => { k[String(i + 1)] = { label: 'Ticket tab ' + (i + 1), run: () => setTab(id) }; });
     pageKeys.set(k);
     return () => pageKeys.set({});
   }, [key]);
-  const loadTab = res.data && !res.data.outside && res.data.lazy && !EXPORT && ['branches', 'dbflow', 'requests', 'artifacts', 'notes'].includes(tab);
-  const detail = useApi(loadTab ? '/api/tickets/' + encodeURIComponent(key) + '?section=' + tab : null);
+  // Each fold's detail, read when the fold opens (never all at once).
+  const lazy = !!(res.data && !res.data.outside && res.data.lazy && !EXPORT);
+  const secUrl = (id) => (lazy && opened.has(id) ? '/api/tickets/' + encodeURIComponent(key) + '?section=' + SECTION_OF[id] : null);
+  const secs = { delivery: useApi(secUrl('delivery')), notes: useApi(secUrl('notes')), dbflow: useApi(secUrl('dbflow')),
+    requests: useApi(secUrl('requests')), artifacts: useApi(secUrl('artifacts')) };
+  // The ticket's task (Companion snapshot for this ticket; a second read only to show one of several attempts).
+  const snapT = useApi(EXPORT || (res.data && res.data.outside) ? null : '/api/companion?operation=snapshot&ticket=' + encodeURIComponent(key));
+  const ctxT = snapT.data && snapT.data.context;
+  const amb = !!(ctxT && ctxT.state === 'ambiguous');
+  const wSel = /^w_[A-Za-z0-9_-]+$/.test(route.params.w || '') ? route.params.w : '';
+  const snapW = useApi(!EXPORT && amb && wSel ? '/api/companion?operation=snapshot&workflow=' + encodeURIComponent(wSel) : null);
+  const srcSnap = amb ? (wSel ? snapW.data : null) : snapT.data;
+  const wc = srcSnap && srcSnap.workflow_context;
+  const task = wc && (!srcSnap.context || srcSnap.context.ticket === key) ? { wc, next: srcSnap.next_action, w: wc.workflow } : null;
+  const graph = useApi(!EXPORT && tab === 'evidence' && res.data && !res.data.outside ? '/api/graph?view=summary&ticket=' + encodeURIComponent(key) : null);
   if (res.data && res.data.outside) {  // somebody else's work: the server says only that, and why
     const s = res.data.scope || {};
     return html`<${Desk}><${PageHead} title=${key} sub="Outside your personal scope" />
@@ -397,20 +568,24 @@ export function TicketPage({ route }) {
         <p class="small">Chitragupta shows only your own work on tickets: assigned to one of your confirmed Jira accounts, included by you, or carrying your own sessions, findings or commits.
           If you work on it with someone, <a href="#/profile?section=scope">include it on the Profile page</a> with a reason; only your own activity on it will count.</p></div></div></${Desk}>`;
   }
-  const loadedDetail = detail.data && detail.data.key === key && detail.data.section === tab;
-  const t = res.data && loadedDetail ? Object.assign({}, res.data, detail.data) : res.data;
+  const extra = {};
+  Object.keys(secs).forEach((id) => {
+    const d = secs[id].data;
+    if (d && d.key === key && d.section === SECTION_OF[id]) { Object.assign(extra, d); extra['_' + id] = true; if (id === 'delivery') extra.git_loaded = true; }
+  });
+  const t = res.data ? Object.assign({}, res.data, extra) : res.data;
+  const pendingFold = (id) => !!(SECTION_OF[id] && lazy && opened.has(id) && !(t && t['_' + id]) && !secs[id].error);
+  const fold = (id, title, count, render, alert) => html`<details class="more tk-fold" id=${'f-' + id} open=${opened.has(id)}
+      onToggle=${(e) => toggle(id, e.currentTarget.open)}>
+    <summary>${title}${count != null ? html`<span class="tabcount">${count}</span>` : null}${alert ? html` <${Icon} name="warn" size=${14} label="needs attention" />` : null}</summary>
+    ${opened.has(id) ? html`<div class="tk-fold-b">${pendingFold(id) ? html`<${Skeleton} lines=${3} />`
+      : secs[id] && secs[id].error && !(t && t['_' + id]) ? html`<p class="small muted" role="alert">${secs[id].error.message}</p>` : render()}</div>` : null}</details>`;
   const g = (t && t.git) || {};
-  const nb = Object.values(g.repos || {}).reduce((a, e) => a + (e.branches || []).length, 0);
-  const pending = id => t.lazy && !EXPORT && !(loadedDetail && tab === id);
   const tabs = t ? [
-    { id: 'overview', label: 'Overview', count: t.findings.filter((i) => !i.archived && !i.review && i.status !== 'superseded' && i.status !== 'done').length || null },
-    { id: 'branches', label: 'Branches & PRs', count: (pending('branches') ? t.record_counts?.branches : nb) || null, alert: (g.alerts || []).length > 0 || ((t.release_plan || {}).reminders || []).some((r) => r.severity === 'alert') },
-    { id: 'dbflow', label: 'DB flow', count: t.dbflow.markdown || (pending('dbflow') && t.paths?.dbflow && !t.epic) ? null : 0 },
-    { id: 'requests', label: 'Requests', count: pending('requests') && !t.epic ? t.counts?.requests : t.requests.steps.length },
-    { id: 'queries', label: 'Queries', count: t.queries.filter((q) => q.sent !== false).length },
-    { id: 'artifacts', label: 'Artifacts', count: pending('artifacts') ? t.counts?.artifacts : t.artifacts.length },
-    { id: 'timeline', label: 'Timeline', count: t.timeline.length },
-    { id: 'notes', label: 'Notes' },
+    { id: 'overview', label: 'Overview', count: t.findings.filter((i) => !i.archived && !i.review && i.status !== 'superseded' && i.status !== 'done').length || null,
+      alert: (g.alerts || []).length > 0 || ((t.release_plan || {}).reminders || []).some((r) => r.severity === 'alert') },
+    { id: 'plan', label: 'Plan & verify' },
+    { id: 'evidence', label: 'Evidence' },
   ] : [];
   const all = (list.data && list.data.tickets) || [];
   const rq = railQ.trim().toLowerCase();
@@ -420,13 +595,16 @@ export function TicketPage({ route }) {
       <a href=${'#/tickets/' + encodeURIComponent(x.key)} aria-current=${x.key === key ? 'page' : null}><span class="sw" style=${{ background: x.key === key ? 'var(--accent)' : 'var(--rule)' }}></span>
         <span><span class="k">${x.key}${(x.alerts || []).length ? html`<${Icon} name="warn" size=${14} label="has delivery alerts" />` : null}</span><span class="t">${x.title || (x.title_hint ? 'hint: ' + x.title_hint : '')}</span></span><span class="m">${fmtMin(x.minutes)}</span></a></li>`)}</ul>`;
   const Wrap = EXPORT ? Plain : Desk;
+  const deliveryOpen = tab === 'overview' && opened.has('delivery');
   return html`<${Wrap} className="ticket-desk">
     <${Load} res=${res} lines=${10}>${() => html`
       <div class="tkhead"><div class="tkhead-row"><div>
         ${EXPORT ? null : html`<details class="ticket-switcher"><summary>Tickets / switch ticket</summary>${rail}</details>`}
-        <h1 id="page-title" tabindex="-1"><span class="tk-key">${t.key}</span>${t.title ? html`<span class="title">${t.title}</span>` : null}</h1>
+        <h1 id="page-title" tabindex="-1">${t.title ? html`<span class="title">${t.title}</span> ` : null}<span class="tk-key">${t.key}</span></h1>
         ${!t.title && t.title_hint ? html`<p class="muted small" style="margin:0 0 6px"><${Hint} t=${t} /> · no Jira card yet</p>` : null}
-        <${BriefMeta} t=${t} />
+        <p class="tk-states"><${Status} kind="info">Jira · ${((t.brief || {}).header || {}).jira_status || t.jira_status || 'status unknown'}</${Status}>
+          ${task ? html` <${Status} kind=${task.wc.blocking ? 'warn' : 'off'}>Task · ${task.wc.stage_label}</${Status}> <span class="muted small">${task.wc.repository}</span>` : null}</p>
+        <${BriefMeta} t=${t} noJira=${true} />
         <${ReleaseLine} plan=${t.release_plan} href=${tabHref('branches')} onOpen=${() => jump('branches', 'release-plan')} />
         <div class="chips">
           ${(t.repos || []).length > 1 ? html`<${Chip} icon="branch" title=${'Repos ' + t.repos.join(', ')}>+${plural(t.repos.length - 1, 'repo')}</${Chip}>` : null}
@@ -434,26 +612,23 @@ export function TicketPage({ route }) {
           <${Chip} icon="today" title="Time recorded">${fmtMin(t.minutes)}</${Chip}>
           <${Chip} title="Active">${(t.first || '—') + ' to ' + (t.last || '—')}</${Chip}>
           ${(g.alerts || []).length ? html`<${Status} kind="warn">${plural(g.alerts.length, 'delivery alert')}</${Status}>` : null}
-        </div></div>
+        </div>
+        ${amb ? html`<${Attempts} list=${ctxT.candidates} w=${wSel} />` : null}</div>
         ${EXPORT ? html`<p class="exportline">Exported ${String((t.export || {}).at || '').replace('T', ' ').slice(0, 16)} · ${(t.export || {}).mode || 'full'}</p>`
-          : html`<div class="pagehead-act"><a class="btn" href=${'/api/tickets/' + encodeURIComponent(t.key) + '/export?mode=full'} download title="Everything as recorded, for your own use"><${Icon} name="download" size=${16} />Export</a>
+          : html`<div class="pagehead-act"><${Menu} id="tk-actions" label="Actions" title=${'Actions for ' + t.key}>
+            <a class="btn quiet" href=${'/api/tickets/' + encodeURIComponent(t.key) + '/export?mode=full'} download title="Everything as recorded, for your own use"><${Icon} name="download" size=${16} />Export</a>
             <a class="btn quiet" href=${'/api/tickets/' + encodeURIComponent(t.key) + '/export?mode=shareable'} download title="Redacted for sharing: no links, hosts, paths, payloads, query results or QA values">Export to share</a>
             <${ShareButton} k=${t.key} />
-            <a class="btn quiet" href=${'#/graph?ticket=' + encodeURIComponent(t.key)} title="Each requirement traced to plan, code, tests, pull requests and release">Evidence graph</a></div>`}
+            <a class="btn quiet" href=${'#/graph?ticket=' + encodeURIComponent(t.key)} title="Each requirement traced to plan, code, tests, pull requests and release">Evidence graph</a>
+            <a class="btn quiet" href=${task ? '#/companion?w=' + encodeURIComponent(task.w) : '#/companion?ticket=' + encodeURIComponent(t.key)}>Open in Companion</a></${Menu}></div>`}
         </div></div>
       ${!(t.brief && (t.brief.has_brief || t.brief.summary)) && t.tldr ? html`<p class="ticket-summary">${t.tldr}</p>` : null}
-      ${tab === 'branches' ? null : html`<${GitAlerts} g=${t.git} />`}
+      ${deliveryOpen ? null : html`<${GitAlerts} g=${t.git} />`}
       <${TicketBar} t=${t} tabs=${tabs} tab=${tab} setTab=${setTab} />
       <${TabPanel} idBase="tk" active=${tab}>
-        ${tab === 'overview' ? html`<${Overview} t=${t} jump=${jump} tabHref=${tabHref} />` : null}
-        ${tab === 'branches' ? html`<${ReleasePlan} plan=${t.release_plan} brief=${t.release_brief} k=${t.key} /><${GitTab} g=${t.git} />` : null}
-        ${t.epic && (tab === 'dbflow' || tab === 'requests' || tab === 'queries') ? html`<${Empty} title=${t.epic_note} icon="info">Open a child ticket from the Overview for its DB flow, requests and queries.</${Empty}>` : null}
-        ${tab === 'dbflow' && !t.epic ? html`<${DbFlow} df=${t.dbflow} />` : null}
-        ${tab === 'requests' && !t.epic ? html`<${Requests} rq=${t.requests} />` : null}
-        ${tab === 'queries' && !t.epic ? html`<${Queries} qs=${t.queries} t=${t} />` : null}
-        ${tab === 'artifacts' ? html`<${Artifacts} list=${t.artifacts} />` : null}
-        ${tab === 'timeline' ? html`<${Timeline} days=${t.timeline} />` : null}
-        ${tab === 'notes' ? html`<${Notes} t=${t} />` : null}
+        ${tab === 'overview' ? html`<${Overview} t=${t} jump=${jump} tabHref=${tabHref} task=${task} fold=${fold} />` : null}
+        ${tab === 'plan' ? html`<${PlanVerify} k=${t.key} params=${route.params} />` : null}
+        ${tab === 'evidence' ? html`<${EvidenceTab} t=${t} fold=${fold} jump=${jump} graph=${graph} task=${task} />` : null}
       </${TabPanel}>`}</${Load}>
   </${Wrap}>`;
 }

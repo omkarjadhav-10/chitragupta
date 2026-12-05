@@ -405,5 +405,24 @@ class EveningRetry(Isolated, unittest.TestCase):
         self.assertEqual(self.j.a.health["jira_worklog"]["facts_retry"], {})
 
 
+class JiraTimestamps(unittest.TestCase):
+    """Jira's timestamps parse on every supported Python (3.10's fromisoformat rejects +0000 and odd fractions)."""
+
+    def test_jira_forms(self):
+        import datetime as dt
+        from chitragupta import common
+        utc = dt.timezone.utc
+        want = dt.datetime(2026, 3, 5, 10, 0, tzinfo=utc)
+        for s in ("2026-03-05T10:00:00.000+0000", "2026-03-05T10:00:00+0000", "2026-03-05T10:00:00.000+00:00",
+                  "2026-03-05T10:00:00Z", "2026-03-05T15:30:00.000+0530", "2026-03-05T10:00:00.0+0000"):
+            got = common.parse_ts(s)
+            self.assertIsNotNone(got, s)
+            self.assertEqual(got.astimezone(utc), want, s)
+        self.assertEqual(common.parse_ts("2026-03-05T10:00:00.123456+0000").astimezone(utc).microsecond, 123456)
+        self.assertEqual(common.parse_ts("2026-03-05").date(), dt.date(2026, 3, 5))
+        self.assertIsNone(common.parse_ts("not a time"))
+        self.assertIsNone(common.parse_ts(""))
+
+
 if __name__ == "__main__":
     unittest.main()

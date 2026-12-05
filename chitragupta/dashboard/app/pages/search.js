@@ -1,6 +1,7 @@
 // Search: everything in the worklog — tickets, findings, queries, requests, artifacts, branches, PRs, APIs, tables, DB
 // links, integrations and daily files — grouped by type, with the matching words highlighted, narrowed by ticket, repo
-// and dates (kept in the address). Up and Down move between results.
+// and dates (kept in the address). Up and Down move between results. Before a query it offers Browse links (Knowledge,
+// Database investigations, Team notes); Back from a result focuses that result again.
 import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { api, setParams, fmtDay, plural } from '../lib/core.js';
@@ -24,6 +25,30 @@ function Filters({ p }) {
       ${field('repo', 'Repo', 'text', { autocomplete: 'off', spellcheck: 'false' })}
       ${field('from', 'From', 'date')}${field('to', 'To', 'date')}</div>` : null}</div>`;
 }
+
+// Browse before you type: the catalogs, the database investigations and the team's notes, each with its own page, so
+// none needs its name known first. Plain links (no request): the first view of Search stays one page load.
+const BROWSE = [
+  { id: 'knowledge', title: 'Knowledge', icon: 'knowledge', links: [
+    ['#/knowledge', 'Tables and links', 'The DB map of every table your investigations touched'],
+    ['#/knowledge?tab=apis', 'APIs', 'Endpoints seen in your requests and code'],
+    ['#/knowledge?tab=integrations', 'Integrations', 'Systems your tickets talked to'],
+    ['#/knowledge?tab=connections', 'Connections', 'One-hop links between endpoints, handlers and tables']] },
+  { id: 'db', title: 'Database investigations', icon: 'db', links: [
+    ['#/db', 'Investigation workspace', 'Explain a flow, follow a record, read the evidence; with saved flows and your investigations'],
+    ['#/graph', 'Evidence graph', 'Requirements traced to plans, code, tests and releases']] },
+  { id: 'team', title: 'Team notes', icon: 'chat', links: [
+    ['#/team', 'Shared notes', 'Bundles you and your teammates shared; share a ticket from its Actions menu']] },
+];
+function Browse() {
+  return html`<section class="browse" aria-labelledby="browse-title"><h2 id="browse-title">Browse</h2>
+    <div class="browse-grid">${BROWSE.map((b) => html`<section key=${b.id} class="browse-group" aria-labelledby=${'browse-' + b.id}>
+      <h3 id=${'browse-' + b.id}><${Icon} name=${b.icon} size=${17} />${b.title}</h3>
+      <ul class="results">${b.links.map(([to, t, sub]) => html`<li key=${to}><a href=${to}><span class="rt">${t}</span><span class="rs" style="display:block">${sub}</span></a></li>`)}</ul></section>`)}</div></section>`;
+}
+
+// The result opened last, so Back lands on it again (the query is already in the address).
+let lastOpened = null;
 
 export function Highlight({ text, hits }) {
   const s = String(text || '');
@@ -64,6 +89,16 @@ export function SearchPage({ route }) {
   }, [text]);
   const d = st.data;
   const groups = d ? d.groups.filter((g) => !type || g.type === type) : [];
+  useEffect(() => {  // Back from a result: focus that result again, after the page heading took focus
+    if (!d || !lastOpened || lastOpened.q !== q) return undefined;
+    const want = lastOpened.href;
+    lastOpened = null;
+    const t = setTimeout(() => {
+      const a = Array.from(list.current ? list.current.querySelectorAll('.results a') : []).find((x) => x.getAttribute('href') === want);
+      if (a) { a.focus({ preventScroll: true }); a.scrollIntoView({ block: 'center' }); }
+    }, 120);
+    return () => clearTimeout(t);
+  }, [d]);
   const move = (e) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     const links = Array.from(list.current ? list.current.querySelectorAll('.results a') : []);
@@ -87,13 +122,13 @@ export function SearchPage({ route }) {
     </div>
     <${Filters} p=${p} />
     <p class="sr" aria-live="polite">${d ? plural(d.total, 'result') + (type ? ', showing ' + type : '') : ''}</p>
-    ${q.trim().length < 2 ? html`<${Empty} title="Type at least two letters" icon="search">Try a ticket key, a table name, an endpoint path or a word from a finding. Ctrl K searches from anywhere.</${Empty}>`
+    ${q.trim().length < 2 ? html`<p class="muted search-hint">${q.trim() ? 'Type at least two letters. ' : ''}Try a ticket key, a table name, an endpoint path or a word from a finding. <kbd>Ctrl</kbd> <kbd>K</kbd> searches from anywhere.</p><${Browse} />`
       : st.error ? html`<${ErrorBox} error=${st.error} />`
         : !d ? html`<${Skeleton} lines=${6} />`
           : !groups.length ? html`<${Empty} title=${'Nothing found for “' + q + '”'} icon="search">Check the spelling, use fewer words, or search for the start of a word.</${Empty}>`
             : groups.map((g) => html`<section class="sec" key=${g.type} aria-labelledby=${'sg-' + g.type}>
               <div class="sec-head"><h2 id=${'sg-' + g.type}><${Icon} name=${TYPE_ICON[g.type] || 'info'} size=${18} /> ${g.label}</h2><span class="tabcount">${g.count}</span></div>
-              <ul class="results">${g.results.map((r, i) => html`<li key=${i}><a href=${r.href}>
+              <ul class="results">${g.results.map((r, i) => html`<li key=${i}><a href=${r.href} onClick=${() => { lastOpened = { q, href: r.href }; }}>
                 <span class="rt">${r.title}${r.ticket && r.type !== 'ticket' ? html`<${Chip}>${r.ticket}</${Chip}>` : null}${r.repo ? html`<${Chip} icon="branch">${r.repo}</${Chip}>` : null}</span>
                 ${r.snippet ? html`<span class="rs" style="display:block"><${Highlight} text=${r.snippet} hits=${r.hits} /></span>` : null}
                 ${r.date ? html`<span class="rm">${fmtDay(String(r.date).slice(0, 10), true)}</span>` : null}</a></li>`)}</ul></section>`)}

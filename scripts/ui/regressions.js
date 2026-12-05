@@ -17,22 +17,28 @@ const cases = {
       check(await page.locator('.ledger-turn').evaluate(el => getComputedStyle(el).animationName) === 'none', 'reduced motion uses a still ledger');
       await page.screenshot({ path: require('path').join(require('os').tmpdir(), 'chitragupta-ledger-loading.png') });
       release();
-      await page.locator('.day-total').waitFor();
+      await page.locator('.today-wl').waitFor();
       check(!loaded.some(url => /pages\/(db|companion|graph)\.js/.test(url)), 'Today skips the three large feature modules');
       await page.goto(base + '#/graph?ticket=ABC-1001');
       await page.locator('.egx-columns .egx-col').first().waitFor();
       check(loaded.some(url => url.endsWith('/pages/graph.js')), 'graph module loads when its route opens');
       await page.goto(base + '#/today');
-      await page.locator('.day-total').waitFor();
+      await page.locator('.today-wl').waitFor();
       check(await page.locator('.startup-book').count() === 0, 'loading animation clears after navigation');
     } finally { release(); await page.close(); }
   },
   async dashboardFocus(browser, base, check) {
     const page = await browser.newPage();
     try {
-      for (const width of [390, 1280]) {
+      for (const width of [320, 390, 768, 1280, 1440]) {
         await page.setViewportSize({ width, height: 900 });
         await page.goto(base + '#/today');
+        await page.locator('.cont, .today-focus .nact').first().waitFor();
+        check(await page.locator('.cont .btn.primary').count() <= 1, 'Today offers at most one primary action');
+        check(await page.locator('.today-wl a[href="#/worklog"]').isVisible() && await page.locator('.today-browse a[href="#/tickets"]').isVisible(),
+          'Today links to the worklog and to Browse tickets at ' + width + ' px');
+        check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Today fits viewport at ' + width + ' px');
+        await page.goto(base + '#/worklog');
         await page.locator('.day-records').waitFor();
         check(await page.locator('.dayline-section').isHidden(), 'recorded timeline starts collapsed');
         check(await page.locator('.worklog-ledger').isVisible(), 'worklog remains accessible');
@@ -40,9 +46,32 @@ const cases = {
         check(await page.locator('.dayline-section').isVisible(), 'recorded timeline opens on request');
         await page.locator('.day-records > summary').click();
         check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'focused dashboard fits viewport');
+        const copyAll = page.getByRole('button', { name: /^Copy Jira entries/ });
+        await copyAll.scrollIntoViewIfNeeded();
+        const box = await copyAll.boundingBox();
+        check(!!box && box.x >= 0 && box.x + box.width <= width, 'Copy Jira entries is reachable at ' + width + ' px');
         await page.screenshot({ path: require('path').join(require('os').tmpdir(), 'dashboard-focus-' + width + '.png'), fullPage: true });
       }
     } finally { await page.close(); }
+  },
+  async copyFallback(browser, base, check) {
+    const ctx = await browser.newContext();
+    try {
+      // a clipboard that refuses: no success is claimed, focus stays on the button and the text becomes selectable
+      await ctx.addInitScript(() => {
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText: () => Promise.reject(new Error('denied')) } });
+        document.execCommand = () => false;
+      });
+      const page = await ctx.newPage();
+      await page.goto(base + '#/worklog');
+      const copy = page.getByRole('button', { name: /^Copy Jira entries/ });
+      await copy.click();
+      const fallback = page.locator('.entry-foot textarea.copy-fallback');
+      await fallback.waitFor();
+      check(!(await copy.innerText()).includes('Copied') && await copy.evaluate((e) => e === document.activeElement),
+        'a refused copy claims no success and keeps focus on the button');
+      check((await fallback.inputValue()).length > 0 && await fallback.getAttribute('readonly') !== null, 'a refused copy shows the text to select');
+    } finally { await ctx.close(); }
   },
   async ticketMap(browser, base, check) {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, permissions: ['clipboard-read', 'clipboard-write'] });
@@ -222,11 +251,15 @@ const cases = {
         await route.fulfill({ json: ticket });
       });
       await page.goto(base + '#/tickets/ABC-1001');
+      await page.getByText(/^Queries, tables and APIs/).click();
       await page.getByRole('heading', { name: 'Recorded tables (not yet ranked)', exact: true }).waitFor();
-      check(await page.locator('#tk-tab-requests .tabcount').innerText() === '3' &&
-        await page.locator('#tk-tab-artifacts .tabcount').innerText() === '2', 'lazy tabs show recorded counts on Overview');
       check(loads.length === 0, 'focused Overview does not fetch heavy evidence or hub text');
-      await page.getByRole('tab', { name: /^Queries/ }).click();
+      await page.getByRole('tab', { name: 'Evidence', exact: true }).click();
+      await page.locator('#f-requests .tabcount').waitFor();
+      check(await page.locator('#f-requests .tabcount').innerText() === '3' &&
+        await page.locator('#f-artifacts .tabcount').innerText() === '2', 'closed evidence folds show recorded counts without loading them');
+      check(loads.length === 0, 'opening the Evidence tab fetches no section until a fold opens');
+      await page.locator('#f-queries > summary').click();
       await page.locator('#q-core').waitFor();
       check(await page.getByRole('heading', { name: 'Also used', exact: true }).isVisible(), 'context queries have their own default section');
       check(await page.locator('#q-context').isVisible(), 'context pick stays uncollapsed');
@@ -235,7 +268,8 @@ const cases = {
       await page.locator('#q-review').waitFor();
       check((await page.locator('[id^=q-]').evaluateAll(es => es.map(e => e.id))).slice(0, 2).join(',') === 'q-core,q-context', 'loading all evidence preserves key then context order');
       check(loads.includes('queries') && await page.locator('#q-noise').isVisible(), 'All recorded fetches and exposes retained query evidence');
-      await page.getByRole('tab', { name: /^Notes/ }).click();
+      await page.getByRole('tab', { name: /^Overview/ }).click();
+      await page.locator('#f-notes > summary').click();
       await page.getByText('Synthetic lazy owner note', { exact: true }).waitFor();
       check(loads.includes('notes'), 'hub text is fetched when My notes opens');
     } finally { await ctx.close(); }
@@ -282,6 +316,217 @@ const cases = {
       check(text.includes('ABC-1001: move GET /sessions ABC-1002'), 'record review includes additive move command');
     } finally { await ctx.close(); }
   },
+  // Worklog: the Day list, copy matching the selected date, capture against Jira and its states, Week and Month,
+  // History's links, and a stable switcher, at 320/390/768/1440 px.
+  async worklogViews(browser, base, check) {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    // a clipboard that records what was copied (and claims success), so copies can be compared with the worklog
+    await ctx.addInitScript(() => {
+      window.__copied = [];
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: (t) => { window.__copied.push(t); return Promise.resolve(); } } });
+    });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    const copied = () => page.evaluate(() => window.__copied.slice());
+    const reading = (d) => {  // pages/today.js worklogOf(): the saved message when it has entries, else the preview
+      const s = d.worklog_saved, p = d.worklog_preview || {};
+      const useSaved = !!(s && s.entries && s.entries.length);
+      const entries = useSaved ? s.entries : (p.entries || []);
+      return { entries, text: entries.length ? (useSaved ? s.text : p.text) || '' : '' };
+    };
+    try {
+      const today = await (await page.request.get(base + 'api/today')).json();
+      const yday = (() => { const d = new Date(+today.day.slice(0, 4), +today.day.slice(5, 7) - 1, +today.day.slice(8, 10) - 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
+      const past = await (await page.request.get(base + 'api/day/' + yday)).json();
+      const want = reading(today);
+
+      // the Day list: one row per entry, start and duration right-aligned in tabular numerals, the description widest
+      await page.goto(base + '#/worklog');
+      await page.locator('.wl-row').first().waitFor();
+      check(await page.locator('.wl-row').count() === want.entries.length, 'Day lists one row per Jira entry');
+      const cols = await page.evaluate(() => {
+        const r = document.querySelector('.wl-row'), q = (s) => r.querySelector(s);
+        const w = (s) => q(s).getBoundingClientRect().width;
+        return { start: getComputedStyle(q('.wl-start')).justifyContent, dur: getComputedStyle(q('.wl-dur')).justifyContent,
+          nums: getComputedStyle(q('.wl-num')).fontVariantNumeric, widest: w('.wl-main') > w('.wl-start') && w('.wl-main') > w('.wl-dur') };
+      });
+      check(/end$/.test(cols.start) && /end$/.test(cols.dur) && /tabular-nums/.test(cols.nums) && cols.widest,
+        'start and duration are right-aligned tabular numerals and the description is the widest column');
+      check(await page.locator('.wl-row').first().getByRole('button', { name: /^Copy (start|duration|description) for entry 1/ }).count() === 3,
+        'every entry keeps a copy button for its start, duration and description');
+
+      // copied content matches the worklog of the selected date: the button, the c shortcut and the palette action
+      await page.getByRole('button', { name: /^Copy Jira entries/ }).click();
+      await page.waitForFunction(() => window.__copied.length === 1);
+      check((await copied())[0] === want.text && want.text.length > 0, 'Copy Jira entries copies the current worklog for today');
+      check(await page.locator('.entry-foot .btn.copy.done').count() === 1, 'the copy is confirmed on the button itself');
+      await page.locator('#page-title').focus();
+      await page.keyboard.press('c');
+      await page.waitForFunction(() => window.__copied.length === 2);
+      check((await copied())[1] === want.text, 'c copies the same text as Copy Jira entries');
+      await page.keyboard.press('Control+k');
+      await page.locator('dialog[open] input[role="combobox"]').fill("Copy tonight's Jira message");
+      await page.locator('dialog[open] .pal-foot').getByText(/^Search:/).waitFor();  // the list settles once the search answers
+      await page.locator('dialog[open] [role="option"]').filter({ has: page.getByText("Copy tonight's Jira message", { exact: true }) }).click();  // by name: tickets and search results arrive while typing
+      await page.waitForFunction(() => window.__copied.length === 3, null, { polling: 100 });  // timed polling: animation frames can stall while the palette closes
+      check((await copied())[2] === want.text, "the palette's Copy tonight's Jira message copies what the Day view shows");
+      const pastText = reading(past).text;
+      await page.goto(base + '#/worklog?date=' + yday);
+      await page.locator('.worklog-ledger').waitFor();
+      if (pastText) {
+        await page.getByRole('button', { name: /^Copy Jira entries/ }).click();
+        await page.waitForFunction(() => window.__copied.length === 4);
+        check((await copied())[3] === pastText && pastText !== want.text, 'a past date copies that date\'s worklog, not today\'s');
+      } else {
+        check(await page.getByRole('button', { name: /^Copy Jira entries/ }).count() === 0, 'a past date without entries offers nothing to copy');
+      }
+
+      // capture against Jira: both totals labelled, the difference said, the comparison opened from it and kept on reload
+      await page.goto(base + '#/worklog');
+      await page.locator('.worklog-ledger').waitFor();
+      const ledger = await page.locator('.worklog-ledger').innerText();
+      check((await page.locator('.day-total').innerText()).includes('TRACKED TIME') || (await page.locator('.total-label').first().innerText()).toLowerCase() === 'tracked time', 'Tracked time is labelled');
+      check(/Draft Jira total|Jira total/.test(ledger), 'the draft Jira total is labelled');
+      const totals = { tracked: today.total_minutes, draft: want.entries.reduce((a, e) => a + (e.minutes || 0), 0) };
+      if (totals.tracked !== totals.draft) {
+        check(/(more|less) in the entries than the tracked time/.test(ledger), 'a difference between tracked time and the entries is stated with its size');
+        await page.locator('.wl-why').getByRole('button', { name: 'Compare activity and entries' }).click();
+        await page.waitForFunction(() => document.getElementById('wl-compare').open && /compare=1/.test(location.hash));
+        check(await page.locator('.dayline-section').isVisible() && await page.locator('#sec-adj').isVisible(), 'Compare activity and entries opens the Day Line and the recorded adjustments');
+        await page.reload();
+        await page.locator('.worklog-ledger').waitFor();
+        check(await page.evaluate(() => document.getElementById('wl-compare').open), 'the opened comparison stays open on reload');
+      }
+
+      // the states: stale Jira, failed send, activity gone, an unknown reason, zero entries, a leave day without a target
+      let variant;
+      await page.route('**/api/today', (r) => r.fulfill({ json: variant }));
+      const five = new Date(Date.now() - 5 * 3600 * 1000).toISOString();
+      variant = { ...today, jira_on: true, worklog_saved: null, worklog_preview: { ...today.worklog_preview, facts_at: five, facts_as_of: 'Jira data as of then' } };
+      await page.goto(base + '#/worklog');
+      await page.reload();
+      await page.locator('.worklog-ledger').waitFor();
+      check((await page.locator('.wl-qual').innerText()).includes('may be out of date'), 'stale Jira data is flagged beside the entries');
+      variant = { ...today, jira_on: true, worklog_saved: null, worklog_preview: { ...today.worklog_preview, facts_at: null } };
+      await page.reload();
+      await page.locator('.worklog-ledger').waitFor();
+      check((await page.locator('.wl-qual').innerText()).includes("No Jira data yet"), 'a draft without a Jira read says time in Jira is not subtracted');
+      variant = { ...today, worklog_saved: { entries: want.entries.map((e) => ({ ...e, manual: false })), text: want.text, status: 'failed', sent_at: null, last_error: 'channel_not_found', target: null,
+        history: [{ v: 1, at: today.day + 'T20:00:00', kind: 'first', why: '', sent: false, error: 'channel_not_found', state: '' }] } };
+      await page.reload();
+      await page.locator('.worklog-ledger').waitFor();
+      const failed = await page.locator('.worklog-ledger').innerText();
+      check(failed.includes('Send failed') && failed.includes('Slack answered: channel_not_found') && !failed.includes('sends at'), 'a failed send shows the saved state and Slack\'s answer, not a draft');
+      check(failed.includes("The reason for this difference isn't recorded") || totals.tracked === totals.draft, 'an unexplained difference says its reason is not recorded');
+      variant = { ...today, lanes: (today.lanes || []).map((l) => ({ ...l, spans: [] })) };
+      await page.reload();
+      await page.locator('.worklog-ledger').waitFor();
+      check((await page.locator('.wl-qual').innerText()).includes('recorded activity is gone'), 'a day whose timeline is gone says the entries cannot be checked against it');
+      variant = { ...today, total_minutes: 0, tickets: [], other: [], lanes: [], worklog_saved: null, day_kind: 'workday', target_minutes: 480, worklog_preview: { kind: 'nudge', entries: [], text: 'Nothing was tracked.' } };
+      await page.reload();
+      await page.locator('.worklog-ledger').waitFor();
+      check(await page.locator('.wl-row').count() === 0 && await page.getByRole('button', { name: /^Copy Jira entries/ }).count() === 0
+        && (await page.locator('.worklog-ledger').innerText()).includes('Nothing tracked yet today'), 'a day with zero entries says so and offers nothing to copy');
+      await page.locator('#page-title').focus();
+      const before = (await copied()).length;
+      await page.keyboard.press('c');
+      await page.waitForTimeout(200);
+      check((await copied()).length === before, 'c copies nothing on a day without entries');
+      variant = { ...variant, day_kind: 'leave', target_minutes: null, worklog_preview: { kind: 'none', reason: 'leave', entries: [] } };
+      await page.reload();
+      await page.locator('.day-total').waitFor();
+      check((await page.locator('.day-total').innerText()).includes('On leave. No daily target.') && !(await page.locator('.day-total').innerText()).includes('of 8h'),
+        'a leave day has no invented target');
+      await page.unroute('**/api/today');
+
+      // the switcher: the same place in every view and on every date
+      const navBox = async () => { await page.locator('.wl-nav').waitFor(); const b = await page.locator('.wl-nav').boundingBox(); return Math.round(b.x) + ',' + Math.round(b.y) + ',' + Math.round(b.width); };
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        const boxes = [];
+        for (const h of ['#/worklog', '#/worklog?date=' + yday, '#/worklog?view=week', '#/worklog?view=month']) {
+          await page.goto(base + h);
+          boxes.push(await navBox());
+        }
+        check(boxes.every((b) => b === boxes[0]), 'the date switcher stays in one place across views and dates at ' + width + ' px' + (boxes.every((b) => b === boxes[0]) ? '' : ' — ' + boxes.join(' | ')));
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+
+      // Week: totals by ticket and by day, the week's own CSV, a day opens its entries
+      await page.goto(base + '#/worklog?view=week');
+      await page.locator('.week-day').first().waitFor();
+      const csvHref = await page.locator('#sec-wt').locator('xpath=..').getByRole('link', { name: /^Download CSV for/ }).getAttribute('href');
+      check(/period=week&key=\d{4}-W\d{2}$/.test(csvHref || ''), 'the week places its own CSV with it');
+      const wcsv = await page.request.get(base + csvHref.replace(/^\//, ''));
+      check(wcsv.ok() && (await wcsv.text()).replace(/^﻿/, '').startsWith('period,ticket,title,minutes,hours'), 'the week CSV downloads');
+      check(await page.locator('.wl-week-tickets tbody tr').count() > 0 && await page.locator('.wl-week-tickets thead th a').count() === 7, 'Where the time went lists tickets against the seven days');
+      await page.locator('a.week-day').nth(Math.max(0, (new Date(today.day).getDay() + 6) % 7)).click();
+      await page.waitForFunction(() => /^#\/worklog(\?date=\d{4}-\d{2}-\d{2})?$/.test(location.hash));
+      await page.locator('.worklog-ledger').waitFor();
+      check(true, 'selecting a day in the week opens its entries');
+      await page.goto(base + '#/worklog?view=week');
+      await page.locator('.wl-week-tickets').waitFor();
+      check(await page.locator('a[href^="#/history?date="]').count() === 1, 'the week links to its weekly wins and records on History');
+
+      // Month: review marks in words and symbols, the month's own CSV, a date opens its entries, both measures
+      const reads = [];
+      page.on('request', (r) => { if (/\/api\/(timesheet\?|tickets$)/.test(r.url())) reads.push(r.url()); });
+      await page.goto(base + '#/worklog?view=month');
+      await page.locator('.heat a.dcell').first().waitFor();
+      await page.waitForTimeout(300);
+      check(!reads.length, 'the month reads only its own days until Hours per ticket is opened' + (reads.length ? ' — ' + reads.join(' | ') : ''));
+      const ptRead = page.waitForRequest((r) => /\/api\/timesheet\?period=week/.test(r.url()), { timeout: 10000 }).then(() => true, () => false);
+      await page.locator('summary', { hasText: 'Hours per ticket' }).click();
+      await page.locator('#sec-pt').waitFor();
+      check(await ptRead, 'opening Hours per ticket reads the per-ticket table');  // the section can render before its read starts
+      const marks = await page.evaluate(() => Array.from(document.querySelectorAll('.heat a.dcell.rv-missing, .heat a.dcell.rv-partial')).map((a) => ({
+        cls: a.className, label: a.getAttribute('aria-label'), sym: (a.querySelector('.rv-sym') || {}).textContent })));
+      check(marks.every((m) => (/rv-missing/.test(m.cls) ? m.sym === '?' && /Needs review: missing/.test(m.label) : m.sym === '+' && /Needs review: partial/.test(m.label))),
+        'missing and partial days carry a symbol and words besides colour (' + marks.length + ' marked)');
+      check(await page.locator('.wl-review li').count() === marks.length, 'Needs review lists every marked day');
+      const leaveCells = await page.evaluate(() => Array.from(document.querySelectorAll('.heat a.dcell')).filter((a) => /, (Leave|Holiday|Half day)/.test(a.getAttribute('aria-label'))).map((a) => a.textContent));
+      check(leaveCells.every((t) => /Leave|Holiday|Half day/.test(t)), 'days off are named in words in the calendar');
+      const mcsv = await page.getByRole('link', { name: /^Download CSV for / }).getAttribute('href');
+      check(/period=month&key=\d{4}-\d{2}$/.test(mcsv || ''), 'the month places its own CSV with it');
+      await page.locator('.heat a.dcell').first().click();
+      await page.waitForFunction(() => /^#\/worklog(\?date=\d{4}-\d{2}-\d{2})?$/.test(location.hash));
+      await page.locator('.worklog-ledger').waitFor();
+      check(true, 'selecting a date in the month opens its entries');
+      await page.goto(base + '#/worklog?view=month');
+      await page.getByRole('button', { name: 'Commits and PRs', exact: true }).click();
+      await page.locator('.pcal a.dcell').first().waitFor();
+      check(/measure=activity/.test(page.url()) && /^#\/worklog/.test(await page.locator('.pcal a.dcell').first().getAttribute('href')), 'the month folds in the activity calendar, whose days open their entries');
+
+      // History: wins and records stay; its day links and its calendar lead to the Worklog
+      await page.goto(base + '#/history?month=' + today.day.slice(0, 7));
+      await page.locator('#sec-rec').waitFor();
+      await page.locator('.precords').waitFor();
+      check(await page.locator('.pcal').count() === 0 && await page.locator('a[href="#/worklog?view=month&month=' + today.day.slice(0, 7) + '&measure=activity"]').count() === 1,
+        'History links to its month in the Worklog instead of a second calendar');
+      const recLinks = await page.locator('.precords a[href*="date="]').evaluateAll((as) => as.map((a) => a.getAttribute('href')));
+      check(recLinks.length > 0 && recLinks.every((h) => h.startsWith('#/worklog?date=')), 'History\'s record days open the Worklog day');
+
+      // widths: no horizontal scroll, Copy Jira entries within reach beside the entries, stacked rows on phones
+      for (const width of [320, 390, 768, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        for (const h of ['#/worklog', '#/worklog?view=week', '#/worklog?view=month']) {
+          await page.goto(base + h);
+          await page.locator('.day-total').waitFor();
+          await page.waitForFunction(() => !document.querySelector('.skeleton'));
+          check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), h + ' fits ' + width + ' px');
+        }
+        await page.goto(base + '#/worklog');
+        await page.locator('.wl-row').first().scrollIntoViewIfNeeded();
+        const copyBox = await page.getByRole('button', { name: /^Copy Jira entries/ }).boundingBox();
+        check(!!copyBox && copyBox.y >= 0 && copyBox.y + copyBox.height <= 800 && copyBox.x + copyBox.width <= width, 'Copy Jira entries stays in view beside the entries at ' + width + ' px');
+        const stacked = await page.evaluate(() => { const r = document.querySelector('.wl-row'); const s = r.querySelector('.wl-start').getBoundingClientRect(), m = r.querySelector('.wl-main').getBoundingClientRect(), d = r.querySelector('.wl-dur').getBoundingClientRect(); return s.bottom <= m.top + 1 && d.bottom <= m.top + 1; });
+        check(width < 640 ? stacked : !stacked, width < 640 ? 'start time and duration stack above the description at ' + width + ' px' : 'start, description and duration share one row at ' + width + ' px');
+      }
+      check(!errors.length, 'Worklog views raise no errors' + (errors.length ? ' — ' + errors.join(' | ') : ''));
+    } finally { await ctx.close(); }
+  },
   async dayline(browser, base, check) {
     const ctx = await browser.newContext();
     try {
@@ -294,7 +539,7 @@ const cases = {
         day.worklog_preview = { ...day.worklog_preview, entries: [{ ticket: 'ABC-1001', start: '', minutes: 60, duration: '1h' }] };
         await route.fulfill({ json: day });
       });
-      await page.goto(base + '#/today');
+      await page.goto(base + '#/worklog');
       await page.locator('.day-records > summary').click();
       await page.locator('.dayline-span').first().waitFor();
       const boxes = await page.locator('.dayline-span').evaluateAll(elements => elements.map(e => { const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; }));
@@ -384,18 +629,299 @@ const cases = {
             : t);
         await route.fulfill({ json: data });
       });
+      // no ranked next actions, so the delivery alerts are what Today shows
+      await page.route('**/api/progress', async route => {
+        const data = await (await route.fetch()).json();
+        await route.fulfill({ json: { ...data, next_actions: { ...data.next_actions, actions: [], more: 0 } } });
+      });
       await page.goto(base + '#/today');
-      const margin = page.locator('aside.day-margin');
-      await margin.getByText('Synthetic change has not reached QA.').waitFor();
-      const text = await margin.innerText();
+      const focus = page.locator('.today-focus');
+      await focus.getByText('Synthetic change has not reached QA.').waitFor();
+      const text = await focus.innerText();
       check(!text.includes('Someone else\'s change') && /assigned to someone else in Jira left out \(ABC-1002\)/.test(text),
         'Needs you leaves out an alert of a ticket assigned to someone else, and says so');
+      await page.unroute('**/api/progress');
       await page.goto(base + '#/tickets?mine=1');
       await page.locator('#page-title').waitFor();
       await page.getByText('Yours: assigned to you in Jira').first().waitFor();
       const rows = await page.locator('table tbody tr').allInnerTexts();
       check(rows.length > 0 && rows.every((r) => !r.includes('ABC-1002')), 'Only mine now hides a ticket assigned to someone else');
     } finally { await ctx.close(); }
+  },
+  async workspace(browser, base, check) {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    try {
+      const page = await ctx.newPage(), errors = [], posts = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+      page.on('request', (r) => { if (r.method() !== 'GET' && r.method() !== 'HEAD') posts.push(r.url()); });
+      await page.goto(base + '#/tickets/ABC-1001');
+      await page.locator('#page-title').waitFor();
+      const tabs = await page.getByRole('tab').allInnerTexts();
+      check(tabs.length === 3 && /^Overview/.test(tabs[0]) && /^Plan & verify/.test(tabs[1]) && /^Evidence/.test(tabs[2]), 'a ticket has three tabs: Overview, Plan & verify, Evidence');
+      check(/Jira · /.test(await page.locator('.tk-states').innerText()), 'the header labels the Jira status explicitly');
+      const resume = await page.locator('.tk-resume').innerText();
+      check(/Goal/.test(resume) && /Checkpoint/.test(resume) && /Changes since review/.test(resume) && /Next action/.test(resume), 'Overview opens with goal, checkpoint, changes since review and next action');
+      // the labelled Actions menu: title, focus on its first action, Escape closes it and returns focus
+      await page.getByRole('button', { name: 'Actions', exact: true }).click();
+      await page.locator('#tk-actions-panel:not([hidden])').waitFor();
+      check(await page.locator('#tk-actions-title').innerText() === 'Actions for ABC-1001'
+        && await page.evaluate(() => !!document.activeElement.closest('#tk-actions-panel')), 'the Actions menu has a title and focuses its first action');
+      check(await page.locator('#tk-actions-panel a[href*="/export?mode=full"]').count() === 1 && await page.locator('#tk-actions-panel').getByRole('button', { name: /Share/ }).count() === 1,
+        'Export and Share sit in the Actions menu');
+      await page.keyboard.press('Escape');
+      check(await page.locator('#tk-actions-panel').isHidden() && await page.evaluate(() => document.activeElement.matches('#tk-actions > button')), 'Escape closes the menu and returns focus to its button');
+      // earlier tab addresses open their new tab with the exact section, and stay open on reload
+      await page.goto(base + '#/tickets/ABC-1001?tab=queries');
+      await page.locator('#f-queries[open]').waitFor();
+      check(/tab=evidence/.test(page.url()) && /open=queries/.test(page.url())
+        && await page.getByRole('tab', { name: 'Evidence', exact: true }).getAttribute('aria-selected') === 'true', 'a ?tab=queries link opens Evidence with Queries unfolded');
+      await page.reload();
+      await page.locator('#page-title').waitFor();
+      check(await page.locator('#f-queries[open]').count() === 1, 'a directly linked section stays open on reload');
+      await page.goto(base + '#/tickets/ABC-1001?tab=notes');
+      await page.locator('#f-notes[open]').waitFor();
+      check(await page.getByRole('tab', { name: /^Overview/ }).getAttribute('aria-selected') === 'true', 'a ?tab=notes link opens Overview with your notes unfolded');
+      await page.goto(base + '#/tickets/ABC-1001?tab=evidence');
+      await page.getByRole('heading', { name: 'Which requirements hold?', exact: true }).waitFor();
+      check(await page.locator('.ev a[href="#/graph?ticket=ABC-1001"]').count() >= 1, 'Evidence offers the evidence graph');
+      // an evidence link moves with a history entry; Back returns to the Overview it was followed from
+      await page.goto(base + '#/tickets/ABC-1001');
+      await page.locator('nav.alld').waitFor();
+      await page.locator('nav.alld').getByRole('link', { name: 'Queries', exact: true }).click();
+      await page.locator('#f-queries[open]').waitFor();
+      await page.goBack();
+      await page.waitForFunction(() => !/tab=evidence/.test(location.hash));
+      check(await page.getByRole('tab', { name: /^Overview/ }).getAttribute('aria-selected') === 'true', 'Back returns from the evidence to the Overview claim');
+      // Plan & verify embeds the task view; opening and polling never act
+      await page.goto(base + '#/tickets/ABC-1001?tab=plan');
+      await page.locator('.cmp-embed').waitFor();
+      await page.locator('.cmp-guide, #cmp-new-h, #cmp-choose-h').first().waitFor({ timeout: 8000 });
+      check(posts.length === 0, 'opening Plan & verify submits nothing');
+      // the list: an empty filtered result offers Clear filters; search survives opening a ticket and going back
+      await page.goto(base + '#/tickets?q=zz-no-such-ticket');
+      await page.locator('.tk-none').waitFor();
+      await page.locator('.tk-none').getByRole('button', { name: 'Clear filters', exact: true }).click();
+      await page.waitForFunction(() => !/q=/.test(location.hash));
+      check(true, 'an empty filtered list offers Clear filters');
+      await page.goto(base + '#/tickets?q=ABC-100&sort=title:asc');
+      await page.locator('a.tk-row-t').first().waitFor();
+      const opened = await page.locator('a.tk-row-t').first().getAttribute('data-key');
+      await page.locator('a.tk-row-t').first().click();
+      await page.locator('#page-title').waitFor();
+      await page.goBack();
+      await page.locator('a.tk-row-t').first().waitFor();
+      await page.waitForTimeout(400);
+      check(/q=ABC-100/.test(page.url()) && /sort=title%3Aasc|sort=title:asc/.test(page.url()) && await page.locator('th[aria-sort="ascending"]').innerText() === 'Title',
+        'search and sort survive opening a ticket and going back');
+      check(await page.evaluate((k) => document.activeElement && document.activeElement.getAttribute('data-key') === k, opened), 'focus returns to the ticket that was opened');
+      const list = await (await page.request.get(base + 'api/tickets')).json();
+      check(!list.releases || await page.locator('.pagehead a[href="#/releases"]').count() === 1, 'Tickets offers the release overview when release tracking is on');
+      check(!errors.length, 'the ticket workspace logs no errors' + (errors.length ? ': ' + errors.slice(0, 3).join(' | ') : ''));
+    } finally { await ctx.close(); }
+  },
+  async todayTask(browser, base, check) {
+    const ctx = await browser.newContext();
+    const page = await ctx.newPage();
+    try {
+      const link = '#/tickets/ABC-1001?tab=plan&w=w_0123456789abcdef&view=handoff&section=outcome';
+      await page.route('**/api/progress', async (route) => {
+        // a refetch can still be in flight when the case ends; its route.fetch then fails with the page, harmlessly
+        const data = await route.fetch().then((r) => r.json()).catch(() => null);
+        if (!data) return route.abort().catch(() => null);
+        await route.fulfill({ json: { ...data, status: { ...data.status, state: 'ok' }, next_actions: { ...data.next_actions, day_off: false, actions: [], more: 0 } } }).catch(() => null);
+      });
+      await page.route('**/api/tickets', (r) => r.fulfill({ json: { tickets: [] } }));
+      await page.route('**/api/companion?operation=attention*', (r) => r.fulfill({ json: { items: [
+        { id: 'workflow:w_0123456789ab:execution_status_unknown', kind: 'workflow', ticket: 'ABC-1001', label: 'Record handoff outcome', text: 'Synthetic outcome unknown',
+          task: { workflow: 'w_0123456789abcdef', repository: 'shop-api', view: 'handoff', section: 'outcome' }, links: { task: link } },
+        { id: 'alert:ABC-1001:missing:shop-api', kind: 'branch', ticket: 'ABC-1001', label: 'Review branch alert', text: 'Synthetic branch alert', links: {} }] } }));
+      await page.goto(base + '#/today');
+      await page.locator('.cont a.btn.primary').waitFor();
+      check(await page.locator('.cont a.btn.primary').getAttribute('href') === link, 'a Companion task item opens its ticket\'s Plan & verify tab at the exact attempt and section');
+      check(!(await page.locator('.today-focus').innerText()).includes('Synthetic branch alert'), 'branch and release attention items are left to the delivery rows');
+    } finally {
+      // unroute first: a handler still waiting on route.fetch must not fail the run once the context closes
+      await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => null);
+      await ctx.close();
+    }
+  },
+  async discovery(browser, base, check) {
+    // Stage 4: Search offers browse links before you type, Settings is grouped with repairs beside failing connections,
+    // bookmarks and shortcuts still land, layouts hold at 320-1440 px and 200 % zoom, reduced motion is respected and a
+    // cold first view asks for each address once.
+    const noScroll = (p) => p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1);
+    const ready = async (p) => {
+      await p.locator('#page-title').waitFor({ timeout: 15000 });
+      await p.waitForFunction(() => !document.querySelector('.skeleton'), null, { timeout: 15000 }).catch(() => null);
+    };
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    try {
+      // Search: browse links on an empty query, with no search request
+      const searched = [];
+      page.on('request', (r) => { if (r.url().includes('/api/search')) searched.push(r.url()); });
+      await page.goto(base + '#/search');
+      await ready(page);
+      const browse = page.locator('section.browse');
+      await browse.waitFor();
+      const heads = await browse.locator('h3').allInnerTexts();
+      check(['Knowledge', 'Database investigations', 'Team notes'].every((h) => heads.some((x) => x.trim() === h)), 'empty Search offers Knowledge, Database investigations and Team notes');
+      const hrefs = await browse.locator('a').evaluateAll((as) => as.map((a) => a.getAttribute('href')));
+      check(['#/knowledge', '#/knowledge?tab=apis', '#/db', '#/team'].every((h) => hrefs.includes(h)), 'browse links open the catalog, the investigation workspace and the team notes');
+      check(!searched.length, 'an empty Search makes no search request');
+      await browse.getByRole('link', { name: /Investigation workspace/ }).click();
+      await page.waitForFunction(() => location.hash.startsWith('#/db'));
+      check(true, 'a browse link opens the database investigation workspace');
+      await page.goBack();
+      await page.waitForFunction(() => location.hash.startsWith('#/search'));
+      await page.locator('section.browse').waitFor();
+      // a result, then Back: the query and that result come back with focus
+      await page.goto(base + '#/search?q=order');
+      const first = page.locator('.results a').first();
+      await first.waitFor();
+      const want = await first.getAttribute('href');
+      await first.click();
+      await page.waitForFunction((h) => location.hash !== '' && !location.hash.startsWith('#/search'), want);
+      await page.goBack();
+      await page.waitForFunction((h) => document.activeElement && document.activeElement.getAttribute('href') === h, want, { timeout: 5000 }).catch(() => null);
+      check(/q=order/.test(page.url()) && await page.evaluate(() => document.activeElement.getAttribute('href')) === want, 'Back from a result keeps the search and focuses that result');
+
+      // Ctrl+K and Cmd+K open the palette
+      for (const combo of ['Control+k', 'Meta+k']) {
+        await page.locator('#page-title').focus();
+        await page.keyboard.press(combo);
+        const opened = await page.getByRole('dialog', { name: 'Go to or run' }).waitFor({ timeout: 5000 }).then(() => true, () => false);
+        await page.waitForFunction(() => document.activeElement && document.activeElement.getAttribute('role') === 'combobox', null, { timeout: 5000 }).catch(() => null);
+        check(opened && await page.evaluate(() => document.activeElement.getAttribute('role') === 'combobox'), combo.replace('Control', 'Ctrl').replace('Meta', 'Cmd') + ' opens the palette');
+        await page.keyboard.press('Escape');
+        await page.getByRole('dialog', { name: 'Go to or run' }).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => null);
+      }
+
+      // Settings: four sections plus Other settings; the old address opens Identity and scope
+      await page.goto(base + '#/settings');
+      await ready(page);
+      await page.locator('#g-profile').waitFor();
+      const rail = (await page.locator('.rail .rlist .k').allInnerTexts()).map((t) => t.trim());
+      check(['Identity and scope', 'Connections and capture', 'Worklog delivery', 'Appearance', 'Other settings', 'All settings'].every((t) => rail.includes(t)),
+        'Settings groups identity and scope, connections and capture, worklog delivery, appearance and the rest');
+      check(await page.locator('#g-appearance').count() === 0 && await page.locator('#g-profile a[href="#/profile"]').count() === 1, 'identity sits apart from appearance and links to the Profile page');
+      await page.locator('.rail').getByRole('link', { name: /Worklog delivery/ }).click();
+      await page.locator('#g-worklog').waitFor();
+      check(/group=delivery/.test(page.url()) && await page.locator('#g-capture').count() === 0, 'a section is kept in the address');
+      await page.goto(base + '#/settings?group=appearance');
+      await ready(page);
+      check(await page.getByRole('radiogroup', { name: 'Theme' }).count() === 1, 'a section bookmark opens Appearance');
+      await page.goto(base + '#/settings?group=jira');
+      await ready(page);
+      await page.locator('#g-jira').waitFor();
+      check(await page.locator('#g-connections').count() === 1 && await page.locator('.rail a[aria-current="true"]', { hasText: 'Connections and capture' }).count() === 1,
+        'a group address opens its section');
+
+      // failing connections: the repair sits beside each one, wired to the existing allowlisted actions
+      const actions = [];
+      await page.route('**/api/status', async (route) => {
+        const data = await (await route.fetch()).json();
+        const mcp = data.mcp || {};
+        await route.fulfill({ json: { ...data, paused: true,
+          mcp: { ...mcp, configured: [{ role: 'jira', enabled: true, server: 'jira-test' }], live: { servers: [{ name: 'jira-test', server: 'jira-test', role: 'jira', status: 'unreachable' }], checked_at: new Date().toISOString() } } } });
+      });
+      await page.route('**/api/actions/**', async (route) => {
+        actions.push(new URL(route.request().url()).pathname);
+        await route.fulfill({ json: { ok: true, paused: false, seconds: 1, changed: false } });
+      });
+      await page.goto(base + '#/settings');
+      await page.reload();  // a hash change alone keeps the page; the routed status needs a fresh load
+      await ready(page);
+      const alert = page.locator('.settings-alert');
+      await alert.waitFor();
+      check((await alert.innerText()).includes('Capture is paused'), 'a problem shows on every Settings section with a link to its repair');
+      await alert.getByRole('link', { name: /Repair in Connections and capture/ }).click();
+      await page.locator('.conn-list').waitFor();
+      const capture = page.locator('.conn-row', { has: page.locator('strong', { hasText: /^Capture$/ }) });
+      const jira = page.locator('.conn-row', { has: page.locator('strong', { hasText: /^Jira MCP$/ }) });
+      check(await capture.getByRole('button', { name: 'Resume capture' }).count() === 1, 'paused capture has Resume capture beside it');
+      check(await jira.getByRole('button', { name: 'Check again' }).count() === 1 && (await jira.innerText()).includes('Needs a look'), 'a failing MCP server has Check again beside it');
+      check(await page.locator('.conn-row:not(.failing) .conn-fix').count() === 0, 'healthy and switched-off connections have no repair');
+      actions.length = 0;
+      await capture.getByRole('button', { name: 'Resume capture' }).click();
+      await page.waitForTimeout(300);
+      check(actions.includes('/api/actions/capture-resume'), 'Resume capture runs the allowlisted capture-resume action');
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await page.goto(base + '#/health');
+      await ready(page);
+      check(await page.locator('.health-problem a[href="#/settings?group=connections"]').count() === await page.locator('.health-problem').count(), 'every Health problem links to its repair in Settings');
+
+      // bookmarks and g shortcuts still land
+      const day = await page.evaluate(() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); });
+      for (const [from, to] of [['#/day/' + day, '#/worklog?view=day&date=' + day], ['#/timesheet', '#/worklog?view=month'], ['#/tickets/ABC-1001?tab=branches', '#/tickets/ABC-1001'], ['#/search?q=order', '#/search?q=order']]) {
+        await page.goto(base + from);
+        await ready(page);
+        check(decodeURIComponent(new URL(page.url()).hash).startsWith(to), 'bookmark ' + from + ' lands on ' + to);
+      }
+      const keys = { t: 'today', k: 'tickets', w: 'worklog', r: 'releases', y: 'history', p: 'progress', n: 'knowledge', b: 'db', c: 'companion', v: 'graph', f: 'search', m: 'team', h: 'health', i: 'profile', u: 'setup', e: 'settings' };
+      const missed = [];
+      for (const [k, name] of Object.entries(keys)) {
+        await page.locator('#page-title').focus().catch(() => null);
+        await page.keyboard.press('g');
+        await page.keyboard.press(k);
+        await page.waitForFunction((n) => location.hash.startsWith('#/' + n), name, { timeout: 5000 }).catch(() => missed.push('g ' + k));
+        await ready(page).catch(() => null);
+      }
+      check(!missed.length, 'every g shortcut opens its page' + (missed.length ? ': missed ' + missed.join(', ') : ''));
+      check(!errors.length, 'discovery logs no page errors' + (errors.length ? ': ' + errors.slice(0, 3).join(' | ') : ''));
+    } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => null); await ctx.close(); }
+
+    // cold first view: each address once, and no more requests than the page needs
+    for (const [hash, most] of [['#/today', 7], ['#/search', 3], ['#/settings', 4]]) {
+      const cold = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const p = await cold.newPage();
+      const reqs = [];
+      p.on('request', (r) => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/')) reqs.push(u.pathname + u.search); });
+      await p.goto(base + hash);
+      await ready(p);
+      await p.waitForTimeout(1500);
+      const twice = reqs.filter((u, i) => reqs.indexOf(u) !== i && u !== '/api/events');
+      check(!twice.length && reqs.length <= most, 'cold ' + hash + ': ' + reqs.length + ' requests, each once' + (twice.length ? ' (again: ' + twice.join(', ') + ')' : ''));
+      await cold.close();
+    }
+
+    // layouts at 320, 390, 768 and 1440 px, and 200 % zoom (a 1280 px window is 640 CSS px at 2x)
+    const pages = ['#/today', '#/tickets', '#/tickets/ABC-1001', '#/worklog', '#/worklog?view=month', '#/search', '#/search?q=order', '#/settings', '#/settings?group=connections',
+      '#/settings?group=all', '#/health', '#/setup', '#/knowledge', '#/db', '#/team', '#/graph?ticket=ABC-1001'];
+    for (const [width, scale] of [[320, 1], [390, 1], [768, 1], [1440, 1], [640, 2]]) {
+      const c = await browser.newContext({ viewport: { width, height: 800 }, deviceScaleFactor: scale });
+      const p = await c.newPage();
+      const wide = [];
+      for (const hash of pages) {
+        await p.goto(base + hash);
+        await ready(p).catch(() => null);
+        if (!(await noScroll(p))) wide.push(hash);
+      }
+      check(!wide.length, (scale === 2 ? '200% zoom' : width + ' px') + ': no horizontal scroll' + (wide.length ? ' on ' + wide.join(', ') : ''));
+      await c.close();
+    }
+
+    // reduced motion: the system preference and the Settings choice both still transitions and animations
+    const rm = await browser.newContext({ reducedMotion: 'reduce' });
+    const rp = await rm.newPage();
+    await rp.goto(base + '#/settings?group=connections');
+    await ready(rp);
+    await rp.locator('.switch .knob').first().waitFor();
+    check(await rp.locator('.switch .knob').first().evaluate((el) => parseFloat(getComputedStyle(el).transitionDuration) === 0), 'reduced motion: switches do not animate');
+    await rm.close();
+    const mm = await browser.newContext({ reducedMotion: 'no-preference' });
+    await mm.addInitScript(() => { try { localStorage.setItem('cg-motion', 'reduce'); } catch (e) { /* ignore */ } });
+    const mp = await mm.newPage();
+    await mp.goto(base + '#/settings?group=connections');
+    await ready(mp);
+    await mp.locator('.switch .knob').first().waitFor();
+    check(await mp.locator('.switch .knob').first().evaluate((el) => parseFloat(getComputedStyle(el).transitionDuration) === 0)
+      && await mp.evaluate(() => { const s = document.createElement('div'); s.className = 'skeleton'; s.innerHTML = '<span></span>'; document.body.appendChild(s); const d = getComputedStyle(s.firstChild).animationDuration; s.remove(); return parseFloat(d) < 0.001; }),
+    'Motion: Reduce in Settings stills transitions and the loading shimmer');
+    await mm.close();
   },
   async releases(browser, base, check) {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -428,7 +954,7 @@ const cases = {
       await page.goto(base + '#/tickets/ABC-1001');
       await page.locator('.relline a').click();
       await page.locator('#release-plan').waitFor();
-      check(/tab=branches/.test(page.url()), 'the header\'s release line opens the release plan on Branches & PRs');
+      check(/open=delivery/.test(page.url()) && !/tab=/.test(page.url()), 'the header\'s release line opens the release plan in Overview\'s delivery details');
       const brief = await page.locator('#release-plan').innerText();
       check(/Development base/.test(brief) && /Development PR target/.test(brief) && /Next step/.test(brief),
         'release plan leads with the base, PR target and next step per repository');
@@ -439,7 +965,8 @@ const cases = {
       check(await page.locator('#release-plan .status.ok', { hasText: /^Ready$/ }).count() === 0, 'release plan never claims Ready for an unready ticket');
       await page.goto(base + '#/tickets/ABC-1003?tab=branches');
       await page.locator('#page-title').waitFor();
-      check(await page.locator('#release-plan').count() === 1, 'every tracked ticket has its plan');
+      await page.locator('#release-plan').waitFor({ timeout: 5000 }).catch(() => null);
+      check(await page.locator('#release-plan').count() === 1, 'every tracked ticket has its plan (the earlier Branches & PRs address)');
       await page.route('**/api/tickets/ABC-1001', async (route) => {
         const ticket = await (await route.fetch()).json();
         await route.fulfill({ json: { ...ticket, release_plan: null, release_brief: [] } });

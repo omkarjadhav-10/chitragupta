@@ -109,7 +109,8 @@ export function HealthPage() {
       <section class="health-summary" aria-labelledby="health-summary-title">
         <h2 id="health-summary-title">${problems.length ? problems.length === 1 ? 'One thing needs a look.' : problems.length + ' things need a look.' : 'No current problems reported.'}</h2>
         <p class="muted">${problems.length ? 'Your worklog stays on this machine. Review the affected components below.' : 'Capture, background runs and enabled integrations are monitored here. Optional integrations may be switched off.'}</p>
-        ${problems.map((p, i) => html`<article class="health-problem" key=${i}><h3>${p.title}</h3><p>${p.detail}</p>${p.href !== '#/health' ? html`<a href=${p.href}>Review setup</a>` : null}</article>`)}
+        ${problems.map((p, i) => html`<article class="health-problem" key=${i}><h3>${p.title}</h3><p>${p.detail}</p>
+          <p class="health-links">${p.href !== '#/health' ? html`<a href=${p.href}>Review setup</a> · ` : null}<a href="#/settings?group=connections">Repair in Settings<span class="sr">: ${p.title}</span></a></p></article>`)}
       </section>
       <details class="health-details"><summary>All components and diagnostics</summary>
       <div class="grid" style="margin-bottom:28px">

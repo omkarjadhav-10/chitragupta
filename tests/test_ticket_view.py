@@ -326,8 +326,9 @@ class TestExport(Base):
         from chitragupta import export
         name, html = export.export_ticket("ABC-1002", "full")
         self.assertNotIn("__esbuild_esm_mermaid_nm", html)
-        # Includes two local WOFF2 fonts and their license notices, still far smaller than Mermaid.
-        self.assertLess(len(html), 450000)
+        # Includes two local WOFF2 fonts and their license notices and the three-tab ticket workspace (the list and the
+        # Companion are stubbed), still far smaller than Mermaid (about 3 MB).
+        self.assertLess(len(html), 470000)
         self.assertIsNone(export.export_ticket("ABC-4242", "full"))
         with self.assertRaises(ValueError):
             export.export_ticket(TICKET, "everything")

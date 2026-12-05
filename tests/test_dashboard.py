@@ -314,6 +314,19 @@ class TestApi(Base):
         self.assertTrue(csv_text.startswith("period,ticket,title,minutes,hours\r\n"))
         self.assertIn("%s,ABC-1002,Checkout timeout,300,5.00" % self.days["old"][:7], csv_text)
         self.assertIn("(leave)", csv_text)
+        # one period only: the Worklog's week and month place their own CSV with that period
+        one = api.timesheet("week", only=today_week)
+        self.assertEqual(one["periods"], [today_week])
+        self.assertEqual(next(r for r in one["rows"] if r["ticket"] == TICKET)["minutes"][today_week],
+                         row["minutes"][today_week])
+        week_csv = api.timesheet_csv("week", only=today_week)
+        self.assertTrue(all(line.startswith((today_week + ",", "period,", self.days["day"][:4]))
+                            for line in week_csv.splitlines()), week_csv)
+        self.assertNotIn(self.days["old"][:7] + ",", week_csv)
+        self.assertEqual(api.timesheet("month", only="1999-01")["rows"], [])  # a period with nothing recorded
+        for period, bad in (("week", "2026-13"), ("month", "2026-W01"), ("week", "x")):
+            with self.assertRaises(ValueError):
+                api.timesheet(period, only=bad)
 
     def test_status(self):
         from chitragupta.dashboard import api
@@ -514,7 +527,17 @@ class TestHttp(Base):
         r, body = self.get("/api/today")
         self.assertEqual(r.status, 200)
         self.assertEqual(r.getheader("Cache-Control"), "no-store")
-        self.assertEqual(json.loads(body)["tickets"][0]["key"], TICKET)
+        full = json.loads(body)
+        self.assertEqual(full["tickets"][0]["key"], TICKET)
+        # Today's first screen: the same totals and worklog, without the day's activity
+        r, body = self.get("/api/today?view=summary")
+        self.assertEqual(r.status, 200)
+        summary = json.loads(body)
+        for k in ("lanes", "commit_list", "branch_events", "alerts", "tickets", "other", "summary"):
+            self.assertNotIn(k, summary)
+        for k in ("day", "total_minutes", "worklog_saved", "worklog_preview", "target_minutes", "day_kind"):
+            self.assertEqual(summary[k], full[k], k)
+        self.assertLess(len(body), len(json.dumps(full)))
         self.assertEqual(json.loads(self.get("/api/tickets?q=refund")[1])["tickets"][0]["key"], "ABC-1003")
         t = json.loads(self.get("/api/tickets/abc-1001")[1])
         self.assertEqual(t["key"], TICKET)
@@ -538,9 +561,22 @@ class TestHttp(Base):
         with open(os.path.join(self.user_dir, "dashboard", "%d.token" % self.port), encoding="utf-8") as f:
             self.assertEqual(json.load(f)["token"], self.srv.token)
 
+    def test_timesheet_one_period(self):
+        from chitragupta.dashboard import api
+        week = api._iso_week(self.days["day"])
+        r, body = self.get("/api/timesheet.csv?period=week&key=" + week)
+        self.assertEqual(r.status, 200)
+        self.assertIn('filename="chitragupta-timesheet-%s.csv"' % week, r.getheader("Content-Disposition"))
+        self.assertIn(week + ",ABC-1001,", body.decode("utf-8-sig"))
+        self.assertEqual(json.loads(self.get("/api/timesheet?period=month&key=" + self.days["day"][:7])[1])["periods"],
+                         [self.days["day"][:7]])
+        for bad in ("/api/timesheet.csv?period=month&key=2026-W01", "/api/timesheet?period=week&key=nope",
+                    "/api/timesheet.csv?period=week&key=2026-W54"):
+            self.assertEqual(self.get(bad)[0].status, 400, bad)
+
     def test_read_only(self):
         before = snapshot(self.home)
-        for p in ("/", "/api/today", "/api/tickets", "/api/tickets/ABC-1001", "/api/tickets/ABC-1002", "/api/timesheet",
+        for p in ("/", "/api/today", "/api/today?view=summary", "/api/tickets", "/api/tickets/ABC-1001", "/api/tickets/ABC-1002", "/api/timesheet",
                   "/api/timesheet?period=month", "/api/timesheet.csv", "/api/status", "/api/changes", "/api/health",
                   "/api/day/" + self.days["yday"], "/api/calendar", "/api/knowledge", "/api/search?q=order",
                   "/api/graph?view=summary&ticket=ABC-1001", "/api/graph?view=changes&ticket=ABC-1001"):

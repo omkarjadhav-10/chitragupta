@@ -273,13 +273,29 @@ def now_iso():
     return now().isoformat(timespec="seconds")
 
 
+_TS_OFFSET = re.compile(r"([+-]\d{2})(\d{2})$")  # Jira's "+0000"
+_TS_FRACTION = re.compile(r"\.(\d+)(?=[+-]\d{2}:\d{2}$|$)")
+
+
+def _pad_fraction(m):
+    return "." + (m.group(1) + "000000")[:6]
+
+
+def iso_text(s):
+    """A timestamp string in the form datetime.fromisoformat reads on every supported Python. Jira writes
+    `…T10:00:00.000+0000`; Python 3.10 needs the offset as +00:00 and a fraction of 3 or 6 digits."""
+    s = str(s).strip().replace("Z", "+00:00")
+    if "T" in s or " " in s:
+        s = _TS_FRACTION.sub(_pad_fraction, _TS_OFFSET.sub(r"\1:\2", s))
+    return s
+
+
 def parse_ts(s):
-    """ISO timestamp -> aware local datetime (None on failure)."""
+    """ISO timestamp (Jira's form too, see iso_text) -> aware local datetime (None on failure)."""
     if not s:
         return None
     try:
-        s = str(s).replace("Z", "+00:00")
-        d = _dt.datetime.fromisoformat(s)
+        d = _dt.datetime.fromisoformat(iso_text(s))
         if d.tzinfo is None:
             d = d.astimezone()
         return d.astimezone()

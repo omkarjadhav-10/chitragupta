@@ -61,7 +61,7 @@ function uniq(lists) {
 }
 
 // ------------------------------------------------------------------ the header line (in the page's ticket header)
-export function BriefMeta({ t }) {
+export function BriefMeta({ t, noJira }) {  // noJira: the ticket header already labels it
   const h = ((t.brief || {}).header) || {};
   const st = h.stage || (t.delivery ? { kind: t.delivery.kind, text: t.delivery.text } : null);
   const js = h.jira_status || t.jira_status, inf = h.status_inferred || t.status_inferred;
@@ -70,7 +70,7 @@ export function BriefMeta({ t }) {
     pr && pr.number != null ? html`PR #${pr.number}${pr.state ? ' ' + pr.state : ''}` : null].filter(Boolean);
   return html`<div class="bmeta">
     ${h.jira_type ? html`<${Chip} title="Jira issue type">${h.jira_type}</${Chip}>` : null}
-    ${js ? html`<${Status} kind="info">Jira: ${js}</${Status}>` : null}
+    ${js && !noJira ? html`<${Status} kind="info">Jira · ${js}</${Status}>` : null}
     ${inf ? html`<${Status} kind="off">Inferred: ${inf}</${Status}>` : null}
     ${!js && !inf && t.status ? html`<${Chip} title="Status">${t.status}</${Chip}>` : null}
     ${st ? html`<${Status} kind=${(t.delivery && (t.delivery.gaps || []).length) ? 'warn' : STAGE[st.kind] || 'off'}>Delivery: ${st.text || st.kind}</${Status}>` : null}

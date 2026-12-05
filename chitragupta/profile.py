@@ -228,7 +228,7 @@ def _aware(ts):
     if not ts:
         return None
     try:
-        d = _dt.datetime.fromisoformat(str(ts).strip().replace("Z", "+00:00"))
+        d = _dt.datetime.fromisoformat(common.iso_text(ts))  # Jira's +0000 form too, on Python 3.10
     except ValueError:
         return None
     return d if d.tzinfo else d.astimezone()
