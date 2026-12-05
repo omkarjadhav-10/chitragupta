@@ -893,31 +893,84 @@ def card_completion(rec):
     return out
 
 
+def changelog_history(changes, ids=None):
+    """Assignee and status changes per ticket from one jira_batch_get_changelogs result ([{"issue_id", "changelogs":
+    [{"created", "items": [{"field", "from_id", "to_id", "to_string", ...}]}]}]), oldest first. Account ids only: no
+    display name or email is kept. `ids` maps Jira issue ids to keys (from the search in the same job).
+    -> {KEY: {"assignee": [{"at", "from_id", "to_id"}], "status": [{"at", "to"}]}}"""
+    out = {}
+    for ch in changes if isinstance(changes, list) else []:
+        if not isinstance(ch, dict):
+            continue
+        key = str((ids or {}).get(str(ch.get("issue_id"))) or ch.get("issue_key") or ch.get("key") or "").upper()
+        if not key:
+            continue
+        got = out.setdefault(key, {"assignee": [], "status": []})
+        for h in ch.get("changelogs") or []:
+            t = _local((h or {}).get("created")) if isinstance(h, dict) else None
+            if not t:
+                continue
+            at = t.isoformat(timespec="seconds")
+            for it in h.get("items") or []:
+                if not isinstance(it, dict):
+                    continue
+                field = str(it.get("field") or "").strip().lower()
+                if field == "assignee":
+                    got["assignee"].append({"at": at, "from_id": str(it.get("from_id") or it.get("from") or "") or None,
+                                            "to_id": str(it.get("to_id") or it.get("to") or "") or None})
+                elif field == "status":
+                    got["status"].append({"at": at, "to": str(it.get("to_string") or it.get("toString") or "")})
+    for got in out.values():
+        for part in got.values():
+            part.sort(key=lambda r: common.parse_ts(r["at"]))
+    return out
+
+
+HISTORY_FIELDS = "assignee,status"  # the completions job's changelog: who it was assigned to, and when it moved
+HISTORY_TRIES = 2  # a done ticket's history is asked for at most this many times when the changelog call fails
+
+
 def jira_completions(keys, cfg, health):
     """One read-only job for up to COMPLETION_BATCH tickets: one jira_search (key in (...)) for their status, assignee
-    and resolution dates. Each returned issue is merged into data/jira/<KEY>.json as an additive `completion` block
-    (`raw`, `card` and `fields` are left as they are), like the evening job's `evening`. The values are taken from the
-    raw result by code. -> {KEY: the updated record} for the issues Jira returned."""
+    and resolution dates, then one jira_batch_get_changelogs for the same keys (fields "assignee,status"). Each
+    returned issue is merged into data/jira/<KEY>.json as an additive `completion` block (`raw`, `card` and `fields`
+    are left as they are), like the evening job's `evening`; with the changelog it carries `assignee_history`
+    ([{"at", "from_id", "to_id"}], account ids only) and `status_history` ([{"at", "to"}]). The values are taken from
+    the raw results by code. A failed or oversized changelog keeps the search results: the block then says why
+    (`changelog_error`) and counts the try (`history_tries`), and a history read before is kept.
+    -> {KEY: the updated record} for the issues Jira returned."""
     from . import release
     keys = sorted({str(k).upper() for k in keys if k})[:COMPLETION_BATCH]
     if not keys:
         return {}
     srv = server_name(cfg, "jira")
     jql = "key in (%s)" % ", ".join(keys)
-    task = ("Call jira_search exactly once with jql=%s, fields=\"%s\", limit=%d and no other arguments. Results may "
-            "be saved to files: that is expected, do not retry or read them. Then return {\"done\": true}." % (
-                json.dumps(jql), COMPLETION_FIELDS, min(COMPLETION_BATCH, len(keys) + 1)))
-    res = run("jira-completions", {srv: ["jira_search"]}, [mcp_tool(srv, "jira_search")], _writes(srv, cfg), task,
-              DONE_SCHEMA, cfg, health, max_turns=3)
+    task = ("Call jira_search exactly once with jql=%s, fields=\"%s\", limit=%d and no other arguments. "
+            "Then call jira_batch_get_changelogs exactly once with issue_ids_or_keys=\"%s\" and fields=\"%s\". "
+            "Results may be saved to files: that is expected, do not retry or read them. Then return {\"done\": true}." % (
+                json.dumps(jql), COMPLETION_FIELDS, min(COMPLETION_BATCH, len(keys) + 1), ",".join(keys),
+                HISTORY_FIELDS))
+    res = run("jira-completions", {srv: ["jira_search", "jira_batch_get_changelogs"]},
+              [mcp_tool(srv, "jira_search"), mcp_tool(srv, "jira_batch_get_changelogs")], _writes(srv, cfg), task,
+              DONE_SCHEMA, cfg, health, max_turns=4, timeout=400)
     got = [unwrap(v) for _, v in tool_results(res, "jira_search")]
     if not got or not isinstance(got[0], dict):
         msg = lost_result(res, "jira_search") or \
             "jira_search returned nothing usable: %s" % str(why_empty(res, "jira_search"))[:200]
         job_error(health, "jira-completions", msg)
         raise JobError(msg, skip=True)
+    changes = [unwrap(v) for _, v in tool_results(res, "jira_batch_get_changelogs")]
+    changes = changes[0] if changes and isinstance(changes[0], list) else None
+    ch_error = None
+    if changes is None:  # the statuses, assignees and dates are kept; the history says why it is missing
+        ch_error = str(why_empty(res, "jira_batch_get_changelogs"))[:300]
+        job_error(health, "jira-completions", "jira_batch_get_changelogs: " + ch_error)
+    issues = [i for i in got[0].get("issues") or [] if isinstance(i, dict)]
+    hist = changelog_history(changes, {str(i.get("id")): str(i.get("key") or "").upper() for i in issues}) \
+        if changes is not None else {}
     now, out = common.now_iso(), {}
-    for iss in got[0].get("issues") or []:
-        key = str((iss or {}).get("key") or "").upper() if isinstance(iss, dict) else ""
+    for iss in issues:
+        key = str(iss.get("key") or "").upper()
         if key not in keys:  # only what was asked for
             continue
         get, _ = release._getter(iss)
@@ -925,10 +978,21 @@ def jira_completions(keys, cfg, health):
         rec = common.read_json(p, {}) or {}
         rec = rec if isinstance(rec, dict) else {}
         rec.setdefault("key", key)
-        rec["completion"] = {"status": _status_name(get("status")), "assignee": get("assignee"),
-                             "resolutiondate": field_value(get("resolutiondate")),
-                             "statuscategorychangedate": field_value(get("statuscategorychangedate")),
-                             "fetched_at": now, "fields": COMPLETION_FIELDS}
+        old = rec.get("completion") if isinstance(rec.get("completion"), dict) else {}
+        comp = {"status": _status_name(get("status")), "assignee": get("assignee"),
+                "resolutiondate": field_value(get("resolutiondate")),
+                "statuscategorychangedate": field_value(get("statuscategorychangedate")),
+                "fetched_at": now, "fields": COMPLETION_FIELDS}
+        if key in hist:
+            comp.update(assignee_history=hist[key]["assignee"], status_history=hist[key]["status"],
+                        history_fields=HISTORY_FIELDS, history_at=now)
+        elif "assignee_history" in old:  # read before: kept until a new read replaces it
+            comp.update({k: old[k] for k in ("assignee_history", "status_history", "history_fields", "history_at")
+                         if k in old})
+        else:
+            comp["history_tries"] = int(old.get("history_tries") or 0) + 1
+            comp["changelog_error"] = ch_error or "no changelog returned for this ticket"
+        rec["completion"] = comp
         common.write_json(p, rec)
         out[key] = rec
     return out

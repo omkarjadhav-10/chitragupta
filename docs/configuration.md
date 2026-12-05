@@ -126,6 +126,7 @@ Your developer profile: who you are and which identities and scope are yours. Ev
 |---|---|---|---|
 | `progress.exclude_globs` | list of globs | lockfiles (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `poetry.lock`, `Cargo.lock`, `go.sum`, …), `vendor/**`, `node_modules/**`, `dist/**`, `build/**`, `out/**`, `target/**`, `*.min.js`, `*.min.css`, `*.map`, `*.generated.*`, `*.g.cs`, `*.designer.cs`, `*_pb2.py`, `*.pb.go` | Paths left out of the committed-changes line counts and shown separately. `dir/**` matches that folder anywhere; a pattern with `/` matches the whole path; others match the file name. |
 | `progress.done_statuses` | list of strings | `["done", "closed", "resolved"]` | Jira statuses (any case) whose transition counts as a completed ticket that day. |
+| `progress.contribution_minutes` | int (1 to 480) | `30` | [My ticket map](dashboard.md#my-ticket-map) counts a Done ticket that was never assigned to you as **your work** when your recorded session time on it, on days up to its completion day, reaches this many minutes. Your commits on it or time you logged in Jira count whatever this is. |
 
 ## `models`
 

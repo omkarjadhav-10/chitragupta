@@ -91,6 +91,9 @@ STATIC = [
        "one per line). Shown separately, never hidden.", "globs", "profile"),
     _i("progress.done_statuses", "Jira statuses that mean done", "A move into one of these (any case) counts as a "
        "completed ticket that day.", "names", "profile"),
+    _i("progress.contribution_minutes", "Session time that counts as your work (minutes)", "My ticket map shows a done "
+       "ticket you were never assigned when you spent at least this long on it in your sessions up to its completion "
+       "day (your commits or Jira worklogs on it count too).", "int", "profile", min=1, max=480, default_value=30),
     _i("ticket_prefixes", "Ticket prefixes", "Jira project keys that count as tickets, for example ABC.", "prefixes", "capture",
        affects="Which branch names and messages are filed under a ticket"),
     _i("capture_scope.include_paths", "Capture only under", "If set, sessions are recorded only under these folders. "
