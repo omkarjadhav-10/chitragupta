@@ -629,16 +629,15 @@ def record_ownership(tk, state, at, account):
 
 
 def owner_from_card(pol, tk, rec):
-    """Ticket ownership from a Jira card record (data/jira/<KEY>.json), when the card job asked for the assignee.
-    Used by the card job and, after the Jira account changes, by reconcile on the cached card. -> changed."""
-    from . import release
-    asked = {f.strip().lower() for f in str((rec or {}).get("fields") or "").split(",") if f.strip()}
-    raw = (rec or {}).get("raw") if isinstance((rec or {}).get("raw"), dict) else {}
-    get, has = release._getter(raw)
-    if "assignee" not in asked and not has("assignee"):
+    """Ticket ownership from a Jira record (data/jira/<KEY>.json), when the assignee was asked for: by the card job
+    (its issue, kept as {"result": "<issue JSON>"}) or the completions job (`completion`), whichever read is newer.
+    Used by both jobs and, after the Jira account changes, by reconcile on the cached record. -> changed."""
+    from .mcpjobs import card_completion
+    f = card_completion(rec)
+    if not f["assignee_read"]:
         return False
-    return record_ownership(tk, pol.assignee_state(get("assignee")), rec.get("fetched_at") or common.now_iso(),
-                            pol.jira_id())
+    return record_ownership(tk, pol.assignee_state(f["assignee"]), f["at"] or (rec or {}).get("fetched_at") or
+                            common.now_iso(), pol.jira_id())
 
 
 # --------------------------------------------------------------------------- status
@@ -926,16 +925,23 @@ def jira_candidates(cfg, health):
     if not mcpjobs.enabled(cfg, "jira"):
         raise ValueError("the Jira MCP is off")
     raw = mcpjobs.jira_user(email, cfg, health)
-    u = raw if isinstance(raw, dict) else {}
-    u = u.get("user") if isinstance(u.get("user"), dict) else u
+    got = mcpjobs.unwrap(raw)
+    got = got if isinstance(got, dict) else {}
+    u = got.get("user") if isinstance(got.get("user"), dict) else got
     aid = str(u.get("account_id") or u.get("accountId") or "").strip()
     if not aid:
         return []
     inst = urlparse(str(u.get("self") or "")).hostname or ""
+    if not inst:  # mcp-atlassian's profile has no self URL: the instance of the Jira server that answered
+        from . import jiraserver
+        inst = str(jiraserver.resolve(cfg).get("instance") or "")
+    me = got.get("_identifier") == "me"
     return [{"kind": "account", "provider": "jira", "instance": inst.lower(), "id": aid, "login": "",
              "handle": str(u.get("display_name") or u.get("displayName") or ""), "origin": "jira",
-             "seen_at": common.now_iso(), "bot": str(u.get("accountType") or "").lower() == "app",
-             "source": "Jira user lookup for your primary email"}]
+             "seen_at": common.now_iso(),
+             "bot": str(u.get("accountType") or u.get("account_type") or "").lower() == "app",
+             "source": "Jira account the Jira server is signed in as (no account for your primary email)" if me
+             else "Jira user lookup for your primary email"}]
 
 
 def confirm(cid, cfg=None, source="cli"):

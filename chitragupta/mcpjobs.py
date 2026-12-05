@@ -172,9 +172,10 @@ def _harden_git_host(server, s):
 # --------------------------------------------------------------------------- the call
 
 class JobError(Exception):
-    def __init__(self, msg, skip=False):
+    def __init__(self, msg, skip=False, transient=False):
         super().__init__(msg)
         self.skip = skip  # offline / signed out / over budget: skip quietly
+        self.transient = transient  # a server still connecting ("pending") when the job started: worth a later retry
 
 
 def budget_left(health, cfg, day):
@@ -218,6 +219,46 @@ def _persisted(content):
 
 
 _DELETE_REFUSED = []  # the refusal is logged once per process
+
+# Claude Code's notice for a tool result it moved to a file instead of passing inline (over MAX_MCP_OUTPUT_TOKENS).
+_OVERSIZED = re.compile(r"exceeds maximum allowed tokens", re.I)
+_OVERSIZED_CHARS = re.compile(r"result \(([\d,]+) characters\)", re.I)
+MAX_OUTPUT_TOKENS_DEFAULT = 150000  # mcp.max_output_tokens: large Jira results arrive inline, not in a saved file
+
+
+def max_output_tokens(cfg):
+    """MAX_MCP_OUTPUT_TOKENS for a job's claude process (mcp.max_output_tokens, 25,000..1,000,000). Jobs run without
+    session persistence, so a result Claude Code saves to a file is gone once the process exits: it must come inline."""
+    try:
+        v = int(((cfg or {}).get("mcp") or {}).get("max_output_tokens") or MAX_OUTPUT_TOKENS_DEFAULT)
+    except (TypeError, ValueError, AttributeError):
+        v = MAX_OUTPUT_TOKENS_DEFAULT
+    return max(25000, min(1000000, v))
+
+
+def oversized(content):
+    """True when a tool result is Claude Code's "too large, saved to a file" notice rather than the result itself."""
+    return isinstance(content, str) and len(content) < 4000 and bool(_OVERSIZED.search(content) or
+                                                                    _SAVED.search(content))
+
+
+def lost_result(res, tool_suffix):
+    """A specific reason when a call of `tool_suffix` came back only as the oversized notice and its saved copy could
+    not be read (jobs keep no session folder), else None."""
+    for c in res.get("calls") or []:
+        if str(c.get("name") or "").endswith("__" + tool_suffix) and c.get("oversized"):
+            m = _OVERSIZED_CHARS.search(str(c.get("result") or ""))
+            size = " (%s characters)" % m.group(1) if m else ""
+            return "%s result too large%s and its saved copy was gone" % (tool_suffix, size)
+    return None
+
+
+def why_empty(res, tool_suffix):
+    """Why `tool_suffix` gave nothing usable: the lost oversized result, else the tool's error, else the run's text."""
+    calls = res.get("calls") or []
+    return lost_result(res, tool_suffix) or next(
+        (c["result"] for c in calls if c.get("is_error") and str(c.get("name") or "").endswith("__" + tool_suffix)),
+        None) or next((c["result"] for c in calls if c.get("is_error")), None) or res.get("result") or "no result"
 
 
 def unwrap(x):
@@ -266,9 +307,12 @@ def parse_stream(text):
                         content = "\n".join(x.get("text", "") for x in content if isinstance(x, dict))
                     err = bool(c.get("is_error"))
                     full = _persisted(content)
+                    lost = False
                     if full is not None:  # Claude Code saved a large result to a file: take it raw from there
                         content, err = full, False
-                    by_id[c["tool_use_id"]].update(result=content, is_error=err)
+                    elif oversized(content):  # only the notice, and the saved copy is gone: not data
+                        lost = True
+                    by_id[c["tool_use_id"]].update(result=content, is_error=err, oversized=lost)
         elif t == "result":
             res["usage"] = d.get("usage") or {}
             res["cost"] = float(d.get("total_cost_usd") or 0)
@@ -329,7 +373,8 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
             refs |= r
     cfg_path = os.path.join(common.wl("cache", "mcp"), job + ".json")
     common.write_json(cfg_path, merged)
-    env_extra = dict(common.INTERNAL_ENV, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+    env_extra = dict(common.INTERNAL_ENV, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+                     MAX_MCP_OUTPUT_TOKENS=str(max_output_tokens(cfg)))  # large results inline, never a lost file
     env_extra[common.DB_PIN_ENV] = os.path.abspath(pin) if pin else ""  # never inherited from this process
     for name in refs:
         v = _RUNTIME.get(name) or user_env(name)
@@ -377,7 +422,10 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
     modelbudget.record(health, day, "mcp", res["input_tokens"], res["output_tokens"], res["cost"])
     common.log("mcp", "%s rc=%s servers=%s calls=%s in=%s out=%s $%.4f" % (
         job, rc, srv_state, [c["name"] for c in res["calls"]], res["input_tokens"], res["output_tokens"], res["cost"]))
-    bad = [n for n, st in srv_state.items() if st != "connected"]
+    # A server still "pending" in the init line but whose tools answered during the run was reachable after all.
+    answered = {n for n in srv_state if any(str(c.get("name") or "").startswith(mcp_tool(n, "")) and
+                                            c.get("result") is not None and not c.get("is_error") for c in res["calls"])}
+    bad = [n for n, st in srv_state.items() if st != "connected" and not (_pending(st) and n in answered)]
     for n in srv_state:
         if n not in bad:
             server_ok(health, n, cfg)
@@ -390,7 +438,7 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
             server_down(health, n, state, err, source=jsrc if n == jres.get("server") else None)
             why.append("%s %s: %s" % (n, state, err[:160]))
         job_error(health, job, "; ".join(why))
-        raise JobError("server " + "; ".join(why), skip=True)
+        raise JobError("server " + "; ".join(why), skip=True, transient=all(_pending(srv_state[n]) for n in bad))
     if rc != 0 and not res["out"]:
         job_error(health, job, "claude rc=%s" % rc)
         raise JobError("claude rc=%s: %s" % (rc, (se or so)[-300:].strip()))
@@ -408,6 +456,11 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
 #   job_errors    {job: {error, at}}             why a job failed (missing env, a server down, claude rc)
 #   last_ok       {server: ISO time}             the last job that reached the server
 # A successful job clears its servers' offline / server_state entries and the role's skip / last_skip_reason.
+
+def _pending(status):
+    """Claude Code reports a server it is still connecting to as "pending": a transient state, not a failure."""
+    return str(status or "").strip().lower() == "pending"
+
 
 def server_state_of(status):
     """Claude Code's server status (stream-json init or `claude mcp list`) -> unreachable | signed-out | missing."""
@@ -477,7 +530,8 @@ def offline_since(health, server):
 def tool_results(res, tool_suffix):
     out = []
     for c in res["calls"]:
-        if c["name"].endswith("__" + tool_suffix) and c.get("result") is not None and not c.get("is_error"):
+        if c["name"].endswith("__" + tool_suffix) and c.get("result") is not None and not c.get("is_error") \
+                and not c.get("oversized"):
             txt = c["result"]
             try:
                 out.append((c["input"], json.loads(txt)))
@@ -734,7 +788,9 @@ def card_sources(raw, comments=10, description_chars=3000, comment_chars=500):
     return {"description": common.truncate(redact(" ".join(_adf_text(desc).split())), description_chars), "comments": out}
 
 
-CARD_FIELDS = "summary,issuetype,status,priority,parent,issuelinks,description,comment,customfield_10020,labels"
+# resolutiondate / statuscategorychangedate: when a Done ticket was completed (the personal ticket map's card basis)
+CARD_FIELDS = ("summary,issuetype,status,priority,parent,issuelinks,description,comment,customfield_10020,labels,"
+               "resolutiondate,statuscategorychangedate")
 
 
 def card_fields(cfg):
@@ -790,22 +846,127 @@ def jira_card(key, cfg, health, *, fresh_instance=None):
 DONE_SCHEMA = {"type": "object", "properties": {"done": {"type": "boolean"}}, "required": ["done"],
                "additionalProperties": False}
 
+COMPLETION_FIELDS = "status,assignee,resolutiondate,statuscategorychangedate"
+COMPLETION_BATCH = 50  # jira_search returns at most 50 issues a call
+
+
+def field_value(x):
+    """A Jira field as mcp-atlassian returns it: the value itself, or {"value": ...} for a field it doesn't model."""
+    return x.get("value") if isinstance(x, dict) and "value" in x and set(x) <= {"value", "field_id", "name"} else x
+
+
+def _status_name(x):
+    x = field_value(x)
+    return str((x.get("name") if isinstance(x, dict) else x) or "").strip()
+
+
+def _asked(fields):
+    return {f.strip().lower() for f in str(fields or "").split(",") if f.strip()}
+
+
+def card_completion(rec):
+    """What a cached Jira record (data/jira/<KEY>.json) says about completion and ownership, from the newer of the card
+    job's issue (`raw`, `fields`, `fetched_at`) and the completions job's block (`completion`). Reads only.
+    -> {"status", "assignee", "assignee_read": the assignee was asked for (or present), "resolutiondate",
+        "statuscategorychangedate", "date_read": the resolution date was asked for, "at", "source": card|completion}"""
+    from . import release
+    rec = rec if isinstance(rec, dict) else {}
+    iss = unwrap(rec.get("raw"))
+    iss = iss if isinstance(iss, dict) else {}
+    get, has = release._getter(iss)
+    asked = _asked(rec.get("fields"))
+    card_at = str(rec.get("fetched_at") or "") if rec.get("raw") else ""
+    out = {"status": _status_name(get("status")) or str((rec.get("card") or {}).get("status") or "").strip(),
+           "assignee": get("assignee"), "assignee_read": "assignee" in asked or has("assignee"),
+           "resolutiondate": field_value(get("resolutiondate")),
+           "statuscategorychangedate": field_value(get("statuscategorychangedate")),
+           "date_read": "resolutiondate" in asked, "at": card_at, "source": "card"}
+    comp = rec.get("completion") if isinstance(rec.get("completion"), dict) else None
+    if comp:
+        c_at, k_at = common.parse_ts(comp.get("fetched_at")), common.parse_ts(card_at)
+        if c_at and (not k_at or c_at >= k_at):  # the newest read wins
+            asked_c = _asked(comp.get("fields"))
+            out = {"status": _status_name(comp.get("status")) or out["status"], "assignee": comp.get("assignee"),
+                   "assignee_read": "assignee" in asked_c, "resolutiondate": field_value(comp.get("resolutiondate")),
+                   "statuscategorychangedate": field_value(comp.get("statuscategorychangedate")),
+                   "date_read": "resolutiondate" in asked_c, "at": str(comp.get("fetched_at")), "source": "completion"}
+    return out
+
+
+def jira_completions(keys, cfg, health):
+    """One read-only job for up to COMPLETION_BATCH tickets: one jira_search (key in (...)) for their status, assignee
+    and resolution dates. Each returned issue is merged into data/jira/<KEY>.json as an additive `completion` block
+    (`raw`, `card` and `fields` are left as they are), like the evening job's `evening`. The values are taken from the
+    raw result by code. -> {KEY: the updated record} for the issues Jira returned."""
+    from . import release
+    keys = sorted({str(k).upper() for k in keys if k})[:COMPLETION_BATCH]
+    if not keys:
+        return {}
+    srv = server_name(cfg, "jira")
+    jql = "key in (%s)" % ", ".join(keys)
+    task = ("Call jira_search exactly once with jql=%s, fields=\"%s\", limit=%d and no other arguments. Results may "
+            "be saved to files: that is expected, do not retry or read them. Then return {\"done\": true}." % (
+                json.dumps(jql), COMPLETION_FIELDS, min(COMPLETION_BATCH, len(keys) + 1)))
+    res = run("jira-completions", {srv: ["jira_search"]}, [mcp_tool(srv, "jira_search")], _writes(srv, cfg), task,
+              DONE_SCHEMA, cfg, health, max_turns=3)
+    got = [unwrap(v) for _, v in tool_results(res, "jira_search")]
+    if not got or not isinstance(got[0], dict):
+        msg = lost_result(res, "jira_search") or \
+            "jira_search returned nothing usable: %s" % str(why_empty(res, "jira_search"))[:200]
+        job_error(health, "jira-completions", msg)
+        raise JobError(msg, skip=True)
+    now, out = common.now_iso(), {}
+    for iss in got[0].get("issues") or []:
+        key = str((iss or {}).get("key") or "").upper() if isinstance(iss, dict) else ""
+        if key not in keys:  # only what was asked for
+            continue
+        get, _ = release._getter(iss)
+        p = common.hp("data", "jira", key + ".json")
+        rec = common.read_json(p, {}) or {}
+        rec = rec if isinstance(rec, dict) else {}
+        rec.setdefault("key", key)
+        rec["completion"] = {"status": _status_name(get("status")), "assignee": get("assignee"),
+                             "resolutiondate": field_value(get("resolutiondate")),
+                             "statuscategorychangedate": field_value(get("statuscategorychangedate")),
+                             "fetched_at": now, "fields": COMPLETION_FIELDS}
+        common.write_json(p, rec)
+        out[key] = rec
+    return out
+
+
+def _user_of(x):
+    """The user record of one jira_get_user_profile result ({"success", "user": {...}} or the user itself), or {}."""
+    u = unwrap(x)
+    u = u if isinstance(u, dict) else {}
+    return u.get("user") if isinstance(u.get("user"), dict) else u
+
 
 def jira_user(email, cfg, health):
-    """One read-only job for the profile's identity suggestions: jira_get_user_profile for your primary email. Returns
-    the raw tool result (the account Jira has for that address) or {}; it is only ever a suggestion to confirm."""
+    """One read-only job for the profile's identity suggestions: jira_get_user_profile for your primary email and, when
+    that finds no account, once more with user_identifier="me" (the account the Jira server is signed in as, Jira's
+    /myself). Returns the unwrapped result with an account ({"success", "user": {...}}), plus "_identifier": "email"
+    or "me" (which lookup found it), or {}; it is only ever a suggestion to confirm."""
     srv = server_name(cfg, "jira")
-    task = ("Call jira_get_user_profile exactly once with user_identifier=%s and no other arguments. Then return "
-            "{\"done\": true}." % json.dumps(email))
+    task = ("Call jira_get_user_profile with user_identifier=%s and no other arguments. If that result has no "
+            "account_id (an error, or no user), call jira_get_user_profile exactly once more with "
+            "user_identifier=\"me\". Make no other calls. Then return {\"done\": true}." % json.dumps(email))
     res = run("jira-user", {srv: ["jira_get_user_profile"]}, [mcp_tool(srv, "jira_get_user_profile")], _writes(srv, cfg),
-              task, DONE_SCHEMA, cfg, health, max_turns=3)
+              task, DONE_SCHEMA, cfg, health, max_turns=4)
     raw = tool_results(res, "jira_get_user_profile")
+    for inp, val in raw:
+        u = _user_of(val)
+        if str(u.get("account_id") or u.get("accountId") or "").strip():
+            got = unwrap(val)
+            got = dict(got) if isinstance(got, dict) else {"user": u}
+            who = str((inp or {}).get("user_identifier") or "").strip().lower() if isinstance(inp, dict) else ""
+            got["_identifier"] = "me" if who == "me" else "email"
+            return got
     if not raw:
-        err = next((c["result"] for c in res["calls"] if c.get("is_error")), None)
+        err = lost_result(res, "jira_get_user_profile") or next(
+            (c["result"] for c in res["calls"] if c.get("is_error")), None)
         if err:
             raise JobError("jira_get_user_profile: %s" % str(err)[:200])
-        return {}
-    return raw[0][1] if isinstance(raw[0][1], dict) else {}
+    return {}
 
 
 def jira_versions(project, cfg, health):
@@ -825,7 +986,7 @@ def jira_versions(project, cfg, health):
     path = release.versions_path(project)
     old = common.read_json(path, {}) or {}
     if not isinstance(lst, list):
-        err = next((c["result"] for c in res["calls"] if c.get("is_error")), res.get("result"))
+        err = why_empty(res, "jira_get_project_versions")
         old.update(project=project, error=str(err)[:300], failed_at=common.now_iso())
         common.write_json(path, old)
         raise JobError("jira_get_project_versions returned nothing usable: %s" % str(err)[:200], skip=True)
@@ -871,7 +1032,7 @@ def jira_release_scope(cfg, health):
     got = [(inp if isinstance(inp, dict) else {}, unwrap(v)) for inp, v in tool_results(res, "jira_search")][:pages]
     errs = [c["result"] for c in res["calls"] if c.get("is_error") and str(c.get("name") or "").endswith("__jira_search")]
     if not got:
-        err = (errs[0] if errs else None) or res.get("result") or "no result"
+        err = lost_result(res, "jira_search") or (errs[0] if errs else None) or res.get("result") or "no result"
         release.save_scope(None, jql, cfg, common.now_iso(), error=err)
         raise JobError("jira_search returned nothing usable: %s" % str(err)[:200], skip=True)
     if errs and len(got) < pages:  # a later page failed (permissions, a timeout): it counts as a failed page
@@ -890,22 +1051,29 @@ def jira_evening(day, tickets, cfg, health):
     srv = server_name(cfg, "jira")
     keys = sorted(tickets)
     jql = "key in (%s)" % ", ".join(keys)
+    # Changelogs of the status field only: the evening needs status moves, and every field's history made the result
+    # too large to pass inline.
     task = ("Call jira_search exactly once with jql=%s, fields=\"status,comment,worklog\", limit=%d and no other arguments. "
-            "Then call jira_batch_get_changelogs exactly once with issue_ids_or_keys=\"%s\". Results may be saved to files: "
-            "that is expected, do not retry or read them. Then return {\"done\": true}." % (
-                json.dumps(jql), len(keys) + 1, ",".join(keys)))
+            "Then call jira_batch_get_changelogs exactly once with issue_ids_or_keys=\"%s\" and fields=\"status\". "
+            "Results may be saved to files: that is expected, do not retry or read them. Then return {\"done\": true}." % (
+                json.dumps(jql), min(50, len(keys) + 1), ",".join(keys)))
     res = run("jira-evening", {srv: ["jira_search", "jira_batch_get_changelogs"]},
               [mcp_tool(srv, "jira_search"), mcp_tool(srv, "jira_batch_get_changelogs")], _writes(srv, cfg), task,
               DONE_SCHEMA, cfg, health, day=day, max_turns=4, timeout=400)
     search = [unwrap(v) for _, v in tool_results(res, "jira_search")]
     changes = [unwrap(v) for _, v in tool_results(res, "jira_batch_get_changelogs")]
     if not search or not isinstance(search[0], dict):
-        err = next((c["result"] for c in res["calls"] if c.get("is_error")), res.get("result"))
-        raise JobError("jira_search returned nothing usable: %s" % str(err)[:200], skip=True)
+        msg = lost_result(res, "jira_search") or \
+            "jira_search returned nothing usable: %s" % str(why_empty(res, "jira_search"))[:200]
+        job_error(health, "jira-evening", msg)
+        raise JobError(msg, skip=True)
     facts = evening_facts(day, search[0], changes[0] if changes else None, cfg)
-    common.write_json(common.hp("data", "jira", "_evening", day + ".json"),
-                      {"day": day, "fetched_at": common.now_iso(), "jql": jql, "facts": facts,
-                       "raw": search[0], "changelogs": changes[0] if changes else None})
+    rec = {"day": day, "fetched_at": common.now_iso(), "jql": jql, "facts": facts,
+           "raw": search[0], "changelogs": changes[0] if changes else None}
+    if not changes:  # comments and worklogs are kept; this day's status history is missing, and says why
+        rec["changelogs_error"] = str(why_empty(res, "jira_batch_get_changelogs"))[:300]
+        job_error(health, "jira-evening", "jira_batch_get_changelogs: " + rec["changelogs_error"])
+    common.write_json(common.hp("data", "jira", "_evening", day + ".json"), rec)
     for iss in search[0].get("issues") or []:  # keep the per-ticket copy current too
         p = common.hp("data", "jira", iss.get("key", "_") + ".json")
         rec = common.read_json(p, {}) or {}

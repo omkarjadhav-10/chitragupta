@@ -46,7 +46,7 @@ Chitragupta suggests identities, and shows where each suggestion came from:
 
 - `git config --get user.email` in each watched repository (local, refreshed daily by the tick)
 - the account each Git host CLI is signed in as: `gh api user`, `glab api user`, `az account show`. These run only when you press **Find my Git host accounts** or run `profile discover --hosts`.
-- the Jira account for your primary email: one read-only `jira_get_user_profile` job, only when you press **Look up my Jira account** or run `profile discover --jira`
+- the Jira account for your primary email: one read-only `jira_get_user_profile` job, only when you press **Look up my Jira account** or run `profile discover --jira`. When no account matches the email, the same job asks once for `me`, the account the Jira server is signed in as, and the suggestion says so. The instance is the Jira server's configured URL
 
 A suggestion is never active. It counts only after you confirm it (the Confirm button, or `profile confirm <id>`). A repository's configured email may belong to anyone who set it up, and a host CLI may be signed in to a different account than yours. Chitragupta never matches by display name, email domain or look-alike address. It doesn't strip dots or `+tags` from addresses, and it doesn't guess. Bot and service identities (`profile.bot_patterns`, for example `dependabot[bot]` or `noreply@github.com`) can't be confirmed at all.
 
