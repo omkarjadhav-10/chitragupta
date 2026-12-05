@@ -1,18 +1,19 @@
 // The shell: top navigation, command palette, theme, page rail and content, routing, the command
 // palette (Ctrl+K), keyboard shortcuts (?) and live updates.
 import { render } from '/vendor/preact.module.js';
-import { useEffect, useState, useRef, useMemo } from '/vendor/hooks.module.js';
+import { useEffect, useLayoutEffect, useState, useRef, useMemo } from '/vendor/hooks.module.js';
 import { html } from './lib/html.js';
 import { route, useStore, useApi, go, href, startLive, connection, api, EXPORT, toast, copyText } from './lib/core.js';
 import { Icon, Toasts, Dialog, themeMode } from './lib/ui.js';
 import { NAV, NAV_END, paletteOpen, keysOpen, morePagesOpen, pageKeys, setTheme, Desk } from './lib/shell.js';
-import { TodayPage } from './pages/today.js';
+import { TodayPage, worklogOf } from './pages/today.js';
 import { ProgressPage } from './pages/progress.js';
 import { HistoryPage } from './pages/history.js';
 import { ProfilePage } from './pages/profile.js';
-import { TicketsPage, TicketPage } from './pages/tickets.js';
+import { TicketPage } from './pages/tickets.js';
+import { TicketsPage } from './pages/ticketlist.js';
 import { ReleasesPage } from './pages/releases.js';
-import { TimesheetPage } from './pages/timesheet.js';
+import { WorklogPage } from './pages/worklog.js';
 import { KnowledgePage } from './pages/knowledge.js';
 const DbPage = lazyPage(() => import('./pages/db.js'), 'DbPage');
 const CompanionPage = lazyPage(() => import('./pages/companion.js'), 'CompanionPage');
@@ -45,6 +46,8 @@ function lazyPage(load, name) {
 }
 
 // ------------------------------------------------------------------ top bar
+// Ctrl K everywhere; on a Mac the label says Command K (both work on every system).
+const MAC = /Mac|iPhone|iPad/.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '');
 function TopBar() {
   const st = useApi(EXPORT ? null : '/api/status');
   const conn = useStore(connection);
@@ -53,34 +56,42 @@ function TopBar() {
   const r = useStore(route);
   const more = useStore(morePagesOpen);
   const problems = healthIssues(st.data);
-  // Daily work first (Today, Tickets, Releases, History); your profile and the sources' health next to it; every other
-  // page under More (and the palette, and the g shortcuts), so nothing that existed before is out of reach.
+  // Three destinations for daily work (Today, Tickets, Worklog); Search and Settings on the right, Settings carrying
+  // the count of current problems (the details are on Health); every other page under More (and the palette, and the
+  // g shortcuts), so nothing that existed before is out of reach. Below 860 px, Pages holds every destination.
   const all = NAV.concat(NAV_END);
-  const primary = ['today', 'tickets', 'releases', 'history'].map((id) => all.find((n) => n.id === id));
-  const side = ['profile', 'health'].map((id) => all.find((n) => n.id === id));
+  const primary = ['today', 'tickets', 'worklog'].map((id) => all.find((n) => n.id === id));
+  const side = ['search', 'settings'].map((id) => all.find((n) => n.id === id));
   const secondary = all.filter((n) => !primary.includes(n) && !side.includes(n));
+  const closeMore = (focusTrigger) => {
+    morePagesOpen.set(false);
+    if (focusTrigger) { const b = document.querySelector('.more-pages'); if (b) b.focus(); }
+  };
   useEffect(() => {
     if (!more) return undefined;
     const close = (e) => { if (!e.target.closest('.top')) morePagesOpen.set(false); };
     document.addEventListener('pointerdown', close);
     return () => document.removeEventListener('pointerdown', close);
   }, [more]);
+  const count = (n) => (n.id === 'health' || n.id === 'settings') && problems.length
+    ? html`<span class="health-count">${problems.length}<span class="cnt-word"> ${problems.length === 1 ? 'problem' : 'problems'}</span></span>` : null;
   const item = (n, cls = '') => html`<a key=${n.id} class=${cls} href=${'#/' + n.id}
-    onClick=${() => morePagesOpen.set(false)} aria-current=${r.name === n.id || (r.name === 'day' && n.id === 'today') ? 'page' : null}>
-    ${n.label}${n.id === 'health' && problems.length ? html`<span class="health-count">${problems.length} ${problems.length === 1 ? 'problem' : 'problems'}</span>` : null}</a>`;
-  return html`<header class="top" onKeyDown=${(e) => { if (more && e.key === 'Escape') { morePagesOpen.set(false); document.querySelector('.more-pages').focus(); } }}>
+    onClick=${() => morePagesOpen.set(false)} aria-current=${r.name === n.id ? 'page' : null}>
+    ${n.label}${count(n)}</a>`;
+  return html`<header class="top" onKeyDown=${(e) => { if (more && e.key === 'Escape') { e.stopPropagation(); closeMore(true); } }}>
     <a class="brand" href="#/today">Chitragupta</a>
-    <nav class="primary-nav" aria-label="Pages">${primary.map((n) => item(n))}<span class="nav-gap" aria-hidden="true"></span>${side.map((n) => item(n, 'side'))}</nav>
+    <nav class="primary-nav" aria-label="Pages">${primary.map((n) => item(n))}</nav>
     <div class="top-right">
       ${conn === 'offline' ? html`<a class="offline-status" href="#/health">Offline</a>` : null}
+      <nav class="side-nav" aria-label="Search and settings">${side.map((n) => item(n, 'side'))}</nav>
       <button type="button" class="btn quiet more-pages" aria-expanded=${more ? 'true' : 'false'} aria-controls=${more ? 'more-pages' : null}
         onClick=${() => morePagesOpen.set(!more)}><span class="desktop-more">More</span><span class="mobile-more">Pages</span><${Icon} name=${more ? 'up' : 'down'} size=${14} /></button>
-      <button type="button" class="cmd" onClick=${() => paletteOpen.set(true)} aria-haspopup="dialog" aria-label="Go to a page, ticket, or command" aria-keyshortcuts="Control+K">
-        <span>Go to</span><kbd>Ctrl K</kbd></button>
+      <button type="button" class="cmd" onClick=${() => paletteOpen.set(true)} aria-haspopup="dialog" aria-label="Go to a page, ticket, or command" aria-keyshortcuts="Control+K Meta+K">
+        <span>Go to</span><kbd>${MAC ? '⌘ K' : 'Ctrl K'}</kbd></button>
       <button type="button" class="btn quiet icon" title=${'Theme: ' + theme} onClick=${() => setTheme(next)} aria-label=${'Theme: ' + theme + '. Switch to ' + next}>
         <${Icon} name=${theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'system'} size=${16} /></button>
     </div>
-    ${more ? html`<nav id="more-pages" class="more-nav" aria-label="More pages" onKeyDown=${(e) => { if (e.key === 'Escape') { morePagesOpen.set(false); document.querySelector('.more-pages').focus(); } }}>
+    ${more ? html`<nav id="more-pages" class="more-nav" aria-label="More pages">
       <div class="mobile-primary">${primary.concat(side).map((n) => item(n))}</div>${secondary.map((n) => item(n))}</nav>` : null}
   </header>`;
 }
@@ -93,11 +104,10 @@ const ACTIONS = [
   { id: 'theme-light', title: 'Use the light theme', sub: 'Appearance', run: () => setTheme('light') },
   { id: 'theme-dark', title: 'Use the dark theme', sub: 'Appearance', run: () => setTheme('dark') },
   { id: 'labels', title: 'Show or hide more pages', sub: 'Shortcut [', run: () => morePagesOpen.set(!morePagesOpen.get()) },
-  { id: 'copy-worklog', title: "Copy tonight's Jira message", sub: 'From the Today page', run: () => api('/api/today').then((d) => {
-    const s = d.worklog_saved, p = d.worklog_preview || {};
-    const text = (s && s.text) || p.text || '';
+  { id: 'copy-worklog', title: "Copy tonight's Jira message", sub: "Today's Jira entries, as the Worklog shows them", run: () => api('/api/today?view=summary').then((d) => {
+    const text = worklogOf(d).text;  // the same reading as the Worklog's Day view and its Copy Jira entries
     if (!text) { toast('There is no Jira message for today yet.', 'info'); return; }
-    return copyText(text).then(() => toast("Copied tonight's Jira message", 'ok'));
+    return copyText(text).then(() => toast("Copied tonight's Jira message", 'ok'), () => toast("Couldn't copy. Open the Worklog and select the text there.", 'bad'));
   }) },
   { id: 'csv', title: 'Download the timesheet as CSV', sub: 'Hours per ticket per week', run: () => { location.href = '/api/timesheet.csv?period=week'; } },
   { id: 'keys', title: 'Show keyboard shortcuts', sub: 'Shortcut ?', run: () => keysOpen.set(true) },
@@ -109,7 +119,9 @@ function Palette() {
   const [tickets, setTickets] = useState([]);
   const [found, setFound] = useState(null);
   const input = useRef(null);
-  useEffect(() => {
+  // a layout effect: the reset lands before anything can be typed, even when animation frames are slow (an effect
+  // could run after the first keystrokes and wipe them)
+  useLayoutEffect(() => {
     if (!open) return;
     setQ(''); setActive(0); setFound(null);
     api('/api/tickets').then((d) => setTickets(d.tickets || []), () => setTickets([]));
@@ -157,7 +169,7 @@ function Palette() {
         ${items.map((it, i) => {
           const head = it.group !== lastGroup ? html`<li role="presentation" class="pal-group">${it.group}</li>` : null;
           lastGroup = it.group;
-          return [head, html`<li id=${'pal-' + i} role="option" class="pal-opt" aria-selected=${i === active ? 'true' : 'false'}
+          return [head, html`<li key=${it.id} id=${'pal-' + i} role="option" class="pal-opt" aria-selected=${i === active ? 'true' : 'false'}
             onClick=${() => pick(it)} onMouseMove=${() => setActive(i)}><${Icon} name=${it.icon} size=${16} /><span class="pt">${it.title}</span><span class="ps">${it.sub || ''}</span></li>`];
         })}
         ${!items.length ? html`<li role="presentation" class="pal-group">Nothing matches. Try fewer words.</li>` : null}
@@ -169,8 +181,8 @@ function Palette() {
 
 // ------------------------------------------------------------------ keyboard shortcuts
 const GLOBAL_KEYS = [
-  ['Ctrl K or /', 'Open the command palette'], ['?', 'Show this list'],
-  ['g then t', 'Today'], ['g then k', 'Tickets'], ['g then r', 'Releases'], ['g then y', 'History'], ['g then p', 'My progress'], ['g then s', 'Timesheet'], ['g then n', 'Knowledge'], ['g then b', 'Database'], ['g then c', 'Companion'], ['g then a', 'My ticket map'], ['g then v', 'Evidence graph'], ['g then f', 'Search'], ['g then m', 'Team notes'],
+  ['Ctrl K or ⌘ K', 'Open the command palette'], ['/', 'Open the command palette'], ['?', 'Show this list'],
+  ['g then t', 'Today'], ['g then k', 'Tickets'], ['g then w', 'Worklog'], ['g then r', 'Releases'], ['g then y', 'History'], ['g then p', 'My progress'], ['g then s', 'Timesheet (Worklog month)'], ['g then n', 'Knowledge'], ['g then b', 'Database'], ['g then c', 'Companion'], ['g then a', 'My ticket map'], ['g then v', 'Evidence graph'], ['g then f', 'Search'], ['g then m', 'Team notes'],
   ['g then h', 'Health'], ['g then i', 'Profile'], ['g then u', 'Setup'], ['g then e', 'Settings'],
   ['j / k', 'Next / previous item in the side list'], ['[', 'Show or hide more pages'], ['Esc', 'Close a dialog'],
 ];
@@ -181,7 +193,7 @@ function KeysDialog() {
   return html`<${Dialog} open=${open} title="Keyboard shortcuts" onClose=${() => keysOpen.set(false)}>
     <table class="keys-table"><caption class="sr">Keyboard shortcuts</caption><thead><tr><th scope="col">Keys</th><th scope="col">Does</th></tr></thead>
     <tbody>${rows.map((r) => html`<tr key=${r[0]}><td>${r[0].split(' ').map((p) => (p === 'then' || p === 'or' || p === '/' && r[0] !== '/' ? html`<span class="muted"> ${p} </span>` : html`<kbd>${p}</kbd>`))}</td><td>${r[1]}</td></tr>`)}</tbody></table>
-    <p class="muted small" style="margin-top:12px">Shortcuts are off while you type in a field. Ctrl K always works.</p></${Dialog}>`;
+    <p class="muted small" style="margin-top:12px">Shortcuts are off while you type in a field. Ctrl K (⌘ K on a Mac) always works.</p></${Dialog}>`;
 }
 function typing(t) { return t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)); }
 function railStep(dir) {
@@ -237,13 +249,12 @@ function Page() {
   }, [r.name, r.arg]);
   switch (r.name) {
     case 'today': return html`<${TodayPage} route=${r} />`;
-    case 'day': return html`<${TodayPage} route=${r} />`;
+    case 'worklog': return html`<${WorklogPage} route=${r} />`;
     case 'tickets': return r.arg ? html`<${TicketPage} key=${'t-' + r.arg} route=${r} />` : html`<${TicketsPage} route=${r} />`;
     case 'releases': return html`<${ReleasesPage} route=${r} />`;
     case 'progress': return html`<${ProgressPage} route=${r} />`;
     case 'history': return html`<${HistoryPage} route=${r} />`;
     case 'profile': return html`<${ProfilePage} route=${r} />`;
-    case 'timesheet': return html`<${TimesheetPage} route=${r} />`;
     case 'knowledge': return html`<${KnowledgePage} route=${r} />`;
     case 'db': return html`<${DbPage} route=${r} />`;
     case 'companion': return html`<${CompanionPage} />`;

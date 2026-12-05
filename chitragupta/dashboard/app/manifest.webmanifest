@@ -17,6 +17,7 @@
   "shortcuts": [
     { "name": "Today", "url": "/#/today" },
     { "name": "Tickets", "url": "/#/tickets" },
+    { "name": "Worklog", "url": "/#/worklog" },
     { "name": "Timesheet", "url": "/#/timesheet" },
     { "name": "Health", "url": "/#/health" }
   ]

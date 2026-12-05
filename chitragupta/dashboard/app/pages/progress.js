@@ -1,8 +1,9 @@
 // My progress: one day from the recorded evidence (progress.py via /api/progress), action first: how current the
 // sources are, the next useful action (or setting up / recovering a source), the day's numbers in one compact row
 // (each opens its own definition, counted events, exclusions and sources), your active tickets, the day's factual
-// milestones and your own reflection. Weekly wins, the calendar and personal records live on History. The numbers
-// describe observed work in your profile's scope: never quality, effort or a ranking. #/progress?date=YYYY-MM-DD.
+// milestones and your own reflection. Weekly wins and personal records live on History, the activity calendar in the
+// Worklog's month. The numbers describe observed work in your profile's scope: never quality, effort or a ranking.
+// #/progress?date=YYYY-MM-DD.
 import { useEffect, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, setParams, runAction, toast, fmtDay, fmtTs, plural, addDays } from '../lib/core.js';
@@ -84,6 +85,8 @@ export function ProgressPage({ route }) {
           <${Reflection} day=${t.date} rec=${t.reflection} on=${t.reflection_on} /></div>
       </div>
       <${Sources} s=${t.sources} />
-      <p class="small pagelink"><a href=${'#/history' + (want ? '?date=' + want : '')}>History: weekly wins, the activity calendar and personal records</a></p>`}</${Load}>
+      <p class="small pagelink"><a href=${'#/history' + (want ? '?date=' + want : '')}>History: weekly wins and personal records</a>
+        · <a href=${'#/worklog?view=month&measure=activity' + (want ? '&month=' + want.slice(0, 7) : '')}>The activity calendar, in the Worklog's month</a>
+        · <a href=${'#/worklog' + (want ? '?date=' + want : '')}>${want ? "This day's worklog" : "Today's worklog"}</a></p>`}</${Load}>
   </${Desk}>`;
 }

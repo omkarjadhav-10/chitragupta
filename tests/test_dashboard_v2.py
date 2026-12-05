@@ -178,6 +178,7 @@ class TestDayView(V2Base):
                                ("half_day", "", 240), ("leave", "Family", 0), ("workday", "", 480)])
         self.assertEqual(c["days"][5]["minutes"], 135)
         self.assertEqual(c["days"][5]["tickets"], {TICKET: 100, "ABC-1002": 30})
+        self.assertEqual(sorted(c["titles"]), sorted([TICKET, "ABC-1002"]))  # the Worklog week names its tickets
         default = api.calendar()
         self.assertEqual(len(default["days"]), 365)
         self.assertEqual(default["to"], self.days["day"])

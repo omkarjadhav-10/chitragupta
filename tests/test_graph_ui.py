@@ -78,6 +78,7 @@ class Page(unittest.TestCase):
         self.assertIn("'graph'", re.search(r"export const PAGES = \[[^\]]*\]", read("lib/core.js")).group(0))
         self.assertRegex(read("lib/shell.js"), r"\{ id: 'graph', label: 'Evidence graph', icon: '\w+', key: 'v' \}")
         main = read("main.js")
+        # loaded when its page opens (lazyPage), so Today never downloads it
         self.assertIn("const GraphPage = lazyPage(() => import('./pages/graph.js'), 'GraphPage');", main)
         self.assertIn("case 'graph': return html`<${GraphPage} route=${r} />`;", main)
         self.assertIn("['g then v', 'Evidence graph']", main)

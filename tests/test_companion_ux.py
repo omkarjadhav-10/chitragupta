@@ -54,7 +54,10 @@ class DeliveryLinks(UxBase):
         self.assertEqual(self.read("detail", workflow=rec["id"])["links"]["delivery"], "#/tickets/ABC-1001?tab=branches")
         tickets_js = os.path.join(os.path.dirname(views.__file__), "dashboard", "app", "pages", "tickets.js")
         with open(tickets_js, encoding="utf-8") as f:
-            self.assertIn("'branches'", f.read().split("const TABS = [", 1)[1].split("]", 1)[0])
+            js = f.read()
+        # the ticket page has three tabs now; the earlier ?tab=branches address opens Overview's delivery details
+        legacy = js.split("const LEGACY_TABS = {", 1)[1].split("};", 1)[0]
+        self.assertIn("branches: ['overview', 'delivery']", legacy)
 
 
 class ApplicabilityWords(UxBase):
