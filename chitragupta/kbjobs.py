@@ -33,6 +33,33 @@ def _rel(folder, name):
 
 
 CARD_DAYS = 7  # Jira card jobs look at tickets active in this many recent work days (KBJobs.jira_wanted)
+COMPLETION_CALLS_PER_DAY = 2  # batched completions jobs (KBJobs.jira_completion_batch) a work day at most
+
+
+def card_needs(rec, cfg, pol=None, done=None):
+    """Fields a cached Jira record (data/jira/<KEY>.json) lacks because neither the card job nor the completions job
+    asked for them (mcpjobs.card_completion, newest read first): "assignee" once a Jira account is confirmed,
+    "resolutiondate" for a ticket in a done status. Reads only. What was asked decides, so a ticket is read once even
+    when Jira has no value."""
+    from . import profile
+    rec = rec if isinstance(rec, dict) else {}
+    if not rec.get("completion") and (not rec.get("raw") or not (rec.get("card") or {}).get("found")):
+        return []
+    f = mcpjobs.card_completion(rec)
+    pol = pol or profile.Policy(cfg)
+    done = done if done is not None else set(profile.progress_settings(cfg)["done_statuses"])
+    out = []
+    if pol.jira_account() and not f["assignee_read"]:
+        out.append("assignee")
+    if f["status"].lower() in done and not f["date_read"]:
+        out.append("resolutiondate")
+    return out
+
+
+def card_status(rec):
+    """The Jira status name on a cached record: the newest read (completion block or card issue), else the card's
+    own summary of it."""
+    return mcpjobs.card_completion(rec)["status"]
 
 
 def _card_due(t, d, cfg, since, ticket):
@@ -163,6 +190,7 @@ class KBJobs:
             return mcpjobs.budget_left(self.a.health, self.cfg, today)
         if mcpjobs.enabled(self.cfg, "jira") and configstore.on(self.cfg, "mcp.jira.cards") and left() > EVENING_RESERVE:
             self._job("jira", lambda: self.jira_cards(today, limit=min(2, left() - EVENING_RESERVE)))
+            self.jira_completion_batch(today, st, left)
         from . import release
         if mcpjobs.enabled(self.cfg, "jira") and release.enabled(self.cfg) and left() > EVENING_RESERVE:
             self._job("jira", lambda: self.release_jobs(st, limit=min(2, left() - EVENING_RESERVE)))
@@ -200,6 +228,61 @@ class KBJobs:
             if state == "queued":
                 out.append((fetched, d, t))
         return [t for _, _, t in sorted(out)]
+
+    def jira_completion_wanted(self):
+        """Tickets whose cached Jira record lacks what the ticket map needs (card_needs): tickets you have a record of.
+        Done tickets first, then the oldest read. Reads only."""
+        from . import profile
+        from . import store as S
+        jdir = common.hp("data", "jira")
+        pol = profile.Policy(self.cfg)
+        done = set(profile.progress_settings(self.cfg)["done_statuses"])
+        out = []
+        for fn in sorted(os.listdir(jdir)) if os.path.isdir(jdir) else []:
+            key = fn[:-5]
+            if not fn.endswith(".json") or fn.startswith("_") or common.is_placeholder(key):
+                continue
+            if not (self.a.store.tickets.get(key) or os.path.isfile(S.ticket_path(key))):
+                continue
+            rec = common.read_json(os.path.join(jdir, fn), {}) or {}
+            if card_needs(rec, self.cfg, pol, done):
+                f = mcpjobs.card_completion(rec)
+                out.append((0 if f["status"].lower() in done else 1, f["at"], key))
+        return [k for _, _, k in sorted(out)]
+
+    def jira_completion_batch(self, today, st, left):
+        """One batched completions job (mcpjobs.jira_completions: one jira_search for up to 50 tickets) when tickets
+        need it: at most COMPLETION_CALLS_PER_DAY a work day, each ticket asked at most once a day, within the budget and
+        never from the 20:00 reserve. Ownership is recorded from each returned assignee. -> jobs run (0 or 1)."""
+        cs = st.get("completions") if isinstance(st.get("completions"), dict) else {}
+        if cs.get("day") != today:
+            cs = {"day": today, "calls": 0, "checked": []}
+        if int(cs.get("calls") or 0) >= COMPLETION_CALLS_PER_DAY or left() <= EVENING_RESERVE:
+            return 0
+        checked = set(cs.get("checked") or [])
+        want = [k for k in self.jira_completion_wanted() if k not in checked][:mcpjobs.COMPLETION_BATCH]
+        if not want:
+            return 0
+
+        def go():
+            from . import profile
+            try:
+                recs = mcpjobs.jira_completions(want, self.cfg, self.a.health)
+            except mcpjobs.JobError as ex:
+                self._skipped("jira", ex)
+                return 0
+            pol = profile.Policy(self.cfg)
+            for key, rec in sorted(recs.items()):
+                profile.owner_from_card(pol, self.a.store.ticket(key), rec)
+                self.a.store.touch_ticket(key)
+            return 1
+        n = self._job("jira", go) or 0
+        if n:
+            cs["calls"] = int(cs.get("calls") or 0) + 1
+            cs["checked"] = sorted(checked | set(want))
+            cs["at"] = common.now_iso()
+        st["completions"] = cs
+        return n
 
     def jira_cards(self, today, limit=2, force=None):
         want = force or self.jira_wanted(today)

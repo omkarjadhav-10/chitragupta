@@ -30,6 +30,8 @@ _AUTO = object()  # build(until=...): "now" for the current work day, the whole 
 RESEND_WINDOW_S = 120  # a Resend request with the same id inside this window counts once
 CONDENSE_KEEP_DAYS = 14
 FACTS_REUSE_S = 30 * 60  # a Slack retry reuses evening facts fetched this recently (no second Jira job)
+FACTS_RETRIES = 3  # evening facts attempts in all when the Jira server was still connecting ("pending")
+FACTS_RETRY_GAP_S = 10 * 60  # between those attempts, on later ticks of the same work day
 
 EXAMPLES = [
     "Retested the document upload fix on QA and checked the file shows up in the admin portal. Wrote the RCA comment.",
@@ -485,9 +487,11 @@ class JiraWorklog:
                     fx = mcpjobs.jira_evening(day, tickets, self.cfg, self.a.health)
                     facts_at = common.now_iso()
                     self.a.health.setdefault("jira_worklog", {})["jira_facts"] = facts_at
+                    self._facts_retry_done(day)
                 except mcpjobs.JobError as ex:
                     common.log("agent", "jira evening facts skipped: %s" % ex)
                     self.a.health.setdefault("jira_worklog", {})["jira_skipped"] = "%s %s" % (common.now_iso(), ex)
+                    self._facts_retry_note(day, ex)
                 except Exception:
                     common.log("agent", "jira evening facts failed: " + traceback.format_exc())
             elif tickets and facts == "cached":
@@ -526,6 +530,65 @@ class JiraWorklog:
         res.update(facts=bool(fx), facts_at=facts_at, facts_source=source, blocks=bl,
                    pending_condense=any(e.get("pending_condense") for e in res.get("entries") or []))
         return res
+
+    # ------------------------------------------------------------------ evening facts retry (server still connecting)
+    def _facts_retries(self):
+        h = self.a.health.setdefault("jira_worklog", {})
+        if not isinstance(h.get("facts_retry"), dict):
+            h["facts_retry"] = {}
+        return h["facts_retry"]
+
+    def _facts_retry_note(self, day, ex, now=None):
+        """A transient failure (the Jira server still "pending") keeps the day for a later tick of the same work day;
+        a hard failure (signed out, budget, an error) is not retried, so it spends nothing more."""
+        rt = self._facts_retries()
+        if not getattr(ex, "transient", False):
+            rt.pop(day, None)
+            return
+        row = rt.get(day) if isinstance(rt.get(day), dict) else {}
+        at = (now or common.now()).isoformat(timespec="seconds")
+        rt[day] = {"attempts": int(row.get("attempts") or 0) + 1, "at": at, "error": str(ex)[:200]}
+
+    def _facts_retry_done(self, day):
+        self._facts_retries().pop(day, None)
+
+    def retry_facts(self, now=None):
+        """Evening facts only (data/jira/_evening/<day>.json, read by the worklog preview, progress and the ticket map)
+        for a day whose 20:00 Jira job found the server still connecting: at most FACTS_RETRIES attempts in all,
+        FACTS_RETRY_GAP_S apart, only during that same work day, within the daily MCP budget. The message already
+        sent is not sent again. -> attempts made (0 or 1)."""
+        now = now or common.now()
+        today = common.workday(now, self.cfg)
+        rt = self._facts_retries()
+        for day in sorted(rt):
+            row = rt[day] if isinstance(rt[day], dict) else {}
+            if day != today or int(row.get("attempts") or 0) >= FACTS_RETRIES:
+                rt.pop(day, None)  # the evening is over, or the attempts are spent
+                continue
+            last = common.parse_ts(row.get("at"))
+            if last and (now - last).total_seconds() < FACTS_RETRY_GAP_S:
+                continue
+            if not (mcpjobs.enabled(self.cfg, "jira") and configstore.on(self.cfg, "mcp.jira.evening")):
+                rt.pop(day, None)
+                continue
+            tickets = self.fact_tickets(self.blocks(day), self.manual_for(day, load_cal()))
+            if not tickets:
+                rt.pop(day, None)
+                continue
+            h = self.a.health.setdefault("jira_worklog", {})
+            try:
+                mcpjobs.jira_evening(day, tickets, self.cfg, self.a.health)
+                h["jira_facts"] = common.now_iso()
+                rt.pop(day, None)
+            except mcpjobs.JobError as ex:
+                common.log("agent", "jira evening facts retry skipped: %s" % ex)
+                h["jira_skipped"] = "%s %s" % (common.now_iso(), ex)
+                self._facts_retry_note(day, ex, now)
+            except Exception:
+                common.log("agent", "jira evening facts retry failed: " + traceback.format_exc())
+                rt.pop(day, None)
+            return 1
+        return 0
 
     def compose(self, day, send_day=None, correction=False, use_jira=True, until=None, describe=True):
         """build() without the delivery block (the Jira part only); kept for older callers."""
@@ -578,6 +641,10 @@ class JiraWorklog:
             h["slack_note"] = slack.OFF_NOTE if sstate == "off" else slack.NOT_CONNECTED_NOTE
         due = self.due_days()
         if not due:
+            try:
+                self.retry_facts()
+            except Exception:
+                common.log("agent", "evening facts retry failed: " + traceback.format_exc())
             return
         for day, why in due:
             if why in ("first", "resend"):  # make the lines current before composing

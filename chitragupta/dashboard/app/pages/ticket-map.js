@@ -7,6 +7,25 @@ import { Load, PageHead } from '../lib/ui.js';
 
 const mapLink = (key, peer) => href('ticket-map', '', { ticket: key, peer });
 const labels = { root_cause: 'Recorded cause', fix: 'Recorded fix', repro_test: 'Reproduction / test note' };
+const basis = n => n.source === 'Jira card' ? 'from the Jira card' : 'from evening Jira history';
+
+// An empty map says why: cards still to be read again, the last saved history, the evening job's last failure.
+function Empty({ data }) {
+  if (!data.account) return html`<p>Confirm your Jira account in Profile to see your completed tickets. <a href="#/profile">Open profile</a></p>`;
+  const e = data.empty || {};
+  return html`<section class="ticket-empty" aria-label="Why the map is empty">
+    <p>No personal completions found yet. A ticket appears after a recorded Done transition, or a Done Jira card with a resolution date, while it was yours.</p>
+    <ul>
+      ${e.waiting_for_reread ? html`<li>Waiting for ${e.waiting_for_reread} Jira card${e.waiting_for_reread === 1 ? '' : 's'} to be read again (a few each day, within the Jira budget).</li>` : null}
+      ${e.no_date_in_jira ? html`<li>${e.no_date_in_jira} done card${e.no_date_in_jira === 1 ? '' : 's'} carry no resolution date in Jira.</li>` : null}
+      ${e.not_yours ? html`<li>${e.not_yours} done ticket${e.not_yours === 1 ? '' : 's'} were assigned to someone else when completed.</li>` : null}
+      ${e.outside_window ? html`<li>${e.outside_window} done ticket${e.outside_window === 1 ? '' : 's'} were completed before your tracking start.</li>` : null}
+      <li>${e.last_history_day ? 'Evening Jira history last saved for ' + e.last_history_day + '.' : 'No evening Jira history has been saved yet.'}</li>
+      ${e.evening_failure ? html`<li>The evening Jira job last failed: ${e.evening_failure.error}</li>` : null}
+    </ul>
+    <p class="muted small"><a href="#/health">Open health</a> · <a href="#/profile">Open profile</a></p>
+  </section>`;
+}
 
 function neighbourhoods(nodes, edges) {
   const adjacent = new Map(nodes.map(n => [n.key, []]));
@@ -65,7 +84,7 @@ function Investigation({ selected, peer, edge, incident }) {
   const tickets = peer ? [selected, peer] : [selected];
   function copy() {
     const rows = ['Investigation brief', ...tickets.flatMap(n => [
-      n.key + ' · ' + (n.title || 'Ticket') + ' · completed ' + n.day,
+      n.key + ' · ' + (n.title || 'Ticket') + ' · completed ' + n.day + ' (' + basis(n) + ')',
       n.summary, ...Object.entries(n.notes).map(([kind, text]) => labels[kind] + ': ' + text),
     ].filter(Boolean))];
     if (edge) rows.push('Connection evidence', ...edge.reasons.map(r => r.kind + ': ' + r.text));
@@ -75,7 +94,7 @@ function Investigation({ selected, peer, edge, incident }) {
     ${edge ? html`<h2>Why these tickets connect</h2><ul>${edge.reasons.map(r => html`<li><strong>${r.kind}</strong> · ${r.text}</li>`)}</ul>` : null}
     <div class="ticket-comparison">${tickets.map(n => html`<article key=${n.key}>
       <a href=${href('tickets', n.key)}>${n.key}</a><h2>${n.title || 'Ticket details'}</h2>
-      <p class="muted small">Completed ${n.day}</p>${n.summary ? html`<p>${n.summary}</p>` : null}
+      <p class="muted small">Completed ${n.day} · ${basis(n)}</p>${n.summary ? html`<p>${n.summary}</p>` : null}
       ${Object.entries(n.notes).map(([kind, text]) => html`<p><strong>${labels[kind]}</strong> · ${text}</p>`)}
       <a href=${href('graph', '', { ticket: n.key })}>Trace requirement evidence</a>
     </article>`)}</div>
@@ -120,10 +139,11 @@ function Network({ data, params }) {
       el.scrollLeft = point.x * zoom - el.clientWidth / 2;
     }
   }, [points, params.ticket, params.peer, zoom]);
-  if (!nodes.length) return html`<p>${data.account ? 'No personal completions found in saved Jira history. Tickets appear after a recorded Done transition with matching ownership.'
-    : 'Confirm your Jira account in Profile to see your completed tickets.'} <a href="#/profile">Open profile</a></p>`;
+  if (!nodes.length) return html`<${Empty} data=${data} />`;
   const dates = nodes.map(n => n.day).sort();
-  return html`<p class="muted small">${nodes.length} completed · ${dates[0] === dates[dates.length - 1] ? dates[0] : dates[0] + ' – ' + dates[dates.length - 1]} · Saved Jira history</p>
+  const fromCards = nodes.filter(n => n.source === 'Jira card').length;
+  const sources = fromCards === nodes.length ? 'Jira cards' : fromCards ? 'Saved Jira history and ' + fromCards + ' from Jira cards' : 'Saved Jira history';
+  return html`<p class="muted small">${nodes.length} completed · ${dates[0] === dates[dates.length - 1] ? dates[0] : dates[0] + ' – ' + dates[dates.length - 1]} · ${sources}</p>
     <div class="map-tools"><label>Find a ticket <input type="search" placeholder="Key, symptom or fix" value=${query}
       onInput=${e => setQuery(e.currentTarget.value)} /></label>
       <button class="btn" aria-label="Zoom out" disabled=${zoom <= .8} onClick=${() => setZoom(z => Math.max(.8, z - .25))}>−</button>
