@@ -1,5 +1,6 @@
-"""My ticket map counts a Done ticket you contributed to: assigned to you at Done, assigned to you at some time before
-it, or with your own work recorded on it (commits, Jira worklogs, enough session time); a ticket only viewed stays off.
+"""My ticket map labels why a ticket is yours: assigned to you at Done (or now, for one not done), assigned to you at
+some time before, or with your own work recorded on it (commits, Jira worklogs, enough session time); a ticket only
+viewed in your sessions is still on it, labelled "in your worklog".
 The batched completions job also reads Jira's assignee/status changelog, stores it additively and records it into the
 ownership history, bound to the confirmed account. Synthetic data only (ABC-…, *.acme.test)."""
 import json
@@ -68,12 +69,13 @@ class Map(ProgressCase):
             {"at": "2026-03-04T09:00:00Z", "state": "other", "account": JIRA["id"]}]}
         self.ticket("ABC-1002", ownership=own)
         self.card("ABC-1002", history=[])
-        # assigned to you only after it was done: not a contribution
+        # assigned to you only after it was done: not a contribution, but in your worklog
         self.ticket("ABC-1003")
         self.card("ABC-1003", history=[change("2026-03-07T09:00:00+00:00", QA, JIRA["id"]),
                                        change("2026-03-08T09:00:00+00:00", JIRA["id"], QA)])
         self.assertEqual(self.nodes(), {"ABC-1001": ("was assigned", "Jira card", "2026-03-05"),
-                                        "ABC-1002": ("was assigned", "Jira card", "2026-03-05")})
+                                        "ABC-1002": ("was assigned", "Jira card", "2026-03-05"),
+                                        "ABC-1003": ("in your worklog", "Jira card", "2026-03-05")})
 
     def test_assigned_at_done_from_the_changelog(self):
         self.ticket("ABC-1004")  # reassigned to QA after Done: the current assignee is someone else
@@ -111,35 +113,37 @@ class Map(ProgressCase):
             {"branch": "feature/ABC-1018", "own": 200, "mine": 5}]}}})
         self.card("ABC-1018", history=[])
         got = {n["key"]: n for n in self.read()["nodes"]}
-        self.assertEqual(sorted(got), ["ABC-1011", "ABC-1012", "ABC-1013", "ABC-1014", "ABC-1015"])
-        self.assertEqual({k: n["basis"] for k, n in got.items()}, {k: "your work" for k in got})
+        self.assertEqual({k: n["basis"] for k, n in got.items()},
+                         dict({k: "your work" for k in ("ABC-1011", "ABC-1012", "ABC-1013", "ABC-1014", "ABC-1015")},
+                              **{k: "in your worklog" for k in ("ABC-1016", "ABC-1017", "ABC-1018")}))
+        self.assertEqual(got["ABC-1016"]["evidence"], [])
         self.assertEqual(got["ABC-1011"]["evidence"], ["your commits"])
         self.assertEqual(got["ABC-1012"]["evidence"], ["your commits on a ticket branch"])
         self.assertEqual(got["ABC-1013"]["evidence"], ["45 min logged in Jira"])
         self.assertEqual(got["ABC-1014"]["evidence"], ["30 min logged in Jira"])
         self.assertEqual(got["ABC-1015"]["evidence"], ["35 min in your sessions"])
         self.cfg = self.config(progress={"contribution_minutes": 20})  # the setting lowers the bar
-        self.assertIn("ABC-1016", {n["key"] for n in self.read()["nodes"]})
+        self.assertEqual({n["key"]: n["basis"] for n in self.read()["nodes"]}["ABC-1016"], "your work")
 
-    def test_viewed_only_stays_off_and_the_empty_state_says_no_contribution(self):
+    def test_viewed_only_is_in_your_worklog_and_counted_as_no_contribution(self):
         self.ticket("ABC-1021", timeline={"2026-03-03": {"minutes": 10}})
         self.card("ABC-1021", history=[change("2026-03-01T09:00:00+00:00", None, QA)])
         got = self.read()
-        self.assertEqual(got["nodes"], [])
-        e = got["empty"]
-        self.assertEqual((e["done_cards"], e["not_yours"], e["waiting_for_reread"]), (1, 1, 0))
-        self.assertIn("1 done ticket show no contribution of yours", e["text"])
-        self.assertIn("30 minutes of your session time", e["text"])
-        self.assertNotIn("were not assigned to your Jira account when completed", e["text"])
+        self.assertEqual([(n["key"], n["basis"], n["evidence"], n["stage"]) for n in got["nodes"]],
+                         [("ABC-1021", "in your worklog", [], "done")])
+        c = got["counts"]
+        self.assertEqual((c["stages"]["done"], c["no_contribution"], c["waiting_for_reread"]), (1, 1, 0))
+        self.assertNotIn("empty", got)
 
     def test_a_done_card_without_history_waits_for_it(self):
         self.ticket("ABC-1022")
         self.card("ABC-1022")  # no changelog read yet: it may still show the ticket was yours
-        e = self.read()["empty"]
-        self.assertEqual((e["not_yours"], e["waiting_for_reread"], e["waiting_for_history"]), (0, 1, 1))
-        self.assertIn("to be read again for their assignee history", e["text"])
+        got = self.read()
+        self.assertEqual(got["nodes"][0]["basis"], "in your worklog")
+        c = got["counts"]
+        self.assertEqual((c["no_contribution"], c["waiting_for_reread"], c["waiting_for_history"]), (0, 1, 1))
 
-    def test_included_still_counts_and_before_tracking_start_stays_off(self):
+    def test_included_still_counts_and_before_tracking_start_is_shown(self):
         self.cfg = self.config(profile={"timezone": "+00:00", "tracking_start": "2026-03-01", "accounts": [JIRA],
                                         "include_tickets": {"ABC-1031": "picked up for a colleague"}})
         self.ticket("ABC-1031")
@@ -147,7 +151,8 @@ class Map(ProgressCase):
         self.ticket("ABC-1032", commits={"a1": {"sha": "a1", "ae": ME}})
         self.card("ABC-1032", resolved="2026-02-01T10:00:00.000+0000", history=[])
         got = self.read()
-        self.assertEqual([(n["key"], n["basis"]) for n in got["nodes"]], [("ABC-1031", "included")])
+        self.assertEqual([(n["key"], n["basis"], n["day"]) for n in got["nodes"]],
+                         [("ABC-1031", "included", "2026-03-05"), ("ABC-1032", "your work", "2026-02-01")])
 
     def test_evening_history_with_your_work_and_the_changelog_refines_the_date(self):
         from chitragupta import common
@@ -332,6 +337,32 @@ class Selection(Isolated, unittest.TestCase):
             "data", "jira", "ABC-1001.json"))["completion"]["assignee_history"]), 0)  # never added twice
         other = profile.Policy(dict(self.cfg, profile=dict(self.cfg["profile"], accounts=[dict(JIRA, id="acct-new")])))
         self.assertEqual(other.ownership_of(tk)[1], [])  # another confirmed account: none of it says anything
+
+
+    def test_visible_not_done_tickets_are_read_for_status_history_after_the_done_ones(self):
+        from chitragupta import common, kbjobs, mcpjobs, store
+        common.write_json(store.ticket_path("ABC-1003"), {"id": "ABC-1003", "timeline": {"2026-03-04": {"minutes": 40}}})
+        path = common.hp("data", "jira", "ABC-1003.json")
+        common.write_json(path, {"completion": {
+            "status": "Added to release branch", "assignee": {"account_id": QA}, "resolutiondate": None,
+            "statuscategorychangedate": None, "fetched_at": local_iso("2026-03-08", 9, 0),
+            "fields": mcpjobs.COMPLETION_FIELDS}})  # older than ABC-1001's read: done still comes first
+        self.st = store.Store()
+        self.jobs = kbjobs.KBJobs(types.SimpleNamespace(cfg=self.cfg, store=self.st, health={"mcp": {}}))
+        # ABC-1002 (in progress, nothing of yours on it: outside) is never asked for its history
+        self.assertEqual(self.jobs.jira_completion_wanted(), ["ABC-1001", "ABC-1003"])
+        self.assertEqual(kbjobs.card_needs(common.read_json(path), self.cfg), ["status_history"])
+        self.assertEqual(self.jobs.jira_completion_batch("2026-03-10", {}, lambda: 10), 1)
+        self.assertEqual(self.calls, [["ABC-1001", "ABC-1003"]])  # the same batched job, the same caps
+        self.assertEqual(self.jobs.jira_completion_wanted(), [])
+        rec = common.read_json(path)
+        rec.update(raw=wrapped({"key": "ABC-1003", "status": {"name": "Ready for UAT"}, "assignee": None}),
+                   card={"found": True}, fields=mcpjobs.card_fields(self.cfg), fetched_at=local_iso("2026-03-11", 9, 0))
+        common.write_json(path, rec)  # a newer card read shows another status: its history is read again
+        self.assertEqual(self.jobs.jira_completion_wanted(), ["ABC-1003"])
+        rec["completion"]["history_tries"] = mcpjobs.HISTORY_TRIES  # within the tries cap
+        common.write_json(path, rec)
+        self.assertEqual(self.jobs.jira_completion_wanted(), [])
 
 
 if __name__ == "__main__":

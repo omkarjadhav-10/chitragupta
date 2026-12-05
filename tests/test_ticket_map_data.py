@@ -290,6 +290,9 @@ class Map(ProgressCase):
         with mock.patch.object(common, "now", return_value=NOW):
             return ticket_map(self.cfg)
 
+    def nodes(self):
+        return {n["key"]: n for n in self.read()["nodes"]}
+
     def test_card_fallback_and_ownership_rule(self):
         from chitragupta import common
         self.ticket("ABC-1001")  # yours since March 1st: owned at the resolution date
@@ -297,18 +300,22 @@ class Map(ProgressCase):
         self.ticket("ABC-1002", history_at="2026-03-09T12:00:00Z")  # recorded only after: the assignee decides
         self.card("ABC-1002")
         self.ticket("ABC-1003", history_at="2026-03-09T12:00:00Z")
-        self.card("ABC-1003", assignee="acct-other")  # assigned to someone else now
+        self.card("ABC-1003", assignee="acct-other")  # assigned to someone else now: still in your worklog
         self.ticket("ABC-1004")
-        self.card("ABC-1004", resolved="2026-02-01T10:00:00.000+0000")  # before the tracking start
+        self.card("ABC-1004", resolved="2026-02-01T10:00:00.000+0000")  # before the tracking start: shown too
         self.ticket("ABC-1005")
-        self.card("ABC-1005", status="In Progress")
+        self.card("ABC-1005", status="In Progress")  # not done: shown, assigned to you now
         self.ticket("ABC-1006")  # evening history wins over the card
         self.card("ABC-1006")
         common.write_json(common.hp("data", "jira", "_evening", "2026-03-10.json"), {"changelogs": [], "facts": {
             "status_history": [{"ticket": "ABC-1006", "time": "2026-03-10T10:00:00Z", "to": "Done"}]}})
-        nodes = {n["key"]: (n["day"], n["source"]) for n in self.read()["nodes"]}
-        self.assertEqual(nodes, {"ABC-1001": ("2026-03-05", "Jira card"), "ABC-1002": ("2026-03-05", "Jira card"),
-                                 "ABC-1006": ("2026-03-10", "evening history")})
+        got = {k: (n["day"], n["source"], n["stage"], n["basis"]) for k, n in self.nodes().items()}
+        self.assertEqual(got, {"ABC-1001": ("2026-03-05", "Jira card", "done", "assigned at Done"),
+                               "ABC-1002": ("2026-03-05", "Jira card", "done", "assigned at Done"),
+                               "ABC-1003": ("2026-03-05", "Jira card", "done", "in your worklog"),
+                               "ABC-1004": ("2026-02-01", "Jira card", "done", "assigned at Done"),
+                               "ABC-1005": ("", "worklog", "in_progress", "assigned now"),
+                               "ABC-1006": ("2026-03-10", "evening history", "done", "assigned at Done")})
 
     def test_completion_block_is_read_and_newest_wins(self):
         from chitragupta import common, mcpjobs
@@ -320,12 +327,14 @@ class Map(ProgressCase):
                              "resolutiondate": "2026-03-06T10:00:00.000+0000", "fetched_at": "2026-03-10T08:00:00+00:00",
                              "fields": mcpjobs.COMPLETION_FIELDS}
         common.write_json(path, rec)
-        self.assertEqual([(n["key"], n["day"]) for n in self.read()["nodes"]], [("ABC-1008", "2026-03-06")])
+        self.assertEqual([(n["key"], n["day"], n["stage"]) for n in self.read()["nodes"]],
+                         [("ABC-1008", "2026-03-06", "done")])
         rec["completion"]["fetched_at"] = "2026-03-08T08:00:00+00:00"  # older than the card's read: the card wins
         common.write_json(path, rec)
         got = self.read()
-        self.assertEqual(got["nodes"], [])
-        self.assertEqual(got["empty"]["done_cards"], 0)
+        self.assertEqual([(n["key"], n["status"], n["stage"]) for n in got["nodes"]],
+                         [("ABC-1008", "In Progress", "in_progress")])
+        self.assertEqual(got["counts"]["stages"]["done"], 0)
 
     def test_custom_field_shape_and_included_ticket(self):
         from chitragupta import common, store
@@ -337,22 +346,39 @@ class Map(ProgressCase):
             "card": {"found": True}, "fields": "status,statuscategorychangedate"})
         common.write_json(store.ticket_path("ABC-1007"), {"id": "ABC-1007"})
         nodes = self.read()["nodes"]
-        self.assertEqual([(n["key"], n["day"], n["source"]) for n in nodes], [("ABC-1007", "2026-03-04", "Jira card")])
+        self.assertEqual([(n["key"], n["day"], n["source"], n["basis"], n["day_kind"]) for n in nodes],
+                         [("ABC-1007", "2026-03-04", "Jira card", "included", "completed")])
+
+    def test_done_card_waiting_for_its_date_is_placed_on_its_last_worked_day(self):
+        from chitragupta import common, store
+        self.ticket("ABC-1001", history_at="2026-03-09T12:00:00Z")
+        rec = common.read_json(store.ticket_path("ABC-1001"))
+        rec["timeline"] = {"2026-03-03": {"minutes": 5}, "2026-03-07": {"minutes": 5}}
+        common.write_json(store.ticket_path("ABC-1001"), rec)
+        self.card("ABC-1001", resolved=None, assignee=None, fields="summary,status")  # read before the new fields
+        got = self.read()
+        n = got["nodes"][0]
+        self.assertEqual((n["stage"], n["day"], n["day_kind"], n["source"], n["basis"]),
+                         ("done", "2026-03-07", "last worked", "worklog", "in your worklog"))
+        self.assertEqual((got["counts"]["waiting_for_reread"], got["counts"]["waiting_for_date"]), (1, 1))
+        self.assertNotIn("empty", got)
 
     def test_empty_map_explains_itself(self):
-        from chitragupta import common
-        self.ticket("ABC-1001", history_at="2026-03-09T12:00:00Z")
-        self.card("ABC-1001", resolved=None, assignee=None, fields="summary,status")  # read before the new fields
+        from chitragupta import common, store
         common.write_json(common.hp("data", "jira", "_evening", "2026-03-02.json"), {"changelogs": [], "facts": {}})
         common.write_json(common.wl("health.json"), {"jira_worklog": {
             "jira_skipped": "2026-03-09T20:00:05+00:00 jira_search result too large and its saved copy was gone"}})
         got = self.read()
         self.assertEqual(got["nodes"], [])
         e = got["empty"]
-        self.assertEqual((e["done_cards"], e["waiting_for_reread"], e["last_history_day"]), (1, 1, "2026-03-02"))
+        self.assertEqual((e["ticket_records"], e["last_history_day"]), (0, "2026-03-02"))
         self.assertIn("too large", e["evening_failure"]["error"])
-        self.assertIn("Waiting for 1 done Jira card to be read again", e["text"])
+        self.assertIn("No ticket in your worklog yet", e["text"])
         self.assertIn("last failed", e["text"])
+        common.write_json(store.ticket_path("ABC-1009"), {"id": "ABC-1009"})  # nothing of yours on it: outside
+        e = self.read()["empty"]
+        self.assertEqual(e["ticket_records"], 1)
+        self.assertIn("None of the 1 ticket record carries your own work", e["text"])
 
 
 class EveningRetry(Isolated, unittest.TestCase):

@@ -41,8 +41,10 @@ def card_needs(rec, cfg, pol=None, done=None):
     asked for them (mcpjobs.card_completion, newest read first): "assignee" once a Jira account is confirmed,
     "resolutiondate" for a ticket in a done status, and "assignee_history" (the completions job's changelog) for a
     done ticket once a Jira account is confirmed, asked again only after a failed changelog and at most
-    mcpjobs.HISTORY_TRIES times. Reads only. What was asked decides, so a ticket is read once even when Jira has no
-    value."""
+    mcpjobs.HISTORY_TRIES times; "status_history" (the same changelog) for a ticket not in a done status, so the ticket
+    map can date when it entered its current status: when it was never read, or when a newer card read shows another
+    status than the block's, within the same tries cap. Reads only. What was asked decides, so a ticket is read once
+    even when Jira has no value."""
     from . import profile
     rec = rec if isinstance(rec, dict) else {}
     if not rec.get("completion") and (not rec.get("raw") or not (rec.get("card") or {}).get("found")):
@@ -59,6 +61,10 @@ def card_needs(rec, cfg, pol=None, done=None):
     if pol.jira_account() and f["status"].lower() in done and "assignee_history" not in comp \
             and int(comp.get("history_tries") or 0) < mcpjobs.HISTORY_TRIES:
         out.append("assignee_history")
+    if f["status"].lower() not in done and int(comp.get("history_tries") or 0) < mcpjobs.HISTORY_TRIES and (
+            "status_history" not in comp or (f["source"] == "card" and str(comp.get("status") or "").strip().lower()
+                                             != f["status"].strip().lower())):
+        out.append("status_history")
     return out
 
 
@@ -236,7 +242,8 @@ class KBJobs:
         return [t for _, _, t in sorted(out)]
 
     def jira_completion_wanted(self):
-        """Tickets whose cached Jira record lacks what the ticket map needs (card_needs): tickets you have a record of.
+        """Tickets whose cached Jira record lacks what the ticket map needs (card_needs): tickets you have a record of;
+        a ticket not done is asked for its status history only while it is visible to you (Policy.ticket_scope).
         Done tickets first, then the oldest read. Reads only."""
         from . import profile
         from . import store as S
@@ -248,10 +255,16 @@ class KBJobs:
             key = fn[:-5]
             if not fn.endswith(".json") or fn.startswith("_") or common.is_placeholder(key):
                 continue
-            if not (self.a.store.tickets.get(key) or os.path.isfile(S.ticket_path(key))):
+            tk = self.a.store.tickets.get(key)
+            if not (tk or os.path.isfile(S.ticket_path(key))):
                 continue
             rec = common.read_json(os.path.join(jdir, fn), {}) or {}
-            if card_needs(rec, self.cfg, pol, done):
+            needs = card_needs(rec, self.cfg, pol, done)
+            if needs == ["status_history"]:
+                tk = tk or common.read_json(S.ticket_path(key), {}) or {}
+                if not pol.ticket_scope(key, tk if isinstance(tk, dict) else {})["visible"]:
+                    continue
+            if needs:
                 f = mcpjobs.card_completion(rec)
                 out.append((0 if f["status"].lower() in done else 1, f["at"], key))
         return [k for _, _, k in sorted(out)]

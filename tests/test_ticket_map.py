@@ -1,5 +1,6 @@
-"""The personal map only joins visible completions and attributes each connection to its source."""
+"""The personal map shows every visible worklog ticket and attributes each connection to its source."""
 import json
+import unittest
 from unittest import mock
 
 from chitragupta import common, store
@@ -41,15 +42,149 @@ class TicketMap(Case):
         tk["ownership"]["history"][0]["state"] = "other"
         common.write_json(path, tk)
         result = self.read()
-        self.assertEqual([n["key"] for n in result["nodes"]], ["ABC-1001", "ABC-1002", "ABC-1003"])
-        self.assertEqual(result["edges"], [{"a": "ABC-1001", "b": "ABC-1002", "reasons": [
-            {"kind": "Jira link", "text": "ABC-1001 blocks ABC-1002"},
-            {"kind": "Shared endpoint", "text": "shop GET /cart"},
-            {"kind": "Shared table", "text": "warehouse / shop.cart"}]}])
+        got = {n["key"]: (n["stage"], n["day"], n["basis"]) for n in result["nodes"]}
+        self.assertEqual(got, {"ABC-1001": ("done", "2026-03-10", "assigned at Done"),
+                               "ABC-1002": ("done", "2026-03-10", "assigned at Done"),
+                               "ABC-1003": ("done", "2026-03-10", "assigned at Done"),
+                               "ABC-1004": ("done", "2026-03-10", "in your worklog")})  # someone else's, in your worklog
+        shared = [{"kind": "Shared endpoint", "text": "shop GET /cart"},
+                  {"kind": "Shared table", "text": "warehouse / shop.cart"}]
+        self.assertEqual(result["edges"], [
+            {"a": "ABC-1001", "b": "ABC-1002", "reasons": [{"kind": "Jira link", "text": "ABC-1001 blocks ABC-1002"}]
+             + shared},
+            {"a": "ABC-1001", "b": "ABC-1004", "reasons": shared},
+            {"a": "ABC-1002", "b": "ABC-1004", "reasons": shared}])
         self.assertNotIn("private old note", json.dumps(result))
-        self.cfg = self.config(profile={"accounts": []})
-        self.assertEqual(self.read(), {"nodes": [], "edges": [], "account": False})
+        self.assertEqual(result["counts"]["stages"]["done"], 4)
+        self.assertNotIn("hint", result)
+        self.cfg = self.config(profile={"accounts": []})  # no confirmed account: still shown, without ownership labels
+        result = self.read()
+        self.assertFalse(result["account"])
+        self.assertEqual({n["basis"] for n in result["nodes"]}, {"in your worklog"})
+        self.assertEqual(len(result["nodes"]), 4)
+        self.assertIn("Confirm your Jira account", result["hint"])
+        self.assertNotIn("empty", result)
 
     def test_common_signals_do_not_generate_cliques(self):
         self.seed(10)
         self.assertEqual(len(self.read()["edges"]), 1)
+
+
+class Stages(unittest.TestCase):
+    """stage_of: one small, conservative mapping from a Jira status name (generic workflow words) to the map's stage."""
+
+    DONE = {"done", "closed", "resolved"}
+
+    def test_table(self):
+        from chitragupta.dashboard.ticketmap import stage_of
+        table = [
+            ("", "", "unknown"), ("  ", "Done", "unknown"),
+            ("Done", "", "done"), ("CLOSED", "", "done"), ("Resolved", "Done", "done"),
+            ("Added to release branch", "Done", "in_release"),  # filed under Jira's done category: the name decides
+            ("Ready for UAT", "Done", "in_release"), ("In UAT", "", "in_release"), ("QA Completed", "Done", "in_release"),
+            ("Ready for QA", "", "in_release"), ("In Testing", "", "in_release"), ("Code Review", "", "in_release"),
+            ("Deployed to staging", "", "in_release"), ("Development Complete", "In Progress", "in_release"),
+            ("Merged", "", "in_release"),
+            ("Ready for Development", "To Do", "not_started"), ("Selected for Development", "", "not_started"),
+            ("In Development", "In Progress", "in_progress"), ("In Progress", "", "in_progress"),
+            ("In Scoping", "To Do", "in_progress"), ("Refined", "To Do", "in_progress"), ("On Hold", "", "in_progress"),
+            ("Blocked", "", "in_progress"),
+            ("To Do", "To Do", "not_started"), ("Draft", "", "not_started"), ("Backlog", "", "not_started"),
+            ("Open", "", "not_started"), ("New", "", "not_started"),
+            ("Shipped", "Done", "done"),  # an unknown name: Jira's category decides
+            ("Parked", "To Do", "not_started"), ("Waiting", "In Progress", "in_progress"),
+            ("Something else", "", "in_progress"),  # unknown and uncategorised: in progress
+            ("Reopened", "", "in_progress"), ("Renewal", "", "in_progress"),
+        ]
+        for status, category, stage in table:
+            with self.subTest(status=status, category=category):
+                self.assertEqual(stage_of(status, self.DONE, category), stage)
+        self.assertEqual(stage_of("Added to release branch", {"added to release branch"}), "done")  # config wins
+
+
+class AllTickets(Case):
+    """Every visible worklog ticket is a node, whatever its Jira status; outside tickets never are."""
+
+    def ticket(self, key, **extra):
+        rec = {"id": key, "title_source": "jira", "title": key + " case", "first": "2026-02-10", "last": "2026-02-12",
+               "items": {"i1": {"kind": "note", "title": "looked at it", "date": "2026-02-11"}}}
+        rec.update(extra)
+        common.write_json(store.ticket_path(key), rec)
+
+    def card(self, key, status, category=None, assignee=None, history=None, status_history=None, fetched=None):
+        from chitragupta import mcpjobs
+        st = {"name": status}
+        if category:
+            st["category"] = category
+        issue = {"key": key, "status": st}
+        if assignee:
+            issue["assignee"] = {"account_id": assignee}
+        rec = {"raw": json.dumps({"result": json.dumps(issue)}), "card": {"found": True, "status": status},
+               "fetched_at": fetched or "2026-03-08T12:00:00Z", "fields": mcpjobs.card_fields(self.cfg)}
+        if history is not None or status_history is not None:
+            rec["completion"] = {"status": status, "assignee": issue.get("assignee"), "resolutiondate": None,
+                                 "statuscategorychangedate": None, "fetched_at": "2026-03-09T12:00:00+00:00",
+                                 "fields": mcpjobs.COMPLETION_FIELDS, "assignee_history": history or [],
+                                 "status_history": status_history or []}
+        common.write_json(common.hp("data", "jira", key + ".json"), rec)
+
+    def read(self):
+        with mock.patch.object(common, "now", return_value=NOW):
+            return ticket_map(self.cfg)
+
+    def test_every_stage_its_day_and_basis(self):
+        # in release, entered on the 6th (the completions job's changelog), assigned to you now
+        self.ticket("ABC-1101")
+        self.card("ABC-1101", "Added to release branch", "Done", assignee=JIRA["id"],
+                  status_history=[{"at": "2026-03-02T09:00:00+00:00", "to": "In Development"},
+                                  {"at": "2026-03-06T09:00:00+00:00", "to": "Added to release branch"}])
+        # ready for UAT, entered on the 7th per the evening history; was assigned to you before
+        self.ticket("ABC-1102", ownership={"state": "other", "account": JIRA["id"], "history": [
+            {"at": "2026-03-02T09:00:00Z", "state": "you", "account": JIRA["id"]},
+            {"at": "2026-03-07T09:00:00Z", "state": "other", "account": JIRA["id"]}]})
+        self.card("ABC-1102", "Ready for UAT", assignee="acct-qa")
+        common.write_json(common.hp("data", "jira", "_evening", "2026-03-07.json"), {"changelogs": [], "facts": {
+            "status_history": [{"ticket": "ABC-1102", "time": "2026-03-07T10:00:00Z", "to": "Ready for UAT"}]}})
+        # in development, history stale (its newest move is into another status): its last worked day
+        self.ticket("ABC-1103", timeline={"2026-03-04": {"minutes": 50}})
+        self.card("ABC-1103", "In Development", "In Progress", assignee="acct-qa",
+                  status_history=[{"at": "2026-03-02T09:00:00+00:00", "to": "Draft"}])
+        # not started; never assigned, no work of yours beyond a note: in your worklog
+        self.ticket("ABC-1104")
+        self.card("ABC-1104", "To Do", "To Do", assignee="acct-qa")
+        # no Jira card at all: unknown, placed on its last worked day
+        self.ticket("ABC-1105")
+        # nothing of yours on it: outside, never on the map
+        common.write_json(store.ticket_path("ABC-1106"), {"id": "ABC-1106"})
+        self.card("ABC-1106", "In Development")
+        got = self.read()
+        nodes = {n["key"]: (n["status"], n["stage"], n["day"], n["day_kind"], n["source"], n["basis"])
+                 for n in got["nodes"]}
+        self.assertEqual(nodes, {
+            "ABC-1101": ("Added to release branch", "in_release", "2026-03-06", "reached status", "Jira card",
+                         "assigned now"),
+            "ABC-1102": ("Ready for UAT", "in_release", "2026-03-07", "reached status", "evening history",
+                         "was assigned"),
+            "ABC-1103": ("In Development", "in_progress", "2026-03-04", "last worked", "worklog", "your work"),
+            "ABC-1104": ("To Do", "not_started", "2026-02-12", "last worked", "worklog", "in your worklog"),
+            "ABC-1105": ("", "unknown", "2026-02-12", "last worked", "worklog", "in your worklog")})
+        self.assertEqual({n["key"]: n["evidence"] for n in got["nodes"]}["ABC-1103"], ["50 min in your sessions"])
+        c = got["counts"]
+        self.assertEqual(c["total"], 5)
+        self.assertEqual(c["stages"], {"done": 0, "in_release": 2, "in_progress": 1, "not_started": 1, "unknown": 1})
+        self.assertEqual(c["day_kinds"], {"completed": 0, "reached status": 2, "last worked": 3})
+        self.assertEqual(c["basis"]["in your worklog"], 2)
+        self.assertNotIn("empty", got)
+
+    def test_a_newer_evening_move_overrides_an_older_card_and_edges_join_any_stage(self):
+        self.ticket("ABC-1111", tables={"t": {"name": "shop.orders", "db": "warehouse"}})
+        self.card("ABC-1111", "In Development", fetched="2026-03-05T12:00:00Z")
+        common.write_json(common.hp("data", "jira", "_evening", "2026-03-09.json"), {"changelogs": [], "facts": {
+            "status_history": [{"ticket": "ABC-1111", "time": "2026-03-09T10:00:00Z", "to": "Done"}]}})
+        self.ticket("ABC-1112", tables={"t": {"name": "shop.orders", "db": "warehouse"}})  # no card: unknown
+        got = self.read()
+        nodes = {n["key"]: (n["stage"], n["day"], n["day_kind"]) for n in got["nodes"]}
+        self.assertEqual(nodes, {"ABC-1111": ("done", "2026-03-09", "completed"),
+                                 "ABC-1112": ("unknown", "2026-02-12", "last worked")})
+        self.assertEqual(got["edges"], [{"a": "ABC-1111", "b": "ABC-1112", "reasons": [
+            {"kind": "Shared table", "text": "warehouse / shop.orders"}]}])
