@@ -9,6 +9,12 @@
                                          the top search results with the file to read for each
   log <directive…>                      append ONE time:/leave:/half-day:/holiday:/workday:/clear:/resend: line to inbox.md
   log --today                            print the current work day (for resolving "Monday", "yesterday")
+  worklog show|draft [<day>|--from A --to B] [--json]   the Jira worklog draft of a day (or up to 14 days): one
+                                         entry per ticket, each with its hash, and the hash to type to post it;
+                                         show builds and saves it when there is none, draft builds it again
+  worklog edit <day> <KEY> [--time "1h 30m"] [--start HH:MM] [--comment "text"] [--drop]   change one entry
+  worklog post <day>|--from A --to B <hash>   add the reviewed draft's entries to Jira: only inside the
+                                         /cg:worklog-post command you typed (safety rule 6, safety/approval.py)
   pause | resume | status                the PAUSED switch (<home>/.worklog/PAUSED)
   db table <name|id> [--env E]           a database object's passport from cached records (several matches: candidates)
   db flow <start> [--kind K] [--env E] [--no-save]   a business operation's flow (ticket, api, symbol, table, text)
@@ -37,8 +43,11 @@ commands that keep their result in data/db/: `db ingest`, `db map-confirm` and `
 only when the flow changed; --no-save shows it without saving), `db plan` / `db run` / `db cancel` / `db note` /
 `db handoff --regenerate` (personal investigation records; a run is executed by the agent, `agent db-trace`), and
 `db impact` / `db compare` (cache a result computed from cached metadata) and `db reconcile` (review marks), and
-`graph rebuild` (replaces Chitragupta's own index .worklog/cache/evidence-graph.sqlite and re-indexes data/graph/).
-No command calls a model, Jira, Slack or the database MCP itself: `db run` and `db plan --run` start the agent's
+`graph rebuild` (replaces Chitragupta's own index .worklog/cache/evidence-graph.sqlite and re-indexes data/graph/),
+`worklog show|draft|edit` (the draft in data/jira/worklog-drafts/) and `worklog post`.
+No command calls a model, Jira, Slack or the database MCP itself, except `worklog post`: the one Jira write, which
+runs only with the typed /cg:worklog-post command's approval (one read-only job for the existing worklogs, then one
+pinned jira_add_worklog job per entry, within the daily MCP budget). `db run` and `db plan --run` start the agent's
 record-trace runner through the safety layer, and --wait only reads the job record until it ends.
 """
 import argparse
@@ -813,6 +822,52 @@ def cmd_log(a):
     return 0
 
 
+# --------------------------------------------------------------------------- Jira worklog draft / post
+
+def cmd_worklog(a):
+    from . import jirapost
+    from .safety import approval
+    cfg = common.load_config()
+    tgt = [t for t in a.target if not SKILL_PLACEHOLDER.match(t.strip())]
+    if a.action == "post":
+        toks = list(tgt) + (["--from", a.frm] if a.frm else []) + (["--to", a.to] if a.to else [])
+        args = approval.parse_post_args(toks)
+        if not args:
+            sys.stderr.write("usage: worklog post <day> <hash> | worklog post --from <day> --to <day> <hash>\n")
+            return 2
+        res = jirapost.post(args)
+        print(json.dumps(res, indent=1)) if a.json else out(jirapost.report(res))
+        return 0 if res.get("ok") else 1
+    try:
+        if a.action == "edit":
+            if len(tgt) != 2:
+                sys.stderr.write('usage: worklog edit <day> <KEY> [--time "1h 30m"] [--start HH:MM] '
+                                 '[--comment "text"] [--drop]\n')
+                return 2
+            if a.time is None and a.start is None and a.comment is None and not a.drop:
+                sys.stderr.write("worklog edit: nothing to change (--time, --start, --comment or --drop)\n")
+                return 2
+            day = jirapost.resolve_day(tgt[0], cfg)
+            d = jirapost.edit(day, tgt[1], cfg, time_spent=a.time, start=a.start, comment=a.comment, drop=a.drop)
+            drafts = [d]
+        else:
+            if len(tgt) > 1 or (tgt and (a.frm or a.to)):
+                sys.stderr.write("usage: worklog show|draft [<day> | --from <day> --to <day>]\n")
+                return 2
+            frm = tgt[0] if tgt else (a.frm or "today")
+            days = jirapost.days_of(frm, a.to or frm, cfg)
+            drafts = [jirapost.ensure(day, cfg, rebuild=a.action == "draft") for day in days]
+    except jirapost.DraftError as ex:
+        sys.stderr.write("%s\n" % ex)
+        return 2
+    if a.json:
+        print(json.dumps({"drafts": drafts, "hash": jirapost.range_hash(drafts), "posting": jirapost.state(cfg)},
+                         indent=1, ensure_ascii=False))
+    else:
+        out(jirapost.table(drafts, cfg))
+    return 0
+
+
 # --------------------------------------------------------------------------- search
 
 def cmd_search(a):
@@ -862,7 +917,7 @@ def cmd_search(a):
 # --------------------------------------------------------------------------- main
 
 def parser():
-    p = argparse.ArgumentParser(prog="chitragupta cli", description="Chitragupta commands (read-only except log, pause/resume, search --rebuild and check).")
+    p = argparse.ArgumentParser(prog="chitragupta cli", description="Chitragupta commands (read-only except log, pause/resume, search --rebuild, check, worklog drafts and the typed worklog post).")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("where")
     s.add_argument("--json", action="store_true")
@@ -920,6 +975,17 @@ def parser():
     s.add_argument("--today", action="store_true")
     s.add_argument("directive", nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_log)
+    s = sub.add_parser("worklog", help="the Jira worklog draft: show, draft, edit; post only from /cg:worklog-post")
+    s.add_argument("action", choices=("show", "draft", "edit", "post"))
+    s.add_argument("target", nargs="*")
+    s.add_argument("--from", dest="frm")
+    s.add_argument("--to")
+    s.add_argument("--time", help="edit: time spent in Jira's form (1h 30m, 2h, 45m)")
+    s.add_argument("--start", help="edit: start time HH:MM")
+    s.add_argument("--comment", help="edit: the comment (plain sentences)")
+    s.add_argument("--drop", action="store_true", help="edit: leave this ticket out of the draft")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_worklog)
     s = sub.add_parser("share")
     s.add_argument("key", nargs="?", default="")
     s.add_argument("--sections", default="", help="comma-separated: summary,findings,requests,queries,dbflow,"

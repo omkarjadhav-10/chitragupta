@@ -1,0 +1,493 @@
+"""Jira worklog drafts (`/cg:worklog`) and Chitragupta's one Jira write (`/cg:worklog-post`, safety rule 6).
+
+Draft  data/jira/worklog-drafts/<day>.json, built deterministically from the day's worklog: the entries of the
+       composed evening message (data/timesheets/<day>.json) when there is one, else the sender's own preview
+       (jiraworklog.preview: no Jira or model call). One entry per ticket: its minutes added up, the earliest start,
+       the description lines that pass jiraworklog.line_ok as the comment. Every entry carries a content hash over
+       (day, issue_key, time_spent, started, comment); the draft hash covers its entries, and a range's hash covers its
+       days' drafts. Hashes are always recomputed from the content, so any edit, by `worklog edit` or by hand,
+       changes them. Building, showing and editing a draft never call Jira.
+Post   only with the typed command's approval (safety.approval.consume), only when mcp.jira.worklog_post is true and
+       Jira is on, and only when the hash you typed is the draft's hash now. Then, under the agent lock: one read-only
+       job reads the issues' existing worklogs (jira_get_worklog); an entry already in the posted ledger, or already in
+       Jira (same start to the minute and the same time spent), is skipped; every other entry is one job of its own
+       (`mcpjobs.run(post_pin=…)`, guard profile jira-worklog-post): the post pin names exactly that entry's
+       issue_key, time_spent, started and comment, and the guard allows nothing else. The returned worklog id goes to
+       the ledger data/jira/worklog-posted.json, so an entry is never posted twice. All jobs count against
+       mcp.daily_call_budget.
+"""
+import datetime as _dt
+import hashlib
+import json
+import os
+import re
+import time
+import uuid
+
+from . import common
+from . import configstore
+from . import mcpjobs
+from . import timesheet as T
+
+SETTING = "mcp.jira.worklog_post"
+POST_TOOL = "jira_add_worklog"
+READ_TOOL = "jira_get_worklog"
+MAX_RANGE_DAYS = 14
+MAX_MINUTES = 16 * 60
+MAX_COMMENT = 1000
+PIN_TTL_S = 10 * 60
+TIME_SPENT = re.compile(r"^(?:(\d{1,2})h)?\s*(?:(\d{1,3})m)?$")
+HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+DONE_SCHEMA = {"type": "object", "properties": {"done": {"type": "boolean"}}, "required": ["done"],
+               "additionalProperties": False}
+OFF = {"off": "posting worklogs to Jira is off (mcp.jira.worklog_post); turn it on with /cg:setup "
+              "(`setup jira-worklog-post on`)",
+       "jira-off": "the Jira MCP is off (mcp.jira.enabled)"}
+
+
+class DraftError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------- settings, days, formats
+
+def state(cfg):
+    """"on" | "off" (mcp.jira.worklog_post is not true; the default) | "jira-off" (mcp.jira.enabled is not true)."""
+    if not mcpjobs.enabled(cfg or {}, "jira"):
+        return "jira-off"
+    return "on" if configstore.get(cfg or {}, SETTING) is True else "off"
+
+
+def resolve_day(tok, cfg):
+    t = str(tok or "").strip().lower()
+    today = common.workday(common.now(), cfg)
+    if t in ("", "today"):
+        return today
+    if t == "yesterday":
+        return (_dt.date.fromisoformat(today) - _dt.timedelta(days=1)).isoformat()
+    try:
+        return _dt.date.fromisoformat(t).isoformat()
+    except ValueError:
+        raise DraftError("bad day %r (use YYYY-MM-DD, today or yesterday)" % tok)
+
+
+def days_of(frm, to, cfg):
+    a, b = resolve_day(frm, cfg), resolve_day(to if to else frm, cfg)
+    if b < a:
+        raise DraftError("--to %s is before --from %s" % (b, a))
+    n = (_dt.date.fromisoformat(b) - _dt.date.fromisoformat(a)).days + 1
+    if n > MAX_RANGE_DAYS:
+        raise DraftError("at most %d days at a time" % MAX_RANGE_DAYS)
+    today = common.workday(common.now(), cfg)
+    if b > today:
+        raise DraftError("%s is in the future" % b)
+    return [(_dt.date.fromisoformat(a) + _dt.timedelta(days=i)).isoformat() for i in range(n)]
+
+
+def parse_minutes(s):
+    """Jira time-spent text ("1h 30m", "2h", "45m") -> minutes, else None."""
+    m = TIME_SPENT.match(str(s or "").strip())
+    if not m or not (m.group(1) or m.group(2)):
+        return None
+    return int(m.group(1) or 0) * 60 + int(m.group(2) or 0)
+
+
+def started(day, hhmm):
+    """mcp-atlassian's `started`: local wall-clock time with its offset, e.g. 2026-12-01T10:30:00.000+0530."""
+    h, m = map(int, hhmm.split(":"))
+    dt = _dt.datetime.combine(_dt.date.fromisoformat(day), _dt.time(h, m)).astimezone()
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.000%z")
+
+
+def _h(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+                          .encode("utf-8")).hexdigest()[:12]
+
+
+def entry_hash(day, e):
+    return _h({"day": day, "issue_key": e["issue_key"], "time_spent": e["time_spent"], "started": e["started"],
+               "comment": e["comment"]})
+
+
+def rehash(d):
+    """Recompute every hash from the content (never trusted from the file)."""
+    for e in d.get("entries") or []:
+        e["time_spent"] = T.jira_dur(int(e["minutes"]))
+        e["started"] = started(d["day"], e["start"])
+        e["hash"] = entry_hash(d["day"], e)
+    d["hash"] = _h({"day": d["day"], "entries": [e["hash"] for e in d.get("entries") or []]})
+    return d
+
+
+def range_hash(drafts):
+    """The hash to type: a single day's draft hash, or one over every day's draft hash for a range."""
+    if len(drafts) == 1:
+        return drafts[0]["hash"]
+    return _h(["%s:%s" % (d["day"], d["hash"]) for d in drafts])
+
+
+# --------------------------------------------------------------------------- drafts
+
+def draft_path(day):
+    return common.hp("data", "jira", "worklog-drafts", day + ".json")
+
+
+def source_rows(day, cfg):
+    """(source, rows) for `day`: the composed evening message's entries, else the sender's preview."""
+    from . import jiraworklog
+    sh = jiraworklog.load_sheet(day)
+    if sh.get("entries"):
+        return "evening message", [{"ticket": e.get("ticket"), "minutes": e.get("minutes"), "start": e.get("start_hhmm"),
+                                    "desc": e.get("desc")} for e in sh["entries"]]
+    pv = jiraworklog.preview(day)
+    if pv.get("kind") != "message":
+        return "preview", []
+    return "preview", [{"ticket": e.get("ticket"), "minutes": e.get("minutes"), "start": e.get("start"),
+                        "desc": e.get("description")} for e in pv.get("entries") or []]
+
+
+def build(day, cfg, rows=None, source=None):
+    """A new draft for `day` (not saved). rows: [{ticket, minutes, start "HH:MM", desc}] (default: source_rows)."""
+    from . import jiraworklog
+    if rows is None:
+        source, rows = source_rows(day, cfg)
+    first = T.settings(cfg).get("day_start") or "10:30"
+    by, order, held = {}, [], 0
+    for r in rows or []:
+        key = common.ticket_key(r.get("ticket"))
+        mins = int(r.get("minutes") or 0)
+        if not key or common.is_placeholder(key) or mins <= 0:
+            continue
+        if key not in by:
+            by[key] = {"issue_key": key, "minutes": 0, "start": None, "lines": []}
+            order.append(key)
+        e = by[key]
+        e["minutes"] += mins
+        st = str(r.get("start") or "")
+        if HHMM.match(st) and (e["start"] is None or st < e["start"]):
+            e["start"] = st
+        desc = str(r.get("desc") or "").strip()
+        if desc and desc not in e["lines"]:
+            if jiraworklog.line_ok(desc, key):
+                held += 1
+            else:
+                e["lines"].append(desc)
+    entries = []
+    for key in order:
+        e = by[key]
+        comment = "\n".join(e["lines"]) or "Worked on %s." % key
+        entries.append({"issue_key": key, "minutes": min(e["minutes"], MAX_MINUTES), "start": e["start"] or first,
+                        "comment": comment[:MAX_COMMENT]})
+    d = {"day": day, "source": source or "given", "built_at": common.now_iso(), "entries": entries, "dropped": [],
+         "lines_held_back": held}
+    return rehash(d)
+
+
+def load(day):
+    d = common.read_json(draft_path(day), None)
+    if not isinstance(d, dict) or d.get("day") != day or not isinstance(d.get("entries"), list):
+        return None
+    try:
+        return rehash(d)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def save(d):
+    common.write_json(draft_path(d["day"]), rehash(d))
+    return d
+
+
+def ensure(day, cfg, rebuild=False):
+    """The saved draft of `day`, built (and saved) when there is none; `rebuild` builds it again from the worklog
+    (the previous draft is kept as <day>.prev.json)."""
+    old = load(day)
+    if old and not rebuild:
+        return old
+    if old:
+        common.write_json(common.hp("data", "jira", "worklog-drafts", day + ".prev.json"), old)
+    return save(build(day, cfg))
+
+
+def edit(day, key, cfg, time_spent=None, start=None, comment=None, drop=False):
+    """Change one entry of the saved draft (its hash and the draft's change with it). -> the draft."""
+    from . import jiraworklog
+    d = load(day)
+    if not d:
+        raise DraftError("no draft for %s yet: show it first (/cg:worklog %s)" % (day, day))
+    k = common.ticket_key(key)
+    e = next((x for x in d["entries"] if x["issue_key"] == k), None)
+    if not e:
+        raise DraftError("%s has no entry for %s" % (day, key))
+    led = load_ledger().get(e["hash"]) or {}
+    if led.get("status") in ("posted", "skipped-duplicate"):
+        raise DraftError("%s on %s is already in Jira (worklog %s); change it in Jira" % (
+            k, day, led.get("worklog_id") or "?"))
+    if led.get("status") in ("pending", "failed") and not drop and (time_spent is not None or start is not None):
+        # the post may have reached Jira (a crash or timeout mid-post): the duplicate check matches on start and time,
+        # so changing either could post the same work twice
+        raise DraftError("%s on %s may already be in Jira (its last post's outcome is %s): check the issue's worklogs; "
+                         "post it unchanged (an existing one is found and skipped), change only its comment, or drop "
+                         "it with --drop" % (k, day, led.get("status")))
+    changed = set(e.get("edited") or [])
+    if drop:
+        d["entries"] = [x for x in d["entries"] if x is not e]
+        d.setdefault("dropped", []).append(k)
+        return save(d)
+    if time_spent is not None:
+        m = parse_minutes(time_spent)
+        if m is None or not 0 < m <= MAX_MINUTES:
+            raise DraftError("time %r: use Jira's form, e.g. 1h 30m, 2h or 45m (at most 16h)" % time_spent)
+        e["minutes"] = m
+        changed.add("time")
+    if start is not None:
+        if not HHMM.match(str(start)):
+            raise DraftError("start %r: use HH:MM" % start)
+        e["start"] = start
+        changed.add("start")
+    if comment is not None:
+        lines = [ln.strip() for ln in str(comment).replace("\r", "").split("\n") if ln.strip()]
+        if not lines:
+            raise DraftError("the comment is empty")
+        for ln in lines:
+            why = jiraworklog.line_ok(ln, k)
+            if why:
+                raise DraftError("comment line %r: %s (worklog comments are plain sentences)" % (ln[:60], why))
+        text = "\n".join(lines)
+        if len(text) > MAX_COMMENT:
+            raise DraftError("the comment is over %d characters" % MAX_COMMENT)
+        e["comment"] = text
+        changed.add("comment")
+    e["edited"] = sorted(changed)
+    return save(d)
+
+
+# --------------------------------------------------------------------------- ledger
+
+def ledger_path():
+    return common.hp("data", "jira", "worklog-posted.json")
+
+
+def load_ledger():
+    led = common.read_json(ledger_path(), {}) or {}
+    return led.get("entries") if isinstance(led.get("entries"), dict) else {}
+
+
+def _ledger_put(entry_hash_, rec):
+    led = common.read_json(ledger_path(), {}) or {}
+    if not isinstance(led.get("entries"), dict):
+        led["entries"] = {}
+    ents = led["entries"]
+    old = ents.get(entry_hash_) or {}
+    if old.get("status") in ("posted", "skipped-duplicate") and rec.get("status") not in ("posted", "skipped-duplicate"):
+        return  # a known worklog id is never overwritten by a later failure
+    ents[entry_hash_] = dict(rec, at=common.now_iso())
+    common.write_json(ledger_path(), led)
+
+
+# --------------------------------------------------------------------------- review table
+
+def table(drafts, cfg):
+    led = load_ledger()
+    out = []
+    for d in drafts:
+        out.append("Jira worklog draft · %s · from the %s · draft %s" % (d["day"], d.get("source") or "worklog", d["hash"]))
+        if not d["entries"]:
+            out.append("  (no entries)")
+        for i, e in enumerate(d["entries"], 1):
+            st = (led.get(e["hash"]) or {}).get("status")
+            tag = {"posted": "in Jira", "skipped-duplicate": "already in Jira", "pending": "outcome unknown",
+                   "failed": "not posted (failed)"}.get(st, "to post")
+            if e.get("edited"):
+                tag += ", edited: " + ", ".join(e["edited"])
+            out.append("  %d. %s · %s · %s  [%s] (entry %s)" % (i, e["issue_key"], e["start"], e["time_spent"], tag,
+                                                                 e["hash"]))
+            for ln in e["comment"].split("\n"):
+                out.append("       %s" % ln)
+        if d.get("dropped"):
+            out.append("  dropped: %s" % ", ".join(d["dropped"]))
+        if d.get("lines_held_back"):
+            out.append("  %d description line(s) left out (paths, SQL, identifiers or other tickets)" % d["lines_held_back"])
+        out.append("")
+    h = range_hash(drafts)
+    if len(drafts) == 1:
+        cmd = "/cg:worklog-post %s %s" % (drafts[0]["day"], h)
+    else:
+        cmd = "/cg:worklog-post --from %s --to %s %s" % (drafts[0]["day"], drafts[-1]["day"], h)
+    st = state(cfg)
+    if st == "on":
+        out.append("To add exactly these entries to Jira, type it yourself: %s" % cmd)
+    else:
+        out.append("Posting is not available: %s. (The command would be: %s)" % (OFF[st], cmd))
+    out.append("Times are approximate (from Claude Code activity); edit an entry before posting if it is wrong.")
+    return "\n".join(out)
+
+
+# --------------------------------------------------------------------------- Jira
+
+def parse_existing(val):
+    """jira_get_worklog's answer -> [{"id", "started" (aware datetime), "seconds"}]."""
+    val = mcpjobs.unwrap(val)
+    rows = val.get("worklogs") if isinstance(val, dict) else val
+    out = []
+    for w in rows if isinstance(rows, list) else []:
+        if not isinstance(w, dict):
+            continue
+        secs = w.get("time_spent_seconds", w.get("timeSpentSeconds"))
+        if not isinstance(secs, int) or isinstance(secs, bool):
+            m = parse_minutes(w.get("time_spent") or w.get("timeSpent"))
+            secs = m * 60 if m is not None else None
+        out.append({"id": str(w.get("id") or ""), "started": common.parse_ts(w.get("started")), "seconds": secs})
+    return out
+
+
+def duplicate_of(e, existing):
+    """The id of an existing worklog with the same start (to the minute) and the same time spent, else None."""
+    at = common.parse_ts(e["started"])
+    for w in existing or []:
+        if w["started"] and at and abs((w["started"] - at).total_seconds()) < 60 and w["seconds"] == e["minutes"] * 60:
+            return w["id"] or "?"
+    return None
+
+
+def read_existing(keys, cfg, health):
+    """One read-only job: jira_get_worklog for each issue. -> {issue_key: [worklogs]}; an issue missing from the
+    answer could not be read."""
+    srv = mcpjobs.server_name(cfg, "jira")
+    task = ("Call jira_get_worklog once for each of these issue keys, each time with only the issue_key argument: %s. "
+            "Results may be saved to files: that is expected, do not retry or read them. Then return {\"done\": true}."
+            % ", ".join(keys))
+    res = mcpjobs.run("jira-worklog-check", {srv: [READ_TOOL]}, [mcpjobs.mcp_tool(srv, READ_TOOL)],
+                      mcpjobs._writes(srv, cfg), task, DONE_SCHEMA, cfg, health, max_turns=len(keys) + 2)
+    out = {}
+    for inp, val in mcpjobs.tool_results(res, READ_TOOL):
+        k = common.ticket_key((inp or {}).get("issue_key"))
+        if k in keys:
+            out[k] = parse_existing(val)
+    return out
+
+
+def post_one(e, cfg, health):
+    """One job, one jira_add_worklog of exactly this entry. -> (status "posted" | "failed", worklog id, why)."""
+    srv = mcpjobs.server_name(cfg, "jira")
+    job = "p_" + uuid.uuid4().hex[:16]
+    pin = common.wl("cache", "jira-post", job + ".pin.json")
+    args = {k: e[k] for k in ("issue_key", "time_spent", "started", "comment")}
+    common.write_json(pin, {"job": job, "server": srv, "args": args, "entry": e["hash"], "at": common.now_iso(),
+                            "deadline_epoch": time.time() + PIN_TTL_S})
+    tool = mcpjobs.mcp_tool(srv, POST_TOOL)
+    task = ("Call jira_add_worklog exactly once with exactly these arguments (JSON, every value character for "
+            "character): %s. Then return {\"done\": true}." % json.dumps(args, ensure_ascii=False))
+    try:
+        res = mcpjobs.run("jira-worklog-post", {srv: [POST_TOOL]}, [tool],
+                          [w for w in mcpjobs._writes(srv, cfg) if w != tool], task, DONE_SCHEMA, cfg, health,
+                          max_turns=3, post_pin=pin)
+    except mcpjobs.JobError as ex:
+        return "failed", "", str(ex)[:200]
+    calls = [c for c in res["calls"] if c.get("name") == tool]
+    ok = [c for c in calls if not c.get("is_error") and c.get("result") is not None]
+    if not ok:
+        why = str(calls[-1].get("result")) if calls else (res.get("result") or "no jira_add_worklog call")
+        return "failed", "", why[:200]
+    val = mcpjobs.unwrap(ok[0]["result"])
+    wl = val.get("worklog") if isinstance(val, dict) and isinstance(val.get("worklog"), dict) else val
+    wid = str(wl.get("id") or "") if isinstance(wl, dict) else ""
+    if not wid:
+        m = re.search(r'"id"\s*:\s*"?(\d+)', str(ok[0]["result"]))
+        wid = m.group(1) if m else ""
+    return "posted", wid, ""
+
+
+def post(args, gate=None, wait_s=60):
+    """`cli worklog post`: args {"from", "to", "hash"} exactly as typed (safety.approval.parse_post_args).
+    -> {"ok", "error", "results": [{day, issue_key, time_spent, started, status, worklog_id, why}]}.
+    status: posted | skipped-already-posted (ledger) | skipped-duplicate (already in Jira) | failed."""
+    from . import jiraworklog
+    from .safety import approval
+    cfg = common.load_config()
+    st = state(cfg)
+    if st != "on":
+        return {"ok": False, "error": OFF[st], "results": []}
+    if gate is None:  # the Bash tool's session id (Claude Code sets it): only this session's approval counts
+        sid = os.environ.get(approval.SESSION_ENV) or ""
+
+        def gate(a):
+            return approval.consume(a, session_id=sid)
+    why, _ = gate(args)
+    if why:
+        return {"ok": False, "error": why, "results": []}
+    try:
+        days = days_of(args["from"], args["to"], cfg)
+    except DraftError as ex:
+        return {"ok": False, "error": str(ex), "results": []}
+    drafts = []
+    for day in days:
+        d = load(day)
+        if not d:
+            return {"ok": False, "error": "no draft for %s: review it with /cg:worklog first" % day, "results": []}
+        drafts.append(d)
+    now_h = range_hash(drafts)
+    if now_h != args["hash"]:
+        return {"ok": False, "error": "the draft changed since you reviewed it (its hash is now %s, you typed %s): show "
+                                      "it again with /cg:worklog and review it before posting" % (now_h, args["hash"]),
+                "results": []}
+
+    def go(a):
+        led = load_ledger()
+        results, todo = [], []
+        for d in drafts:
+            for e in d["entries"]:
+                r = {"day": d["day"], "issue_key": e["issue_key"], "time_spent": e["time_spent"], "started": e["started"],
+                     "hash": e["hash"], "worklog_id": "", "why": ""}
+                done = led.get(e["hash"]) or {}
+                if done.get("status") in ("posted", "skipped-duplicate"):
+                    r.update(status="skipped-already-posted", worklog_id=done.get("worklog_id") or "")
+                else:
+                    todo.append((r, e, d["day"]))
+                results.append(r)
+        if not todo:
+            return {"ok": True, "error": "", "results": results}
+        keys = sorted({e["issue_key"] for _, e, _ in todo})
+        try:
+            existing = read_existing(keys, cfg, a.health)
+        except mcpjobs.JobError as ex:
+            existing, err = {}, "could not read the existing worklogs: %s" % str(ex)[:160]
+        else:
+            err = "could not read the existing worklogs of this issue"
+        for r, e, day in todo:
+            if e["issue_key"] not in existing:  # unchecked for duplicates: never posted blind
+                r.update(status="failed", why=err)
+                continue
+            dup = duplicate_of(e, existing[e["issue_key"]])
+            base = {"day": day, "issue_key": e["issue_key"], "time_spent": e["time_spent"], "started": e["started"]}
+            if dup:
+                r.update(status="skipped-duplicate", worklog_id=dup)
+                _ledger_put(e["hash"], dict(base, status="skipped-duplicate", worklog_id=dup))
+                continue
+            _ledger_put(e["hash"], dict(base, status="pending"))
+            status, wid, why = post_one(e, cfg, a.health)
+            r.update(status=status, worklog_id=wid, why=why)
+            _ledger_put(e["hash"], dict(base, status=status, worklog_id=wid, why=why))
+        a.health.setdefault("jira_worklog", {})["last_post"] = {
+            "at": common.now_iso(), "days": days, "posted": sum(1 for r in results if r["status"] == "posted"),
+            "failed": sum(1 for r in results if r["status"] == "failed")}
+        return {"ok": all(r["status"] != "failed" for r in results), "error": "", "results": results}
+
+    res = jiraworklog._locked(wait_s, go)
+    if res.get("skipped"):
+        return {"ok": False, "error": res["skipped"], "results": []}
+    return res
+
+
+def report(res):
+    if res.get("error"):
+        return "Not posted: %s." % res["error"]
+    lines = []
+    words = {"posted": "posted", "skipped-already-posted": "skipped (posted before)",
+             "skipped-duplicate": "skipped (already in Jira)", "failed": "FAILED"}
+    for r in res.get("results") or []:
+        lines.append("%s %s %s %s: %s%s%s" % (r["day"], r["issue_key"], r["started"][11:16], r["time_spent"],
+                                             words.get(r["status"], r["status"]),
+                                             " (worklog %s)" % r["worklog_id"] if r.get("worklog_id") else "",
+                                             " - %s" % r["why"] if r.get("why") else ""))
+    return "\n".join(lines) or "Nothing to post."

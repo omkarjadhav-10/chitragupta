@@ -134,18 +134,25 @@ def _container_env(s, names):
     s["args"] = args[:img] + add + args[img:]
 
 
-def job_config(server, tools, job, cfg=None):
+POST_TOOLS = ["jira_add_worklog"]  # the one Jira write (safety rule 6): what a jira-worklog-post job loads
+
+
+def job_config(server, tools, job, cfg=None, write=False):
+    """The per-job --mcp-config. `write` (only the jira-worklog-post job): the resolved Jira server with exactly
+    POST_TOOLS enabled and its read-only mode off; anything else raises before a model call."""
     from . import jiraserver
     res, jdef = jiraserver.definition(cfg or {})
     if res["status"] != "resolved" and server == jiraserver.effective_name(cfg or {}, res):
         jiraserver.require(cfg or {})  # raises JobError(skip) with the full reason, before any model call
+    if write and not (res["status"] == "resolved" and server == res["server"] and list(tools) == POST_TOOLS):
+        raise JobError("the worklog post job runs only %s on the resolved Jira server" % ", ".join(POST_TOOLS))
     if res["status"] == "resolved" and server == res["server"]:
         # the Jira server: the existing definition the resolver found (any scope, any name), read fresh every job;
         # the server itself enforces read-only and loads only this job's tools
         s = runtime_refs(server, jdef)
         env = {k: v for k, v in (s.get("env") or {}).items()
                if not (k.startswith("CONFLUENCE_") and all(t.startswith("jira_") for t in tools))}
-        env["READ_ONLY_MODE"] = "true"
+        env["READ_ONLY_MODE"] = "false" if write else "true"  # write: only POST_TOOLS load, the guard pins them
         env["ENABLED_TOOLS"] = ",".join(tools)
         s["env"] = env
         _container_env(s, ["READ_ONLY_MODE", "ENABLED_TOOLS"])
@@ -345,12 +352,16 @@ def claude_exe(cfg):
 
 
 def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_turns=5, model="haiku", timeout=300,
-        stdin_text=None, servers_override=None, keep_stream=True, pin=None):
+        stdin_text=None, servers_override=None, keep_stream=True, pin=None, post_pin=None):
     """Run one read-only job. servers: {name: [tool names]} (reads per server). Returns parse_stream() result.
     keep_stream False (row-reading jobs): cache/mcp/<job>.last.jsonl gets one sanitized summary line (job, call
     count, tool names, rc) instead of the stream, so no raw row is kept there. pin: a plan pin file
-    (<home>/.worklog/cache/db-jobs/<job>.pin.json) the call's guard then enforces (CHITRAGUPTA_DB_PIN)."""
+    (<home>/.worklog/cache/db-jobs/<job>.pin.json) the call's guard then enforces (CHITRAGUPTA_DB_PIN).
+    post_pin: the one exception to read-only (jirapost, safety rule 6): a post pin (<home>/.worklog/cache/jira-post/
+    p_<id>.pin.json) naming one approved worklog entry; the job then runs under the jira-worklog-post guard profile,
+    which allows only that entry's jira_add_worklog (CHITRAGUPTA_JIRA_POST_PIN), on the resolved Jira server only."""
     day = day or common.workday(common.now(), cfg)
+    profile = "jira-worklog-post" if post_pin else "mcp"
     manual = common.env("MCP_MANUAL") == "1"  # CLI / asked-for runs: counted apart from the background budget
     if not manual and budget_left(health, cfg, day) <= 0:
         raise JobError("daily MCP call budget used up", skip=True)
@@ -365,7 +376,7 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
     else:
         for srv, tools in servers.items():
             try:
-                path, r = job_config(srv, tools, job + "-" + srv, cfg)
+                path, r = job_config(srv, tools, job + "-" + srv, cfg, write=bool(post_pin))
             except JobError as e:  # not configured / not resolved: why this job didn't start
                 job_error(health, job, str(e))
                 raise
@@ -376,6 +387,7 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
     env_extra = dict(common.INTERNAL_ENV, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
                      MAX_MCP_OUTPUT_TOKENS=str(max_output_tokens(cfg)))  # large results inline, never a lost file
     env_extra[common.DB_PIN_ENV] = os.path.abspath(pin) if pin else ""  # never inherited from this process
+    env_extra[common.JIRA_POST_PIN_ENV] = os.path.abspath(post_pin) if post_pin else ""  # nor this one
     for name in refs:
         v = _RUNTIME.get(name) or user_env(name)
         if v:
@@ -390,7 +402,8 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
     allow = common.read_json(os.path.join(mcp_dir(), "allow.json"), None)
     if not allow or any(s not in (allow.get("servers") or {}) for s in (servers or {})):
         ensure_files(cfg)  # never run a job without the read allowlist; a newly resolved Jira server gets its entry
-    args = builder.build(claude_exe(cfg), task, "mcp", model, common.prompt_path("mcp_job.md"), allowed=reads,
+    args = builder.build(claude_exe(cfg), task, profile, model,
+                         common.prompt_path("jira_worklog_post.md" if post_pin else "mcp_job.md"), allowed=reads,
                          disallowed=writes, mcp_config=cfg_path, json_schema=schema, output="stream-json",
                          max_turns=max_turns, cfg=cfg)
     m = health.setdefault("mcp", {})

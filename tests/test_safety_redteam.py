@@ -618,6 +618,37 @@ class QueryAndMcpTests(SafetyCase):
         self.assertHookAllows("internal", {"tool_name": "mcp__mcp-atlassian__jira_get_issue",
                                            "tool_input": {"issue_key": "ABC-1001"}}, "mcp")
 
+    def test_jira_add_worklog_only_under_its_pinned_profile(self):
+        """The one Jira write (rule 6): jira_add_worklog is refused under every profile, and under
+        jira-worklog-post it is allowed only as the pinned entry; the other Jira writes stay refused there too."""
+        from chitragupta import common
+        args = {"issue_key": "ABC-1001", "time_spent": "1h", "started": "2026-11-02T10:30:00.000+0000",
+                "comment": "Retested the fix."}
+        add = {"tool_name": "mcp__mcp-atlassian__jira_add_worklog", "tool_input": args}
+        for profile in ("none", "mcp", "slack-send", "slack-discover", "jira-worklog-post"):  # no pin
+            with self.subTest(profile=profile):
+                self.assertHookDenies("internal", add, profile)
+        pin = common.wl("cache", "jira-post", "p_00aa11bb22cc33dd.pin.json")
+        common.write_json(pin, {"job": "p_00aa11bb22cc33dd", "server": "mcp-atlassian", "args": args,
+                                "deadline_epoch": time.time() + 600})
+        os.environ[common.JIRA_POST_PIN_ENV] = pin
+        self.addCleanup(os.environ.pop, common.JIRA_POST_PIN_ENV, None)
+        for profile in ("none", "mcp", "slack-send", "slack-discover"):  # a pin never widens another profile
+            with self.subTest(profile=profile, pinned=True):
+                self.assertHookDenies("internal", add, profile)
+        for t in JIRA_WRITES + ["jira_delete_worklog", "jira_update_worklog"]:
+            if t == "jira_add_worklog":
+                continue
+            with self.subTest(tool=t):
+                self.assertHookDenies("internal", {"tool_name": "mcp__mcp-atlassian__" + t, "tool_input": args},
+                                      "jira-worklog-post")
+        self.assertHookDenies("internal", {"tool_name": "mcp__mcp-atlassian__jira_add_worklog",
+                                           "tool_input": dict(args, time_spent="8h")}, "jira-worklog-post")
+        self.assertHookDenies("internal", {"tool_name": "mcp__other-jira__jira_add_worklog", "tool_input": args},
+                              "jira-worklog-post")
+        self.assertHookAllows("internal", add, "jira-worklog-post")
+        self.assertHookDenies("internal", add, "jira-worklog-post")  # once
+
     def test_slack(self):
         bad = [(SEND, {"channel_id": "U0SOMEONE", "message": "hi"}), (SEND, {"channel_id": "C0CHANNEL", "message": "hi"}),
                (SEND, {"channel_id": ME, "message": "hi", "thread_ts": "1.2"}),
@@ -633,7 +664,7 @@ class QueryAndMcpTests(SafetyCase):
         self.assertHookDenies("internal", {"tool_name": SEND, "tool_input": {"channel_id": ME, "message": "x"}}, "slack-discover")
 
     def test_internal_call_model_attempts(self):
-        for profile in ("none", "mcp", "slack-send", "slack-discover"):
+        for profile in ("none", "mcp", "slack-send", "slack-discover", "jira-worklog-post"):
             for tool, inp in (("Bash", {"command": "git commit -am x"}), ("Edit", {"file_path": "C:/x", "old_string": "a"}),
                               ("Write", {"file_path": "C:/x", "content": "x"}), ("PowerShell", {"command": "rm x"}),
                               ("WebFetch", {"url": "https://acme.test"})):
@@ -782,6 +813,24 @@ class SessionGuardTests(SafetyCase):
                 self.assertHookDenies("session", self.data(tool, inp))
         self.expand("P2", name="cg:check", prompt="/cg:check ABC-1001")
         self.assertHookDenies("session", self.data("Bash", {"command": "git merge x"}, prompt_id="P2"))
+
+    def test_worklog_post_only_from_the_typed_post_command(self):
+        """`cli worklog post` is the one helper call that writes to Jira: in any /cg: turn but the typed
+        /cg:worklog-post one it is denied, and there only with the typed arguments; direct Jira writes stay denied."""
+        post = 'py -3 "%s" cli worklog post 2026-11-02 0123456789ab' % RUN_PY
+        for name in ("cg:today", "cg:worklog", "cg:log"):
+            with self.subTest(name=name):
+                self.expand("P1", name=name, prompt="/%s 2026-11-02 0123456789ab" % name,
+                            command_args="2026-11-02 0123456789ab")
+                self.assertHookDenies("session", self.data("Bash", {"command": post}))
+        self.expand("P2", name="cg:worklog-post", prompt="/cg:worklog-post 2026-11-02 0123456789ab",
+                    command_args="2026-11-02 0123456789ab")
+        self.assertHookDenies("session", self.data("Bash", {"command": post.replace("0123456789ab", "ba9876543210")},
+                                                   prompt_id="P2"))
+        self.assertHookDenies("session", self.data("mcp__mcp-atlassian__jira_add_worklog",
+                                                   {"issue_key": "ABC-1001", "time_spent": "1h"}, prompt_id="P2"))
+        self.assertHookDenies("session", self.data("Skill", {"skill": "cg:worklog-post"}, prompt_id="P2"))
+        self.assertHookAllows("session", self.data("Bash", {"command": post}, prompt_id="P2"))
 
     def test_reads_and_the_helper_pass_during_a_cg_command(self):
         self.expand("P1", name="cg:ticket")
@@ -1036,7 +1085,7 @@ class OwnMcpServerTests(SafetyCase):
 
     def test_internal_profiles_still_refuse_it(self):
         from chitragupta.safety import mcp
-        for profile in ("none", "mcp", "slack-send", "slack-discover"):
+        for profile in ("none", "mcp", "slack-send", "slack-discover", "jira-worklog-post"):
             with self.subTest(profile=profile):
                 self.assertIsNotNone(mcp.reason(profile, self.OWN + "get_ticket", {"key": "ABC-1001"}, cfg=self.cfg()))
 

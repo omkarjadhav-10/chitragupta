@@ -12,7 +12,7 @@ import json
 from .. import common
 from .commands import BUILTIN_WRITES
 
-PROFILES = ("none", "mcp", "slack-send", "slack-discover")
+PROFILES = ("none", "mcp", "slack-send", "slack-discover", "jira-worklog-post")
 # This plugin (name `cg`, marketplace `chitragupta`) is switched off inside every internal call as well, so its
 # read-only MCP server never starts there (--strict-mcp-config already leaves plugin servers out). The server itself
 # also lists no tools when CHITRAGUPTA_INTERNAL=1.

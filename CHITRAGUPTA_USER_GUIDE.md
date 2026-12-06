@@ -231,6 +231,7 @@ itself. **Typing a `/cg:` command is the only way to run one.** [Code]
 | Check Chitragupta is running | `cli where`, `cli status`, `/cg:doctor` | [4.1](#41-setup-doctor-uninstall) |
 | See today's time / tonight's Jira entries | `/cg:today` | [4.6](#46-daily-notes-and-cgtoday) |
 | Add a meeting, leave, holiday; resend tonight's message | `/cg:log …` | [4.7](#47-evening-jira-worklog-and-cglog) |
+| Review a day's Jira worklog draft, then add it to Jira | `/cg:worklog [day]`, then type `/cg:worklog-post <day> <hash>` (off until enabled in `/cg:setup`) | [4.7](#47-evening-jira-worklog-and-cglog) |
 | See hours for a week / month | `/cg:timesheet` | [4.8](#48-timesheet) |
 | See everything about a ticket | `/cg:ticket KEY`, dashboard Tickets | [4.9](#49-ticket-notes-brief-export) |
 | Search the worklog | `/cg:search words` | [4.10](#410-search) |
@@ -368,7 +369,11 @@ copy (`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli …`).
   runs `cli log <directive>`, which validates and appends it to `inbox.md`. The next tick applies it. A line for a day
   already messaged (up to 3 days back) produces one "Corrected update" DM ~15 min later.
 - **What changes:** `inbox.md` immediately; `data\timesheets\<day>.json` and the daily note later; one Slack DM to you.
-  Chitragupta never writes to Jira — you copy the entries into Jira yourself.
+  Chitragupta doesn't write these to Jira by itself: you copy the entries into Jira, or review them with
+  `/cg:worklog <day>` (one entry per ticket, with a hash; `edit` to correct one) and, with `mcp.jira.worklog_post`
+  on (`setup jira-worklog-post on`), type `/cg:worklog-post <day> <hash>` yourself to add them as Jira worklogs: the
+  one Jira write, refused for any other turn, a changed draft or an entry already in Jira
+  ([docs/worklog-planning.md](docs/worklog-planning.md#posting-reviewed-worklogs-to-jira)).
 - **Verify:** `cli log` prints the added line; after a tick `/cg:today` shows it.
 - **If wrong:** "Not added" means the line failed the grammar; ambiguous requests should make Claude ask. Relative
   dates are resolved by Claude against `cli log --today`.
@@ -985,9 +990,9 @@ Planned/absent: `/cg:attention`, `/cg:evidence`, `/cg:handoff`; live Jev; CI for
 - **Hooks** (`hooks/hooks.json`): SessionStart ✔ 4.3 · PreToolUse (git/PR creation) ✔ 4.4 · UserPromptSubmit ✔ 4.2 ·
   UserPromptExpansion `cg-expand` ✔ 5.1 · PostToolUse ✔ 4.2 · Stop ✔ 4.2 · SessionEnd ✔ 4.2 · per-skill
   `safety session` ✔ 5.1/5.5.
-- **`/cg:` skills (19):** branch ✔ branches ✔ check ✔ (4.12) · dashboard ✔ 4.18 · db ✔ trace ✔ 4.15 · doctor ✔ setup ✔
-  4.1 · graph ✔ 4.26 · log ✔ 4.7 · pause ✔ 4.17 · plan ✔ 4.19 · progress ✔ 4.14 · resume ✔ 4.23 · search ✔ 4.10 ·
-  share ✔ 4.16 · ticket ✔ 4.9 · timesheet ✔ 4.8 · today ✔ 4.6.
+- **`/cg:` skills (21):** branch ✔ branches ✔ check ✔ (4.12) · dashboard ✔ 4.18 · db ✔ trace ✔ 4.15 · doctor ✔ setup ✔
+  4.1 · graph ✔ 4.26 · log ✔ worklog ✔ worklog-post ✔ 4.7 · pause ✔ 4.17 · plan ✔ 4.19 · progress ✔ 4.14 · resume ✔
+  4.23 · search ✔ 4.10 · share ✔ 4.16 · ticket ✔ 4.9 · timesheet ✔ 4.8 · today ✔ 4.6.
 - **Mod commands:** `/cg-panel`, `/cg-plan`, `/cg-resume` ✔ 4.27.
 - **MCP:** `chitragupta` 14 tools ✔ 4.11 · `companion` `companion_read`, `companion_open_workspace` ✔ 4.27.
 - **Dashboard pages** ✔ 4.18 · **write routes** ✔ 4.18, Companion actions ✔ 4.20–4.25.

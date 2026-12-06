@@ -178,8 +178,10 @@ lines (nothing sent, no Jira or model call): `/cg:today`, or
 
 ## Retrospective worklog plan ("catch up on hours", "last week's Jira worklog")
 
-Prepare a reviewable plan in the conversation. Chitragupta does not submit Jira worklogs; a local timesheet or
-Slack message is a draft, not proof of a Jira entry. Do not call Jira write tools, even after plan approval.
+Prepare a reviewable plan in the conversation. This skill does not submit Jira worklogs; a local timesheet or
+Slack message is a draft, not proof of a Jira entry. Do not call Jira write tools, even after plan approval. The
+only way a worklog reaches Jira through Chitragupta is the user typing `/cg:worklog-post <day> <hash>` after
+reviewing `/cg:worklog <day>` (when `mcp.jira.worklog_post` is on); point them to it, never post for them.
 
 1. Resolve the requested range to inclusive calendar dates in the user's working timezone, using the configured
    work-day boundary. Ask for a range if none is given. Read `jira_worklog` settings and `data/calendar.json`:
@@ -222,8 +224,8 @@ rows and source gaps separately. Exclude unresolved rows from the proposed total
 Ask the user to review the concrete plan before converting proposed allocations into local directives. Approval
 of a plan is not a request to resend Slack messages. For requested local corrections, use the existing `cli log`
 grammar above and report which directives were accepted; never bulk-copy a plan into `time:` lines, which can
-double-count automatic time. For Jira submission, provide the reviewed table for the user to enter manually,
-clearly marked **Prepared; not submitted**. Report Jira IDs only when actually returned by a read, never invent
+double-count automatic time. For Jira submission, provide the reviewed table for the user to enter manually (or
+to review with `/cg:worklog` and post by typing `/cg:worklog-post`), clearly marked **Prepared; not submitted**. Report Jira IDs only when actually returned by a read, never invent
 submission receipts or imply that approving the draft changed Jira.
 
 ## Branches, PRs, delivery ("did ABC-1234 reach release?", "which PRs are still open?")
@@ -267,7 +269,8 @@ values never.
 ## What Chitragupta will never do
 This skill only reads. Never, as part of it: edit a codebase; run a git command that changes history or branches
 (commit, merge, rebase, checkout, push…); create, approve, comment on, merge or close a PR, or change a branch or
-pipeline (`gh`, `glab`, `az`); change anything in Azure or Jira; run anything but a single SELECT on a database; or run
+pipeline (`gh`, `glab`, `az`); change anything in Azure or Jira (a worklog reaches Jira only from the
+`/cg:worklog-post` command the user types); run anything but a single SELECT on a database; or run
 replay.sh or any other request against an API. If the user wants one of those, they do it themselves, outside this skill.
 
 ## The only writes allowed (only when the user explicitly asks)

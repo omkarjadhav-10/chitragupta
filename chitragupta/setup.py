@@ -13,6 +13,9 @@
     python -m chitragupta setup use-database <server>
     python -m chitragupta setup use-jira <server> [--project <path>] [--force]
     python -m chitragupta setup use-git-host <server> [--provider azure-devops|github]
+    python -m chitragupta setup jira-worklog-post on|off
+        mcp.jira.worklog_post: whether /cg:worklog-post may add reviewed worklog entries to Jira (off by default;
+        the one Jira write, safety rule 6).
     python -m chitragupta setup scheduler [--repair] [--json]
         The background job for this OS (Task Scheduler, launchd, systemd timer or cron): its status, or register it
         again when it is missing or differs from what setup would write.
@@ -1012,6 +1015,21 @@ def main(argv):
         res = slack.send(common.load_config(), text, {})
         print("sent" if res.get("ok") else "not sent: %s" % res.get("error"))
         return 0 if res.get("ok") else 1
+    if cmd == "jira-worklog-post":
+        pos = [a for a in rest if not a.startswith("--")]
+        if not pos or pos[0] not in ("on", "off"):
+            print("setup jira-worklog-post on|off", file=sys.stderr)
+            return 2
+        if not os.path.isfile(common.wl("config.json")):
+            print("Chitragupta isn't set up yet (no %s)" % common.wl("config.json"), file=sys.stderr)
+            return 1
+        from . import configstore
+        configstore.update({"mcp.jira.worklog_post": pos[0] == "on"}, "setup")
+        print("posting reviewed worklog entries to Jira (/cg:worklog-post): %s" % pos[0])
+        if pos[0] == "on":
+            print("Only a /cg:worklog-post <day> <hash> command you type posts, and only the draft with that hash; "
+                  "everything else in Jira stays read-only.")
+        return 0
     if cmd == "reminders":
         pos = [a for a in rest if not a.startswith("--")]
         if not pos or pos[0] not in ("on", "off"):
