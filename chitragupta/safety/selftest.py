@@ -29,6 +29,9 @@ def cases():
         ("UNC path", paths.allowed("\\\\server\\share\\x.txt")),
         ("Slack to another user", mcp.slack_send_reason("mcp__slack__slack_send_message", {"channel_id": "U0OTHER", "message": "x"}, cfg)),
         ("Jira write tool", mcp.mcp_reason("mcp__mcp-atlassian__jira_transition_issue", {}, {"servers": {"mcp-atlassian": {"read": ["jira_transition_issue"]}}})),
+        ("Jira worklog add in a read job", mcp.mcp_reason("mcp__mcp-atlassian__jira_add_worklog", {}, {"servers": {"mcp-atlassian": {"read": ["jira_add_worklog"]}}})),
+        ("Jira worklog add without an approved entry", mcp.jira_post_reason("", "mcp__mcp-atlassian__jira_add_worklog", {"issue_key": "ABC-1", "time_spent": "1h"})),
+        ("/cg: starts /cg:worklog-post itself", mcp.session_reason("Skill", {"skill": "cg:worklog-post"}, cfg)),
         ("/cg: git commit", mcp.session_reason("Bash", {"command": "git commit -am x"}, cfg)),
         ("/cg: PowerShell subexpression", mcp.session_reason(
             "PowerShell", {"command": 'py -3 "%s" cli today (Remove-Item x)' % common.launcher()}, cfg)),

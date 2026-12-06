@@ -8,10 +8,13 @@ Profiles
   slack-discover  only reading my own profile / looking up a user
   session         a /cg: command in my session: read tools, Chitragupta's own helper, the read tools of Chitragupta's
                   own MCP server (OWN_MCP_TOOLS, no allow.json entry needed), other MCP reads as for `mcp`
+  jira-worklog-post  the one Jira write (safety rule 6): only the resolved Jira server's jira_add_worklog, once, with
+                  every argument exactly the approved entry's (the job's post pin, CHITRAGUPTA_JIRA_POST_PIN), and its
+                  jira_get_worklog for that issue only. No pin, any other tool, server or argument: refused.
 
 A floor that allow.json can't lift: an MCP tool whose name says it writes (create, update, delete, send, comment,
-transition, upload, …) is never a read, whatever the allowlist says. The Slack send tool is the one exception, and
-only under slack-send.
+transition, upload, …) is never a read, whatever the allowlist says. The exceptions are the Slack send tool, only under
+slack-send, and jira_add_worklog, only under jira-worklog-post with its pin.
 
 Git-host MCP servers (allow.json entries with "role": "git-host"): "PR data may be read through a Git host's MCP server
 only with the read tools `/cg:setup` classified as read, through the same read-only harness and budget as the other
@@ -375,6 +378,64 @@ def slack_discover_reason(tool_name, tool_input):
     return "only reading my own Slack profile while setting up"
 
 
+# --------------------------------------------------------------------------- the one Jira write (jira-worklog-post)
+
+JIRA_POST = "jira-worklog-post"
+JIRA_POST_TOOL = "jira_add_worklog"
+JIRA_POST_READ = "jira_get_worklog"
+JIRA_POST_ARGS = ("issue_key", "time_spent", "started", "comment")
+POST_PIN_DIR = ("cache", "jira-post")
+POST_PIN_NAME = re.compile(r"^(p_[0-9a-f]{8,40})\.pin\.json$")
+
+
+def jira_post_reason(pin_path, tool_name, tool_input, now=None):
+    """None when the call is the post job's one approved jira_add_worklog (every argument exactly the pin's, claimed
+    once) or a jira_get_worklog of the pinned issue; else the reason. The pin (written by jirapost after the typed
+    command's approval and the draft-hash check) is the only source of what may be written."""
+    from . import paths
+    if str(tool_name or "") == "StructuredOutput":
+        return None
+    if not pin_path:
+        return "no approved worklog entry for this job"
+    d = os.path.abspath(common.wl(*POST_PIN_DIR))
+    p = os.path.abspath(str(pin_path))
+    m = POST_PIN_NAME.match(os.path.basename(p))
+    if not m or os.path.normcase(os.path.dirname(p)) != os.path.normcase(d):
+        return "post pin outside Chitragupta's job folder"
+    job = m.group(1)
+    pin = common.read_json(p, None)
+    args = pin.get("args") if isinstance(pin, dict) else None
+    if not isinstance(pin, dict) or pin.get("job") != job or not isinstance(args, dict) or \
+            set(args) != set(JIRA_POST_ARGS) or not all(isinstance(args[k], str) and args[k] for k in JIRA_POST_ARGS):
+        return "post pin unreadable or not for job %s" % job
+    deadline = pin.get("deadline_epoch")
+    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
+        return "post pin without a deadline"
+    if (time.time() if now is None else now) > deadline:
+        return "job %s is past its deadline" % job
+    server, tool = split_tool(str(tool_name or ""))
+    if not server or server != pin.get("server"):
+        return "server %s is not the approved Jira server" % (server or tool_name)
+    inp = tool_input if isinstance(tool_input, dict) else {}
+    if tool == JIRA_POST_READ:
+        return None if inp == {"issue_key": args["issue_key"]} else "jira_get_worklog only for %s" % args["issue_key"]
+    if tool != JIRA_POST_TOOL:
+        return "tool %s: this job only adds the one approved worklog" % tool
+    extra = sorted(set(inp) - set(JIRA_POST_ARGS))
+    if extra:
+        return "jira_add_worklog with %s (not in the approved entry)" % ", ".join(extra)
+    for k in JIRA_POST_ARGS:
+        if inp.get(k) != args[k]:
+            return "jira_add_worklog %s differs from the approved entry" % k
+    try:
+        os.close(paths.create_exclusive(os.path.join(d, job + ".used"), caller="safety.post"))
+    except FileExistsError:
+        return "the approved worklog of job %s was already added" % job
+    paths.append_text(os.path.join(d, job + ".calls.jsonl"), json.dumps(
+        {"at": common.now_iso(), "tool": tool, "issue_key": args["issue_key"]}) + "\n", caller="safety.post")
+    return None
+
+
 # --------------------------------------------------------------------------- session (/cg: commands)
 
 # Shell syntax in a helper command line, read the way both shells (bash and PowerShell) would, and refused whenever
@@ -422,25 +483,31 @@ def _own_helper(path):
         os.path.isfile(os.path.join(root, "chitragupta", "__init__.py"))
 
 
-def helper_command(cmd):
-    """True when a shell command line is exactly one call of Chitragupta's own helper, nothing chained."""
+def helper_args(cmd):
+    """The arguments after the launcher when a shell command line is exactly one call of Chitragupta's own helper,
+    nothing chained (["cli", "today"]); else None."""
     c = (cmd or "").strip()
     if c.startswith("& "):  # PowerShell call operator
         c = c[2:].strip()
     if not c or _shell_syntax(c):
-        return False
+        return None
     try:
         tok = shlex.split(c, posix=False)
     except ValueError:
-        return False
+        return None
     tok = [t.strip('"\'') for t in tok]
     if len(tok) >= 3 and tok[0].lower() in ("py", "py.exe") and tok[1] == "-3":
         tok = tok[2:]
     elif tok and os.path.basename(tok[0]).lower() in ("python", "python.exe", "pythonw", "pythonw.exe", "python3"):
         tok = tok[1:]
     else:
-        return False
-    return len(tok) >= 2 and _own_helper(tok[0])
+        return None
+    return tok[1:] if len(tok) >= 2 and _own_helper(tok[0]) else None
+
+
+def helper_command(cmd):
+    """True when a shell command line is exactly one call of Chitragupta's own helper, nothing chained."""
+    return helper_args(cmd) is not None
 
 
 def own_mcp_reason(tool, server_info=None):
@@ -478,6 +545,8 @@ def session_reason(tool_name, tool_input, cfg, server_info=None):
             "& ( ) < > | ; goes inside quotes (single quotes when it has a $); backticks are never accepted"
     if tool_name == "Skill":
         s = str(inp.get("skill") or inp.get("name") or "")
+        if s.split(":")[-1] == "worklog-post":
+            return "only you start /cg:worklog-post, by typing it"
         return None if s == "chitragupta" or s.startswith("cg:") else "only Chitragupta's skills"
     server, tool = split_tool(tool_name)
     if server == OWN_MCP_SERVER:
@@ -510,6 +579,8 @@ def reason(profile, tool_name, tool_input, cfg=None, server_info=None):
         return slack_send_reason(tool_name, tool_input, cfg)
     if profile == "slack-discover":
         return slack_discover_reason(tool_name, tool_input)
+    if profile == JIRA_POST:
+        return jira_post_reason(common.jira_post_pin_path(), tool_name, tool_input)
     if profile == "session":
         return session_reason(tool_name, tool_input, cfg, server_info)
     return "unknown guard profile %r" % profile

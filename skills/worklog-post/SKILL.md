@@ -1,0 +1,45 @@
+---
+name: worklog-post
+description: Add the Jira worklog draft you reviewed with /cg:worklog to Jira - only when you type this command with the draft's hash. Off until turned on in /cg:setup.
+disable-model-invocation: true
+argument-hint: "<YYYY-MM-DD> <hash> | --from YYYY-MM-DD --to YYYY-MM-DD <hash>"
+allowed-tools:
+  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog post *)
+  - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog post *)
+hooks:
+  PreToolUse:
+    - matcher: "*"
+      hooks:
+        - type: command
+          command: py
+          args: ["-3", "${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "safety", "session"]
+          timeout: 10
+---
+
+# /cg:worklog-post <day> <hash>
+
+Arguments, exactly as the user typed them: `$ARGUMENTS`
+
+They must be a day (`YYYY-MM-DD`, `today` or `yesterday`) and the 12-character draft hash that `/cg:worklog` showed,
+or `--from <day> --to <day> <hash>`. If they are anything else (missing, a relative day like "Monday", more words),
+do not run anything: say the command needs the day and hash that `/cg:worklog` prints, and stop.
+
+Otherwise run exactly one command, with the arguments copied unchanged and in the same order, with a 600000 ms
+timeout (each entry is its own Jira call):
+
+`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog post <the arguments>`
+
+for example `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog post 2026-12-01 3fa9c1d2e4b5`.
+
+Report what it printed, one line per entry: posted (with the Jira worklog id), skipped because it was posted before or
+is already in Jira, or failed and why. If it says "Not posted", show the reason; when the draft changed, tell them to
+review it again with `/cg:worklog` and type the new command. Never run it a second time, never change the arguments,
+and never call a Jira tool yourself.
+
+## Safety
+
+This is the one Jira write Chitragupta has: it adds worklog entries only, only the reviewed draft whose hash was typed,
+and only from this command typed by the user (the safety guard refuses the post in any other turn, with other
+arguments, or from a chat "ok"). The post itself runs in Chitragupta's own pinned job; in this session the guard still
+allows only read tools and Chitragupta's own helper: no file edits, no git, no Jira or database write tools, nothing
+else. If a step needs one of those, tell the user instead of trying.

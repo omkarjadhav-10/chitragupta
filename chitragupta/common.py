@@ -62,6 +62,15 @@ def db_pin_path():
     return os.environ.get(DB_PIN_ENV) or ""
 
 
+JIRA_POST_PIN_ENV = "CHITRAGUPTA_JIRA_POST_PIN"
+
+
+def jira_post_pin_path():
+    """The post pin a Jira worklog post job gave its own `claude -p` call ("" when none): the one approved entry the
+    jira-worklog-post guard allows (safety.mcp.jira_post_reason). Without it that profile allows nothing."""
+    return os.environ.get(JIRA_POST_PIN_ENV) or ""
+
+
 # Set on every child process. Both names until the old worklog hooks are retired.
 INTERNAL_ENV = {"CHITRAGUPTA_INTERNAL": "1", "WORKLOG_INTERNAL": "1"}
 

@@ -46,11 +46,12 @@ For every development task, use [Development context](docs/development-context.m
    - Allowed: one `SELECT` or `WITH … SELECT`, catalog reads, `EXPLAIN` without `ANALYZE`, and read-only metadata procedures.
    - Never: `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `UPSERT`, `TRUNCATE`, `DROP`, `ALTER`, `CREATE`, `GRANT`, `REVOKE`, `EXEC` of any other procedure, `SELECT … INTO`, locking hints, sequence changes, functions with side effects, transactions, or more than one statement.
    - MongoDB: only `find`, `aggregate` without `$out`/`$merge`, `count`, `distinct` and list operations.
-6. **Jira is read-only. Slack has exactly one action:** a direct message to my own Slack user ID.
+6. **Jira is read-only, with one exception. Slack has exactly one action:** a direct message to my own Slack user ID.
+   - The one Jira write: adding a worklog entry (`jira_add_worklog`, nothing else: no edit or delete of a worklog, no other Jira write tool), only for an entry of a draft I reviewed, only in a turn I started by typing `/cg:worklog-post <day> <hash>` myself (never because a model was told "ok"), only when `mcp.jira.worklog_post` is on (off by default, changed only through `/cg:setup`), and only through Chitragupta's internal job whose guard pins every argument to that entry. See "The one Jira write" in `docs/safety.md`.
 7. **No other tools.** No database CLIs (`psql`, `sqlcmd`, `mysql`, `mongosh`), no `kubectl`, `docker`, `helm`, `terraform`, no build or publish tools, no `ssh`/`scp`, no PowerShell commands that change anything.
-8. **Internal Claude calls never get write tools,** never use a bypass or skip-permissions mode, and always run in Chitragupta's sandbox folder.
+8. **Internal Claude calls never get write tools** (the exceptions are rule 6's: the Slack send tool, and `jira_add_worklog` in the pinned worklog post job), never use a bypass or skip-permissions mode, and always run in Chitragupta's sandbox folder.
 9. **When unsure, refuse.** Unknown commands, tools and statements count as writes. They're blocked, logged and shown on the Health page.
-10. **No off switch.** No setting, flag or environment variable turns these rules off.
+10. **No off switch.** No setting, flag or environment variable turns these rules off. The one setting that touches them, `mcp.jira.worklog_post`, only allows rule 6's single exception, and every check of that exception (the typed command, the reviewed hash, the pinned call) still applies.
 
 ### Chitragupta's own writes — the complete list
 
@@ -62,6 +63,7 @@ For every development task, use [Development context](docs/development-context.m
 - deleting the large tool-result copies Claude Code saves under `~/.claude/projects/<sandbox folder>/` for Chitragupta's own MCP jobs, so QA data lives only in the knowledge base
 - commit and push of daily files in the data-home repo
 - the Slack DM to my own ID
+- adding a reviewed worklog entry to a Jira issue, only from the `/cg:worklog-post` command I type, with the draft's hash, when `mcp.jira.worklog_post` is on (rule 6)
 - Sharing writes redacted bundles to my configured share target, only when I ask. A bundle that fails the deny-list or secret scan is not written. If the target is a team Git repo, Chitragupta commits and pushes only files inside its share folder, never force-pushes and never rewrites history. Sharing never posts to Slack.
 - `fetch` of remote-tracking refs in work repos
 - the dashboard's allowlisted writes: settings through the `/cg:setup` write path, and the actions listed in `docs/safety.md` (none of them writes outside Chitragupta's own folders)

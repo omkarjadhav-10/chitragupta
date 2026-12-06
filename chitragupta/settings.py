@@ -127,6 +127,10 @@ STATIC = [
        "pages.", "bool", "jira", default_value=True),
     _i("mcp.jira.evening", "Evening facts", "Before the 8 PM message, read what's already logged in Jira that day so it "
        "isn't logged twice.", "bool", "jira", default_value=True),
+    _i("mcp.jira.worklog_post", "Post reviewed worklogs to Jira", "Lets /cg:worklog-post add the draft entries you "
+       "reviewed to Jira as worklogs, only when you type that command with the draft's hash. The one Jira write; "
+       "changed only with /cg:setup (`setup jira-worklog-post on|off`).", "bool", "jira", editable=False,
+       default_value=False),
     _i("mcp.database.enabled", "Use the database MCP", "Schema cards, the QA trace and the link map.", "bool", "database",
        needs="database"),
     _i("mcp.database.trace", "QA trace", "Follow a ticket's records through QA with read-only queries.", "bool",

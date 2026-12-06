@@ -54,6 +54,8 @@ Setup asks where to keep the data home (default `%USERPROFILE%\Chitragupta`). It
 | `/cg:db table\|flow\|impact\|compare\|investigation\|plan <target>` | Navigate the cached database-flow evidence: a table's passport, a business flow, the impact of a change, a comparison of two permitted environments or snapshots, your investigations, or a trace plan to review; a live trace runs only when you explicitly ask |
 | `/cg:search <words> [--rebuild]` | Search everything recorded (tickets, findings, queries, requests, branches, PRs, tables, APIs, DB links, daily notes) with filters by type, ticket, repo and date; shows the file to read for each result |
 | `/cg:log <what>` | Change the evening worklog: extra time or a meeting, leave, a half day, a holiday, a working weekend day, or resend a day |
+| `/cg:worklog [day \| --from A --to B]` | Review a day's Jira worklog draft (one entry per ticket, with its hash) and edit an entry's time, start or comment. Nothing is sent |
+| `/cg:worklog-post <day> <hash>` | Add the reviewed draft's entries to Jira as worklogs: Chitragupta's one Jira write, off until you turn it on in `/cg:setup`, and only when you type this command with the draft's hash. See [docs/worklog-planning.md](docs/worklog-planning.md#posting-reviewed-worklogs-to-jira) |
 | `/cg:plan [KEY]` | The Daily Planner as text: your tasks by stage with why each is suggested; planning, approval and handoff happen on the dashboard's Companion page. See [docs/companion.md](docs/companion.md) |
 | `/cg:resume [KEY]` | Where a task stopped: its stage, evidenced progress, changes since your last review and the one next action. Reads only; it doesn't resume capture (that's `/cg:pause resume`) and never starts work |
 | `/cg:graph <KEY> [requirement]` | A ticket's Evidence Graph: each Jira requirement traced to its plan steps, code, tests and runs, PRs and release evidence, with plan coverage, implementation and verification kept apart, what changed and the one next action. Reads cached records only. See [docs/evidence-graph.md](docs/evidence-graph.md) |
@@ -80,7 +82,7 @@ Run `/cg:dashboard`, use the **Chitragupta** shortcut setup adds to the Start me
 
 ## What Chitragupta will never do
 
-Chitragupta only reads your work. It never edits a codebase, never runs a git command that changes history or branches in a work repo, never creates, approves, comments on, merges or closes a PR, never changes a branch, pipeline, Azure resource or Jira issue, and never writes to a database (one `SELECT` at a time, on QA). Its one Slack action is a DM to you. It writes only to its own folders, never to Claude Code's settings.
+Chitragupta only reads your work. It never edits a codebase, never runs a git command that changes history or branches in a work repo, never creates, approves, comments on, merges or closes a PR, never changes a branch, pipeline, Azure resource or Jira issue, and never writes to a database (one `SELECT` at a time, on QA). Its one Slack action is a DM to you. Its one Jira action, off until you turn it on, is adding the worklog entries you reviewed, only when you type `/cg:worklog-post` with the draft's hash. It writes only to its own folders, never to Claude Code's settings.
 
 This is enforced in code, not just promised: one safety layer checks every process, file write, query and tool call against an allowlist, fails closed, logs every block to `security.log` (shown on Health and by `/cg:doctor`), and has no off switch. Your own sessions are never affected outside a `/cg:` command. See [docs/safety.md](docs/safety.md).
 
@@ -89,7 +91,7 @@ This is enforced in code, not just promised: one safety layer checks every proce
 - **Local by default.** Raw events, ticket notes, the knowledge base and the config never leave the machine.
 - **What can be pushed.** If you set a GitHub remote, only `daily/**`, `README.md`, `.gitignore` and `.gitattributes` are pushed. They go only after a check confirms the repository is private, and only after a public redaction pass.
 - **Masking.** Secrets and personal data are masked when captured, before any model call and before any commit.
-- **Model calls.** These run as `claude -p` with no built-in tools, nothing pre-approved but the job's read tools, and a fail-closed guard on every tool call. MCP jobs are read-only: only `SELECT`-style reads on QA connections.
+- **Model calls.** These run as `claude -p` with no built-in tools, nothing pre-approved but the job's read tools, and a fail-closed guard on every tool call. MCP jobs are read-only: only `SELECT`-style reads on QA connections. The one exception is the worklog post job, whose guard allows only the one `jira_add_worklog` call you approved.
 - **Your work repos are only read.** Branch tracking runs hardened read-only git through the safety layer; its only network calls are `git fetch` into remote-tracking refs (never pruning) and your Git host's own CLI (`gh`, `glab`, `az`) with its own sign-in.
 - **Known limit.** Names written in free text are not reliably masked. Review the daily notes before you push them anywhere shared.
 

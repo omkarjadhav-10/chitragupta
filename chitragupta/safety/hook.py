@@ -9,6 +9,9 @@ session   registered by the /cg: skills (skill hooks stay registered for the res
           checks apply and an error denies. Any other prompt, no mark, or no `prompt_id` in the input → it returns at
           once, so my own work is never blocked. A missing `prompt_id` fails toward not guarding; the skill's
           `allowed-tools` stays the second fence.
+          The mark also names the command; for /cg:worklog-post it holds the typed arguments, and a helper call
+          `cli worklog post …` passes only in that turn with exactly those arguments (safety.approval.arm writes the
+          one-use go ticket the post needs). In any other /cg: turn that call is denied.
 """
 import json
 import os
@@ -83,8 +86,10 @@ def expand(data):
         from . import paths
         pid = str(data.get("prompt_id") or "")
         if pid:
-            paths.write_text(p, json.dumps({"prompt_id": pid, "session_id": str(data.get("session_id")),
-                                            "at": common.now_iso()}) + "\n", caller="safety.expand")
+            from . import approval  # the command name, and for /cg:worklog-post the typed arguments (its approval)
+            mark = {"prompt_id": pid, "session_id": str(data.get("session_id")), "at": common.now_iso()}
+            mark.update(approval.mark_fields(data))
+            paths.write_text(p, json.dumps(mark) + "\n", caller="safety.expand")
         elif os.path.exists(p):
             paths.delete(p, caller="safety.expand")
     except Exception:  # noqa: BLE001 — a hook must never fail
@@ -129,6 +134,11 @@ def session():
         from . import mcp
         why = mcp.reason("session", data.get("tool_name"), data.get("tool_input"), server_info=data.get("mcp_server"))
         cat = mcp.OTHER_PLUGIN if why == mcp.OTHER_PLUGIN_REASON else ""
+        if not why and data.get("tool_name") in ("Bash", "PowerShell"):
+            from . import approval
+            toks = mcp.helper_args(str((data.get("tool_input") or {}).get("command") or ""))
+            if approval.is_post(toks):  # the one Jira write: only the typed /cg:worklog-post command's own call
+                why = approval.arm(data, toks)
     except Exception as e:  # noqa: BLE001 — fail closed once a /cg: command is confirmed running
         why, cat = "guard error (%s: %s)" % (type(e).__name__, str(e)[:200]), ""
     return _deny(why, "session", data, cat) if why else 0
