@@ -286,7 +286,9 @@ class Map(ProgressCase):
 
     def read(self):
         from chitragupta import common
+        from chitragupta.dashboard import api
         from chitragupta.dashboard.ticketmap import ticket_map
+        api._cache.clear()   # a same-size rewrite within the mtime tick (Windows) would otherwise read the old card
         with mock.patch.object(common, "now", return_value=NOW):
             return ticket_map(self.cfg)
 
