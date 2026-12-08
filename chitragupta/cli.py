@@ -74,7 +74,8 @@ GRAMMAR = """Accepted lines (one per call):
   holiday: YYYY-MM-DD [name]
   workday: YYYY-MM-DD
   clear: YYYY-MM-DD[..YYYY-MM-DD]   (removes a leave/half-day/holiday/workday mark)
-  resend: YYYY-MM-DD"""
+  resend: YYYY-MM-DD
+  active: [YYYY-MM-DD] [HH:MM] <TICKET>   (your active In Development ticket from then on, for the Jira worklog)"""
 
 
 def out(s=""):
@@ -764,7 +765,7 @@ def cmd_hours(a):
 def normalize_directive(words):
     line = " ".join(w for w in words if w is not None).strip()
     line = re.sub(r"^\s*[-*]\s*", "", line)
-    m = re.match(r"^(time|leave|half-day|holiday|workday|clear|resend)\b\s*:?\s*", line, re.I)
+    m = re.match(r"^(time|leave|half-day|holiday|workday|clear|resend|active)\b\s*:?\s*", line, re.I)
     if m:  # "leave 2026-10-20" -> "leave: 2026-10-20"
         line = "%s: %s" % (m.group(1).lower(), line[m.end():].strip())
     return line.strip()
@@ -784,7 +785,7 @@ def validate_directive(line, today):
         return None, "could not read %r" % line
     if d["kind"] == "time" and not d.get("text"):
         return None, "time: needs a short description of what you did"
-    if d["kind"] == "time" and d.get("start"):
+    if d["kind"] in ("time", "active") and d.get("start"):
         hh, mm = map(int, d["start"].split(":"))
         if hh > 23 or mm > 59:
             return None, "bad start time %s" % d["start"]

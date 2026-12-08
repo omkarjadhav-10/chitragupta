@@ -700,6 +700,9 @@ class SyncBase(fx.Workflows):
         self.cfg = common.load_config()
 
     def sync(self, **kw):
+        # The 2 s production budget can stop after the first ticket on a slow CI runner; the budget tests set
+        # `limit` or mock the clock instead.
+        kw.setdefault("budget_s", 600.0)
         return gs.sync(kw.pop("cfg", self.cfg), **kw)
 
     def rows(self, key=A):
@@ -890,7 +893,7 @@ class Sync(SyncBase):
         clock = mock.Mock()
         clock.monotonic.side_effect = [0.0, 3.0, 3.0]
         with mock.patch.object(gs, "time", clock):
-            report = self.sync(keys=[A])
+            report = self.sync(keys=[A], budget_s=gs.BUDGET_S)
         self.assertEqual(report["built"], [A], report)
         self.assertTrue(report["more"])
         self.assertIn(B, self.sync()["built"])

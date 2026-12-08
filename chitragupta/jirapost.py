@@ -133,7 +133,28 @@ def draft_path(day):
 
 
 def source_rows(day, cfg):
-    """(source, rows) for `day`: the composed evening message's entries, else the sender's preview."""
+    """(source, rows) for `day`: the composed evening message's entries, else the sender's preview. With Jira-aware
+    attribution on (worklogattr) always a fresh preview, so a message composed before (or under older rules) never
+    decides what is posted; source_info() adds the time kept out of Jira."""
+    info = source_info(day, cfg)
+    return info["source"], info["rows"]
+
+
+def source_info(day, cfg):
+    """{"source", "rows", "held", "attributed"} for `day` (see source_rows)."""
+    from . import jiraworklog
+    from . import worklogattr
+    if worklogattr.active(cfg):
+        pv = jiraworklog.preview(day)
+        rows = [{"ticket": e.get("ticket"), "minutes": e.get("minutes"), "start": e.get("start"),
+                 "desc": e.get("description")} for e in pv.get("entries") or []] if pv.get("kind") == "message" else []
+        return {"source": "attributed worklog", "rows": rows, "attributed": True,
+                "held": list((pv.get("attribution") or {}).get("held") or [])}
+    source, rows = _legacy_rows(day)
+    return {"source": source, "rows": rows, "held": [], "attributed": False}
+
+
+def _legacy_rows(day):
     from . import jiraworklog
     sh = jiraworklog.load_sheet(day)
     if sh.get("entries"):
@@ -147,12 +168,15 @@ def source_rows(day, cfg):
 
 
 def build(day, cfg, rows=None, source=None):
-    """A new draft for `day` (not saved). rows: [{ticket, minutes, start "HH:MM", desc}] (default: source_rows)."""
+    """A new draft for `day` (not saved). rows: [{ticket, minutes, start "HH:MM", desc}] (default: source_info).
+    With attribution the draft also lists `held`: the time kept out of its entries and why (never hashed or posted)."""
     from . import jiraworklog
+    held, attributed = [], False
     if rows is None:
-        source, rows = source_rows(day, cfg)
+        info = source_info(day, cfg)
+        source, rows, held, attributed = info["source"], info["rows"], info["held"], info["attributed"]
     first = T.settings(cfg).get("day_start") or "10:30"
-    by, order, held = {}, [], 0
+    by, order, lines_held = {}, [], 0
     for r in rows or []:
         key = common.ticket_key(r.get("ticket"))
         mins = int(r.get("minutes") or 0)
@@ -169,7 +193,7 @@ def build(day, cfg, rows=None, source=None):
         desc = str(r.get("desc") or "").strip()
         if desc and desc not in e["lines"]:
             if jiraworklog.line_ok(desc, key):
-                held += 1
+                lines_held += 1
             else:
                 e["lines"].append(desc)
     entries = []
@@ -179,7 +203,10 @@ def build(day, cfg, rows=None, source=None):
         entries.append({"issue_key": key, "minutes": min(e["minutes"], MAX_MINUTES), "start": e["start"] or first,
                         "comment": comment[:MAX_COMMENT]})
     d = {"day": day, "source": source or "given", "built_at": common.now_iso(), "entries": entries, "dropped": [],
-         "lines_held_back": held}
+         "lines_held_back": lines_held}
+    if attributed:
+        from .worklogattr import RULES_V
+        d.update(rules=RULES_V, held=held)
     return rehash(d)
 
 
@@ -200,13 +227,68 @@ def save(d):
 
 def ensure(day, cfg, rebuild=False):
     """The saved draft of `day`, built (and saved) when there is none; `rebuild` builds it again from the worklog
-    (the previous draft is kept as <day>.prev.json)."""
+    (the previous draft is kept as <day>.prev.json). With Jira-aware attribution on, a saved draft is reconciled with
+    a fresh build every time (reconcile): it can't keep entries the rules no longer allow, and when its postable
+    entries change so does its hash."""
+    from . import worklogattr
     old = load(day)
-    if old and not rebuild:
+    if old and not rebuild and not worklogattr.active(cfg):
+        return old
+    fresh = build(day, cfg)
+    new = reconcile(old, fresh) if old and not rebuild else fresh
+    if old and not rebuild and new["hash"] == old["hash"]:
+        if new.get("held") != old.get("held") or new.get("rules") != old.get("rules"):
+            return save(new)  # only what was kept out changed: the same entries, the same hash
         return old
     if old:
         common.write_json(common.hp("data", "jira", "worklog-drafts", day + ".prev.json"), old)
-    return save(build(day, cfg))
+    return save(new)
+
+
+FROZEN = ("posted", "skipped-duplicate", "pending", "failed")
+
+
+def reconcile(old, fresh):
+    """The saved draft `old` brought in line with a fresh build: each ticket's minutes, start and comment come from the
+    fresh build except what you edited (`worklog edit`: your time, start or comment stays, marked edited); a ticket you
+    dropped stays dropped; an entry already posted (or whose post's outcome is unknown) stays exactly as it was, so
+    nothing in Jira is touched or posted twice; a ticket the rules no longer give time to leaves the draft unless you
+    set its time yourself. -> a new draft (hashes recomputed)."""
+    led = load_ledger()
+    old_by = {e["issue_key"]: e for e in old.get("entries") or []}
+    fresh_by = {e["issue_key"]: e for e in fresh.get("entries") or []}
+    dropped = list(old.get("dropped") or [])
+    out, notes = [], []
+    for key in list(fresh_by) + [k for k in old_by if k not in fresh_by]:
+        o, f = old_by.get(key), fresh_by.get(key)
+        if o and (led.get(o["hash"]) or {}).get("status") in FROZEN:
+            out.append(dict(o))
+            if f and f["minutes"] > o["minutes"]:
+                notes.append("%s: %s more since it was posted (add it with /cg:log if it belongs in Jira)" % (
+                    key, T.jira_dur(f["minutes"] - o["minutes"])))
+            continue
+        if key in dropped:
+            continue
+        edited = set((o or {}).get("edited") or [])
+        if f is None:
+            if o and "time" in edited:
+                out.append(dict(o))
+            continue
+        e = {k: f[k] for k in ("issue_key", "minutes", "start", "comment")}
+        if o:
+            if "time" in edited:
+                e["minutes"] = o["minutes"]
+            if "start" in edited:
+                e["start"] = o["start"]
+            if "comment" in edited:
+                e["comment"] = o["comment"]
+            if edited:
+                e["edited"] = sorted(edited)
+        out.append(e)
+    d = dict(fresh, entries=out, dropped=dropped)
+    if notes:
+        d["posted_notes"] = notes
+    return rehash(d)
 
 
 def edit(day, key, cfg, time_spent=None, start=None, comment=None, drop=False):
@@ -308,6 +390,11 @@ def table(drafts, cfg):
             out.append("  dropped: %s" % ", ".join(d["dropped"]))
         if d.get("lines_held_back"):
             out.append("  %d description line(s) left out (paths, SQL, identifiers or other tickets)" % d["lines_held_back"])
+        for h in d.get("held") or []:
+            out.append("  not in Jira (%s): %s%s - %s" % (h.get("state"), (h["ticket"] + " ") if h.get("ticket") else "",
+                                                        T.jira_dur(int(h.get("minutes") or 0)), h.get("reason")))
+        for n in d.get("posted_notes") or []:
+            out.append("  %s" % n)
         out.append("")
     h = range_hash(drafts)
     if len(drafts) == 1:
@@ -420,11 +507,14 @@ def post(args, gate=None, wait_s=60):
         days = days_of(args["from"], args["to"], cfg)
     except DraftError as ex:
         return {"ok": False, "error": str(ex), "results": []}
+    from . import worklogattr
     drafts = []
     for day in days:
         d = load(day)
         if not d:
             return {"ok": False, "error": "no draft for %s: review it with /cg:worklog first" % day, "results": []}
+        if worklogattr.active(cfg):  # the rules apply at post time too: a stale draft is brought in line first
+            d = ensure(day, cfg)
         drafts.append(d)
     now_h = range_hash(drafts)
     if now_h != args["hash"]:

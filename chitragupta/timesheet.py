@@ -310,6 +310,36 @@ def allocate(blocks, manual, target, step=30, max_entries=6, unassigned_ticket=N
     return merge_consecutive(items)
 
 
+def measured_entries(blocks, manual, already=None):
+    """Jira-aware attribution's entries: one per ticket, its allocated minutes as measured (whole minutes, rounded
+    down per ticket), at its first real start. Nothing is stretched to a target, spread from other time, rounded up to
+    a step or moved to a placeholder ticket. Minutes already logged in Jira that day (`already`) are taken off the
+    ticket's entry. Manual time entries stay as you wrote them. -> entries in work order."""
+    import math
+    per, order = {}, []
+    for b in blocks:
+        t = b.get("ticket")
+        if not t or float(b.get("minutes") or 0) <= 0:
+            continue
+        if t not in per:
+            per[t] = {"ticket": t, "minutes": 0.0, "manual": False, "lines": [], "notes": [], "start": b.get("start"),
+                      "known": b.get("start") is not None, "spans": []}
+            order.append(t)
+        _absorb(per[t], dict(b, known=b.get("start") is not None))
+    done = dict(already or [])
+    items = []
+    for t in order:
+        e = per[t]
+        e["minutes"] = max(0, int(math.floor(e["minutes"] + 1e-6)) - int(done.get(t, 0)))
+        if e["minutes"] > 0:
+            items.append(e)
+    for m in manual:
+        items.append({"ticket": m["ticket"], "minutes": int(m["minutes"]), "manual": True, "text": m.get("text") or "",
+                      "lines": [], "start": m.get("start_dt"), "known": m.get("start_dt") is not None, "spans": []})
+    known = sorted([i for i in items if i["known"]], key=lambda i: i["start"])
+    return known + [i for i in items if not i["known"]]
+
+
 def layout(entries, day_start="10:30", lunch=None, with_lunch=True):
     """Assign HH:MM starts, back to back, with the lunch on the boundary nearest the preferred time inside the
     window, else inside the entry spanning the preferred time (no split)."""
@@ -365,6 +395,8 @@ def closing_note(entries, tracked, padded, target_label, already=None, threshold
 
 
 def render_message(hdr, entries, note=""):
+    if not entries:
+        return hdr + ("\n\n" + note if note else "")
     rows = [(e["start_hhmm"], e["ticket"], jira_dur(e["minutes"])) for e in entries]
     L = [hdr, "", "```"] + table(rows) + ["```", ""]
     for e in entries:
@@ -387,9 +419,10 @@ def nudge(day, send_day, example_ticket="ABC-1234"):
 
 _DATE = r"\d{4}-\d{2}-\d{2}"
 _DUR = r"(?:\d+(?:\.\d+)?\s*h(?:\s*\d+\s*m)?|\d+\s*m)"
-DIRECTIVE = re.compile(r"^\s*(?:[-*]\s*)?(time|leave|half-day|holiday|workday|clear|resend)\s*:\s*(.*)$", re.I)
+DIRECTIVE = re.compile(r"^\s*(?:[-*]\s*)?(time|leave|half-day|holiday|workday|clear|resend|active)\s*:\s*(.*)$", re.I)
 MARKS = ("leave", "half_day", "holiday", "workday")  # the calendar marks a clear: line removes
 _TIME = re.compile(r"^(?:(" + _DATE + r")\s+)?(?:(\d{1,2}:\d{2})\s+)?(" + _DUR + r")\s+([A-Za-z][A-Za-z0-9]{1,9}-\d+)\s*:?\s*(.*)$", re.I)
+_ACTIVE = re.compile(r"^(?:(" + _DATE + r")\s+)?(?:(\d{1,2}:\d{2})\s+)?([A-Za-z][A-Za-z0-9]{1,9}-\d+)\s*$")
 
 
 def parse_dur(s):
@@ -429,6 +462,12 @@ def parse_directive(line, today):
             return {"kind": "invalid", "line": line}
         return {"kind": "time", "days": [t.group(1) or today], "start": t.group(2) and t.group(2).zfill(5),
                 "minutes": minutes, "ticket": t.group(4).upper(), "text": t.group(5).strip()}
+    if kind == "active":  # your pick of the active In Development ticket (worklogattr), from that time on
+        t = _ACTIVE.match(rest)
+        if not t:
+            return {"kind": "invalid", "line": line}
+        return {"kind": "active", "days": [t.group(1) or today], "start": t.group(2) and t.group(2).zfill(5),
+                "ticket": t.group(3).upper()}
     days, tail = _dates(rest)
     if not days:
         return {"kind": "invalid", "line": line}
@@ -440,7 +479,12 @@ def apply_directive(cal, d):
     for k in ("leave", "half_day", "holiday", "workday", "time"):
         cal.setdefault(k, {})
     kind = d["kind"]
-    if kind == "time":
+    if kind == "active":
+        lst = cal.setdefault("active", {}).setdefault(d["days"][0], [])
+        rec = {"ticket": d["ticket"], "start": d.get("start")}
+        if rec not in lst:
+            lst.append(rec)
+    elif kind == "time":
         day = d["days"][0]
         lst = cal["time"].setdefault(day, [])
         rec = {"ticket": d["ticket"], "start": d.get("start"), "minutes": d["minutes"], "text": d["text"]}
@@ -480,15 +524,19 @@ TAGS = {"workday": "", "half_day": "half day", "weekend": "weekend", "holiday": 
 # --------------------------------------------------------------------------- compose a day
 
 def compose(day, send_day, blocks, manual, cal, ts, already=None, correction=False, describe=None, unassigned_minutes=0,
-            placeholders=()):
+            placeholders=(), measured=False, held=None):
     """-> {"kind": "message"|"nudge"|"none", "text", "entries", "note"}.
     blocks: per-ticket activity blocks (no-ticket blocks have ticket None); manual: calendar time entries.
     already: [(ticket, minutes)] logged in Jira by me that day. describe(entries) fills e["desc"].
-    placeholders: configured example ticket keys; they never get time (their blocks and entries are dropped)."""
+    placeholders: configured example ticket keys; they never get time (their blocks and entries are dropped).
+    measured: Jira-aware attribution's mode (compose_measured): the blocks are allocated minutes only and the entries
+    carry them as measured; `held` lists the time kept out of Jira ([{state, ticket, minutes, reason}])."""
     if placeholders:
         ph = {str(p).upper() for p in placeholders}
         blocks = [b for b in blocks if str(b.get("ticket") or "").upper() not in ph]
         manual = [m for m in manual if str(m.get("ticket") or "").upper() not in ph]
+    if measured:
+        return compose_measured(day, send_day, blocks, manual, cal, ts, already, correction, describe, held or [])
     kind = day_kind(day, cal, ts)
     step = int(ts["step_minutes"])
     unassigned_ticket = ts["unassigned_time"] if ts.get("unassigned_time") not in (None, "", "distribute") else None
@@ -547,3 +595,51 @@ def compose(day, send_day, blocks, manual, cal, ts, already=None, correction=Fal
     text = render_message(header(day, send_day, tag, correction), entries, note)
     return {"kind": "message", "text": text, "entries": entries, "note": note, "target": full_target,
             "tracked": {k: round(v) for k, v in tracked.items()}, "unassigned": round(unassigned), "day_kind": kind}
+
+
+def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, correction=False, describe=None, held=()):
+    """compose() for Jira-aware attribution: the entries are the measured, allocated minutes (measured_entries), one
+    per ticket, plus your manual entries; the closing note says how much tracked time is in them and what was kept
+    out and why. A leave day with leave_ticket set still gets its leave entry."""
+    kind = day_kind(day, cal, ts)
+    tag = TAGS[kind]
+    tracked = {}
+    for b in blocks:
+        if b.get("ticket"):
+            tracked[b["ticket"]] = tracked.get(b["ticket"], 0) + b["minutes"]
+    for m in manual:
+        tracked[m["ticket"]] = tracked.get(m["ticket"], 0) + m["minutes"]
+    have = any(v > 0 for v in tracked.values())
+    if kind == "leave" and not have and ts.get("leave_ticket"):
+        manual = [{"ticket": ts["leave_ticket"], "minutes": int(ts["hours_per_day"]) * 60, "text": "Leave"}]
+    elif not have and not held:
+        if kind == "workday" or kind == "half_day":
+            return {"kind": "nudge", "text": nudge(day, send_day, ts.get("example_ticket") or "ABC-1234")}
+        return {"kind": "none", "reason": kind}
+    for m in manual:
+        if m.get("start"):
+            m["start_dt"] = _dt.datetime.combine(_dt.date.fromisoformat(day), _dt.time(*map(int, m["start"].split(":")))).astimezone()
+    already = [(t, m) for t, m in (already or []) if m > 0]
+    entries = measured_entries(blocks, manual, already)
+    for e in entries:
+        e["start_hhmm"] = clock(e["start"].hour * 60 + e["start"].minute) if e.get("start") else ts["day_start"]
+    if describe and entries:
+        describe(entries)
+    for e in entries:
+        if e.get("manual"):
+            e["desc"] = e.get("text") or e.get("desc") or ""
+    total = sum(e["minutes"] for e in entries)
+    parts = []
+    if already:
+        parts.append("Already in Jira: %s." % and_list("%s %s" % (t, jira_dur(m)) for t, m in already))
+    parts.append("These entries carry measured time only (%s in all)." % tracked_dur(total) if entries else
+                 "No time is ready for a Jira entry yet.")
+    from .worklogattr import note_text
+    nt = note_text(held)
+    if nt:
+        parts.append(nt)
+    note = " ".join(parts)
+    text = render_message(header(day, send_day, tag, correction), entries, note)
+    return {"kind": "message", "text": text, "entries": entries, "note": note, "target": total, "measured": True,
+            "held": list(held or []), "tracked": {k: round(v) for k, v in tracked.items()}, "unassigned": 0,
+            "day_kind": kind}

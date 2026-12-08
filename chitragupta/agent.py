@@ -218,6 +218,10 @@ def attribute(events, prefixes, cfg=None):
     Previous-turn time is its start, never its last tool event. Sets _t/_src and returns events in original order."""
     cfg = dict(cfg if cfg is not None else common.load_config(), ticket_prefixes=list(prefixes or []))
     turn, carry, own, own_branch, previous, memo = {}, {}, {}, {}, {}, {}
+    # For the Jira worklog only (worklogattr): `_own` is the ticket you named in your own words in this turn, or the
+    # turn's ticket when it is the one you last named yourself in this session; a ticket seen on a checkout or in
+    # pasted text is never `_own`. `_ctx` is the session's working context (its worktree). `_t` stays as it was.
+    named, explicit = {}, {}
 
     def decide(sid, pt, ps, selected_carry, recent=False):
         key = (pt, ps, own_branch.get(sid), own.get(sid), selected_carry, recent)
@@ -253,10 +257,15 @@ def attribute(events, prefixes, cfg=None):
             selected_carry = prior["ticket"] if recent else carry.get(sid)
             result = decide(sid, pt, ps, selected_carry, recent)
             turn[sid] = result
+            if pt and ps == "prompt":
+                named[sid] = pt
+            explicit[sid] = result[0] if result[0] and result[0] == named.get(sid) else None
             previous[sid] = {"ticket": result[0], "at": now,
                              "own_words": result[1] == "prompt" or (recent and bool(prior.get("own_words")))}
         # Tools/stop events keep the decision made at the turn's start, including after the window expires.
         ev["_t"], ev["_src"] = turn[sid] if sid in turn else decide(sid, None, None, carry.get(sid))
+        ev["_own"] = explicit.get(sid)
+        ev["_ctx"] = common.norm_path(own[sid]) if own.get(sid) else None
     return events
 
 

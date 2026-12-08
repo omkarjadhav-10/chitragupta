@@ -240,6 +240,12 @@ These settings control the 20:00 message: your day laid out as Jira worklog entr
 | `jira_worklog.late_days` | int | `3` | Unsent days up to this many days back are still sent late, with an age header. |
 | `jira_worklog.correction_debounce_minutes` | int | `15` | Wait this long after a change to an already-sent day before sending one "Corrected update". |
 | `jira_worklog.example_ticket` | string | `"ABC-1234"` | Ticket key in the "nothing tracked today" nudge. A value you set is a placeholder: it never gets time (see `placeholder_tickets`). |
+| `jira_worklog.attribution.enabled` | bool | `true` | [Jira-aware attribution](worklog-planning.md#jira-aware-attribution): decide which ticket's worklog gets each measured minute from your assigned tickets' status and your authored PRs. Takes effect only with the Jira MCP on and a Jira account confirmed in your profile; then the Jira entries carry measured time only (`hours_per_day`, `step_minutes`, `max_entries`, `unassigned_time` and the stretch note no longer shape them). `false` keeps the earlier behaviour. |
+| `jira_worklog.attribution.dev_statuses` | list | `["In Development"]` | Your team's In Development status names or ids (case-insensitive names; never a status category). |
+| `jira_worklog.attribution.completed_statuses` | list | `["Development Completed"]` | Your team's Development Completed status names or ids. Time on these needs your own PR for the ticket opened that day. |
+| `jira_worklog.attribution.refresh_minutes` | int | `60` | The background Jira read for attribution runs at most this often, and only when there is work newer than the last read. |
+| `jira_worklog.attribution.reads_per_day` | int | `6` | At most this many of those reads a work day (each is one unit of `mcp.daily_call_budget`). |
+| `jira_worklog.attribution.carry_days` | int | `3` | A working context keeps the active ticket it ended an earlier work day with, looking back this many days. |
 
 ### The message and its preview
 
@@ -251,7 +257,7 @@ One builder makes the 20:00 message: blocks of activity (plus your Jira comments
 
 ### Inbox lines for the worklog
 
-`time:` lines and notes are data: each distinct line is read once, however often it appears in `inbox.md`. `resend:` and the calendar marks (`leave:`, `half-day:`, `holiday:`, `workday:`, `clear:`) are actions: every new copy of the same line counts, in file order, so you can mark a day, clear it and mark it again, and `/cg:log` always adds the line. A day has one mark: the newest line wins. `clear: <day>[..<day>]` removes the leave, half-day, holiday or extra-workday mark of those days; hours you logged with `time:` stay. `resend:` sends the day again. Requests that arrive before the next tick go out as one send. Each send, resends included, is kept in the day's history in `data\timesheets\<day>.json` (`versions`: time, why (`first`, `retry` after a failed send, `resend`, `correction`), Slack's answer).
+`active: [YYYY-MM-DD] [HH:MM] <TICKET>` picks your active In Development ticket for [Jira-aware attribution](worklog-planning.md#jira-aware-attribution) from that time on (default: the start of the work day), in every working context of that day; it is kept in `data\calendar.json` under `active` and counts only while the ticket is yours and In Development. `time:` lines and notes are data: each distinct line is read once, however often it appears in `inbox.md`. `resend:` and the calendar marks (`leave:`, `half-day:`, `holiday:`, `workday:`, `clear:`) are actions: every new copy of the same line counts, in file order, so you can mark a day, clear it and mark it again, and `/cg:log` always adds the line. A day has one mark: the newest line wins. `clear: <day>[..<day>]` removes the leave, half-day, holiday or extra-workday mark of those days; hours you logged with `time:` stay. `resend:` sends the day again. Requests that arrive before the next tick go out as one send. Each send, resends included, is kept in the day's history in `data\timesheets\<day>.json` (`versions`: time, why (`first`, `retry` after a failed send, `resend`, `correction`), Slack's answer).
 
 ### `jira_worklog.slack`
 

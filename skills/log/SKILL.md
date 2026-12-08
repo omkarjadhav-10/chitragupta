@@ -33,6 +33,7 @@ Turn the request into ONE directive line. Resolve relative dates ("Monday", "yes
 | Saturday 25 Oct is a working day | `workday: 2026-10-25` |
 | Monday isn't leave after all (removes the mark) | `clear: 2026-10-20` |
 | resend today's worklog (each request sends again) | `resend: 2026-10-17` |
+| I'm working on ABC-1234 (my active ticket for the Jira worklog, from 10:30) | `active: 2026-10-17 10:30 ABC-1234` |
 
 `time:` details: duration `2h`, `1h 30m` or `45m`; the start time is optional; the text is their words as a short past-tense worklog line (no file paths, SQL or code identifiers).
 
