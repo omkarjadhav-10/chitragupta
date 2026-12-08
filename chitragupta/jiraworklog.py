@@ -221,7 +221,14 @@ class JiraWorklog:
         (timesheet.active_intervals, per-turn ticket from agent.attribute), time-only sessions (their last named
         ticket; home-folder time without one stays unassigned), and the 15 minutes BEFORE each commit, Bruno run and
         Jira comment of mine (the work that led to it). Bruno file times count only for today: a file's last change
-        says nothing about a past day. Placeholder tickets never count."""
+        says nothing about a past day. Placeholder tickets never count. The ticket is the one observed (`_t`); with
+        Jira-aware attribution on, attribution() decides which ticket's worklog gets the minutes."""
+        return [(i["start"], i["end"], i["observed"]) for i in self.intervals(day, until, jira_comments)]
+
+    def intervals(self, day, until=None, jira_comments=None):
+        """points() with what attribution needs: [{"id", "kind" (turn | commit | bruno | comment), "start", "end",
+        "observed" (the turn's `_t`), "explicit" (the ticket you named yourself, `_own`), "ctx" (the working context:
+        the worktree, else the session), "session", "branch", "repo"}]."""
         start, end = common.day_bounds(day, self.cfg)
         until = min(until or end, end)
         pm = _dt.timedelta(minutes=self.ts["point_minutes"])
@@ -241,17 +248,25 @@ class JiraWorklog:
                 if r.get("ticket") and not common.is_placeholder(r["ticket"]):
                     sticky = r["ticket"]
                 if sticky or r.get("where") == "home":  # worklog-system sessions without a ticket are not work
-                    evs.append({"ts": r.get("ts"), "event": r.get("event"), "session_id": "time:" + fn, "_t": sticky})
-        iv = T.active_intervals(evs, tail, idle)
+                    evs.append({"ts": r.get("ts"), "event": r.get("event"), "session_id": "time:" + fn, "_t": sticky,
+                                "_own": sticky, "_ctx": "time:" + fn})
 
-        def before(ts, t):
+        def key(e):
+            sid = e.get("session_id")
+            return (e.get("_t"), e.get("_own"), e.get("_ctx") or "session:%s" % sid, sid, e.get("branch") or "",
+                    e.get("repo_root") or "")
+        iv = [{"kind": "turn", "start": a, "end": b, "observed": k[0], "explicit": k[1], "ctx": k[2], "session": k[3],
+               "branch": k[4], "repo": k[5]} for a, b, k in T.active_intervals(evs, tail, idle, key=key)]
+
+        def before(ts, t, kind):
             if ts and t:
-                iv.append((ts - pm, ts, t))
+                iv.append({"kind": kind, "start": ts - pm, "end": ts, "observed": t, "explicit": t, "ctx": None,
+                           "session": None, "branch": "", "repo": ""})
         dd = self.store.day(day)
         for c in dd.get("commits") or []:
-            before(common.parse_ts(c.get("date")), c.get("ticket"))
+            before(common.parse_ts(c.get("date")), c.get("ticket"), "commit")
         for b in (dd.get("outside") or {}).get("bruno") or []:
-            before(common.parse_ts(b.get("ts")), b.get("ticket"))
+            before(common.parse_ts(b.get("ts")), b.get("ticket"), "bruno")
         broot = common.hp("bruno")
         if day == common.workday(common.now(), self.cfg):
             gen = (common.read_json(common.hp("data", "generated.json"), {}) or {}).get("files") or {}
@@ -262,22 +277,71 @@ class JiraWorklog:
                     if (gen.get("bruno/%s/%s" % (t, fn)) or {}).get("owner") == "engine":
                         continue
                     try:
-                        before(_dt.datetime.fromtimestamp(os.path.getmtime(os.path.join(broot, t, fn))).astimezone(), t)
+                        before(_dt.datetime.fromtimestamp(os.path.getmtime(os.path.join(broot, t, fn))).astimezone(), t,
+                               "bruno")
                     except OSError:
                         continue
         for c in jira_comments or []:
-            before(common.parse_ts(c.get("time")), c.get("ticket"))
+            before(common.parse_ts(c.get("time")), c.get("ticket"), "comment")
         out = []
-        for a, b, t in iv:
+        for i in iv:
+            t = i["observed"]
             if t and common.is_placeholder(t):  # a configured example key is never work
                 continue
-            a, b = max(a, start), min(b, until)
+            if i["explicit"] and common.is_placeholder(i["explicit"]):
+                i["explicit"] = None
+            a, b = max(i["start"], start), min(i["end"], until)
             if b > a:
-                out.append((a, b, t))
+                i.update(start=a, end=b, id="%s|%s|%s" % (i["kind"], i["session"] or i["observed"] or "",
+                                                           a.isoformat(timespec="seconds")))
+                out.append(i)
         return out
 
-    def blocks(self, day, until=None, jira_comments=None):
-        bl = T.interval_blocks(self.points(day, until, jira_comments), T.time_params(self.cfg)[1])
+    # ------------------------------------------------------------------ Jira-aware attribution (worklogattr)
+    def attribution(self, day, until=None, jira_comments=None):
+        """Which Jira ticket gets each measured interval of `day` (worklogattr.Resolver): {"on", "why", "intervals"
+        (rows: ticket, state allocated | held | pending, reason), "final", "blocks" (allocated), "held"}. Reads cached
+        records only: no Jira, Git-host or model call, nothing written."""
+        from . import worklogattr as W
+        on, why = W.state(self.cfg)
+        ivs = self.intervals(day, until, jira_comments)
+        if not on:
+            return {"on": False, "why": why, "intervals": ivs}
+        res = W.Resolver(self.cfg, day, cal=load_cal(), carried=self._carried(day)).resolve(ivs)
+        blocks, held = W.summarize(res["intervals"], T.time_params(self.cfg)[1])
+        res.update(on=True, why="", blocks=blocks, held=held)
+        return res
+
+    def _carried(self, day):
+        """The selection each working context ended an earlier workday with (up to attribution.carry_days back), so a
+        selection survives checkouts and restarts. Resolved lazily, earlier days without their own carry-over."""
+        from . import worklogattr as W
+        memo = self.__dict__.setdefault("_carry_memo", {})
+        days = int(W.settings(self.cfg)["carry_days"])
+
+        def get(ctx):
+            for k in range(1, days + 1):
+                d = (_dt.date.fromisoformat(day) - _dt.timedelta(days=k)).isoformat()
+                if d not in memo:
+                    try:
+                        ivs = self.intervals(d)
+                        memo[d] = W.Resolver(self.cfg, d, cal=load_cal(), carried=None).resolve(ivs)["final"] if ivs else {}
+                    except Exception:  # noqa: an earlier day that can't be read carries nothing
+                        common.log("agent", "attribution carry-over of %s failed: %s" % (d, traceback.format_exc()))
+                        memo[d] = {}
+                if memo[d].get(ctx):
+                    return memo[d][ctx]
+            return None
+        return get
+
+    def blocks(self, day, until=None, jira_comments=None, attr=None):
+        """Activity blocks per ticket with their description lines. With Jira-aware attribution on (`attr`, an
+        attribution() result), the blocks are the allocated minutes only, per receiving ticket; a block whose time
+        includes inspecting another branch gets one neutral line saying so (never the other ticket)."""
+        if attr and attr.get("on"):
+            bl = [dict(b) for b in attr["blocks"]]
+        else:
+            bl = T.interval_blocks(self.points(day, until, jira_comments), T.time_params(self.cfg)[1])
         lines = (self.store.day(day).get("worklog_lines") or {})
         gap = _dt.timedelta(minutes=self.ts["block_gap_minutes"])
         used = set()
@@ -314,6 +378,11 @@ class JiraWorklog:
                     at = same[0]["start"]
                 b = min(same, key=lambda b: abs((b["start"] - at).total_seconds()))
                 b.setdefault("notes", []).append(w["text"])
+        if attr and attr.get("on"):
+            from .worklogattr import INSPECTED_LINE
+            for b in bl:
+                if b.pop("inspected", False) and INSPECTED_LINE not in b["lines"]:
+                    b["lines"].append(INSPECTED_LINE)
         return bl
 
     # ------------------------------------------------------------------ descriptions (§3)
@@ -455,6 +524,16 @@ class JiraWorklog:
     def fact_tickets(self, blocks, manual):
         return sorted({b["ticket"] for b in blocks if b.get("ticket")} | {m["ticket"] for m in manual})
 
+    def attribution_tickets(self, day):
+        """Tickets the Jira read for attribution should cover besides yours in a development status: every ticket
+        observed or named in the day's work (so a colleague's ticket is known to be someone else's)."""
+        out = set()
+        for i in self.intervals(day):
+            for t in (i.get("observed"), i.get("explicit")):
+                if t and not common.is_placeholder(t):
+                    out.add(t)
+        return sorted(out)
+
     def build(self, day, send_day=None, *, until=_AUTO, facts="live", condense="model", correction=False, delivery=True):
         """The 20:00 message: the one builder the sender and every preview call.
         until: activity up to then (default: now for the current work day, the whole day otherwise).
@@ -472,7 +551,8 @@ class JiraWorklog:
         if until is _AUTO:
             until = now if day == send_day else None
         cal = load_cal()
-        bl = self.blocks(day, until)
+        attr = self.attribution(day, until)
+        bl = self.blocks(day, until, attr=attr)
         manual = self.manual_for(day, cal)
         fx, facts_at, source = None, None, None
         if facts and mcpjobs.enabled(self.cfg, "jira") and configstore.on(self.cfg, "mcp.jira.evening"):
@@ -503,7 +583,8 @@ class JiraWorklog:
                 fx = facts_at = None
         already = []
         if fx:
-            bl = self.blocks(day, until, fx.get("comments"))
+            attr = self.attribution(day, until, fx.get("comments"))
+            bl = self.blocks(day, until, fx.get("comments"), attr=attr)
             per = {}
             for w in fx.get("worklogs") or []:
                 per[w["ticket"]] = per.get(w["ticket"], 0) + int(w.get("minutes") or 0)
@@ -511,8 +592,10 @@ class JiraWorklog:
 
         def fill(entries):
             self.describe(entries, condense=condense, facts=fx, day=day)
+        measured = bool(attr.get("on"))
         res = T.compose(day, send_day, bl, manual, cal, self.ts, already=already, correction=correction, describe=fill,
-                        placeholders=common.placeholder_tickets(self.cfg))
+                        placeholders=common.placeholder_tickets(self.cfg), measured=measured,
+                        held=attr.get("held") if measured else None)
         if res["kind"] == "nudge" and day != send_day:
             res = {"kind": "none", "reason": "nothing tracked (a late nudge is not sent)"}
         res["delivery"] = ""
@@ -528,7 +611,9 @@ class JiraWorklog:
                 except Exception:
                     common.log("agent", "delivery check block failed: " + traceback.format_exc())
         res.update(facts=bool(fx), facts_at=facts_at, facts_source=source, blocks=bl,
-                   pending_condense=any(e.get("pending_condense") for e in res.get("entries") or []))
+                   pending_condense=any(e.get("pending_condense") for e in res.get("entries") or []),
+                   attribution={"on": measured, "why": attr.get("why") or "", "held": attr.get("held") or [],
+                                "intervals": [_attr_row(r) for r in attr.get("intervals") or []] if measured else []})
         return res
 
     # ------------------------------------------------------------------ evening facts retry (server still connecting)
@@ -762,6 +847,14 @@ def daily_section(day):
 
 # --------------------------------------------------------------------------- preview (dashboard, /cg:today, worklog-show)
 
+def _attr_row(r):
+    """An attribution row as JSON-ready data (times as HH:MM and ISO)."""
+    return {"start": r["start"].isoformat(timespec="seconds"), "end": r["end"].isoformat(timespec="seconds"),
+            "from": common.hhmm(r["start"]), "to": common.hhmm(r["end"]), "kind": r.get("kind"),
+            "observed": r.get("observed"), "ticket": r.get("ticket"), "state": r.get("state"),
+            "reason": r.get("reason"), "context": r.get("ctx"), "branch": r.get("branch") or ""}
+
+
 def preview_view(res, ts):
     """build()'s result as plain JSON-ready data for a preview: the exact text plus the per-entry fields, the Jira
     data's time ("Jira data as of HH:MM") and which descriptions are still condensed at 20:00."""
@@ -779,7 +872,8 @@ def preview_view(res, ts):
             "entries": entries, "delivery": res.get("delivery") or "", "send_at": ts.get("send_at"),
             "facts": bool(res.get("facts")), "facts_at": at, "facts_source": res.get("facts_source"),
             "facts_as_of": ("Jira data as of %s" % common.hhmm(at)) if at else "",
-            "pending_condense": bool(res.get("pending_condense")), "condensed": not res.get("pending_condense")}
+            "pending_condense": bool(res.get("pending_condense")), "condensed": not res.get("pending_condense"),
+            "measured": bool(res.get("measured")), "attribution": res.get("attribution") or {"on": False}}
 
 
 def preview(day, with_blocks=False):

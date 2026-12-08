@@ -39,7 +39,9 @@ Resolve relative days ("yesterday", "Monday") against the work day above, then r
 
 Put `--time` and `--comment` values in double quotes; leave out `$`, backticks and double-quote characters inside them.
 
-Show the output as a table: ticket, start, time, comment, status. Then quote the last lines it printed exactly: the
+Show the output as a table: ticket, start, time, comment, status. When it lists time "not in Jira" (pending or held,
+with a reason), show those lines too, under the table: that time is in no entry. For "choose the active ticket",
+tell them `/cg:log` can record their pick (an `active:` line). Then quote the last lines it printed exactly: the
 `/cg:worklog-post …` command with the draft's hash (or why posting isn't available). Say that the times come from
 Claude Code activity and are approximate, and that the user posts the entries by typing that command themselves.
 

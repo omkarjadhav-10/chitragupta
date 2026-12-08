@@ -932,7 +932,10 @@ def changelog_history(changes, ids=None):
                     got["assignee"].append({"at": at, "from_id": str(it.get("from_id") or it.get("from") or "") or None,
                                             "to_id": str(it.get("to_id") or it.get("to") or "") or None})
                 elif field == "status":
-                    got["status"].append({"at": at, "to": str(it.get("to_string") or it.get("toString") or "")})
+                    got["status"].append({"at": at, "to": str(it.get("to_string") or it.get("toString") or ""),
+                                          "from": str(it.get("from_string") or it.get("fromString") or ""),
+                                          "to_id": str(it.get("to_id") or it.get("to") or ""),
+                                          "from_id": str(it.get("from_id") or it.get("from") or "")})
     for got in out.values():
         for part in got.values():
             part.sort(key=lambda r: common.parse_ts(r["at"]))
@@ -1009,6 +1012,135 @@ def jira_completions(keys, cfg, health):
         common.write_json(p, rec)
         out[key] = rec
     return out
+
+
+WORKLOG_FIELDS = "status,assignee"
+WORKLOG_LIMIT = 50  # one jira_search page
+WORKLOG_KEYS = 40   # tickets whose changelog one read asks for
+
+
+def _jql_list(values):
+    return ", ".join(v if re.fullmatch(r"\d+", v) else json.dumps(v) for v in values)
+
+
+def worklog_tickets_query(cfg, keys=()):
+    """(jql, why) of the attribution read: tickets assigned to your confirmed Jira accounts in the configured
+    development statuses (names or ids; never a status category) within your profile's Jira projects, OR the given keys
+    (the tickets your work touched, so a colleague's ticket is known to be someone else's). None without an account."""
+    from . import profile, worklogattr
+    pol = profile.Policy(cfg)
+    ids = sorted(pol.jira_ids())
+    s = worklogattr.settings(cfg)
+    statuses = s["dev_statuses"] + s["completed_statuses"]
+    if not ids:
+        return None, "no Jira account is confirmed in your profile"
+    if not statuses:
+        return None, "no development status is configured"
+    mine = "assignee in (%s) AND status in (%s)" % (", ".join(json.dumps(i) for i in ids), _jql_list(statuses))
+    projects = [p for p in pol.p["projects"] if re.fullmatch(r"[A-Z][A-Z0-9_]{0,19}", p or "")]
+    if projects:
+        mine += " AND project in (%s)" % ", ".join(projects)
+    keys = [k for k in keys if re.fullmatch(r"[A-Z][A-Z0-9_]{0,19}-\d{1,7}", k) and pol.project_in_scope(k)]
+    jql = "(%s)" % mine + (" OR key in (%s)" % ", ".join(keys) if keys else "")
+    return jql + " ORDER BY key ASC", ""
+
+
+def jira_worklog_tickets(cfg, health, keys=()):
+    """One read-only job for Jira-aware worklog attribution (worklogattr): one jira_search (worklog_tickets_query,
+    fields status and assignee) and, for the tickets already known (`keys`: the earlier read's and your work's), one
+    jira_batch_get_changelogs (fields status and assignee). Code, not the model, takes the values from the raw
+    results. Writes data/jira/_worklog/tickets.json: {"read_at" (this read; kept from the last good read when this one
+    fails), "binding", "jql", "error", "issues": {KEY: {"status", "status_id", "assignee_me", "match" (yours in a
+    configured status now), "history" (its changelog was read), "status_history", "assignee_history", "seen_at"}}}.
+    A ticket found for the first time has no history yet: its status is unknown to attribution until the next read
+    asks for its changelog. Account ids only; no names or emails are kept. -> the record."""
+    from . import profile, worklogattr
+    path = worklogattr.tickets_path()
+    old = common.read_json(path, {}) or {}
+    old = old if isinstance(old, dict) else {}
+    pol = profile.Policy(cfg)
+    keys = sorted({str(k).upper() for k in keys if k})[:WORKLOG_KEYS]
+    jql, why = worklog_tickets_query(cfg, keys)
+    if not jql:
+        raise JobError(why, skip=True)
+    srv = server_name(cfg, "jira")
+    task = "Call jira_search exactly once with jql=%s, fields=\"%s\", limit=%d and no other arguments. " % (
+        json.dumps(jql), WORKLOG_FIELDS, WORKLOG_LIMIT)
+    tools = ["jira_search"]
+    if keys:
+        task += "Then call jira_batch_get_changelogs exactly once with issue_ids_or_keys=\"%s\" and fields=\"%s\". " % (
+            ",".join(keys), HISTORY_FIELDS)
+        tools.append("jira_batch_get_changelogs")
+    task += "Results may be saved to files: that is expected, do not retry or read them. Then return {\"done\": true}."
+    now = common.now_iso()
+
+    def fail(msg):
+        rec = dict(old, error=str(msg)[:300], failed_at=now)
+        common.write_json(path, rec)
+        job_error(health, "jira-worklog-tickets", msg)
+        return JobError(str(msg)[:300], skip=True)
+    try:
+        res = run("jira-worklog-tickets", {srv: tools}, [mcp_tool(srv, t) for t in tools], _writes(srv, cfg), task,
+                  DONE_SCHEMA, cfg, health, max_turns=len(tools) + 2, timeout=300)
+    except JobError as e:
+        fail(e)
+        raise
+    got = [unwrap(v) for _, v in tool_results(res, "jira_search")]
+    if not got or not isinstance(got[0], dict) or not isinstance(got[0].get("issues"), list):
+        raise fail(lost_result(res, "jira_search") or "jira_search returned nothing usable: %s" %
+                   str(why_empty(res, "jira_search"))[:200])
+    issues = [i for i in got[0]["issues"] if isinstance(i, dict)]
+    total = got[0].get("total")
+    if isinstance(total, int) and total > len(issues):
+        raise fail("%d tickets match, more than one page (%d): narrow the statuses or projects" % (total, len(issues)))
+    changes = None
+    if keys:
+        ch = [unwrap(v) for _, v in tool_results(res, "jira_batch_get_changelogs")]
+        changes = ch[0] if ch and isinstance(ch[0], list) else None
+    hist = changelog_history(changes, {str(i.get("id")): str(i.get("key") or "").upper() for i in issues}) \
+        if changes is not None else {}
+    s = worklogattr.settings(cfg)
+    olds = old.get("issues") if old.get("binding") == pol.jira_binding() and isinstance(old.get("issues"), dict) else {}
+    out = {}
+    from . import release
+    for iss in issues:
+        key = str(iss.get("key") or "").upper()
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,19}-\d{1,7}", key) or not pol.project_in_scope(key):
+            continue
+        get, has = release._getter(iss)
+        st = field_value(get("status"))
+        name = str((st.get("name") if isinstance(st, dict) else st) or "")
+        sid = str((st.get("id") if isinstance(st, dict) else "") or "")
+        mine = pol.person_mine(get("assignee")) if get("assignee") else False
+        r = {"status": name, "status_id": sid, "assignee_me": mine,
+             "match": bool(mine) and worklogattr.status_kind(name, sid, s) in ("dev", "completed"), "seen_at": now}
+        if changes is not None and key in keys:
+            h = hist.get(key) or {"assignee": [], "status": []}
+            r.update(history=True, status_history=h["status"], assignee_history=h["assignee"], history_at=now)
+        elif (olds.get(key) or {}).get("history"):  # read before: kept (Jira's history before then doesn't change)
+            r.update({k: olds[key][k] for k in ("history", "status_history", "assignee_history", "history_at")
+                      if k in olds[key]})
+            r["history"] = False if changes is None and key in keys else r.get("history", False)
+            if r["history"] is False:
+                r["history_error"] = "the changelog of this read failed"
+        else:
+            r["history"] = False
+        out[key] = r
+    cutoff = (common.now() - _dt.timedelta(days=30)).isoformat(timespec="seconds")
+    for key, r in olds.items():  # not in this read: kept (with its history) for the days it was seen, then dropped
+        if key not in out and isinstance(r, dict) and str(r.get("seen_at") or "") >= cutoff:
+            out[key] = dict(r, match=False)
+    rec = {"v": 1, "read_at": now, "binding": pol.jira_binding(), "jql": jql, "error": None,
+           "statuses": {"dev": s["dev_statuses"], "completed": s["completed_statuses"]}, "issues": out,
+           "reads": dict((old.get("reads") or {}) if isinstance(old.get("reads"), dict) else {})}
+    if keys and changes is None:
+        rec["changelog_error"] = str(why_empty(res, "jira_batch_get_changelogs"))[:300]
+        job_error(health, "jira-worklog-tickets", "jira_batch_get_changelogs: " + rec["changelog_error"])
+    day = common.workday(common.now(), cfg)
+    rec["reads"] = {d: n for d, n in rec["reads"].items() if d >= day} if day else {}
+    rec["reads"][day] = int(rec["reads"].get(day) or 0) + 1
+    common.write_json(path, rec)
+    return rec
 
 
 def _user_of(x):

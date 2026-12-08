@@ -203,6 +203,9 @@ class KBJobs:
         if mcpjobs.enabled(self.cfg, "jira") and configstore.on(self.cfg, "mcp.jira.cards") and left() > EVENING_RESERVE:
             self._job("jira", lambda: self.jira_cards(today, limit=min(2, left() - EVENING_RESERVE)))
             self.jira_completion_batch(today, st, left)
+        from . import worklogattr
+        if mcpjobs.enabled(self.cfg, "jira") and worklogattr.active(self.cfg) and left() > EVENING_RESERVE:
+            self._job("jira", self.worklog_tickets, today, st)
         from . import release
         if mcpjobs.enabled(self.cfg, "jira") and release.enabled(self.cfg) and left() > EVENING_RESERVE:
             self._job("jira", lambda: self.release_jobs(st, limit=min(2, left() - EVENING_RESERVE)))
@@ -217,6 +220,55 @@ class KBJobs:
                     and st.get("linkmap_day", "") < week_ago:
                 if self._job("database", self.link_map, today):
                     st["linkmap_day"] = today
+
+    # ------------------------------------------------------------------ Jira-aware worklog attribution
+    def _latest_activity(self, today):
+        latest = None
+        for d in (today, (_dt.date.fromisoformat(today) - _dt.timedelta(days=1)).isoformat()):
+            dp = common.wl("raw", d)
+            for fn in os.listdir(dp) if os.path.isdir(dp) else []:
+                try:
+                    t = _dt.datetime.fromtimestamp(os.path.getmtime(os.path.join(dp, fn))).astimezone()
+                except OSError:
+                    continue
+                latest = t if latest is None or t > latest else latest
+        return latest
+
+    def worklog_tickets(self, today, st):
+        """The attribution read (mcpjobs.jira_worklog_tickets) when it is due: no read yet; a ticket of yours whose
+        changelog wasn't read yet (10 minutes after the last try); or work newer than the last read, at most every
+        attribution.refresh_minutes. At most attribution.reads_per_day a work day. -> jobs run (0 or 1)."""
+        from . import worklogattr as W
+        s = W.settings(self.cfg)
+        rec = common.read_json(W.tickets_path(), {}) or {}
+        rec = rec if isinstance(rec, dict) else {}
+        ws = st.get("worklog_tickets") if isinstance(st.get("worklog_tickets"), dict) else {}
+        now = common.now()
+        if int((rec.get("reads") or {}).get(today) or 0) >= s["reads_per_day"]:
+            return 0
+        issues = rec.get("issues") if isinstance(rec.get("issues"), dict) else {}
+        read_at = common.parse_ts(rec.get("read_at"))
+        no_history = any(r.get("match") and not r.get("history") for r in issues.values() if isinstance(r, dict))
+        latest = self._latest_activity(today)
+        if not (read_at is None or no_history or (latest and latest > read_at)):
+            return 0
+        last = common.parse_ts(ws.get("at"))
+        gap = 600 if (no_history and read_at) else s["refresh_minutes"] * 60
+        if last and (now - last).total_seconds() < gap:
+            return 0
+        keys = {k for k, r in issues.items() if isinstance(r, dict) and r.get("match")}
+        for d in (today, (_dt.date.fromisoformat(today) - _dt.timedelta(days=1)).isoformat()):
+            try:
+                keys |= set(self.a.jwl.attribution_tickets(d))
+            except Exception:  # noqa: the read still covers your tickets
+                common.log("agent", "attribution tickets of %s: %s" % (d, traceback.format_exc()))
+        st["worklog_tickets"] = {"at": now.isoformat(timespec="seconds")}
+        try:
+            mcpjobs.jira_worklog_tickets(self.cfg, self.a.health, sorted(keys))
+        except mcpjobs.JobError as ex:
+            self._skipped("jira", ex)
+            return 0
+        return 1
 
     # ------------------------------------------------------------------ Jira cards
     def jira_wanted(self, today, days=7):
