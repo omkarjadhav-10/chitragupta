@@ -95,6 +95,18 @@ class Base(Isolated, unittest.TestCase):
                            "github", "github.com", "101"]}, **p) for p in items}}}
         common.write_json(common.hp("data", "activity", repo + "-0000aaaa.json"), led)
 
+    def my_branch(self, ticket, branch, day=D):
+        """A commit of yours recorded on `branch` for `ticket`: the branch is your verified working branch of it
+        (a branch name alone selects nothing when two tickets are In Development)."""
+        from chitragupta.store import Store
+        st = Store()
+        sha = ("%040x" % abs(hash((ticket, branch))))[:40]
+        st.ticket(ticket).setdefault("commits", {})[sha] = {"sha": sha, "short": sha[:7], "repo_name": "shop-api",
+                                                             "date": iso(day, 9, 30), "ref": branch,
+                                                             "subject": "Work on the change", "ticket": ticket}
+        st.touch_ticket(ticket)
+        st.save()
+
     def agent(self):
         from chitragupta import agent
         a = agent.Agent()
@@ -156,6 +168,8 @@ class TwoDevTickets(Base):
     def setUp(self):
         super().setUp()
         self.jira({A: ("In Development", True, []), C: ("In Development", True, [])})
+        self.my_branch(A, "feature/ABC-1001-cache")
+        self.my_branch(C, "feature/ABC-1003-retry")
 
     def test_explicit_switch_starts_a_new_interval(self):
         self.turn("s1", 10, 0, 40, "feature/ABC-1001-cache", "Continue the order export work.")

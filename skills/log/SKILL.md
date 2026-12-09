@@ -35,6 +35,10 @@ Turn the request into ONE directive line. Resolve relative dates ("Monday", "yes
 | resend today's worklog (each request sends again) | `resend: 2026-10-17` |
 | I'm working on ABC-1234 (my active ticket for the Jira worklog, from 10:30) | `active: 2026-10-17 10:30 ABC-1234` |
 
+`active:` picks the In Development ticket whose Jira worklog gets this worktree's time from then on: the command adds
+` in <this folder>` itself, so a pick here doesn't change your other worktrees. Use it only when they say they are
+working on (or switched to) that ticket; "compare with" or "look at" another ticket is not a switch.
+
 `time:` details: duration `2h`, `1h 30m` or `45m`; the start time is optional; the text is their words as a short past-tense worklog line (no file paths, SQL or code identifiers).
 
 This records a local adjustment for the evening draft; it does not log time in Jira. For a request to reconstruct

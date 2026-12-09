@@ -202,6 +202,10 @@ reviewing `/cg:worklog <day>` (when `mcp.jira.worklog_post` is on); point them t
    author and local time. Compare start, duration, ticket and description against each proposed entry, including
    overlaps on other tickets. Keep Jira entries, local manual `time:` lines and generated drafts distinct. If
    worklog reads are unavailable or incomplete, label duplicate checking unverified and hold affected rows.
+   With Jira-aware attribution on (or blocked), take each day's tickets and minutes from the "attributed now" part of
+   `get_day` (the same entries `/cg:worklog <day>` drafts) and its "not in Jira" lines as unresolved rows with their
+   reasons; never re-derive tickets from branch names, a saved evening message or the daily target, and never move
+   pending or held time onto another ticket to fill a day. A "blocked" or stale day stays unresolved.
 5. Separate measured activity, user-reported duration and proposed allocation. A configured daily target (often
    8h) is a planning target, not evidence of hours worked. Do not inflate hours from commit count or PR size, fill
    unexplained gaps, or count closing old tickets as work. Ask about missing duration rather than inventing it.

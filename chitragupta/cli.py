@@ -75,7 +75,8 @@ GRAMMAR = """Accepted lines (one per call):
   workday: YYYY-MM-DD
   clear: YYYY-MM-DD[..YYYY-MM-DD]   (removes a leave/half-day/holiday/workday mark)
   resend: YYYY-MM-DD
-  active: [YYYY-MM-DD] [HH:MM] <TICKET>   (your active In Development ticket from then on, for the Jira worklog)"""
+  active: [YYYY-MM-DD] [HH:MM] <TICKET> [in <folder>]   (your active In Development ticket from then on, for the
+          Jira worklog; scoped to the worktree it is run in, to every context when run outside a repository)"""
 
 
 def out(s=""):
@@ -804,6 +805,10 @@ def cmd_log(a):
     if err:
         sys.stderr.write("Not added: %s.\n%s\n" % (err, GRAMMAR))
         return 2
+    if d["kind"] == "active" and not d.get("ctx"):
+        root = common.find_repo_root(os.getcwd())  # the pick belongs to this worktree, not to your other ones
+        if root:
+            line, d["ctx"] = "%s in %s" % (line, root), root
     from . import jiraworklog
     if d["kind"] == "resend" and len(d["days"]) == 1 and line == "resend: " + d["days"][0]:
         import uuid  # an action line: every request counts, so a repeat is added (each command is its own request)
@@ -857,7 +862,7 @@ def cmd_worklog(a):
                 return 2
             frm = tgt[0] if tgt else (a.frm or "today")
             days = jirapost.days_of(frm, a.to or frm, cfg)
-            drafts = [jirapost.ensure(day, cfg, rebuild=a.action == "draft") for day in days]
+            drafts = jirapost.ensure_range(days, cfg, rebuild=a.action == "draft")
     except jirapost.DraftError as ex:
         sys.stderr.write("%s\n" % ex)
         return 2

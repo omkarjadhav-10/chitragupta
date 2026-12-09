@@ -61,8 +61,8 @@ def ignored(cfg, ticket):
 def repo_conf(cfg, name):
     """Settings for one repo. Repos not listed under branching.repos are still tracked (branches, parents, PRs),
     with the default base names, but get no delivery check (no strategy)."""
-    s = settings(cfg)
-    rc = s["repos"].get(name)
+    b = cfg.get("branching") if isinstance(cfg.get("branching"), dict) else {}
+    rc = (b.get("repos") or {}).get(name)  # settings(cfg)["repos"], without copying the strategy defaults each call
     configured = isinstance(rc, dict)
     rc = rc if configured else {}
     bases = copy.deepcopy(DEFAULT_BASES)

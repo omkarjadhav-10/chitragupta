@@ -313,7 +313,8 @@ class SlackRetry(Case):
         a = self.agent()
         a.run_extractions = lambda *x, **k: None
         a.cfg["mcp"]["jira"].update(enabled=True)
-        a.cfg["jira_worklog"] = {"slack": {"self_user_id": "U000TEST", "send_tool": "mcp__slack__slack_send_message"}}
+        a.cfg["jira_worklog"] = {"slack": {"self_user_id": "U000TEST", "send_tool": "mcp__slack__slack_send_message"},
+                                 "attribution": {"enabled": False}}  # the evening estimate path: attribution off explicitly (no confirmed Jira account would block it)
         calls = []
 
         def evening(day, tickets, cfg, health):

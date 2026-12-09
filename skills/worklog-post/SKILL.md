@@ -32,7 +32,8 @@ timeout (each entry is its own Jira call):
 for example `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog post 2026-12-01 3fa9c1d2e4b5`.
 
 Report what it printed, one line per entry: posted (with the Jira worklog id), skipped because it was posted before or
-is already in Jira, or failed and why. If it says "Not posted", show the reason; when the draft changed, tell them to
+is already in Jira, not posted because it needs a description, outcome unknown (Jira may have added it; the next typed
+command reads Jira first and finds it), or failed and why. If it says "Not posted", show the reason; when the draft changed, tell them to
 review it again with `/cg:worklog` and type the new command. Never run it a second time, never change the arguments,
 and never call a Jira tool yourself.
 

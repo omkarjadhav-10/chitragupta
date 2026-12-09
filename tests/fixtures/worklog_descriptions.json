@@ -1,0 +1,27 @@
+[
+  {
+    "evidence": ["Checked how the validation works on a related branch and identified the missing check."],
+    "kind": "investigation for the active ticket on another branch",
+    "description": "Checked how the validation works on a related branch and identified the missing check."
+  },
+  {
+    "evidence": ["Reproduced the issue in QA and traced where the order stopped."],
+    "kind": "reproduction and trace",
+    "description": "Reproduced the issue in QA and traced where the order stopped."
+  },
+  {
+    "evidence": ["Updated the mapping.", "the sample order completed locally"],
+    "kind": "a change and its local check",
+    "description": "Updated the mapping and verified that the sample order completed locally."
+  },
+  {
+    "evidence": ["Checked the release changes.", "your PR #7 to release/2026.11"],
+    "kind": "release check and a PR of yours that day",
+    "description": "Checked the release changes and raised a PR to the release branch."
+  },
+  {
+    "evidence": ["Compared the existing implementation with the current flow."],
+    "kind": "comparison only",
+    "description": "Compared the existing implementation with the current flow."
+  }
+]

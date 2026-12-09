@@ -54,6 +54,7 @@ class JobSwitches(Case):
             a = self.agent()
             a.run_extractions = lambda *x, **k: None
             a.cfg["mcp"]["jira"].update(enabled=True, evening=on)
+            a.cfg.setdefault("jira_worklog", {})["attribution"] = {"enabled": False}  # the evening estimate path: attribution off explicitly (no confirmed Jira account would block it)
             calls = []
             with mock.patch.object(mcpjobs, "jira_evening", side_effect=lambda *x, **k: calls.append(1) or None):
                 a.jwl.compose("2026-10-16", describe=False)

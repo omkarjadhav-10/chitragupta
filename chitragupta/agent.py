@@ -217,11 +217,13 @@ def attribute(events, prefixes, cfg=None):
     short unnamed typed prompts continue only its own-words chain. Otherwise use prompt -> branch -> general carry.
     Previous-turn time is its start, never its last tool event. Sets _t/_src and returns events in original order."""
     cfg = dict(cfg if cfg is not None else common.load_config(), ticket_prefixes=list(prefixes or []))
-    turn, carry, own, own_branch, previous, memo = {}, {}, {}, {}, {}, {}
-    # For the Jira worklog only (worklogattr): `_own` is the ticket you named in your own words in this turn, or the
-    # turn's ticket when it is the one you last named yourself in this session; a ticket seen on a checkout or in
-    # pasted text is never `_own`. `_ctx` is the session's working context (its worktree). `_t` stays as it was.
-    named, explicit = {}, {}
+    turn, carry, own, own_branch, previous, memo, bt_memo = {}, {}, {}, {}, {}, {}, {}
+    # For the Jira worklog only (worklogattr): `_own` is the ticket you named in your own words in this turn
+    # (common.worklog_intent: a switch or a plain mention), or the turn's ticket when it is the one you last named that
+    # way in this session; `_intent` says how ("switch" | "named" | "reference", carried with a continuation) and
+    # `_refs` lists the tickets a comparison named. A ticket seen on a checkout, in a URL or in pasted text is never
+    # `_own`, and a comparison never is either. `_ctx` is the session's working context (its worktree). `_t` stays.
+    named, explicit, intent = {}, {}, {}
 
     def decide(sid, pt, ps, selected_carry, recent=False):
         key = (pt, ps, own_branch.get(sid), own.get(sid), selected_carry, recent)
@@ -241,8 +243,13 @@ def attribute(events, prefixes, cfg=None):
             prompt = str((ev.get("payload") or {}).get("prompt") or "")
             if ev.get("_time"):  # no text is available for time-only capture
                 pt, ps = (ev.get("ticket"), ev.get("ticket_src") or "prompt") if ev.get("ticket") else (None, None)
+                wi = time_intent(ev)
             else:
-                bt = common.work_branch_ticket(own_branch.get(sid), cfg, own.get(sid))
+                wi = common.worklog_intent(prompt, prefixes, cfg)
+                bk = (own_branch.get(sid), own.get(sid))
+                if bk not in bt_memo:
+                    bt_memo[bk] = common.work_branch_ticket(bk[0], cfg, bk[1])
+                bt = bt_memo[bk]
                 pt, ps = common.prompt_ticket(prompt, prefixes, cfg, branch_ticket=bt)
             now = common.parse_ts(ev.get("ts"))
             prior = previous.get(sid) or {}
@@ -257,16 +264,64 @@ def attribute(events, prefixes, cfg=None):
             selected_carry = prior["ticket"] if recent else carry.get(sid)
             result = decide(sid, pt, ps, selected_carry, recent)
             turn[sid] = result
-            if pt and ps == "prompt":
-                named[sid] = pt
-            explicit[sid] = result[0] if result[0] and result[0] == named.get(sid) else None
+            if wi[0] in ("switch", "named"):
+                named[sid] = (wi[1], wi[0])
+            if wi[0]:
+                explicit[sid], intent[sid] = (wi[1], (wi[0], tuple(wi[2])))
+            elif result[0] and result[0] == (named.get(sid) or (None,))[0]:  # a continuation of your own words
+                explicit[sid], intent[sid] = result[0], (named[sid][1], ())
+            else:
+                explicit[sid], intent[sid] = None, (None, ())
             previous[sid] = {"ticket": result[0], "at": now,
                              "own_words": result[1] == "prompt" or (recent and bool(prior.get("own_words")))}
         # Tools/stop events keep the decision made at the turn's start, including after the window expires.
         ev["_t"], ev["_src"] = turn[sid] if sid in turn else decide(sid, None, None, carry.get(sid))
         ev["_own"] = explicit.get(sid)
+        ev["_intent"], ev["_refs"] = intent.get(sid) or (None, ())
         ev["_ctx"] = common.norm_path(own[sid]) if own.get(sid) else None
     return events
+
+
+def time_intent(row):
+    """common.worklog_intent's (kind, ticket, refs) of a time-only prompt row: the hook records it beside the ticket
+    (`intent`), since no text is kept. Rows from before that carry their ticket's source only: a ticket from your own
+    words counts as a plain mention, any other (pasted, or unknown) as no intent."""
+    it = row.get("intent")
+    if isinstance(it, (list, tuple)) and len(it) >= 2 and it[0] in ("switch", "named", "reference"):
+        refs = [common.ticket_key(x) for x in (it[2] if len(it) > 2 and isinstance(it[2], list) else [])]
+        return it[0], common.ticket_key(it[1]) if it[1] else None, [r for r in refs if r]
+    if row.get("ticket") and row.get("ticket_src") == "prompt":
+        return "named", common.ticket_key(row["ticket"]), []
+    return None, None, []
+
+
+def dedupe_recovered(evs):
+    """Drop transcript-recovered copies of events the hooks also captured (the same session, event, prompt text or
+    tool call, within two minutes), so a recovered transcript never adds a second turn. Hook copies win."""
+    recovered = {e.get("session_id") for e in evs if e.get("source") == "transcript"}
+    if not recovered:  # the usual day: nothing was recovered, nothing to compare
+        return evs
+    hooked = {}
+    for e in evs:
+        if e.get("source") != "transcript" and e.get("session_id") in recovered:
+            hooked.setdefault(_dup_key(e), []).append(common.parse_ts(e.get("ts")))
+    if not hooked:
+        return evs
+    out = []
+    for e in evs:
+        if e.get("source") == "transcript":
+            t = common.parse_ts(e.get("ts"))
+            if t and any(h and abs((h - t).total_seconds()) <= 120 for h in hooked.get(_dup_key(e), ())):
+                continue
+        out.append(e)
+    return out
+
+
+def _dup_key(e):
+    p = e.get("payload") if isinstance(e.get("payload"), dict) else {}
+    what = p.get("prompt") if e.get("event") == "user-prompt" else json.dumps(
+        [p.get("tool"), p.get("input")], sort_keys=True, default=str)
+    return (e.get("session_id"), e.get("event"), str(what or "")[:500])
 
 
 def fallback_keys(dd, sid):
@@ -370,10 +425,11 @@ class Agent:
                 if mode == "time":  # like the hook: timestamp + the ticket mentioned, never content
                     if e["event"] not in ("user-prompt", "post-tool", "stop"):
                         continue
-                    t = common.prompt_ticket((e.get("payload") or {}).get("prompt", ""), self.prefixes, self.cfg)[0] \
-                        if e["event"] == "user-prompt" else None
                     row = {"ts": ts.isoformat(timespec="seconds"), "event": e["event"], "session_id": sid,
-                           "source": "time-only", "ticket": t}
+                           "source": "time-only", "ticket": None}
+                    if e["event"] == "user-prompt":
+                        prompt = (e.get("payload") or {}).get("prompt", "")
+                        row.update(common.time_row_ticket(prompt, self.prefixes, self.cfg))
                     if common.is_home_folder(ecwd):
                         row["where"] = "home"
                     common.append_line(common.wl("raw", day, "time", sid + ".jsonl"), json.dumps(row))
@@ -533,11 +589,12 @@ class Agent:
             if mode == "full":
                 out.append(ev)
             elif mode == "time" and keep_time:
-                t = None
+                row = {"ts": ev.get("ts"), "event": ev.get("event"), "session_id": ev.get("session_id"),
+                       "source": ev.get("source"), "ticket": None, "_time": True}
                 if ev.get("event") == "user-prompt":
-                    t = common.prompt_ticket((ev.get("payload") or {}).get("prompt", ""), self.prefixes, self.cfg)[0]
-                out.append({"ts": ev.get("ts"), "event": ev.get("event"), "session_id": ev.get("session_id"),
-                            "source": ev.get("source"), "ticket": t, "_time": True})
+                    prompt = (ev.get("payload") or {}).get("prompt", "")
+                    row.update(common.time_row_ticket(prompt, self.prefixes, self.cfg))
+                out.append(row)
         return out
 
     def _learnable(self, path):
@@ -566,7 +623,7 @@ class Agent:
             if fn.endswith(".jsonl"):
                 e, _ = read_lines(os.path.join(dp, fn), 0)
                 evs += e
-        return attribute(self._captured(evs), self.prefixes, self.cfg)
+        return attribute(self._captured(dedupe_recovered(evs)), self.prefixes, self.cfg)
 
     def recompute_minutes(self, day):
         """Minutes per ticket (and per no-ticket repo/branch group) of a work day, from its raw events: turn intervals
