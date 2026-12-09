@@ -569,17 +569,27 @@ def tool_get_day(args, cfg):
         L += ["", "Commits:"] + ["- %s %s %s%s · %s" % (c["time"], c["repo"], c["short"], " [%s]" % c["ticket"] if c["ticket"] else "",
                                                         _one(c["subject"], 120)) for c in d["commit_list"][:40]]
     saved = d.get("worklog_saved")
+    from . import worklogattr
+    measured = worklogattr.measured(cfg)  # Jira-aware attribution (on or blocked): the entries come from the rules now
     if saved:
         L += ["", "## Jira worklog — %s%s" % (saved.get("status") or "saved", " at " + saved["sent_at"] if saved.get("sent_at") else "")]
+        if measured:
+            L.append("(the message as sent; the Jira entries are the attributed ones below)")
         for e in saved.get("entries") or []:
             L.append("- %s %s %s · %s" % (e["start"], e["ticket"], e["duration"], _one(e["description"], 160)))
         if saved.get("text"):
             L += ["", saved["text"].strip()]
-    else:
+    if measured or not saved:
         pv = api.worklog_preview(day, cfg)
-        L += ["", "## Jira worklog — not sent (preview: %s)" % (pv.get("kind") or "?")]
+        if measured:
+            L += ["", "## Jira worklog — attributed now (what /cg:worklog drafts; take tickets and minutes from here)"]
+        else:
+            L += ["", "## Jira worklog — not sent (preview: %s)" % (pv.get("kind") or "?")]
         for e in pv.get("entries") or []:
             L.append("- %s %s %s · %s" % (e["start"], e["ticket"], e["duration"], _one(e["description"], 160)))
+        for h in (pv.get("attribution") or {}).get("held") or [] if measured else []:
+            L.append("- not in Jira: %s%s (%s: %s)" % (_hm(h.get("minutes") or 0), " " + h["ticket"] if h.get("ticket") else "",
+                                                      h.get("state") or "held", _one(h.get("reason") or "", 200)))
         if pv.get("reason"):
             L.append(_one(pv["reason"], 300))
     p = _home("daily", day[:4], day[5:7], day + ".md")

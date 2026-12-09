@@ -442,6 +442,7 @@ class JiraFactsTests(AgentCase):
         self.clock(d, 20, 5)
         a = self.agent()
         a.cfg["mcp"]["jira"]["enabled"] = True
+        a.cfg.setdefault("jira_worklog", {})["attribution"] = {"enabled": False}  # the evening estimate path: attribution off explicitly (no confirmed Jira account would block it)
         seen = []
         orig = extract.call_claude
 

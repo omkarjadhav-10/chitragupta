@@ -95,12 +95,11 @@ def _time_only(event, inp, cfg, common, cwd=None):
     never content. Home-folder rows carry where="home": their untagged time still counts toward the day."""
     if event not in ("user-prompt", "post-tool", "stop"):
         return
-    ticket = None
-    if event == "user-prompt":
-        ticket = common.prompt_ticket(str(inp.get("user_prompt") or inp.get("prompt") or ""), cfg.get("ticket_prefixes") or [],
-                                      cfg)[0]
     sid = str(inp.get("session_id") or "unknown").replace("/", "_").replace("\\", "_")
-    ev = {"ts": common.now_iso(), "event": event, "session_id": sid, "source": "time-only", "ticket": ticket}
+    ev = {"ts": common.now_iso(), "event": event, "session_id": sid, "source": "time-only", "ticket": None}
+    if event == "user-prompt":  # the ticket, its source and the worklog intent, never the text
+        ev.update(common.time_row_ticket(str(inp.get("user_prompt") or inp.get("prompt") or ""),
+                                  cfg.get("ticket_prefixes") or [], cfg))
     if common.is_home_folder(cwd):
         ev["where"] = "home"
     common.append_line(common.wl("raw", common.workday(common.now(), cfg), "time", sid + ".jsonl"), json.dumps(ev))

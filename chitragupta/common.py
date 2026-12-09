@@ -137,8 +137,18 @@ def norm_path(p):
     """Comparable form of a path: forward slashes, lower case, no trailing slash."""
     if not p:
         return ""
+    if isinstance(p, str) and os.path.isabs(p):  # an absolute path's form never changes: computed once
+        hit = _NORM.get(p)
+        if hit is None:
+            if len(_NORM) > 20000:
+                _NORM.clear()
+            hit = _NORM[p] = os.path.abspath(p).replace("\\", "/").rstrip("/").lower()
+        return hit
     p = os.path.abspath(p).replace("\\", "/").rstrip("/")
     return p.lower()
+
+
+_NORM = {}
 
 
 def path_within(child, parent):
@@ -533,6 +543,88 @@ def prompt_ticket(text, prefixes, cfg=None, branch_ticket=None):
             default = eligible[-1] if last else eligible[0]
             return (branch_ticket if branch_ticket in eligible else default), src
     return None, None
+
+
+# --------------------------------------------------------------------------- worklog intent (Jira-aware attribution only)
+
+_URL = re.compile(r"\b(?:https?|ftp)://\S+|\bwww\.\S+|\b[\w-]+(?:\.[\w-]+)+/\S*", re.I)
+_CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.S)
+_SWITCH = (r"(?:switch(?:ing|ed)?|mov(?:e|ing|ed)|chang(?:e|ing|ed))\s+(?:my\s+|our\s+|the\s+)?(?:work\s+|focus\s+|"
+           r"context\s+|attention\s+)?(?:over\s+)?to"
+           r"|(?:start(?:ing|ed)?|begin(?:ning)?|resum(?:e|ing|ed)|pick(?:ing)?\s+up|tak(?:e|ing)\s+up)"
+           r"(?:\s+work(?:ing)?)?(?:\s+on|\s+with)?"
+           r"|(?:work(?:ing)?|focus(?:ing)?)\s+on|continu(?:e|ing)(?:\s+(?:with|on|working\s+on))?"
+           r"|back\s+(?:on|to)|let'?s\s+(?:do|work\s+on|move\s+to|start(?:\s+on)?)|now\s+on")
+_SWITCH_TAIL = r"\s+(?:the\s+|my\s+)?(?:ticket\s+|issue\s+|story\s+|bug\s+|task\s+)?"
+_REFERENCE = re.compile(
+    r"\b(?:compar(?:e|es|ing|ed|ison)|vs\.?|versus|similar|same\s+as|as\s+(?:in|done\s+in|on)|differ(?:s|ence)?|"
+    r"check(?:ing|ed)?\s+how|see\s+how|look(?:ing|ed)?\s+(?:at|into)|refer(?:ence|ring)?|borrow|copy\s+from|"
+    r"based\s+on|inspect(?:ing|ed)?|confirm(?:ing)?\s+how|how\s+(?:\S+\s+){0,6}?(?:works?|does|did|handles?|"
+    r"is\s+done|was\s+done))\b|\blike\s+(?:in\s+|on\s+)?[A-Z][A-Z0-9]{1,9}-\d+|[A-Z][A-Z0-9]{1,9}-\d+'s\b", re.I)
+
+
+def worklog_intent(text, prefixes, cfg=None):
+    """What a typed prompt says about your work, for the Jira worklog only (worklogattr; the knowledge ticket `_t`
+    stays prompt_ticket's): (kind, ticket, refs).
+      "switch"     you said you move your work to `ticket` ("switch my work to ABC-1003", "work on ABC-1003")
+      "named"      `ticket` is the one ticket you named in your own words, without saying why (a plain mention)
+      "reference"  tickets named to compare or inspect ("compare ABC-1003 with ABC-1001", "check how ABC-1002 does
+                   it", or more than one ticket at once): `refs`; never a switch
+      None         no ticket in your own words
+    Your own words exclude pasted blocks, Jira header and breadcrumb lines, code, and URLs: a key inside a link or a
+    paste is never intent. Deterministic and offline (hooks may call it)."""
+    if not text or not prefixes or is_task_notification(text):
+        return None, None, []
+    own_text, run = [], []
+
+    def flush():
+        if len(run) == 1 and ticket_key(run[0].strip()):  # one id alone on a line of your own text: your words
+            own_text.append(run[0])
+        del run[:]
+    for part in _PASTED.split(str(text))[::2]:  # the text outside <pasted_content> blocks
+        for line in _URL.sub(" ", _CODE.sub(" ", part)).splitlines():
+            if _crumb_line(line, prefixes):
+                run.append(line)  # a Jira header or breadcrumb run (lines that are only ids) is pasted context
+            elif line.strip():
+                flush()
+                own_text.append(line)
+        flush()
+    own_s = "\n".join(own_text)
+    keys = [k for k in find_tickets(own_s, prefixes) if cfg is None or not is_parent_ticket(k, cfg)]
+    if not keys:
+        return None, None, []
+    for k in keys:
+        num = k.split("-")[1]
+        rx = r"(?:%s)%s%s0*%s(?![0-9A-Za-z])" % (_SWITCH, _SWITCH_TAIL, re.escape(k.split("-")[0] + "-"), num)
+        if re.search(r"\b" + rx, own_s, re.I):
+            return "switch", k, [x for x in keys if x != k]
+    if len(keys) > 1 or _REFERENCE.search(own_s):
+        return "reference", None, keys
+    return "named", keys[0], []
+
+
+def time_row_ticket(prompt, prefixes, cfg):
+    """What a time-only row keeps of a prompt instead of its text: {"ticket", "ticket_src", "intent"} (the hook, the
+    safety net and the capture-scope conversion all write it; agent.time_intent reads it)."""
+    t, src = prompt_ticket(prompt or "", prefixes, cfg)
+    wi = worklog_intent(prompt or "", prefixes, cfg)
+    out = {"ticket": t}
+    if t:
+        out["ticket_src"] = src
+    if wi[0]:
+        out["intent"] = [wi[0], wi[1], list(wi[2])]
+    return out
+
+
+def workday_instant(day, hhmm, cfg):
+    """The aware moment of a wall-clock "HH:MM" on work day `day`: a time before day_starts_at belongs to the next
+    calendar date (work after midnight still counts for the work day it continues)."""
+    h, m = map(int, str(hhmm).split(":"))
+    d = _dt.date.fromisoformat(day)
+    off = day_offset(cfg or {})
+    if _dt.timedelta(hours=h, minutes=m) < off:
+        d += _dt.timedelta(days=1)
+    return _dt.datetime.combine(d, _dt.time(h, m)).astimezone()
 
 
 def breadcrumb_parents(text, prefixes):

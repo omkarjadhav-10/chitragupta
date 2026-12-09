@@ -41,7 +41,10 @@ Put `--time` and `--comment` values in double quotes; leave out `$`, backticks a
 
 Show the output as a table: ticket, start, time, comment, status. When it lists time "not in Jira" (pending or held,
 with a reason), show those lines too, under the table: that time is in no entry. For "choose the active ticket",
-tell them `/cg:log` can record their pick (an `active:` line). Then quote the last lines it printed exactly: the
+tell them `/cg:log` can record their pick (an `active:` line). An entry marked "add a description first" has no
+comment yet: it is not posted until they give it one with `worklog edit <day> <KEY> --comment "..."` (write it from
+what they say they did, never from guesses). When the draft says attribution is blocked, or that its entries are
+estimates, say so plainly. Then quote the last lines it printed exactly: the
 `/cg:worklog-post …` command with the draft's hash (or why posting isn't available). Say that the times come from
 Claude Code activity and are approximate, and that the user posts the entries by typing that command themselves.
 

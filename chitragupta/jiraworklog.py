@@ -33,11 +33,15 @@ FACTS_REUSE_S = 30 * 60  # a Slack retry reuses evening facts fetched this recen
 FACTS_RETRIES = 3  # evening facts attempts in all when the Jira server was still connecting ("pending")
 FACTS_RETRY_GAP_S = 10 * 60  # between those attempts, on later ticks of the same work day
 
-EXAMPLES = [
-    "Retested the document upload fix on QA and checked the file shows up in the admin portal. Wrote the RCA comment.",
-    "Found why document download fails, reproduced it on QA, and saved the steps to test it.",
-    "Checked the fix for all account access on/off cases, ran the tests, replied to the review comment and wrote the RCA.",
+EXAMPLES = [  # synthetic style examples (one per kind of day); your own edited descriptions take their place
+    "Checked how the validation works on a related branch and identified the missing check.",
+    "Reproduced the issue in QA and traced where the order stopped.",
+    "Updated the mapping and verified that the sample order completed locally.",
+    "Checked the release changes and raised a PR to the release branch.",
+    "Compared the existing implementation with the current flow.",
 ]
+ADD_DESCRIPTION = "Add a description"  # shown locally for an entry with too little evidence; never sent to Jira
+STYLE_EXAMPLES_MAX = 5
 
 # --------------------------------------------------------------------------- description guard
 
@@ -70,6 +74,80 @@ def line_ok(line, ticket=None):
 
 def words(s):
     return len((s or "").split())
+
+
+# --------------------------------------------------------------------------- claims a description may make
+
+# (claim, what a description says, what the evidence must say for it): a description may claim a fix, a change, a
+# test, a deployment, a PR or a QA/UAT result only when that day's allocated evidence for the ticket says so.
+CLAIMS = (
+    ("fix", r"\b(?:fix(?:ed|es)?|resolved|patched)\b", r"\b(?:fix(?:ed|es|ing)?|resolved|patched)\b"),
+    ("change", r"\b(?:implemented|added|updated|changed|refactored|removed|rewrote|migrated|renamed|modified)\b",
+     r"\b(?:implement(?:ed)?|add(?:ed)?|updat(?:e|ed)|chang(?:e|ed)|refactor(?:ed)?|remov(?:e|ed)|rewr(?:ote|ite)|"
+     r"migrat(?:e|ed)|renam(?:e|ed)|modif(?:y|ied)|edit(?:ed)?|wrote)\b"),
+    ("test", r"\b(?:tested|retested|verified|validated|ran the tests?|unit tests?)\b",
+     r"\b(?:test(?:s|ed|ing)?|retested|verif(?:y|ied)|validat(?:e|ed)|ran|run|passed|succeeded|successful(?:ly)?|"
+     r"completed|worked)\b"),
+    ("deployment", r"\b(?:deployed|released|rolled out|shipped)\b", r"\b(?:deploy(?:ed|ment)?|releas(?:e|ed)|rolled out|"
+                                                                    r"shipped)\b"),
+    ("PR", r"\b(?:PRs?|pull requests?|merged|merge requests?)\b", r"\b(?:PRs?|pull requests?|merged|merge requests?)\b"),
+    ("QA result", r"\b(?:QA|UAT|staging|ready for testing)\b", r"\b(?:QA|UAT|staging|ready for testing)\b"),
+)
+_INVESTIGATE = re.compile(r"^(?:Checked|Compared|Traced|Reviewed|Reproduced|Investigated|Inspected|Looked|Read|"
+                          r"Confirmed|Found|Identified|Analy[sz]ed|Studied|Explored|Debugged|Went through|Walked through)"
+                          r"\b", re.I)
+
+
+def unsupported_claims(text, evidence):
+    """The claims `text` makes that `evidence` (the entry's own allocated lines, notes and Jira facts) doesn't: [names].
+    A model's wording, a cached line or a style example can't add a fix, test, deployment, PR or QA result."""
+    out = []
+    parts = [x.strip() for x in str(evidence or "").split(" | ")]
+    work = " | ".join(x for x in parts if not x.startswith("status moved to "))
+    for name, said, needs in CLAIMS:
+        ev = evidence if name in ("QA result", "deployment") else work  # a status move: only where the ticket went
+        if re.search(said, text or "", re.I) and not re.search(needs, ev or "", re.I):
+            out.append(name)
+    return out
+
+
+def inspection_line(line, ticket):
+    """A worklog line written for work you inspected for `ticket` (another ticket's branch, a comparison), when it can
+    describe that time on `ticket`: plain investigation (it starts with Checked, Compared, Traced, Reviewed...), no
+    other ticket id, no fix, change, test, deployment or PR claim (that would be the other work's, not yours). -> the
+    line or None."""
+    line = " ".join(str(line or "").split())
+    if not line or line_ok(line, ticket) or not _INVESTIGATE.match(line):
+        return None
+    if unsupported_claims(line, ""):
+        return None
+    return line if line.endswith(".") else line + "."
+
+
+def style_examples(cfg, today=None):
+    """Wording examples for the condense call, newest first: jira_worklog.description_examples (written by you, in
+    your local config), then comments you edited yourself in saved drafts (`worklog edit --comment`, last 30 days);
+    the synthetic EXAMPLES when there are none. Wording patterns only: never a fact of a new entry."""
+    out = []
+    for x in ((cfg or {}).get("jira_worklog") or {}).get("description_examples") or []:
+        x = " ".join(str(x or "").split())
+        if x and not line_ok(x) and x not in out:
+            out.append(x)
+    d = common.hp("data", "jira", "worklog-drafts")
+    cutoff = ((_dt.date.fromisoformat(today) if today else _dt.date.today()) - _dt.timedelta(days=30)).isoformat()
+    names = sorted((fn for fn in os.listdir(d) if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.json", fn) and fn[:-5] >= cutoff),
+                   reverse=True) if os.path.isdir(d) else []
+    for fn in names:
+        if len(out) >= STYLE_EXAMPLES_MAX:
+            break
+        dr = common.read_json(os.path.join(d, fn), {}) or {}
+        for e in dr.get("entries") or [] if isinstance(dr, dict) else []:
+            if isinstance(e, dict) and "comment" in (e.get("edited") or []):
+                for ln in str(e.get("comment") or "").split("\n"):
+                    ln = " ".join(ln.split())
+                    if ln and not _TICKET.search(ln) and not line_ok(ln) and ln not in out:
+                        out.append(ln)
+    return out[:STYLE_EXAMPLES_MAX] or list(EXAMPLES)
 
 
 # --------------------------------------------------------------------------- state files
@@ -228,7 +306,15 @@ class JiraWorklog:
     def intervals(self, day, until=None, jira_comments=None):
         """points() with what attribution needs: [{"id", "kind" (turn | commit | bruno | comment), "start", "end",
         "observed" (the turn's `_t`), "explicit" (the ticket you named yourself, `_own`), "ctx" (the working context:
-        the worktree, else the session), "session", "branch", "repo"}]."""
+        the worktree, else the session), "session", "branch", "repo"}]. Read once per JiraWorklog for the same day and
+        window (a day's own build and the next day's carry-over in one range); callers get copies."""
+        key = (day, until, json.dumps(jira_comments, sort_keys=True, default=str) if jira_comments else None)
+        memo = self.__dict__.setdefault("_iv_memo", {})
+        if key not in memo:
+            memo[key] = self._intervals(day, until, jira_comments)
+        return [dict(i) for i in memo[key]]
+
+    def _intervals(self, day, until=None, jira_comments=None):
         start, end = common.day_bounds(day, self.cfg)
         until = min(until or end, end)
         pm = _dt.timedelta(minutes=self.ts["point_minutes"])
@@ -243,25 +329,38 @@ class JiraWorklog:
                     rows.append(json.loads(line))
                 except ValueError:
                     pass
-            sticky = None
+            sticky, named, own, intent = None, None, None, (None, ())
             for r in sorted(rows, key=lambda r: r.get("ts") or ""):
-                if r.get("ticket") and not common.is_placeholder(r["ticket"]):
-                    sticky = r["ticket"]
+                if r.get("event") == "user-prompt":
+                    if r.get("ticket") and not common.is_placeholder(r["ticket"]):
+                        sticky = r["ticket"]  # the session's ticket observed (knowledge), never intent by itself
+                    from .agent import time_intent
+                    kind, t, refs = time_intent(r)
+                    if kind in ("switch", "named"):
+                        named = (t, kind)
+                    if kind:
+                        own, intent = t, (kind, tuple(refs))
+                    elif named and sticky == named[0]:  # a continuation of the ticket you named
+                        own, intent = named[0], (named[1], ())
+                    else:
+                        own, intent = None, (None, ())
                 if sticky or r.get("where") == "home":  # worklog-system sessions without a ticket are not work
                     evs.append({"ts": r.get("ts"), "event": r.get("event"), "session_id": "time:" + fn, "_t": sticky,
-                                "_own": sticky, "_ctx": "time:" + fn})
+                                "_own": own, "_intent": intent[0], "_refs": intent[1], "_ctx": "time:" + fn})
+        evs = [e for e in evs if not e.get("_nav")] if nav_turns(evs) else evs
 
         def key(e):
             sid = e.get("session_id")
             return (e.get("_t"), e.get("_own"), e.get("_ctx") or "session:%s" % sid, sid, e.get("branch") or "",
-                    e.get("repo_root") or "")
+                    e.get("repo_root") or "", e.get("_intent"), tuple(e.get("_refs") or ()))
         iv = [{"kind": "turn", "start": a, "end": b, "observed": k[0], "explicit": k[1], "ctx": k[2], "session": k[3],
-               "branch": k[4], "repo": k[5]} for a, b, k in T.active_intervals(evs, tail, idle, key=key)]
+               "branch": k[4], "repo": k[5], "intent": k[6], "refs": list(k[7])}
+              for a, b, k in T.active_intervals(evs, tail, idle, key=key)]
 
         def before(ts, t, kind):
             if ts and t:
                 iv.append({"kind": kind, "start": ts - pm, "end": ts, "observed": t, "explicit": t, "ctx": None,
-                           "session": None, "branch": "", "repo": ""})
+                           "session": None, "branch": "", "repo": "", "intent": kind, "refs": []})
         dd = self.store.day(day)
         for c in dd.get("commits") or []:
             before(common.parse_ts(c.get("date")), c.get("ticket"), "commit")
@@ -298,18 +397,70 @@ class JiraWorklog:
         return out
 
     # ------------------------------------------------------------------ Jira-aware attribution (worklogattr)
-    def attribution(self, day, until=None, jira_comments=None):
-        """Which Jira ticket gets each measured interval of `day` (worklogattr.Resolver): {"on", "why", "intervals"
-        (rows: ticket, state allocated | held | pending, reason), "final", "blocks" (allocated), "held"}. Reads cached
-        records only: no Jira, Git-host or model call, nothing written."""
+    def _attr_inputs(self):
+        """The evidence the resolver reads, read and indexed once per JiraWorklog (one draft build, one preview, a
+        range) and reused while its files are unchanged: the Jira read (worklogattr.Evidence) and your authored PRs
+        (worklogattr.PRIndex), so a hundred completed-ticket intervals read the PR ledgers once."""
         from . import worklogattr as W
-        on, why = W.state(self.cfg)
+        memo = self.__dict__.setdefault("_attr_memo", {})
+        m, why = W.mode(self.cfg)
+        try:
+            st = os.stat(W.tickets_path())
+            tsig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            tsig = None
+        if memo.get("ev_sig") != (m, why, tsig):
+            memo["ev"] = W.Evidence(self.cfg, blocked=why if m == "blocked" else None)
+            memo["ev_sig"] = (m, why, tsig)
+        d = common.hp("data", "activity")
+        sig = []
+        for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if fn.endswith(".json"):
+                try:
+                    st = os.stat(os.path.join(d, fn))
+                    sig.append((fn, st.st_mtime_ns, st.st_size))
+                except OSError:
+                    continue
+        if memo.get("pr_sig") != tuple(sig):
+            memo["prs"] = W.PRIndex(self.cfg)
+            memo["pr_sig"] = tuple(sig)
+            memo["verified"] = {}
+            self.ledger_reads = getattr(self, "ledger_reads", 0) + 1
+        return memo["ev"], memo["prs"]
+
+    def verified_branch(self, ticket, branch, repo=None):
+        """Your own working branch of `ticket`: a commit of yours recorded on it for that ticket, or a PR of yours from
+        it. A branch whose name merely contains the key is not verified (cached records only)."""
+        from . import worklogattr as W
+        b = W._norm_branch(branch)
+        if not ticket or not b or b.startswith("detached@"):
+            return False
+        _, prs = self._attr_inputs()
+        memo = self.__dict__["_attr_memo"].setdefault("verified", {})
+        k = (ticket, b)
+        if k not in memo:
+            commits = (self.store.ticket(ticket).get("commits") or {}).values()
+            ok = any(isinstance(c, dict) and W._norm_branch(c.get("ref")) == b for c in commits)
+            ok = ok or (bool(prs.by_branch.get(b)) and
+                        common.ticket_from_branch(b, self.cfg.get("ticket_prefixes") or []) == ticket)
+            memo[k] = ok
+        return memo[k]
+
+    def attribution(self, day, until=None, jira_comments=None):
+        """Which Jira ticket gets each measured interval of `day` (worklogattr.Resolver): {"on", "mode", "why",
+        "intervals" (rows: ticket, state allocated | held | pending, reason), "final", "blocks" (allocated), "held"}.
+        "on" is true in modes on and blocked (measured, confirmed-only; blocked leaves every interval pending with the
+        reason). Reads cached records only: no Jira, Git-host or model call, nothing written."""
+        from . import worklogattr as W
+        m, why = W.mode(self.cfg)
         ivs = self.intervals(day, until, jira_comments)
-        if not on:
-            return {"on": False, "why": why, "intervals": ivs}
-        res = W.Resolver(self.cfg, day, cal=load_cal(), carried=self._carried(day)).resolve(ivs)
+        if m == "off":
+            return {"on": False, "mode": m, "why": why, "intervals": ivs}
+        ev, prs = self._attr_inputs()
+        res = W.Resolver(self.cfg, day, ev=ev, prs=prs, cal=load_cal(), carried=self._carried(day),
+                         verify=self.verified_branch).resolve(ivs)
         blocks, held = W.summarize(res["intervals"], T.time_params(self.cfg)[1])
-        res.update(on=True, why="", blocks=blocks, held=held)
+        res.update(on=True, mode=m, why=why, blocks=blocks, held=held)
         return res
 
     def _carried(self, day):
@@ -325,7 +476,9 @@ class JiraWorklog:
                 if d not in memo:
                     try:
                         ivs = self.intervals(d)
-                        memo[d] = W.Resolver(self.cfg, d, cal=load_cal(), carried=None).resolve(ivs)["final"] if ivs else {}
+                        ev, prs = self._attr_inputs()
+                        memo[d] = W.Resolver(self.cfg, d, ev=ev, prs=prs, cal=load_cal(), carried=None,
+                                             verify=self.verified_branch).resolve(ivs)["final"] if ivs else {}
                     except Exception:  # noqa: an earlier day that can't be read carries nothing
                         common.log("agent", "attribution carry-over of %s failed: %s" % (d, traceback.format_exc()))
                         memo[d] = {}
@@ -335,13 +488,12 @@ class JiraWorklog:
         return get
 
     def blocks(self, day, until=None, jira_comments=None, attr=None):
-        """Activity blocks per ticket with their description lines. With Jira-aware attribution on (`attr`, an
-        attribution() result), the blocks are the allocated minutes only, per receiving ticket; a block whose time
-        includes inspecting another branch gets one neutral line saying so (never the other ticket)."""
+        """Activity blocks per ticket with their description lines. With Jira-aware attribution (`attr`, an
+        attribution() result with "on"), the blocks are the allocated minutes only, per receiving ticket, described
+        only by evidence from their allocated windows (measured_lines)."""
         if attr and attr.get("on"):
-            bl = [dict(b) for b in attr["blocks"]]
-        else:
-            bl = T.interval_blocks(self.points(day, until, jira_comments), T.time_params(self.cfg)[1])
+            return self.measured_lines(day, [dict(b, lines=[]) for b in attr["blocks"]])
+        bl = T.interval_blocks(self.points(day, until, jira_comments), T.time_params(self.cfg)[1])
         lines = (self.store.day(day).get("worklog_lines") or {})
         gap = _dt.timedelta(minutes=self.ts["block_gap_minutes"])
         used = set()
@@ -378,11 +530,51 @@ class JiraWorklog:
                     at = same[0]["start"]
                 b = min(same, key=lambda b: abs((b["start"] - at).total_seconds()))
                 b.setdefault("notes", []).append(w["text"])
-        if attr and attr.get("on"):
-            from .worklogattr import INSPECTED_LINE
-            for b in bl:
-                if b.pop("inspected", False) and INSPECTED_LINE not in b["lines"]:
-                    b["lines"].append(INSPECTED_LINE)
+        return bl
+
+    def measured_lines(self, day, bl):
+        """Description evidence for allocated blocks, in work order. A ticket's own worklog lines count only when
+        their window overlaps the block's allocated windows (work that was pending, held or on another day never
+        describes it). Time spent inspecting other work for the ticket is described by that work's lines only when they
+        are plain investigation (inspection_line: no other ticket, no fix, change, test, deployment or PR claim), else
+        by one neutral line. Session notes count only from the allocated windows. Never the ticket's older findings."""
+        from .worklogattr import INSPECTED_LINE
+        dd = self.store.day(day)
+        lines = dd.get("worklog_lines") or {}
+        slack = _dt.timedelta(minutes=2)
+
+        def overlaps(ln, wins):
+            f = common.parse_ts(ln.get("from"))
+            to = common.parse_ts(ln.get("to")) or f
+            return bool(f) and any(f <= e + slack and to >= s - slack for s, e in wins)
+        for b in bl:
+            t = b["ticket"]
+            wins = b.get("alloc") or [(b["start"], b["end"])]
+            got = [(common.parse_ts(ln["from"]), ln["line"]) for ln in lines.get(t) or [] if overlaps(ln, wins)]
+            for s, e, obs in b.get("inspected") or []:
+                found = False
+                for o in obs:
+                    for ln in lines.get(o) or []:
+                        good = inspection_line(ln.get("line"), t) if overlaps(ln, [(s, e)]) else None
+                        if good:
+                            got.append((common.parse_ts(ln["from"]), good))
+                            found = True
+                if not found and not any(f and s - slack <= f <= e + slack for f, _ in got):
+                    got.append((s, INSPECTED_LINE))
+            got.sort(key=lambda p: p[0] or b["start"])
+            for _, ln in got:
+                if ln not in b["lines"]:
+                    b["lines"].append(ln)
+            if not lines.get(t):
+                for w in ((dd.get("tickets") or {}).get(t) or {}).get("what_i_did") or []:
+                    try:
+                        hh, mm = map(int, (w.get("time") or "").split(":"))
+                        at = common.workday_instant(day, "%02d:%02d" % (hh, mm), self.cfg)
+                    except ValueError:
+                        continue
+                    if w.get("text") and any(s - slack <= at <= e + slack for s, e in wins):
+                        b.setdefault("notes", []).append(w["text"])
+            b.pop("inspected", None)
         return bl
 
     # ------------------------------------------------------------------ descriptions (§3)
@@ -397,16 +589,19 @@ class JiraWorklog:
                     return cand
         return "Worked on %s." % ticket
 
-    def describe(self, entries, condense="model", facts=None, day=None):
+    def describe(self, entries, condense="model", facts=None, day=None, measured=False):
         """Fill e['desc']: manual text | single line | joined lines (<= 30 words) | a condensed line when notes need
-        condensing or Jira facts of the day (my comments, status moves) belong in an entry.
+        condensing or Jira facts of the day (my comments, my status moves) belong in an entry.
         condense: "model" (True) = cached condensed lines, one batched model call for the rest (then cached) |
         "cache" = cached lines only; an entry still to condense keeps its joined text and gets pending_condense |
-        False = no condensing. The cache (per `day`) is keyed by a hash of each entry's condense input."""
+        False = no condensing. The cache (per `day`) is keyed by a hash of each entry's condense input.
+        measured (Jira-aware attribution): only the entry's own allocated evidence describes it. A condensed line that
+        claims more than that evidence (unsupported_claims) is not used, and an entry with nothing to describe it gets
+        ADD_DESCRIPTION and needs_description (never the ticket's older findings: fallback() is the earlier mode's)."""
         if condense is True:
             condense = "model"
         jf = self._facts_per_entry(entries, facts)
-        need = []
+        need, evidence = [], {}
         for i, e in enumerate(entries):
             if e.get("manual"):
                 e["desc"] = e.get("text") or ""
@@ -415,11 +610,12 @@ class JiraWorklog:
             for l in e.get("lines") or []:
                 if l not in ls:
                     ls.append(l)
+            evidence[i] = " | ".join(ls + list(e.get("notes") or []) + list(jf.get(i) or []))
             if not ls and e.get("notes"):
-                e["desc"] = self.fallback(e["ticket"])
+                e["desc"] = "" if measured else self.fallback(e["ticket"])
                 need.append((i, e["ticket"], [common.truncate(x, 600) for x in e["notes"][:6]]))
             elif not ls:
-                e["desc"] = self.fallback(e["ticket"])
+                e["desc"] = "" if measured else self.fallback(e["ticket"])
                 if jf.get(i):
                     need.append((i, e["ticket"], []))
             elif len(ls) == 1 and not jf.get(i):
@@ -443,22 +639,31 @@ class JiraWorklog:
                 hit = lines.get(_row_key(rows[i]))
                 if not isinstance(hit, dict):
                     missing.append(i)
-                elif hit.get("text"):  # a cached "text": null = the model gave nothing usable: the joined text stays
-                    entries[i]["desc"] = hit["text"]
+                elif hit.get("text") and not (measured and unsupported_claims(hit["text"], evidence[i])):
+                    entries[i]["desc"] = hit["text"]  # a cached "text": null = nothing usable: the joined text stays
             if missing and condense == "model":
-                self._condense(entries, rows, missing, lines, day)
+                self._condense(entries, rows, missing, lines, day, evidence if measured else None)
             elif missing:
                 for i in missing:
                     entries[i]["pending_condense"] = True
         for e in entries:
-            if not e.get("manual") and line_ok(e.get("desc"), e["ticket"]):
-                e["desc"] = self.fallback(e["ticket"])
+            if e.get("manual"):
+                continue
+            if line_ok(e.get("desc"), e["ticket"]):
+                e["desc"] = "" if measured else self.fallback(e["ticket"])
+            if measured and not e["desc"]:
+                e["desc"], e["needs_description"] = ADD_DESCRIPTION, True
         return entries
 
-    def _condense(self, entries, rows, missing, lines, day):
-        """One batched model call for the entries in `missing`; every answer (or "nothing usable") is cached."""
+    def _condense(self, entries, rows, missing, lines, day, evidence=None):
+        """One batched model call for the entries in `missing`; every answer (or "nothing usable") is cached. Your own
+        wording (style_examples) leads the input as examples only. With `evidence` (measured mode) an answer that
+        claims more than its entry's evidence is rejected like a malformed one."""
         try:
-            stdin = "\n".join("%d. %s" % (i, rows[i]) for i in missing)
+            ex = style_examples(self.cfg, day)
+            head = "Style examples (wording only; take no facts from them):\n%s\n\nEntries:\n" % "\n".join(
+                "- " + x for x in ex)
+            stdin = head + "\n".join("%d. %s" % (i, rows[i]) for i in missing)
             out, cost = extract.call_claude("worklog_condense", stdin, self.cfg, timeout=180)
             self.condense_calls += 1
             self._cost("describe", cost)
@@ -471,6 +676,9 @@ class JiraWorklog:
             if not (isinstance(k, int) and k in missing):
                 continue
             why = line_ok(d.get("text"), entries[k]["ticket"])
+            if not why and evidence is not None:
+                extra = unsupported_claims(d.get("text"), evidence.get(k, ""))
+                why = "claims %s the evidence doesn't show" % ", ".join(extra) if extra else None
             if why:
                 common.log("agent", "condensed line rejected (%s): %s" % (why, common.truncate(d.get("text"), 200)))
             else:
@@ -487,13 +695,14 @@ class JiraWorklog:
             common.log("agent", "condense cache not written: " + traceback.format_exc())
 
     def _facts_per_entry(self, entries, facts):
-        """Jira facts of the day -> {entry index: ["comment (RCA ...): <snippet>", "moved to READY FOR TESTING"]}"""
+        """Jira facts of the day -> {entry index: ["my comment: <snippet>", "status moved to READY FOR TESTING"]}.
+        Only what you did: your comments and your own status moves (a move by someone else is not your work)."""
         out = {}
         if not facts:
             return out
         items = [(f["ticket"], f["time"], "my comment: " + common.truncate(f.get("text") or "", 160)) for f in facts.get("comments") or []]
-        items += [(f["ticket"], f["time"], "status moved to %s%s" % (f.get("to"), "" if f.get("mine") else " (by someone else)"))
-                  for f in facts.get("status_changes") or []]
+        items += [(f["ticket"], f["time"], "status moved to %s" % f.get("to"))
+                  for f in facts.get("status_changes") or [] if f.get("mine")]
         for t, ts, text in items:
             cand = [i for i, e in enumerate(entries) if e["ticket"] == t and not e.get("manual")]
             if not cand:
@@ -583,16 +792,18 @@ class JiraWorklog:
                 fx = facts_at = None
         already = []
         if fx:
-            attr = self.attribution(day, until, fx.get("comments"))
-            bl = self.blocks(day, until, fx.get("comments"), attr=attr)
+            if fx.get("comments"):  # my Jira comments are activity too: decide again with them (else nothing changed)
+                attr = self.attribution(day, until, fx.get("comments"))
+                bl = self.blocks(day, until, fx.get("comments"), attr=attr)
             per = {}
             for w in fx.get("worklogs") or []:
                 per[w["ticket"]] = per.get(w["ticket"], 0) + int(w.get("minutes") or 0)
             already = sorted(per.items())
 
-        def fill(entries):
-            self.describe(entries, condense=condense, facts=fx, day=day)
         measured = bool(attr.get("on"))
+
+        def fill(entries):
+            self.describe(entries, condense=condense, facts=fx, day=day, measured=measured)
         res = T.compose(day, send_day, bl, manual, cal, self.ts, already=already, correction=correction, describe=fill,
                         placeholders=common.placeholder_tickets(self.cfg), measured=measured,
                         held=attr.get("held") if measured else None)
@@ -612,7 +823,8 @@ class JiraWorklog:
                     common.log("agent", "delivery check block failed: " + traceback.format_exc())
         res.update(facts=bool(fx), facts_at=facts_at, facts_source=source, blocks=bl,
                    pending_condense=any(e.get("pending_condense") for e in res.get("entries") or []),
-                   attribution={"on": measured, "why": attr.get("why") or "", "held": attr.get("held") or [],
+                   attribution={"on": measured, "mode": attr.get("mode") or ("on" if measured else "off"),
+                                "why": attr.get("why") or "", "held": attr.get("held") or [],
                                 "intervals": [_attr_row(r) for r in attr.get("intervals") or []] if measured else []})
         return res
 
@@ -757,7 +969,8 @@ class JiraWorklog:
                "jira_facts": res.get("facts", False), "jira_facts_at": res.get("facts_at")}
         if res["kind"] == "message":
             sh["entries"] = [{k: (v.isoformat() if isinstance(v, _dt.datetime) else v) for k, v in e.items()
-                              if k in ("ticket", "minutes", "start_hhmm", "desc", "manual", "known")} for e in res["entries"]]
+                              if k in ("ticket", "minutes", "start_hhmm", "desc", "manual", "known", "needs_description")}
+                             for e in res["entries"]]
             sh["tracked"], sh["target"] = res.get("tracked"), res.get("target")
         sh.setdefault("versions", []).append(ver)
         sh["status"] = "composed"
@@ -794,6 +1007,45 @@ class JiraWorklog:
                     day, sh["attempts"], (r.get("error") or "")[:120])
         save_sheet(day, sh)
         return sh
+
+
+# --------------------------------------------------------------------------- navigation-only turns
+
+_NAV = re.compile(r"^\s*(?:cd\s+\S+|git\s+(?:-C\s+\S+\s+)?(?:checkout|switch|branch(?!\s+(?:-[dDmMcC]\b|--(?:delete|move|copy)\b))|status|fetch|worktree\s+list|"
+                  r"remote(?:\s+-v)?|rev-parse\s+--abbrev-ref|stash\s+list)\b(?:(?!\s--(?:\s|$))[^;&|])*)\s*$", re.I)
+
+
+def nav_command(cmd):
+    """True for a shell command that only moves between or lists branches (checkout, switch, branch, status,
+    fetch...): every part of a chain must be one."""
+    parts = [p for p in re.split(r"&&|\|\||;", str(cmd or "")) if p.strip()]
+    return bool(parts) and all(_NAV.match(p) for p in parts)
+
+
+def nav_turns(evs):
+    """Mark (`_nav`) the events of turns that only checked out, switched or listed branches: a prompt whose every tool
+    call is a nav_command (at least one). A checkout, a branch listing or an open window alone adds no time.
+    -> the number of turns marked."""
+    per = {}
+    for e in evs:
+        if e.get("event") not in ("session-start", "session-end") and e.get("ts") and not e.get("_time"):
+            per.setdefault(e.get("session_id"), []).append(e)
+    n = 0
+    for lst in per.values():
+        lst.sort(key=lambda e: str(e.get("ts")))
+        turns = []
+        for e in lst:
+            if e.get("event") == "user-prompt" or not turns:
+                turns.append([])
+            turns[-1].append(e)
+        for t in turns:
+            tools = [e for e in t if e.get("event") in ("post-tool", "pre-tool")]
+            if tools and all((e.get("payload") or {}).get("tool") in ("Bash", "PowerShell") and
+                             nav_command(((e.get("payload") or {}).get("input") or {}).get("command")) for e in tools):
+                for e in t:
+                    e["_nav"] = True
+                n += 1
+    return n
 
 
 # --------------------------------------------------------------------------- delivery check (branch tracking)
@@ -865,7 +1117,8 @@ def preview_view(res, ts):
         desc = e.get("desc") or ""
         entries.append({"ticket": e.get("ticket"), "start": e.get("start_hhmm") or "", "minutes": m,
                         "duration": T.jira_dur(m), "description": redact(desc, mode="public") if msg else desc,
-                        "manual": bool(e.get("manual")), "pending_condense": bool(e.get("pending_condense"))})
+                        "manual": bool(e.get("manual")), "pending_condense": bool(e.get("pending_condense")),
+                        "needs_description": bool(e.get("needs_description"))})
     at = res.get("facts_at")
     return {"kind": res.get("kind"), "reason": res.get("reason"), "text": res.get("text") or "", "note": res.get("note") or "",
             "target": res.get("target"), "tracked": res.get("tracked") or {}, "day_kind": res.get("day_kind"),
@@ -874,6 +1127,14 @@ def preview_view(res, ts):
             "facts_as_of": ("Jira data as of %s" % common.hhmm(at)) if at else "",
             "pending_condense": bool(res.get("pending_condense")), "condensed": not res.get("pending_condense"),
             "measured": bool(res.get("measured")), "attribution": res.get("attribution") or {"on": False}}
+
+
+def previews(days):
+    """preview() of each day in `days` from one Agent: the inputs every day shares (the Jira record, the PR index,
+    the earlier days' carry-over) are read and resolved once for the range. -> {day: preview_view()}."""
+    from . import agent as agentmod
+    a = agentmod.Agent()
+    return {d: preview_view(a.jwl.preview(d), a.jwl.ts) for d in days}
 
 
 def preview(day, with_blocks=False):

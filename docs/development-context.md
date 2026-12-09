@@ -64,6 +64,22 @@ Unreleased: the Jira jobs resolve the existing Claude Code server that runs the 
 
 Unreleased: Jira-aware worklog attribution (`worklogattr.py`) keeps the ticket a turn is about (`_t`, knowledge) apart from the ticket whose Jira worklog gets its minutes. `agent.attribute` adds `_own` (a ticket you named in your own words, or its continuation) and `_ctx` (the worktree); `JiraWorklog.intervals` carries both; `Resolver` decides per working context from cached evidence only (`data/jira/_worklog/tickets.json` from the `jira-worklog-tickets` job, the activity PR ledgers, `active:` picks in the calendar). `timesheet.compose(measured=True)` makes the entries from allocated minutes without padding; `jirapost` builds the draft from a fresh preview and reconciles saved drafts. See [Jira-aware attribution](worklog-planning.md#jira-aware-attribution).
 
+Unreleased (attribution pipeline): `worklogattr.mode` is on | blocked | off; blocked (no confirmed Jira account or no
+development status) keeps everything measured and pending, never the per-turn estimate (`measured()` = not off).
+`common.worklog_intent` reads only your own words (outside pasted content, code and links) as switch | named |
+reference; `agent.attribute` carries it as `_intent`/`_refs`, also for time-only rows (`common.time_row_ticket`, used
+by the hook without importing `agent`). `agent.dedupe_recovered` drops transcript copies of hooked events. A branch
+selects a ticket only when verified (`JiraWorklog.verified_branch`: your recorded commit on that ref, or your PR from
+it). `Evidence.cut_points` and `worklogattr.split_at` decide a turn in parts at status/assignee changes, the read time
+and picks; `active:` picks carry an optional worktree (`ctx`). `PRIndex` indexes your authored PRs once per build
+(`JiraWorklog._attr_inputs` caches it and the Jira record by file signature; `ledger_reads` counts rebuilds of it).
+`jiraworklog.nav_turns` gives branch-only turns zero minutes; `measured_lines` describes an entry only from evidence
+overlapping its allocated windows, and `describe(measured=True)` rejects claims the evidence lacks
+(`unsupported_claims`) and marks an evidence-free entry `needs_description` (draft `needs_comment`; the post skips it).
+`jirapost.post_one` reports `unknown` when Jira's answer may be lost; `parse_existing` marks a worklog's author
+(`mine`), so a colleague's worklog is never a duplicate. Acceptance tests: `tests/test_worklog_pipeline.py`; the
+benchmark: `scripts/bench_worklog.py`.
+
 The `/cg:trace` command applies the same ticket visibility check as `/cg:ticket` and `/cg:branches` before reading saved database evidence.
 
 `/cg:check` rejects malformed ticket arguments before invoking the branch-check engine, preventing a mistyped ticket from becoming an all-ticket check.

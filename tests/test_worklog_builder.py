@@ -43,6 +43,9 @@ class BuilderCase(AgentCase):
         jiraworklog.delivery_block = lambda store, tickets: "Delivery check\n• ABC-1: not in qa yet."
         cfg = common.read_json(common.wl("config.json"))
         cfg["mcp"]["jira"]["enabled"] = True
+        # these tests drive the evening estimate: Jira-aware attribution is turned off explicitly (with it on and no
+        # confirmed Jira account the worklog would be blocked: tests/test_worklog_pipeline.py AC07)
+        cfg.setdefault("jira_worklog", {}).setdefault("attribution", {})["enabled"] = False
         common.write_json(common.wl("config.json"), cfg)
         clear_caches()
 

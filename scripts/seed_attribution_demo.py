@@ -1,6 +1,6 @@
 """Seed a throwaway data home with the branch-switch example of Jira-aware attribution (synthetic data only).
 
-    python scripts/seed_attribution_demo.py [--home .dev-attr-demo] [--day 2026-11-04]
+    python scripts/seed_attribution_demo.py [--home .dev-attr-demo] [--day 2026-11-04] [--scenario branch-switch|ac01]
 
 Writes, into a NEW folder inside this checkout (it refuses anything else):
   .worklog/config.json            ticket prefix ABC, the Jira MCP marked on (no job is ever run here), a confirmed
@@ -12,6 +12,12 @@ Writes, into a NEW folder inside this checkout (it refuses anything else):
 
 Then, with CHITRAGUPTA_HOME pointing at that folder, `hooks/run.py cli worklog show <day>` (what /cg:worklog runs)
 shows the draft: ABC-1001 1h 30m, no ABC-1002 entry. Nothing here calls Jira, a Git host, Slack or a model.
+
+--scenario ac01 (acceptance scenario AC-01) words the middle turn as a comparison that names ABC-1002 first ("Check
+ABC-1002 to confirm how the validation works for ABC-1001.") and adds the day's worklog lines
+(data/days/<yyyy>/<day>.json): two for ABC-1001, and for ABC-1002 one plain investigation line and one claim ("Fixed
+the rule engine and raised a PR for ABC-1002."). The draft is one ABC-1001 entry of 1h 30m whose comment describes the
+comparison and carries no ABC-1002 key or claim.
 """
 import argparse
 import datetime as dt
@@ -49,6 +55,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--home", default=os.path.join(ROOT, ".dev-attr-demo"))
     p.add_argument("--day", default="2026-11-04")
+    p.add_argument("--scenario", choices=("branch-switch", "ac01"), default="branch-switch")
     a = p.parse_args(argv)
     home = os.path.abspath(a.home)
     if os.path.commonpath([home, ROOT]) != ROOT or home == ROOT:
@@ -65,11 +72,28 @@ def main(argv=None):
                     "jira_projects": ["ABC"]},
         "jira_worklog": {"attribution": {"dev_statuses": ["In Development"],
                                          "completed_statuses": ["Development Completed"]}}})
-    rows = (turn("s1", day, 10, 0, 50, "feature/ABC-1001-cache", "Start the cache expiry change for the order list.", repo)
-            + turn("s1", day, 10, 50, 25, "feature/ABC-1002-evict",
-                   "Check out their branch and see how eviction is done there.", repo)
-            + turn("s1", day, 11, 15, 15, "feature/ABC-1001-cache", "Back on my branch: apply the same approach here.",
-                   repo))
+    if a.scenario == "ac01":
+        rows = (turn("s1", day, 10, 0, 50, "feature/ABC-1001-validation", "Start the order form validation change.", repo)
+                + turn("s1", day, 10, 50, 25, "feature/ABC-1002-rules",
+                       "Check ABC-1002 to confirm how the validation works for ABC-1001.", repo)
+                + turn("s1", day, 11, 15, 15, "feature/ABC-1001-validation", "Apply the missing check here.", repo))
+
+        def ln(h, m, h2, m2, text):
+            return {"from": at(day, h, m).isoformat(timespec="seconds"),
+                    "to": at(day, h2, m2).isoformat(timespec="seconds"), "line": text}
+        write(os.path.join(home, "data", "days", day[:4], day + ".json"), {"date": day, "worklog_lines": {
+            "ABC-1001": [ln(10, 0, 10, 45, "Updated the order form validation."),
+                         ln(11, 15, 11, 28, "Added the missing check to the order form.")],
+            "ABC-1002": [ln(10, 50, 11, 10, "Checked how the validation works on a related branch and identified the "
+                                            "missing check."),
+                         ln(10, 52, 11, 12, "Fixed the rule engine and raised a PR for ABC-1002.")]}})
+    else:
+        rows = (turn("s1", day, 10, 0, 50, "feature/ABC-1001-cache", "Start the cache expiry change for the order list.",
+                     repo)
+                + turn("s1", day, 10, 50, 25, "feature/ABC-1002-evict",
+                       "Check out their branch and see how eviction is done there.", repo)
+                + turn("s1", day, 11, 15, 15, "feature/ABC-1001-cache", "Back on my branch: apply the same approach here.",
+                       repo))
     write(os.path.join(home, ".worklog", "raw", day, "s1.jsonl"), lines=rows)
     write(os.path.join(home, "data", "jira", "_worklog", "tickets.json"), {
         "v": 1, "read_at": at(day, 19, 0).isoformat(timespec="seconds"), "binding": "jira-me", "error": None,

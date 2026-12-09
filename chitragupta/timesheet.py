@@ -23,7 +23,17 @@ def settings(cfg):
     out = dict(DEFAULTS)
     for k, v in ((cfg or {}).get("jira_worklog") or {}).items():
         out[k] = dict(DEFAULTS[k], **v) if isinstance(v, dict) and isinstance(DEFAULTS.get(k), dict) else v
+    out["day_starts_at"] = (cfg or {}).get("day_starts_at") or "04:00"  # the work-day boundary (common.day_offset)
     return out
+
+
+def at_clock(day, hhmm, ts=None):
+    """The moment of "HH:MM" on work day `day`: before the work-day boundary is after midnight (the next date)."""
+    h, m = map(int, hhmm.split(":"))
+    d = _dt.date.fromisoformat(day)
+    if ts and h * 60 + m < mins(ts.get("day_starts_at") or "00:00"):
+        d += _dt.timedelta(days=1)
+    return _dt.datetime.combine(d, _dt.time(h, m)).astimezone()
 
 
 # --------------------------------------------------------------------------- formatting
@@ -310,17 +320,37 @@ def allocate(blocks, manual, target, step=30, max_entries=6, unassigned_ticket=N
     return merge_consecutive(items)
 
 
+def _overlap_minutes(wins, others):
+    tot = 0.0
+    for a, b in wins:
+        for c, d in others:
+            lo, hi = max(a, c), min(b, d)
+            if hi > lo:
+                tot += (hi - lo).total_seconds() / 60
+    return tot
+
+
 def measured_entries(blocks, manual, already=None):
     """Jira-aware attribution's entries: one per ticket, its allocated minutes as measured (whole minutes, rounded
     down per ticket), at its first real start. Nothing is stretched to a target, spread from other time, rounded up to
-    a step or moved to a placeholder ticket. Minutes already logged in Jira that day (`already`) are taken off the
-    ticket's entry. Manual time entries stay as you wrote them. -> entries in work order."""
+    a step or moved to a placeholder ticket. Minutes already logged in Jira that day by you (`already`) are taken off
+    the ticket's entry. Manual time entries stay as you wrote them, and a manual entry with a start takes its window's
+    automatic minutes away from every ticket (each minute counts once). -> entries in work order."""
     import math
     per, order = {}, []
+    mwins = [(m["start_dt"], m["start_dt"] + _dt.timedelta(minutes=int(m["minutes"]))) for m in manual or []
+             if m.get("start_dt") and int(m.get("minutes") or 0) > 0]
     for b in blocks:
         t = b.get("ticket")
         if not t or float(b.get("minutes") or 0) <= 0:
             continue
+        if mwins:
+            wins = b.get("alloc") or b.get("spans") or ([(b["start"], b["end"])] if b.get("start") else [])
+            cut = min(float(b["minutes"]), _overlap_minutes(wins, mwins))
+            if cut > 0:
+                b = dict(b, minutes=float(b["minutes"]) - cut)
+                if b["minutes"] <= 1e-6:
+                    continue
         if t not in per:
             per[t] = {"ticket": t, "minutes": 0.0, "manual": False, "lines": [], "notes": [], "start": b.get("start"),
                       "known": b.get("start") is not None, "spans": []}
@@ -422,7 +452,10 @@ _DUR = r"(?:\d+(?:\.\d+)?\s*h(?:\s*\d+\s*m)?|\d+\s*m)"
 DIRECTIVE = re.compile(r"^\s*(?:[-*]\s*)?(time|leave|half-day|holiday|workday|clear|resend|active)\s*:\s*(.*)$", re.I)
 MARKS = ("leave", "half_day", "holiday", "workday")  # the calendar marks a clear: line removes
 _TIME = re.compile(r"^(?:(" + _DATE + r")\s+)?(?:(\d{1,2}:\d{2})\s+)?(" + _DUR + r")\s+([A-Za-z][A-Za-z0-9]{1,9}-\d+)\s*:?\s*(.*)$", re.I)
-_ACTIVE = re.compile(r"^(?:(" + _DATE + r")\s+)?(?:(\d{1,2}:\d{2})\s+)?([A-Za-z][A-Za-z0-9]{1,9}-\d+)\s*$")
+# `active: [day] [HH:MM] KEY [in <worktree>]`: the worktree scopes the pick to that working context (/cg:log adds the
+# folder it runs in); without it the pick applies to every context of the day
+_ACTIVE = re.compile(r"^(?:(" + _DATE + r")\s+)?(?:(\d{1,2}:\d{2})\s+)?([A-Za-z][A-Za-z0-9]{1,9}-\d+)"
+                     r"(?:\s+in\s+(\S.*?))?\s*$")
 
 
 def parse_dur(s):
@@ -467,7 +500,7 @@ def parse_directive(line, today):
         if not t:
             return {"kind": "invalid", "line": line}
         return {"kind": "active", "days": [t.group(1) or today], "start": t.group(2) and t.group(2).zfill(5),
-                "ticket": t.group(3).upper()}
+                "ticket": t.group(3).upper(), "ctx": (t.group(4) or "").strip() or None}
     days, tail = _dates(rest)
     if not days:
         return {"kind": "invalid", "line": line}
@@ -482,6 +515,8 @@ def apply_directive(cal, d):
     if kind == "active":
         lst = cal.setdefault("active", {}).setdefault(d["days"][0], [])
         rec = {"ticket": d["ticket"], "start": d.get("start")}
+        if d.get("ctx"):
+            rec["ctx"] = d["ctx"]
         if rec not in lst:
             lst.append(rec)
     elif kind == "time":
@@ -618,7 +653,7 @@ def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, corre
         return {"kind": "none", "reason": kind}
     for m in manual:
         if m.get("start"):
-            m["start_dt"] = _dt.datetime.combine(_dt.date.fromisoformat(day), _dt.time(*map(int, m["start"].split(":")))).astimezone()
+            m["start_dt"] = at_clock(day, m["start"], ts)
     already = [(t, m) for t, m in (already or []) if m > 0]
     entries = measured_entries(blocks, manual, already)
     for e in entries:

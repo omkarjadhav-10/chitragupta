@@ -34,7 +34,10 @@ class Base(Isolated, unittest.TestCase):
         common.write_json(common.hp("data", "timesheets", DAY + ".json"), {"day": DAY, "status": "sent", "entries": ROWS})
 
     def write_cfg(self, post=True, jira=True):
+        # these tests drive the draft/post machinery from a composed evening sheet: Jira-aware attribution is turned
+        # off explicitly (with it on and no confirmed Jira account, the draft would be blocked: test_worklog_pipeline)
         write_config(self.home, {"ticket_prefixes": ["ABC"],
+                                 "jira_worklog": {"attribution": {"enabled": False}},
                                  "mcp": {"jira": {"enabled": jira, "worklog_post": post}}})
 
     def cfg(self):
