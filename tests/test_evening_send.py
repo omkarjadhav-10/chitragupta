@@ -102,6 +102,149 @@ class SendSchedule(AgentCase):
         self.agent().jwl.tick()
         self.assertEqual(len(self.sent), 1)
 
+    def _stop_sends(self):
+        """slack.send that hands the text over, then the run is killed (Task Scheduler's limit, a shutdown)."""
+        from chitragupta import jiraworklog, slack
+        handed = []
+
+        def killed(cfg, text, health=None):
+            handed.append(text)
+            raise SystemExit("killed")
+        orig = slack.send
+        slack.send = jiraworklog.slack.send = killed
+        return handed, lambda: setattr(slack, "send", orig) or setattr(jiraworklog.slack, "send", orig)
+
+    def _stopped_early_resend(self):
+        from chitragupta import jiraworklog
+        self.raw(D, "ABC-1", 11, 0, n=20)
+        self.clock(D, 14, 0)
+        handed, undo = self._stop_sends()
+        a = self.agent()
+        a.jwl.handle_inbox({"text": "resend: " + D})
+        with self.assertRaises(SystemExit):
+            a.jwl.tick()
+        undo()
+        self.assertEqual(len(handed), 1)
+        self.assertEqual(jiraworklog.load_sheet(D)["status"], "composed")
+
+    def _evening_follows(self):
+        from chitragupta import jiraworklog
+        sh = jiraworklog.load_sheet(D)
+        self.assertNotIn("status", sh)  # still owed its evening message
+        self.raw(D, "ABC-2", 16, 30, n=20, sid="s2")
+        self.clock(D, 20, 5)
+        self.agent().jwl.tick()
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("ABC-2", self.sent[1])
+        sh = jiraworklog.load_sheet(D)
+        self.assertEqual(sh["status"], "sent")
+        self.assertNotIn("early_resend", sh)
+        self.clock(D, 21, 0)
+        self.agent().jwl.tick()
+        self.assertEqual(len(self.sent), 2)
+
+    def test_a_stopped_early_resend_read_again_keeps_the_evening_message(self):
+        """evening#2 (B): the next tick reads the same resend: line again; the 20:00 message still goes out."""
+        self._stopped_early_resend()
+        self.clock(D, 14, 5)
+        a = self.agent()
+        a.jwl.handle_inbox({"text": "resend: " + D})
+        a.jwl.tick()
+        self.assertEqual(len(self.sent), 1)
+        self._evening_follows()
+
+    def test_a_second_early_resend_after_a_stopped_one_keeps_the_evening_message(self):
+        """evening#2 (C): Send again pressed at 16:00 after the 14:00 one stopped mid-send."""
+        self._stopped_early_resend()
+        self.clock(D, 16, 0)
+        a = self.agent()
+        self.assertNotIn(D, [d for d, _ in a.jwl.due_days()])  # not due before send_at without a request
+        a.jwl.handle_inbox({"text": "resend: " + D})
+        a.jwl.tick()
+        self.assertEqual(len(self.sent), 1)
+        self._evening_follows()
+
+    def test_a_stopped_early_resend_with_no_new_request_sends_at_send_at(self):
+        from chitragupta import jiraworklog
+        self._stopped_early_resend()
+        self.clock(D, 20, 5)
+        a = self.agent()
+        self.assertEqual(a.jwl.due_days(), [(D, "first")])
+        a.jwl.tick()
+        self.assertEqual(len(self.sent), 1)
+        sh = jiraworklog.load_sheet(D)
+        self.assertEqual((sh["status"], sh.get("attempts")), ("sent", 0))
+        self.assertNotIn("interrupted", a.health["jira_worklog"])
+
+    def test_a_send_stopped_every_time_gives_up_after_four_retries(self):
+        """evening#5: the first send and each retry are killed after Slack got the text: 4 retries, then none."""
+        from chitragupta import jiraworklog
+        self.raw(D, "ABC-1", 11, 0, n=20)
+        handed, undo = self._stop_sends()
+        self.addCleanup(undo)
+        warn = None
+        for k in range(12):  # 20:05 .. 22:50, every 15 minutes
+            mins = 5 + 15 * k
+            self.clock(D, 20 + mins // 60, mins % 60)
+            a = self.agent()
+            try:
+                a.jwl.tick()
+            except SystemExit:
+                warn = a.health["jira_worklog"].get("send_warning") or warn
+        self.assertEqual(len(handed), 5)
+        sh = jiraworklog.load_sheet(D)
+        self.assertEqual((sh["status"], sh["attempts"]), ("composed", 4))
+        self.assertEqual([v["why"] for v in sh["versions"]], ["first", "retry", "retry", "retry", "retry"])
+        self.assertNotIn(D, [d for d, _ in self.agent().jwl.due_days()])
+        self.assertIn("may not have been sent", warn)
+
+    def test_a_request_whose_compose_keeps_failing_is_dropped_after_four_tries(self):
+        """evening#5: a resend: that can't be composed is tried 4 times, then dropped; the sent day is left alone."""
+        from chitragupta import jiraworklog
+        self.raw(D, "ABC-1", 11, 0, n=20)
+        self.clock(D, 20, 5)
+        self.agent().jwl.tick()
+        self.assertEqual(len(self.sent), 1)
+        self.clock(D, 21, 0)
+        self.agent().jwl.handle_inbox({"text": "resend: " + D})
+        tries = []
+        for k in range(5):
+            self.clock(D, 21, 5 + 5 * k)
+            a = self.agent()
+            real = a.jwl.build
+
+            def build(day, *x, **kw):
+                if day == D:
+                    tries.append(day)
+                    raise ValueError("cannot compose")
+                return real(day, *x, **kw)
+            a.jwl.build = build
+            a.jwl.tick()
+            sh = jiraworklog.load_sheet(D)
+            if k < 3:
+                self.assertEqual(sh.get("request_attempts"), k + 1)
+            else:
+                self.assertNotIn("resend", sh)
+                self.assertNotIn("request_attempts", sh)
+            if k == 3:
+                self.assertIn("could not be composed", a.health["jira_worklog"]["send_warning"])
+        self.assertEqual(len(tries), 4)
+        sh = jiraworklog.load_sheet(D)
+        self.assertEqual((sh["status"], sh["attempts"]), ("sent", 0))
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_resend_of_the_oldest_day_just_before_the_day_turns_warns(self):
+        """evening#1: the window moves on at day_starts_at, before the next tick reads the line."""
+        from chitragupta import jiraworklog
+        first, today = jiraworklog.late_window(D)
+        self.clock(D, 23, 0)
+        self.assertIsNone(jiraworklog.request_resend(first, "r1")["warning"])
+        nxt = (__import__("datetime").date.fromisoformat(D) + __import__("datetime").timedelta(days=1)).isoformat()
+        self.clock(nxt, 6, 55)  # still work day D (day_starts_at 07:00 here)
+        res = jiraworklog.request_resend(first, "r2")
+        self.assertIn("leaves the resend window at 07:00", res["warning"])
+        self.assertIsNone(jiraworklog.request_resend(today, "r3")["warning"])
+
     def test_time_for_a_day_that_had_no_message(self):
         """compose#11: a weekend day with nothing tracked (status none) gets its message once time is logged."""
         from chitragupta import common, jiraworklog

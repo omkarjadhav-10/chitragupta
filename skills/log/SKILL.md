@@ -54,7 +54,9 @@ matches (`untime: 2026-10-16 18:30 1h ABC-1234`). To change a `time:` entry, rem
 right one with `time:`.
 
 `resend:` before today's evening message has gone out sends the day so far; the evening message still follows at
-the usual time. A day older than the last 3 days (`jira_worklog.late_days`) or a later day is refused.
+the usual time, even when that early send was cut off. A day older than the last 3 days (`jira_worklog.late_days`) or a
+later day is refused. The oldest of those days leaves the window when the next work day starts (`day_starts_at`); a
+resend of it in the last 15 minutes before that gets a note that the next tick may no longer send it.
 
 This records a local adjustment for the evening draft; it does not log time in Jira. For a request to reconstruct
 several days without explicit ticket/time details, ask for an evidence-backed retrospective plan through the

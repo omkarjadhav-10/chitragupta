@@ -50,6 +50,12 @@ class PreviewActions(td.Base):
         self.assertFalse(actions.worklog_resend({"day": day, "request_id": "r2"})[1]["duplicate"])
         lines = [l for l in common.read_text(common.hp("inbox.md")).splitlines() if l.strip() == "resend: " + day]
         self.assertEqual(len(lines), 2)
+        from chitragupta import jiraworklog
+        old = (_dt.date.fromisoformat(jiraworklog.late_window()[0]) - _dt.timedelta(days=1)).isoformat()
+        code, body = actions.worklog_resend({"day": old, "request_id": "r3"})  # outside late_days: a 400, not a 500
+        self.assertEqual(code, 400)
+        self.assertIn("resend: takes a day from", body["error"])
+        self.assertNotIn("resend: " + old, common.read_text(common.hp("inbox.md")))
 
 
 class CalendarMark(td.Base):

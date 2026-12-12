@@ -149,9 +149,15 @@ def worklog_resend(body):
         return 400, {"error": "Give the day as YYYY-MM-DD and a request id."}
     if day > common.workday(common.now(), common.load_config()):
         return 400, {"error": "That day hasn't happened yet."}
-    res = jiraworklog.request_resend(day, rid[:100])
+    try:
+        res = jiraworklog.request_resend(day, rid[:100])
+    except ValueError as e:  # a day outside the resend window (today - late_days .. today)
+        return 400, {"error": str(e)}
     record_action("worklog-resend", True, day + (" (duplicate)" if res["duplicate"] else ""))
-    return 200, {"ok": True, "duplicate": res["duplicate"], "day": day}
+    out = {"ok": True, "duplicate": res["duplicate"], "day": day}
+    if res.get("warning"):
+        out["warning"] = res["warning"]
+    return 200, out
 
 
 CAL_KINDS = ("leave", "half-day", "holiday", "workday", "clear")

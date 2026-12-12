@@ -828,7 +828,9 @@ def cmd_log(a):
     from . import jiraworklog
     if d["kind"] == "resend" and len(d["days"]) == 1 and line == "resend: " + d["days"][0]:
         import uuid  # an action line: every request counts, so a repeat is added (each command is its own request)
-        jiraworklog.request_resend(d["days"][0], "cli-" + uuid.uuid4().hex)
+        warn = jiraworklog.request_resend(d["days"][0], "cli-" + uuid.uuid4().hex).get("warning")
+        if warn:
+            out("Note: " + warn + ".")
     elif d["kind"] in ("resend", "leave", "half-day", "holiday", "workday", "clear"):  # counted lines: repeats count
         _append_inbox(line, repeat=True)
     elif not _append_inbox(line):

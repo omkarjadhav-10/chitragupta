@@ -385,10 +385,18 @@ _VERSION_LIKE = re.compile(r"^(?:[A-Z]\d+|(?:VER|OPENAPI|SWAGGER|HTTP|OAUTH|ES|P
                            r"UTF|SHA|MD|IPV|TLS|SSL|ANGULAR|REACT|VUE|SPRING|JUNIT|LOG4J|GRADLE|MAVEN)\d+)$")
 
 
-def not_prefix(p):
+# NOT_PREFIX words that are also common real Jira project keys: setup never suggests them, but a branch's
+# DEV-123 / QA-12 still counts (and its prefix is learned), as it always did
+PROJECT_LIKE = {"DEV", "QA", "UAT", "TASK", "STORY", "CI"}
+
+
+def not_prefix(p, branch=False):
     """True for an uppercase word that looks like a ticket prefix but is not one (NOT_PREFIX, or a version-like
-    name). Used only for prefixes nobody configured: a configured prefix is always a prefix."""
+    name). Used only for prefixes nobody configured: a configured prefix is always a prefix. `branch`: the branch
+    rule, which still accepts PROJECT_LIKE words (DEV-123)."""
     p = str(p or "").upper()
+    if branch and p in PROJECT_LIKE:
+        return False
     return p in NOT_PREFIX or bool(_VERSION_LIKE.match(p))
 
 
@@ -550,9 +558,10 @@ def prompt_ticket(text, prefixes, cfg=None, branch_ticket=None):
         lines_of(m.group(1), True)
         pos = m.end()
     lines_of(text[pos:], False)
-    cands = []
+    cands, had = [], set()
     for k, src in [(k, "prompt") for k in own] + [(k, "jira-title") for k in crumbs + pasted + parents]:
-        if k not in [c[0] for c in cands]:
+        if k not in had:
+            had.add(k)
             cands.append((k, src))
     keys = [c[0] for c in cands]
     for group, src, last in ((own, "prompt", False), (crumbs, "jira-title", True),
@@ -575,6 +584,7 @@ _SWITCH = (r"(?:switch(?:ing|ed)?|mov(?:e|ing|ed)|chang(?:e|ing|ed))\s+(?:my\s+|
            r"|(?:work(?:ing)?|focus(?:ing)?)\s+on|continu(?:e|ing)(?:\s+(?:with|on|working\s+on))?"
            r"|back\s+(?:on|to)|let'?s\s+(?:do|work\s+on|move\s+to|start(?:\s+on)?)|now\s+on")
 _SWITCH_TAIL = r"\s+(?:the\s+|my\s+)?(?:ticket\s+|issue\s+|story\s+|bug\s+|task\s+)?"
+_SWITCH_TO = re.compile(r"\b(?:%s)%s([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,6})(?![0-9A-Za-z])" % (_SWITCH, _SWITCH_TAIL), re.I)
 _REFERENCE = re.compile(
     r"\b(?:compar(?:e|es|ing|ed|ison)|vs\.?|versus|similar|same\s+as|as\s+(?:in|done\s+in|on)|differ(?:s|ence)?|"
     r"check(?:ing|ed)?\s+how|see\s+how|look(?:ing|ed)?\s+(?:at|into)|refer(?:ence|ring)?|borrow|copy\s+from|"
@@ -612,10 +622,10 @@ def worklog_intent(text, prefixes, cfg=None):
     keys = [k for k in find_tickets(own_s, prefixes) if cfg is None or not is_parent_ticket(k, cfg)]
     if not keys:
         return None, None, []
-    for k in keys:
-        num = k.split("-")[1]
-        rx = r"(?:%s)%s%s0*%s(?![0-9A-Za-z])" % (_SWITCH, _SWITCH_TAIL, re.escape(k.split("-")[0] + "-"), num)
-        if re.search(r"\b" + rx, own_s, re.I):
+    known = set(keys)
+    for m in _SWITCH_TO.finditer(own_s):  # one pass over the text, however many keys it names
+        k = "%s-%d" % (m.group(1).upper(), int(m.group(2)))
+        if k in known:
             return "switch", k, [x for x in keys if x != k]
     if len(keys) > 1 or _REFERENCE.search(own_s):
         return "reference", None, keys
@@ -708,7 +718,7 @@ def ticket_for_turn(cfg, prompt_t=None, prompt_src="prompt", branch=None, repo=N
 def ticket_from_branch(branch, prefixes):
     """Ticket key from a branch name. A key with a configured prefix (matched case-insensitively) anywhere in the name
     wins; only without one does another UPPERCASE key count (and is later auto-added to config), and never one whose
-    prefix is a known look-alike (not_prefix: BUG-7, ISSUE-42, S3-2, V2-1, OPENAPI3-1…)."""
+    prefix is a known look-alike (not_prefix: BUG-7, ISSUE-42, S3-2, V2-1, OPENAPI3-1…; DEV-123 or QA-12 still count)."""
     if not branch:
         return None
     allowed = {p.upper() for p in prefixes or []}
@@ -720,7 +730,7 @@ def ticket_from_branch(branch, prefixes):
             continue
         if p in allowed:
             return key
-        if other is None and m.group(1).isupper() and not not_prefix(p):
+        if other is None and m.group(1).isupper() and not not_prefix(p, branch=True):
             other = key
     return other
 
@@ -730,7 +740,7 @@ def new_branch_prefix(branch, prefixes):
     t = ticket_from_branch(branch, prefixes)
     if t:
         p = t.split("-")[0]
-        if p not in {x.upper() for x in prefixes or []} and not not_prefix(p):
+        if p not in {x.upper() for x in prefixes or []} and not not_prefix(p, branch=True):
             return p
     return None
 

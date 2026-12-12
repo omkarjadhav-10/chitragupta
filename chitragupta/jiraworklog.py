@@ -28,6 +28,7 @@ from .safety import paths
 
 _AUTO = object()  # build(until=...): "now" for the current work day, the whole day otherwise
 RESEND_WINDOW_S = 120  # a Resend request with the same id inside this window counts once
+RESEND_EDGE_S = 15 * 60  # a resend: of the oldest late day this close to day_starts_at gets a warning (the tick may miss it)
 CONDENSE_KEEP_DAYS = 14
 FACTS_REUSE_S = 30 * 60  # a Slack retry reuses evening facts fetched this recently (no second Jira job)
 FACTS_RETRIES = 3  # evening facts attempts in all when the Jira server was still connecting ("pending")
@@ -1001,8 +1002,8 @@ class JiraWorklog:
     def _stuck(self, sh, now):
         """The day's last version was composed at least STUCK_S ago and its send never finished (no answer from Slack
         was saved: a shutdown or a stopped run between "composed" and the send). -> that version, or None."""
-        if sh.get("status") != "composed":
-            return None
+        if sh.get("status") != "composed" or isinstance(sh.get("early_resend"), dict):
+            return None  # an early resend stopped mid-send: due as its evening message, not as a stuck one
         vs = sh.get("versions") or []
         v = vs[-1] if vs and isinstance(vs[-1], dict) else None
         if not v or v.get("slack") is not None:
@@ -1027,6 +1028,8 @@ class JiraWorklog:
                 continue
             if sh.get("resend"):
                 out.append((day, "resend"))
+            elif sh.get("status") == "composed" and isinstance(sh.get("early_resend"), dict):
+                out.append((day, "first"))  # an early resend stopped mid-send: the evening message is still owed
             elif sh.get("pending_correction"):
                 pc = common.parse_ts(sh["pending_correction"])
                 if (now - pc).total_seconds() >= self.ts["correction_debounce_minutes"] * 60:
@@ -1112,8 +1115,8 @@ class JiraWorklog:
         sh["attempts"] = int(sh.get("attempts") or 0) + 1
         save_sheet(day, sh)
         h["interrupted"] = {"day": day, "composed_at": v.get("at"), "retried_at": now.isoformat(timespec="seconds")}
-        h["send_warning"] = ("%s: the message composed at %s was never sent (the run stopped before Slack answered); "
-                             "sending it again" % (day, common.hhmm(v.get("at"))))
+        h["send_warning"] = ("%s: the message composed at %s may not have been sent (the run stopped before Slack "
+                             "answered); sending it again, so you may get it twice" % (day, common.hhmm(v.get("at"))))
         common.log("agent", "worklog of %s: composed at %s but not sent; sending again" % (day, v.get("at")))
 
     def check_settled(self, now=None):
@@ -1155,13 +1158,21 @@ class JiraWorklog:
         sh = load_sheet(day)
         now = common.now()
         today = common.workday(now, self.cfg)
-        early = why == "resend" and day == today and now < self.send_time(day) and sh.get("status") in (None, "")
+        mark = sh.get("early_resend") if sh.get("status") == "composed" else None  # an early resend that stopped
+        early = (why == "resend" and day == today and now < self.send_time(day)
+                 and (sh.get("status") in (None, "") or isinstance(mark, dict)))
+        before = ({k: mark.get(k) for k in ("status", "attempts")} if isinstance(mark, dict)
+                  else {k: sh.get(k) for k in ("status", "attempts")})
+        if not early:
+            sh.pop("early_resend", None)
         res = self.build(day, today, facts="recent" if why == "retry" else "live", condense="model",
                          correction=(why == "correction"))
         for k in ("resend", "pending_correction", "request_attempts"):
             sh.pop(k, None)
         if res["kind"] == "none":
-            if not early:  # an early resend with nothing to send yet leaves the evening run as it was
+            if early:  # an early resend with nothing to send yet leaves the evening run as it was
+                _restore(sh, before)
+            else:
                 sh.update(status="none", reason=res.get("reason"), checked_at=common.now_iso())
             save_sheet(day, sh)
             return sh
@@ -1179,7 +1190,8 @@ class JiraWorklog:
         else:
             sh.pop("pending_minutes", None)
         sh.setdefault("versions", []).append(ver)
-        before = {k: sh.get(k) for k in ("status", "attempts")}
+        if early:  # kept until Slack answers: a run stopped mid-send still owes the evening message
+            sh["early_resend"] = before
         sh["status"] = "composed"
         save_sheet(day, sh)
         self.store.touch_day(day)  # the daily file shows the message under "## Jira worklog"
@@ -1224,6 +1236,7 @@ class JiraWorklog:
 
 def _restore(sh, before):
     """Put a sheet's status and attempts back as they were (an early resend leaves the day due at send_at)."""
+    sh.pop("early_resend", None)
     for k, v in before.items():
         if v in (None, ""):
             sh.pop(k, None)
@@ -1532,7 +1545,19 @@ def request_resend(day, request_id):
         append_inbox(line, repeat=True)
         ids[rid] = {"t": now, "day": day, "line": line, "at": common.now_iso()}
         common.write_json(path, {"ids": ids})
-    return {"ok": True, "duplicate": False, "day": day, "line": line}
+    return {"ok": True, "duplicate": False, "day": day, "line": line, "warning": resend_warning(day)}
+
+
+def resend_warning(day, cfg=None):
+    """A resend: of the window's oldest day typed in the last minutes before day_starts_at: the window moves on before
+    the next tick reads it, so it is not sent. -> that warning, or None."""
+    cfg = cfg if cfg is not None else common.load_config()
+    later = common.workday(common.now() + _dt.timedelta(seconds=RESEND_EDGE_S), cfg)
+    first, _ = late_window(later, cfg)
+    if day >= first:
+        return None
+    return ("%s leaves the resend window at %s; the next tick may no longer send it"
+            % (day, cfg.get("day_starts_at") or "04:00"))
 
 
 def send_history(day):

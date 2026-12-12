@@ -557,7 +557,10 @@ def saved_worklog(day):
         return None
     vs = sh.get("versions") or []
     v = vs[-1] if vs else {}
+    from .. import jiraworklog
+    first, today = jiraworklog.late_window()
     return {"status": sh.get("status"), "sent_at": sh.get("sent_at"), "attempts": sh.get("attempts"),
+            "resend_ok": first <= day <= today, "resend_from": first,
             "last_error": sh.get("last_error"), "version": v.get("v"), "text": v.get("text") or "",
             "target": sh.get("target"), "entries": [_entry(e) for e in sh.get("entries") or []],
             "history": [{"v": x.get("v"), "at": x.get("at"), "kind": x.get("kind"), "why": x.get("why") or "",

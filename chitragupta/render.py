@@ -1457,7 +1457,7 @@ daily or ticket file — that block survives every re-render.
 | `/cg:ticket <TICKET>` | Where a ticket's notes, requests, DB flow and artifacts are, with a short summary |
 | `/cg:timesheet` | Hours per ticket by week or month (leave and holidays included) |
 | `/cg:trace <TICKET>` | The ticket's DB flow and, when a database MCP is set up, a worked QA example |
-| `/cg:log <line>` | Add an inbox line: `time:`, `leave:`, `half-day:`, `holiday:`, `workday:`, `resend:` |
+| `/cg:log <line>` | Add an inbox line: `time:`, `untime:`, `active:`, `leave:`, `half-day:`, `holiday:`, `workday:`, `clear:`, `resend:` |
 | `/cg:pause` | Pause or resume recording |
 | `/cg:dashboard` | Open the local read-only dashboard |
 | `/cg:setup` · `/cg:doctor` | Set up or repair; check that everything is running |

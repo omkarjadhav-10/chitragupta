@@ -333,6 +333,23 @@ class DayBoundaryTests(AttrCase):
         self.fixture()
         self.expect(agent.Agent().day_events(self.D2))
 
+    def cg_morning(self, hh, mm):
+        from chitragupta import agent
+        self.write(self.D1, [self.row(3, 50, "user-prompt",
+                                      prompt="ABC-1001: migrate the order export job and run the full test suite"),
+                             self.row(3, 55, "post-tool", tool="Bash", input={"command": "pytest"})])
+        self.write(self.D2, [self.row(hh, mm, "user-prompt", prompt="/cg:today"),
+                             self.row(hh, mm + 1, "post-tool", tool="Read", input={"file_path": "shop/x.py"})])
+        return seen(agent.Agent().day_events(self.D2))
+
+    def test_a_cg_lookup_the_next_morning_does_not_take_yesterdays_ticket(self):
+        self.assertEqual(self.cg_morning(9, 0), [("09:00", "user-prompt", None, None),
+                                                 ("09:01", "post-tool", None, None)])
+
+    def test_a_cg_lookup_right_after_the_boundary_keeps_the_turn(self):
+        self.assertEqual(self.cg_morning(4, 10), [("04:10", "user-prompt", "ABC-1001", "prompt"),
+                                                  ("04:11", "post-tool", "ABC-1001", "prompt")])
+
     def test_read_turns_and_minutes_agree(self):
         from chitragupta import agent
         p = self.fixture()
@@ -505,6 +522,29 @@ class OtherMinutesTests(AttrCase):
         dd = a.store.day(D)
         self.assertEqual(sum(s["minutes"] for s in dd["tickets"].values()), 0)
         self.assertEqual(sum(s["minutes"] for s in dd["other"].values()), 0)
+
+
+class BranchProjectKeys(unittest.TestCase):
+    """tick#7: DEV-/QA-style branch keys are still read (and their prefix learned); look-alikes are not."""
+
+    def test_project_like_branch_keys(self):
+        from chitragupta import common
+        for b, want in (("feature/DEV-123-login", "DEV-123"), ("feature/QA-12-x", "QA-12"), ("bugfix/BUG-7", None),
+                        ("feature/S3-2-upload", None)):
+            self.assertEqual(common.ticket_from_branch(b, []), want, b)
+        self.assertEqual(common.new_branch_prefix("feature/DEV-123-login", []), "DEV")
+
+
+class BoundedIntent(unittest.TestCase):
+    """tick#6: worklog_intent reads a prompt with thousands of keys in one pass."""
+
+    def test_many_keys_stay_fast(self):
+        from chitragupta import common
+        text = " ".join("see ABC-%d" % (1000 + i) for i in range(3000)) + " and switch my work to ABC-3999"
+        t0 = time.monotonic()
+        kind, key, _ = common.worklog_intent(text, ["ABC"])
+        self.assertEqual((kind, key), ("switch", "ABC-3999"))
+        self.assertLess(time.monotonic() - t0, 5)
 
 
 if __name__ == "__main__":

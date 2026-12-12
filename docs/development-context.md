@@ -133,11 +133,16 @@ without windows and start-less time keep the largest-first rule. Typed posts cou
 before each `pending` record (`_tries`). Tests: `tests/test_worklog_post_topup.py`, `tests/test_worklog_post_long.py`.
 
 Unreleased (tick robustness and the evening message): `Agent.checkpoint` saves the store, then `state.json` and
-health (model spend drained), and refreshes the agent lock; it runs after the safety net and after each extracted
-session. `extract_session` marks each finished day extracted and stops between days or chunks when `time_up()`
-(`TICK_BUDGET_S`, one deadline per tick; a day stopped midway keeps `files.<key>.resume` and continues after it).
-`save_state` keeps the on-disk session offsets while `store_failed`. `run_sources` applies each item through `_each`.
-`Lock.release` removes only its own token. `timesheet.parse_directive` reports impossible dates, clock times and
+health (model spend drained), and refreshes the agent lock; it runs after the safety net, after each extraction
+chunk (with `files.<key>.resume` at the next chunk) and after each extracted session, and raises `LockLost` (as does
+`save_state`) once `Lock.held()` is false. `extract_session` marks each finished day extracted and stops between days
+or chunks when `time_up()` (`TICK_BUDGET_S`), and before any chunk whose `extract_timeout_s` would cross
+`HARD_LIMIT_S` (`no_time_for`, only where `hard_limited()`). `save_state` keeps the on-disk session offsets and
+`SCAN_STATE` while `store_failed`; `health.store_failed` (`n`, `next`) holds model work back (`model_on_hold`) until a
+run that extracted saves the store. `run_sources` applies each item through `_each`; inbox lines are read with
+`scan_inbox(defer=True)` and counted by `mark_inbox_read` only once applied (`inbox_retries`, `INBOX_RETRIES`).
+`Lock.release` and `Lock.refresh` touch only their own token. `agent.attribute` drops a seeded (previous-day) turn
+at a first `/cg:` prompt more than `CONTINUE_S` after it. `common.not_prefix(p, branch=True)` accepts `PROJECT_LIKE`. `timesheet.parse_directive` reports impossible dates, clock times and
 durations (`MAX_MINUTES`) as `{"kind": "invalid", "reason"}`; `untime:` removes `time:` entries; `day_minutes` is the
 one day target (message, half day, leave entry, dashboard). Legacy `compose` takes time already in Jira off `time:`
 entries too (`_less_already`: the ticket's tracked minutes first) and evens the day out on its largest entry only
@@ -147,7 +152,9 @@ exactly its share of a `time:` window. `JiraWorklog.changed` marks a changed day
 correction or a first message; `tick` guards each day (`_compose_failed`), retries a stuck `composed` day after
 `STUCK_S`, runs `KBJobs.pre_send_read` before a first message (`EVENING_RESERVE` 3), and `check_settled` corrects a
 sent day once a later read settles its `pending_minutes`. An early `resend:` for today leaves the day's status as it
-was. Tests: `tests/test_tick_checkpoint.py`, `tests/test_worklog_directives.py`, `tests/test_evening_send.py`.
+was; it saves that status in the sheet's optional `early_resend` until Slack answers, so a run stopped mid-send still
+owes the evening message (`due_days` gives it as `first`, `_stuck` skips it). `request_resend` returns a `warning`
+(`resend_warning`) for the window's oldest day within `RESEND_EDGE_S` of `day_starts_at`. Tests: `tests/test_tick_checkpoint.py`, `tests/test_worklog_directives.py`, `tests/test_evening_send.py`.
 
 The `/cg:trace` command applies the same ticket visibility check as `/cg:ticket` and `/cg:branches` before reading saved database evidence.
 
