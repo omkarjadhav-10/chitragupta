@@ -292,6 +292,34 @@ class ValidateDirective(Isolated, unittest.TestCase):
 class InboxLines(AgentCase):
     """compose#2: one bad inbox line is reported and skipped; the lines after it still apply."""
 
+    def test_cli_can_restore_identical_time_and_remove_it_again(self):
+        from chitragupta import jiraworklog, sources
+        self.clock(D, 12, 0)
+        a = self.agent()
+        add = "time: 09:00 1h ABC-1001 Reviewed the fix."
+        remove = "untime: ABC-1001"
+        for line, minutes in ((add, 60), (remove, 0), (add, 60), (remove, 0), (add, 60)):
+            self.assertIn("Added to inbox.md", run_cli("log", line)[1])
+            self.assertIn("Already in inbox.md", run_cli("log", line)[1])
+            a.run_sources()
+            self.assertEqual(sum(r["minutes"] for r in jiraworklog.load_cal()["time"].get(D, [])), minutes)
+            self.assertEqual(sources.scan_inbox(a.cfg, a.state), [])
+        self.assertFalse(a.health["jira_worklog"].get("invalid_inbox"))
+
+    def test_matching_undo_reopens_only_the_removed_line_in_the_same_batch(self):
+        from chitragupta import common, sources
+        self.clock(D, 12, 0)
+        a = self.agent()
+        morning = "time: 2026-10-16 09:00 1h ABC-1001 Reviewed the fix."
+        later = morning.replace("09:00", "11:00")
+        undo = "untime: 2026-10-16 9:00 60m ABC-1001"
+        with open(common.hp("inbox.md"), "w", encoding="utf-8") as f:
+            f.write("\n".join([morning, later, morning, undo, later, morning, morning]))
+        batch = sources.scan_inbox(a.cfg, a.state, defer=True)
+        self.assertEqual([line["text"] for line, _, _ in batch], [morning, later, undo, morning])
+        sources.mark_inbox_read(a.state, batch)
+        self.assertEqual(sources.scan_inbox(a.cfg, a.state), [])
+
     def test_a_bad_line_does_not_stop_the_batch(self):
         from chitragupta import common, jiraworklog
         self.clock(D, 12, 0)

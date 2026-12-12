@@ -104,6 +104,20 @@ class PicksOncePerContext(Selection):
         self.pick("active: 2026-11-04 10:00 ABC-1001 in %s" % REPO)
         self.assertEqual(self.jira_minutes(self.build()), {A: 30, C: 30})
 
+    def test_a_checkout_ends_the_hold_for_other_sessions_in_the_worktree(self):
+        branch = "feature/ABC-1001-cache"
+        self.pick("active: 09:00 ABC-1003 in " + REPO)
+        self.turn("s1", 9, 0, 30, branch, LONG)
+        self.turn("s2", 10, 0, 30, "main", LONG)
+        self.turn("s1", 11, 0, 30, branch, LONG)
+        self.assertEqual([t for _, t, _ in self.rows(self.build())], [C, C, A])
+
+    def test_a_switch_reaches_an_already_running_session(self):
+        self.turn("s1", 9, 0, 30, "main", "Switch my work to ABC-1001.")
+        self.turn("s2", 10, 0, 30, "main", "Switch my work to ABC-1003.")
+        self.turn("s1", 11, 0, 30, "main", LONG)
+        self.assertEqual([t for _, t, _ in self.rows(self.build())], [A, C, C])
+
 
 # =============================================================================== your own tickets' branches
 
@@ -326,6 +340,30 @@ class AccountKeysAndScopedReads(Selection):
         leds = [self.ledger("shop-api"), self.ledger("scripts", status="unavailable", provider="")]
         st, why, _ = W.pr_proof(cfg, DD, D, leds=leds)
         self.assertEqual((st, why), ("missing", "no PR of yours for ABC-1004 was opened that day"))
+
+    def test_a_matching_branch_in_another_repository_is_not_proof(self):
+        branch = "feature/ABC-1004-export"
+        self.jira({DD: ("Development Completed", True, [])})
+        self.prs([{"number": 7, "created_at": iso(D, 11, 0), "branch": "refs/heads/" + branch}])
+        self.turn("s1", 9, 0, 30, branch, LONG, repo="C:/work/shop-web")
+        self.turn("s2", 10, 0, 30, branch, LONG, repo="C:/other/shop-api")
+        self.turn("s3", 11, 0, 30, branch, LONG, repo=REPO)
+        res = self.build()
+        self.assertEqual(self.jira_minutes(res), {DD: 30})
+        self.assertEqual(self.rows(res), [("09:00", None, "pending"), ("10:00", None, "pending"),
+                                          ("11:00", DD, "allocated")])
+        self.assertEqual({r["code"] for r in res["attribution"]["held"]}, {"branch_unverified"})
+        self.my_branch(DD, branch)
+        self.assertEqual(self.draft_minutes(self.draft()), {DD: 30})  # a commit in shop-api cannot verify shop-web
+
+    def test_a_cached_link_from_another_folder_with_the_same_name_does_not_verify(self):
+        from chitragupta import common
+        branch = "feature/ABC-1004-export"
+        common.write_json(common.hp("data", "git", "shop-api", "repo.json"),
+                          {"path": REPO, "manual": {"links": {branch: DD}}})
+        jwl = self.agent().jwl
+        self.assertTrue(jwl.verified_branch(DD, branch, REPO))
+        self.assertFalse(jwl.verified_branch(DD, branch, "C:/other/shop-api"))
 
     def test_completeness_counts_only_the_tickets_repositories(self):
         from chitragupta import common, worklogattr as W
@@ -762,6 +800,19 @@ class WorktreesOfOneRepository(Selection):
             f.write("gitdir: \x00broken\n")
         self.assertEqual(gittrack.repo_keys(self.wt, cfg), ["shop-api-wt2"])
 
+    def test_linked_worktrees_share_commit_and_pr_evidence(self):
+        from chitragupta import common
+        branch = "feature/ABC-1004-export"
+        self.my_branch(A, "feature/ABC-1001-cache")
+        self.prs([{"number": 7, "created_at": iso(D, 11, 0), "branch": branch}])
+        path = common.hp("data", "activity", "shop-api-0000aaaa.json")
+        ledger = common.read_json(path)
+        ledger["repo"]["path"] = self.main
+        common.write_json(path, ledger)
+        jwl = self.agent().jwl
+        self.assertTrue(jwl.verified_branch(A, "feature/ABC-1001-cache", self.wt))
+        self.assertTrue(jwl.verified_branch(DD, branch, self.wt))
+
     def test_an_unlink_covers_every_worktree(self):
         self.directive("branch-unlink: ABC-1001 shop-api feature/ABC-1001-old")
         self.turn("s1", 9, 0, 30, "feature/ABC-1001-old", "Continue the change.", repo=self.main)
@@ -853,6 +904,37 @@ class HoldOnTheNextWorkDay(Selection):
         self.pick("active: %s 16:00 ABC-1003 in %s" % (PREV, REPO), day=PREV)
         self.turn("s1", 9, 0, 60, "feature/ABC-1001-x", LONG)
         self.assertEqual(self.jira_minutes(self.build()), {C: 60})
+
+    def test_third_day_replays_the_pick_only_within_the_carry_window(self):
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, [])})
+        self.pick("active: 2026-11-02 09:00 ABC-1003 in " + REPO)
+        for day in ("2026-11-02", PREV, D):
+            self.turn("s1", 9, 0, 30, "feature/ABC-1001-cache", LONG, day=day)
+        jwl = self.agent().jwl
+        for limit, expected in ((2, C), (1, A), (0, A), (3, C)):
+            jwl.cfg["jira_worklog"]["attribution"]["carry_days"] = limit
+            self.assertEqual(jwl.attribution(D)["intervals"][0]["ticket"], expected)
+
+    def test_completed_pick_stays_pending_until_its_own_pr(self):
+        self.jira({A: ("In Development", True, []),
+                   C: ("Development Completed", True, [(8, 0, "In Development", "Development Completed")])})
+        self.pick("active: %s 09:00 ABC-1003 in %s" % (PREV, REPO))
+        for day in (PREV, D):
+            self.turn("s1", 9, 0, 30, "feature/ABC-1001-cache", LONG, day=day)
+        self.prs([])
+        res = self.build()
+        self.assertEqual(self.jira_minutes(res), {})
+        self.assertEqual(self.rows(res), [("09:00", C, "pending")])
+        self.assertEqual(res["attribution"]["held"][0]["code"], "pr_wait")
+        self.prs([{"number": 7, "created_at": iso(D, 10, 0), "branch": "feature/ABC-1003-retry"}])
+        self.assertEqual(self.draft_minutes(self.draft()), {C: 30})
+
+    def test_a_carried_pick_without_a_branch_does_not_fall_back_to_the_only_dev_ticket(self):
+        self.jira({A: ("In Development", True, []), C: ("In Review", True, [(8, 0, "In Development", "In Review")])})
+        self.pick("active: %s 09:00 ABC-1003" % PREV)
+        for day in (PREV, D):
+            self.turn("s1", 9, 0, 30, "main", LONG, day=day)
+        self.assertEqual(self.rows(self.build()), [("09:00", C, "held")])
 
 
 class NoGitHostAnywhere(Selection):

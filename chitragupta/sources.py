@@ -208,9 +208,10 @@ def scan_sql(cfg, state):
 # --------------------------------------------------------------------------- inbox.md
 
 _INBOX_TICKET = re.compile(r"^\s*(?:[-*]\s*)?(?:\[[ xX]\]\s*)?([A-Z][A-Z0-9]{1,9}-\d+)\s*:\s*(.+)$")
-# action lines: every copy of an identical line is one more request (data lines are read once however often they appear)
+# action lines: every copy of an identical line is one more request
 # counted per copy: sending again, and calendar marks (mark, clear, mark again must work; re-applying one is harmless)
 INBOX_ACTION = re.compile(r"^\s*(?:[-*]\s*)?(?:resend|leave|half-day|holiday|workday|clear)\s*:", re.I)
+_INBOX_TIME = re.compile(r"^(?:[-*]\s*)?(?:un)?time\s*:", re.I)
 
 
 def _inbox_lines(text):
@@ -239,9 +240,43 @@ def inbox_counts_from_legacy(hashes, text):
     return {h: max(1, occ.get(h, 0)) for h in hashes if isinstance(h, str)}
 
 
+def _time_change(line, today, active):
+    """Follow time edits in file order, including lines already read. An identical addition is new only after
+    its removal, and the same removal can be used again once a matching entry has been added back."""
+    if not _INBOX_TIME.match(line):
+        return False
+    from . import timesheet as T
+    try:
+        d = T.parse_directive(line, today)
+    except (ValueError, OverflowError):
+        return False  # leave reporting of an unusable line to the agent
+    if not d or d["kind"] == "invalid":
+        return False
+    entries = active.setdefault((d["days"][0], d["ticket"]), {})
+    if d["kind"] == "time":
+        if line in entries:
+            return False
+        entries[line] = d
+        return True
+    removed = [s for s, entry in entries.items() if T.untime_matches(d, entry)]
+    for s in removed:
+        del entries[s]
+    return bool(removed)
+
+
+def repeat_time_edit(text, line, today):
+    """Whether the CLI can append another copy of a time edit, even before the agent reads the first one."""
+    if not _INBOX_TIME.match(line):
+        return False
+    active = {}
+    for s, _ in _inbox_lines(text):
+        _time_change(s, today, active)
+    return _time_change(line, today, active)
+
+
 def scan_inbox(cfg, state, only=None, defer=False):
-    """New non-template lines of inbox.md. state["inbox_hashes"] = {line hash: copies read}. A data line (a note,
-    time: ...) is read once however often it appears; an action line (resend:, and the calendar marks leave:,
+    """New non-template lines of inbox.md. state["inbox_hashes"] = {line hash: copies read}. Notes are read once;
+    a repeated time edit counts after its inverse. An action line (resend:, and the calendar marks leave:,
     half-day:, holiday:, workday:, clear:) is counted, so each new copy of an identical line is read once more. Counts never go down (a file
     caught mid-save can't replay old lines). The file itself is never rewritten.
     `only(line) -> bool` reads just the lines it accepts; the others stay unread for the next full scan (copies of a
@@ -254,11 +289,13 @@ def scan_inbox(cfg, state, only=None, defer=False):
     if isinstance(seen, list):  # not migrated yet (migrate.py "inbox-counts" does this with a backup)
         seen = inbox_counts_from_legacy(seen, text)
     seen = {h: int(n) for h, n in (seen or {}).items() if isinstance(n, (int, float))}
-    now_counts = {}
+    today = common.workday(common.now(), cfg)
+    now_counts, active = {}, {}
     out = []
     for s, h in _inbox_lines(text):
         n = now_counts[h] = now_counts.get(h, 0) + 1
-        if n <= seen.get(h, 0) or (n > 1 and not INBOX_ACTION.match(s)):
+        changed = _time_change(s, today, active)
+        if n <= seen.get(h, 0) or (n > 1 and not changed and not INBOX_ACTION.match(s)):
             continue
         m = _INBOX_TICKET.match(s)
         ticket, text_ = (m.group(1).upper(), m.group(2)) if m else (None, re.sub(r"^[-*]\s*", "", s))

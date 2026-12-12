@@ -665,6 +665,13 @@ def parse_directive(line, today):
     return {"kind": kind, "days": days, "name": tail}
 
 
+def untime_matches(d, entry):
+    """Does this removal match an entry on the same work day? Start and duration are optional filters."""
+    return (isinstance(entry, dict) and str(entry.get("ticket") or "").upper() == d["ticket"]
+            and (not d.get("start") or str(entry.get("start") or "").zfill(5) == d["start"])
+            and (not d.get("minutes") or int(entry.get("minutes") or 0) == d["minutes"]))
+
+
 def apply_directive(cal, d):
     """Update data/calendar.json content (dict) with a parsed directive. Returns the days it affects ([] for an
     untime: line that matched no entry)."""
@@ -688,11 +695,7 @@ def apply_directive(cal, d):
         day = d["days"][0]
         lst = cal["time"].get(day) or []
 
-        def hit(r):
-            return (isinstance(r, dict) and str(r.get("ticket") or "").upper() == d["ticket"]
-                    and (not d.get("start") or str(r.get("start") or "").zfill(5) == d["start"])
-                    and (not d.get("minutes") or int(r.get("minutes") or 0) == d["minutes"]))
-        keep = [r for r in lst if not hit(r)]
+        keep = [r for r in lst if not untime_matches(d, r)]
         if len(keep) == len(lst):
             return []  # nothing matched: no day changed
         if keep:

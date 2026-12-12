@@ -1038,6 +1038,12 @@ def branch_link(repo, branch, cfg, data=None):
     if role_of(b, repo_conf(cfg, conf)["bases"]):
         return None, None, False
     datas = [data] if data else [RepoData(k) for k in keys]
+    if repo and ("/" in repo or "\\" in repo):
+        # The cache is keyed by folder name. A recorded path can rule out a namesake in another clone.
+        here = common.norm_path(repo)
+        if any(d.meta.get("path") and common.norm_path(d.meta["path"]) != here for d in datas):
+            locations = {here, common.norm_path(main_worktree(repo))}
+            datas = [d for d in datas if not d.meta.get("path") or common.norm_path(d.meta["path"]) in locations]
     manuals = [(d.meta.get("manual") or {}) for d in datas]
     unl = {t for m in manuals for t in (m.get("unlinks") or {}).get(b) or []}
     rec = next((d.branches.get(b) for d in datas if d.branches.get(b)), None) or {}
