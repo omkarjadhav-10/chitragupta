@@ -57,7 +57,8 @@ time_params = timesheet.time_params  # (turn tail, idle) minutes of the time mod
 # --------------------------------------------------------------------------- lock
 
 class Lock:
-    def __init__(self, name="agent.lock"):
+    def __init__(self, name="agent.lock", stale_s=LOCK_STALE_S):
+        self.stale_s = stale_s
         self.path = common.wl("locks", name)
         self.token = None  # ownership is the token in the file, not an open handle
 
@@ -72,7 +73,7 @@ class Lock:
                 return True
             except FileExistsError:
                 try:
-                    if time.time() - os.path.getmtime(self.path) > LOCK_STALE_S:
+                    if time.time() - os.path.getmtime(self.path) > self.stale_s:
                         paths.delete(self.path)
                         continue
                 except OSError:
@@ -2063,7 +2064,7 @@ def cmd_worklog(cmd, args):
 
 def ensure_dashboard():
     """Start the read-only dashboard if it isn't running (respects dashboard.autostart / CHITRAGUPTA_DASHBOARD=0).
-    A cheap port probe when it is already up; never raises."""
+    Verifies the active build outside the tick lock; never raises."""
     try:
         from . import dashboard
         dashboard.ensure()
@@ -2081,10 +2082,17 @@ def cmd_loop(max_ticks=None, interval=None, sleep=time.sleep):
     try:
         n = 0
         while max_ticks is None or n < max_ticks:
+            if not loop.held():
+                break
             loop.refresh()
-            cmd_tick()  # takes the agent lock itself
-            if max_ticks is None:  # the real Startup-folder loop, not a test
-                ensure_dashboard()
+            # Wait for exactly one hidden child. The child owns the tick lock and dashboard ensure,
+            # reads PAUSED as usual and imports the active generation anew at each boundary.
+            from .safety import commands
+            cfg = common.load_config()
+            argv = common.self_command("agent", "tick", "--from-task", cfg=cfg, windowless=True)
+            rc, _, _ = commands.run(argv, "self", timeout=None, cfg=cfg)
+            if rc:
+                common.log("agent", "loop tick returned %s" % rc)
             n += 1
             if max_ticks is None or n < max_ticks:
                 sleep(interval)

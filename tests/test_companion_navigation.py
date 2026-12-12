@@ -323,6 +323,16 @@ class Navigation(ViewBase):
 
 
 class DashboardLifecycle(Isolated, unittest.TestCase):
+    def test_replace_false_leaves_stale_same_version_build(self):
+        self.isolate()
+        stale = {"state": "ours", "health": {"version": dashboard.VERSION, "pid": 42, "home": self.home,
+                                             "build_id": "previous"}}
+        with mock.patch.object(dashboard, "probe", return_value=stale), \
+                mock.patch.object(dashboard, "stop") as stop, mock.patch.object(dashboard, "spawn") as spawn:
+            self.assertEqual(dashboard.ensure({}, replace=False)["status"], "older")
+            stop.assert_not_called()
+            spawn.assert_not_called()
+
     def test_replace_false_leaves_an_older_dashboard_running(self):
         self.isolate()
         older = {"state": "ours", "port": 7419, "health": {"app": "chitragupta", "version": "0.0.1", "pid": 4242,

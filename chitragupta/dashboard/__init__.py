@@ -2,12 +2,10 @@
 
 The port is the lock (no pid file). `GET /api/health` on 127.0.0.1:<port> says who holds it:
   down     nothing listens (connection refused)
-  ours     {"app": "chitragupta", "version": str, "pid": int, "home": str}
+  ours     {"app": "chitragupta", "version": str, "pid": int, "home": str, "build_id": str (optional)}
   foreign  anything else, a timeout included — never touched
 
-ensure(): down -> spawn ours ("started"); ours with the same home and version >= ours -> "running";
-ours but older -> stop it, spawn ours ("replaced"); a different home or a foreign app -> "other", left alone.
-Never downgrades, so a dev checkout and the stable runtime do not replace each other back and forth.
+A healthy, matching or newer dashboard stays up. Replacement needs a verified target and token shutdown.
 """
 import json
 import os
@@ -86,7 +84,9 @@ def probe(p=None, timeout=0.15):
     except (ValueError, UnicodeDecodeError):
         return {"state": "foreign", "port": p, "detail": "not JSON"}
     if (isinstance(h, dict) and h.get("app") == APP and isinstance(h.get("version"), str)
-            and isinstance(h.get("pid"), int) and not isinstance(h.get("pid"), bool) and isinstance(h.get("home"), str)):
+            and isinstance(h.get("pid"), int) and not isinstance(h.get("pid"), bool) and h["pid"] > 0
+            and isinstance(h.get("home"), str) and os.path.isabs(h["home"])
+            and ("build_id" not in h or isinstance(h["build_id"], str))):
         return {"state": "ours", "port": p, "health": h}
     return {"state": "foreign", "port": p, "detail": "another app answers on this port"}
 
@@ -100,9 +100,8 @@ def _runtime_version():
 
 
 def serve_command(p, cfg=None):
-    """argv + extra env for a detached server. The stable launcher when it runs this same version (so the server
-    survives plugin updates), else this package straight from where it is."""
-    if os.path.isfile(common.launcher()) and _runtime_version() == VERSION:
+    """Prefer the verified active version. Only a standalone checkout runs without the stable launcher."""
+    if os.path.isfile(common.launcher()) and _runtime_version():
         return common.self_command("dashboard", "serve", "--port", p, cfg=cfg, windowless=True), {}
     root = os.path.dirname(common.PACKAGE_DIR)
     env = {"PYTHONPATH": root + ((os.pathsep + os.environ["PYTHONPATH"]) if os.environ.get("PYTHONPATH") else "")}
@@ -144,41 +143,32 @@ def _token_for(p, pid):
     try:
         with open(token_path(p), encoding="utf-8") as f:
             rec = json.load(f)
-        return rec.get("token") if rec.get("pid") == pid else None
+        return rec.get("token") if isinstance(rec, dict) and rec.get("pid") == pid else None
     except (OSError, ValueError):
         return None
 
 
-def _terminate(pid):
-    return commands.terminate(pid)
-
-
-def stop(p=None, timeout=1.5):
-    """Stop OUR server on the port: the token-guarded /api/shutdown, else terminate exactly the pid /api/health just
-    reported. Foreign apps are never touched. -> {"stopped": bool, "state", "detail"}."""
+def stop(p=None, timeout=1.5, expected=None):
+    """Re-probe ownership immediately before token shutdown. A health response alone cannot authorize a kill."""
     p = p or port()
     st = probe(p, timeout)
     if st["state"] == "down":
         return {"stopped": False, "state": "down", "detail": "not running"}
-    if st["state"] != "ours":
-        return {"stopped": False, "state": st["state"], "detail": st.get("detail") or "not ours; left alone"}
-    pid = st["health"]["pid"]
-    how = None
+    h = st.get("health", {})
+    if (st["state"] != "ours" or not _same_home(h.get("home"), common.home())
+            or (expected is not None and h != expected)):
+        return {"stopped": False, "state": st["state"], "detail": "port owner changed or unverified"}
+    pid = h["pid"]
     tok = _token_for(p, pid)
-    if tok:
-        try:
-            if net.local_get(p, "/api/shutdown?token=" + tok, timeout=timeout)[0] == 200:
-                how = "shutdown"
-        except OSError:
-            pass
-    if how and _wait_state(p, ("down",), 2.0)["state"] == "down":
-        return {"stopped": True, "state": "down", "detail": "stopped pid %d" % pid}
-    if pid != os.getpid() and _terminate(pid):
-        how = "terminated"
-    st = _wait_state(p, ("down",), 2.0)
-    if st["state"] == "down":
-        return {"stopped": True, "state": "down", "detail": "%s pid %d" % (how or "stopped", pid)}
-    return {"stopped": False, "state": st["state"], "detail": "pid %d still answers" % pid}
+    if not isinstance(tok, str) or not tok:
+        return {"stopped": False, "state": "ours", "detail": "no matching shutdown token"}
+    try:
+        if net.local_get(p, "/api/shutdown?token=" + tok, timeout=timeout)[0] == 200:
+            if _wait_state(p, ("down",), 2.0)["state"] == "down":
+                return {"stopped": True, "state": "down", "detail": "stopped pid %d" % pid}
+    except OSError:
+        pass
+    return {"stopped": False, "state": "ours", "detail": "token shutdown did not release the port"}
 
 
 def enabled(cfg):
@@ -187,51 +177,68 @@ def enabled(cfg):
     return ((cfg.get("dashboard") or {}).get("autostart", True)) is not False
 
 
-def ensure(cfg=None, timeout=0.15, wait=0.0, replace=True):
-    """Make sure our dashboard (this version or newer) answers on the configured port.
-    -> {"status": started|running|replaced|older|other|disabled|failed, "url", "port", "version"?, "pid"?, "detail"?}.
-    `wait` > 0 polls that long for a freshly spawned server to answer. `replace=False` never stops an older running
-    dashboard of ours: it reports `older` and leaves it alone (the Companion's browser buttons use this)."""
+def ensure(cfg=None, timeout=0.15, wait=0.0, replace=True, activated=None):
+    """Reconcile only an owned listener to the verified target. Companion passes replace=False."""
     try:
         cfg = cfg if cfg is not None else common.load_config()
         p = port(cfg)
         out = {"port": p, "url": url(p)}
         if not enabled(cfg):
             return dict(out, status="disabled", detail="dashboard autostart is off")
-        st = probe(p, timeout)
-        if st["state"] == "foreign":
-            return dict(out, status="other", detail=st.get("detail") or "another app holds the port")
-        status = "started"
-        if st["state"] == "ours":
-            h = st["health"]
-            if not _same_home(h.get("home"), common.home()):
-                return dict(out, status="other", version=h["version"], pid=h["pid"],
-                            detail="a Chitragupta dashboard for another data home (%s) holds the port" % h.get("home"))
-            if vtuple(h["version"]) >= vtuple(VERSION):
-                return dict(out, status="running", version=h["version"], pid=h["pid"])
-            if not replace:
-                return dict(out, status="older", version=h["version"], pid=h["pid"],
-                            detail="an older dashboard %s is running; it was left alone" % h["version"])
-            r = stop(p, max(timeout, 1.5))
-            if not r["stopped"]:
-                return dict(out, status="other", version=h["version"], pid=h["pid"],
-                            detail="older dashboard %s could not be stopped: %s" % (h["version"], r["detail"]))
-            status = "replaced"
-        pid = spawn(p, cfg)
-        if pid is None:
-            return dict(out, status="failed", detail="could not start the server (see %s)" % log_path())
-        out.update(status=status, pid=pid, version=VERSION)
-        if wait > 0:
-            st = _wait_state(p, ("ours", "foreign"), wait)
-            if st["state"] == "ours":
-                out["pid"] = st["health"]["pid"]
-            elif st["state"] == "down":
-                out.update(status="failed", detail="the server did not come up (see %s)" % log_path())
-            else:
-                out.update(status="other", detail=st.get("detail") or "another app took the port")
-        return out
-    except Exception as e:  # noqa: BLE001 — called from SessionStart maintenance: never raise
-        return {"status": "failed", "detail": "%s: %s" % (e.__class__.__name__, e)}
+        from .. import runtime
+        # Also serialize competing ensures. Never hold this lock across a tick or a server's lifetime.
+        with runtime.publication_lock() as held:
+            st = probe(p, timeout)
+            if st["state"] == "foreign":
+                return dict(out, status="other", detail="another app holds the port: " + st.get("detail", "")[:100])
+            if st["state"] == "ours" and not _same_home(st["health"].get("home"), common.home()):
+                return dict(out, status="other", detail="a dashboard for a different data home holds the port")
+            target = runtime.dashboard_target(activated)
+            if not target or not held():
+                return dict(out, status="failed", detail="unverified runtime. " + runtime.ACTION)
+            return _reconcile(cfg, out, st, target, timeout, wait, replace)
+    except Exception as e:  # noqa: BLE001 — called from maintenance
+        return {"status": "failed", "detail": "dashboard check failed (%s)" % type(e).__name__}
+
+
+def _reconcile(cfg, out, st, target, timeout, wait, replace):
+    p = out["port"]
+    version, build = target
+    status = "started"
+    attempts = 0
+    failed = os.path.join(common.user_dir(), "dashboard", "%d.mismatch" % p)
+    if st["state"] == "ours":
+        h = st["health"]
+        info = dict(out, version=h["version"], pid=h["pid"], build_id=h.get("build_id"))
+        if vtuple(h["version"]) > vtuple(version) or (h["version"], h.get("build_id")) == target:
+            return dict(info, status="running")
+        if not replace:
+            return dict(info, status="older", detail="a different dashboard build was left running")
+        # Bound replacement even across workers if a broken launcher always starts the wrong build.
+        last = common.read_json(failed)
+        if isinstance(last, dict) and last.get("pid") == h["pid"] and last.get("build") == build:
+            attempts = last["attempts"]
+            if attempts >= 2:
+                return dict(info, status="failed", detail="persistent build mismatch. Run /cg:setup from the intended plugin.")
+        result = stop(p, max(timeout, 1.5), expected=h)
+        if not result["stopped"]:
+            return dict(info, status="other", detail=result["detail"])
+        status = "replaced"
+    pid = spawn(p, cfg)
+    if pid is None:
+        return dict(out, status="failed", detail="could not start the server. See dashboard.log.")
+    out.update(status=status, pid=pid, version=version, build_id=build)
+    if wait > 0 or status == "replaced":
+        st = _wait_state(p, ("ours", "foreign"), wait or 6.0)
+        h = st.get("health", {})
+        if st["state"] != "ours":
+            return dict(out, status="failed", detail="dashboard did not become healthy. See dashboard.log.")
+        if not _same_home(h.get("home"), common.home()) or h["pid"] != pid:
+            return dict(out, status="failed", detail="unexpected dashboard process or data home")
+        if (h["version"], h.get("build_id")) != target:
+            common.write_json(failed, {"pid": pid, "build": build, "attempts": attempts + 1})
+            return dict(out, status="failed", detail="started dashboard returned an unexpected version or build")
+    return out
 
 
 __all__ = ["ensure", "stop", "probe", "port", "url", "spawn", "DEFAULT_PORT", "VERSION"]

@@ -211,23 +211,33 @@ class LockTests(Case):
 
     def test_loop_single_instance(self):
         from chitragupta import agent, common
-        ticks, sleeps = [], []
-        real = agent.cmd_tick
-        agent.cmd_tick = lambda force=False: ticks.append(1) or 0
-        try:
+        from chitragupta.safety import commands
+        sleeps = []
+        with mock.patch.object(commands, "run", return_value=(0, "", "")) as run:
             other = agent.Lock("loop.lock")
             self.assertTrue(other.acquire())
             with redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(agent.cmd_loop(max_ticks=2, sleep=sleeps.append), 0)
             self.assertIn("already running", out.getvalue())
-            self.assertEqual(ticks, [])
+            run.assert_not_called()
             other.release()
             self.assertEqual(agent.cmd_loop(max_ticks=2, interval=7, sleep=sleeps.append), 0)
-            self.assertEqual(ticks, [1, 1])
+            self.assertEqual(run.call_count, 2)
+            for call in run.call_args_list:
+                argv = common.self_command("agent", "tick", "--from-task", windowless=True)
+                self.assertEqual(call.args, (argv, "self"))
+                self.assertIsNone(call.kwargs["timeout"])
             self.assertEqual(sleeps, [7])
             self.assertFalse(os.path.exists(common.wl("locks", "loop.lock")))
-        finally:
-            agent.cmd_tick = real
+
+    def test_loop_observes_lost_ownership_before_next_child(self):
+        from chitragupta import agent, common
+        from chitragupta.safety import commands
+        path = common.wl("locks", "loop.lock")
+        with mock.patch.object(commands, "run", return_value=(0, "", "")) as run:
+            agent.cmd_loop(max_ticks=2, sleep=lambda _: common.write_text(path, "winner"))
+            run.assert_called_once()
+        self.assertEqual(rd(path), "winner")
 
     def test_migrate_takes_lock(self):
         from chitragupta import common, migrate

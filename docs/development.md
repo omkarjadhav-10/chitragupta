@@ -188,7 +188,8 @@ The data home's formats are shared with existing installs. Any format change nee
 6. Check a fresh install. Use a temporary `CLAUDE_CONFIG_DIR` plus `CHITRAGUPTA_USER_DIR`, and set `CHITRAGUPTA_NO_TASK=1`. Install from the marketplace, confirm the "isn't set up yet" line, run `/cg:setup`, then check capture, a tick, the daily note and the dashboard.
 7. Commit, tag `vX.Y.Z` and push. Check that CI is green.
 
-Users get the update through Claude Code's plugin update. Their next session's maintenance step refreshes the stable runtime, and the dashboard is replaced by the new version.
+Users get the update through Claude Code's plugin update. The first eligible detached maintenance run from that plugin
+[refreshes the stable runtime](install.md#refreshing-a-local-plugin) and reconciles the dashboard, including same-version edits.
 
 ## Moving from a legacy worklog engine
 

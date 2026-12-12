@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Changed
+- Eligible plugin maintenance now refreshes the background runtime and its dashboard after same-version edits. Doctor and runtime status report build differences and conflicting checkouts. The Windows Startup fallback loads each tick through the stable launcher. An already-running pre-update fallback loop needs one sign-out and sign-in.
 - Sessions in the same worktree now share the latest ticket selection. A pick survives consecutive workdays within `carry_days` until a checkout ends its hold. If the ticket moves to Development Completed, its time waits for your PR for that ticket on the same workday.
 - A commit or PR on an identically named branch in another repository no longer verifies your working branch. Linked worktrees still share repository evidence.
 - After removing a manual entry with `untime:`, you can log the identical `time:` line again. Repeating a line without removing it still counts once.

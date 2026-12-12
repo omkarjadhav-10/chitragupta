@@ -12,7 +12,6 @@ import os
 import sys
 import time
 
-from . import __version__
 from . import common
 from . import plugin
 
@@ -286,14 +285,7 @@ def run(probe=True, task_expected=True, mcp=None):
     rows.append(profile_row(cfg))
     rows.append(gemini_row(cfg))
     rt = runtime.status()
-    rt_ok = rt["current_ok"] and rt["launcher_exists"]
-    stale = rt_ok and runtime.differs()
-    rows.append(_row("runtime", rt_ok and not stale,
-                     "%s current=%s, package %s%s" % (
-                         rt["path"], rt["current"], __version__,
-                         ": same version, different files: the background tick and the dashboard run an older copy "
-                         "than the /cg: commands; re-run `setup apply`" if stale
-                         else "" if rt_ok else ": re-run `setup apply` (or start a new session)")))
+    rows.append(_row("runtime", rt["verified"], rt["detail"]))
     from . import scheduler
     ts = scheduler.status(cfg)
     rows.append(_row("task", (ts["installed"] and ts["current"] is not False) or not task_expected,

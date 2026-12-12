@@ -154,6 +154,39 @@ Every MCP job is read-only. Each job gets only the server it needs and its read 
 
 Capture, ticket notes, daily notes, saved requests, DB flows, artifacts, timesheets and the dashboard need none of them.
 
+## Refreshing a local plugin
+
+After editing a directory marketplace or local checkout, load the updated plugin and start a session. Once setup is
+complete, maintenance is enabled and the interval has elapsed, SessionStart can start one detached worker. The interval
+is 10 minutes when the version and required files look current, otherwise 2 minutes. The worker must acquire its lock.
+A busy tick or a failed copy can delay the change until the next eligible run. There is no file watcher. A scheduled
+tick alone cannot discover an edited checkout.
+
+The worker checks the Python package, dashboard assets, prompts, launcher, shipped skill template and vendored files,
+even at the same version. It leaves an unchanged runtime and matching dashboard alone. Only setup updates the recall
+skill installed in your Claude folder.
+
+To check or repair now, run these commands **from the intended plugin folder**. On Windows use `py -3` for `python`.
+
+```sh
+python hooks/run.py runtime status --json
+python hooks/run.py runtime install
+python hooks/run.py dashboard ensure --json
+```
+
+`/cg:doctor` and status report the comparison, affected component and short build ID without repairing anything.
+`current_ok` compares versions. Use `verified` and `state` to check content. Status through the stable launcher can
+verify installed files against installation metadata. It cannot verify a separate checkout.
+
+Explicit installation or `/cg:setup` selects the source for that version. A legacy install adopts its first successful
+plugin refresh. Another checkout with different contents at the same version reports a conflict until you select it
+explicitly. An older plugin leaves a newer runtime alone even if its launcher is missing. Repair from the newer
+plugin. Reserve `runtime install --force` for a deliberate downgrade.
+
+If a dashboard restart fails, the disk update remains installed. Check `.worklog/logs/maintenance.log` and
+`.worklog/logs/dashboard.log` under the data home, then run ensure again. See [scheduling](scheduling.md) for the
+one-time restart of a Windows Startup loop that predates this change.
+
 ## The weekly reminder
 
 If Slack or Jira isn't connected, a SessionStart line reminds you at most once every 7 days. The line says what is missing and what that costs. To stop it:
@@ -166,7 +199,7 @@ py -3 "$env:USERPROFILE\.chitragupta\runtime\run.py" setup reminders off
 
 ## Other setup commands
 
-All of them run through the stable launcher, `py -3 "$env:USERPROFILE\.chitragupta\runtime\run.py" …`. In `cmd.exe`, use `%USERPROFILE%` instead of `$env:USERPROFILE`.
+For installed commands use the stable launcher, `py -3 "$env:USERPROFILE\.chitragupta\runtime\run.py" …`. In `cmd.exe`, use `%USERPROFILE%` instead of `$env:USERPROFILE`.
 
 | Command | Purpose |
 |---|---|
@@ -175,6 +208,6 @@ All of them run through the stable launcher, `py -3 "$env:USERPROFILE\.chitragup
 | `setup mcp-status [--json] [--cached]` | Slack / Jira / database MCP status |
 | `setup add-slack [--client-id ID] [--callback-port N]` | Prepare Slack for background jobs and print the `claude mcp add` command to run (see above) |
 | `doctor [--json] [--fast]` | Health checks, including **Safety: enforced** and the blocks in `security.log` ([safety.md](safety.md)); exits 1 if any check fails; never repairs |
-| `runtime status` / `runtime install [--force]` | Inspect or refresh the stable runtime |
+| `runtime status` | Inspect the installed runtime. For a repair, [install from the intended plugin](#refreshing-a-local-plugin). |
 | `install --status` | Scheduled-task status |
 | `uninstall` | Remove the task, dashboard shortcut, runtime, recall skill, CLAUDE.md block and home pointer; keeps data, shares and backup zips |

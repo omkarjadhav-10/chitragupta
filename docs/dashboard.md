@@ -11,7 +11,7 @@ The dashboard is a page served from your own machine. It shows what Chitragupta 
 | `/cg:dashboard [day YYYY-MM-DD\|today\|yesterday\|-N \| ticket KEY \| page]` | Starts the dashboard if it isn't running and opens it in your browser (`day -3` is three days back; an invalid date gets a message saying what works) |
 | Start menu | Setup adds a **Chitragupta** shortcut to the Start menu. `… dashboard shortcut --desktop` adds one to the Desktop too. |
 | As an app | In Chrome or Edge, use *Install Chitragupta* in the address bar (or *Apps → Install this site as an app*). It then opens in its own window and appears in the Start menu with Today, Tickets, Worklog, Timesheet and Health as jump-list shortcuts. |
-| Automatically | The `Chitragupta` scheduled task (at logon and every 5 minutes) and the SessionStart maintenance step (at most every 10 minutes) start it if it's down, or replace an older version. Turn this off with `dashboard.autostart: false` or `CHITRAGUPTA_DASHBOARD=0`. |
+| Automatically | The `Chitragupta` scheduled task (at logon and every 5 minutes) and the SessionStart maintenance step (at most every 10 minutes) start it if it's down, or replace an owned older or stale build. Turn this off with `dashboard.autostart: false` or `CHITRAGUPTA_DASHBOARD=0`. |
 
 The command line, where `…` is the stable launcher `py -3 "$env:USERPROFILE\.chitragupta\runtime\run.py"`:
 
@@ -25,7 +25,19 @@ The command line, where `…` is the stable launcher `py -3 "$env:USERPROFILE\.c
 | `… dashboard shortcut [--desktop]` | Writes the Start menu shortcut again (and one on the Desktop) |
 | `… dashboard serve [--port N]` | Runs it in the foreground, for debugging |
 
-The server runs detached and windowless. Its log is `<home>\.worklog\logs\dashboard.log`, cleared on each start. **One server per port:** the port is the lock. `/api/health` answers `{"app": "chitragupta", "version", "pid", "home"}`, and a newer plugin version replaces an older server. A server for a different data home, or another app on the port, is never touched; `ensure` says the port is taken, and you pick another with `dashboard.port`.
+The server runs detached and windowless. Each start clears `<home>/.worklog/logs/dashboard.log`. One server owns
+each port. `/api/health` returns `app`, `version`, `pid`, `home` and `build_id`. The ID describes the code loaded at
+startup. Compare it with `runtime status --json` after a refresh.
+
+Ensure keeps a matching or newer server running. For the same data home it can replace an older version, a different
+build of the same version, or a legacy server without a build ID. It verifies the target, rechecks the listener and
+uses the matching PID's shutdown token. A foreign app, another home or an unverified listener stays untouched.
+Companion navigation never replaces a running server. To use a different port, set `dashboard.port`.
+
+After replacement the worker waits for the expected home, process, version and build. A start failure is reported
+separately from installation and a later ensure can retry. If two launches return the wrong build, automatic
+replacement of that listener stops. Check the dashboard log, run `/cg:setup` from the intended plugin, then use
+`dashboard stop` and `dashboard ensure` for a controlled restart.
 
 The installed app window and the shortcuts only work on this machine: the server listens on `127.0.0.1` and nowhere else. There is no offline copy of your data: when the server isn't running, the window says so instead of showing old numbers.
 

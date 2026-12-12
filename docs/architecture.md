@@ -151,22 +151,41 @@ The plugin folder moves on every plugin update. Anything that must keep working 
   home                               pointer: path of the data home
   runtime\
     run.py                           the launcher (copied from <plugin>\hooks\run.py)
-    current                          the version run.py loads, e.g. 0.1.0
-    0.1.0\chitragupta\               the engine package
-    0.1.0\user-skill\                recall-skill template
-    0.1.0\third_party\mermaid\       vendored Mermaid
+    current                          version only, e.g. 0.6.0
+    install.lock                     OS-held writer lock, released on process exit
+    pending.json                     present during a publication
+    0.6.0\
+      build.json                     active generation, digests and private source fingerprint
+      chitragupta\                   first generation, also the legacy package path
+      user-skill\                    recall-skill template
+      third_party\                   shipped assets
+      g-<id>\                        later generation with the same three trees
+        in-use                       held open by a stable launcher using this generation
   dashboard\<port>.token             shutdown token for the running dashboard
-  maintenance.lock                   short-lived lock for the maintenance process
+  maintenance.lock                   token owned by the detached maintenance worker
 ```
 
-Session-start maintenance refreshes the runtime only when the plugin brings a new version. A plugin loaded from a folder (a checkout added as a `directory` marketplace, or `--plugin-dir`) runs the `/cg:` commands from that folder's package, so its edits take effect at once while the scheduled task and the dashboard keep the runtime copy of the same version. `/cg:doctor` compares the two copies file by file and fails the runtime row with "same version, different files" until `setup apply` (or `runtime install`) copies the package again.
+The plugin launcher imports the package beside its hooks. The stable launcher reads `current` and the selected version's
+`build.json`. An installation without that descriptor uses the original version directory. The first generation stays in
+place for an older launcher during transition. A reader pins its generation through the command, including lazy imports.
+Retirement skips open generations using a nonblocking file lock on POSIX and Windows file sharing rules on Windows.
 
-`run.py` has two jobs:
+SessionStart checks setup, elapsed time, version and file presence only. A detached worker compares SHA-256 digests
+of sorted relative paths and file bytes across the package, prompt and dashboard files, shipped extras and launcher.
+The source fingerprint identifies the selected checkout independently of its contents. Installation and doctor scan
+the actual files. See [install and recovery](install.md#refreshing-a-local-plugin) for timing and selecting another checkout.
 
-- **In the plugin**, it loads the package next to it.
-- **In the runtime**, it loads `runtime/<current>/`.
+Setup, explicit installation and maintenance share an OS writer lock. A changed payload is staged under the runtime,
+with unchanged trees linked from installed files where supported. The worker verifies the staged build and rechecks the
+source, deferring activation when a tick is busy. It publishes a complete directory without moving the serving tree.
+It writes the launcher only if changed, switches the version's descriptor atomically, and switches `current` last on a
+version change. A failed switch restores the previous launcher and descriptor. An interrupted update leaves a pending
+record for reconciliation. The next plugin worker checks the actual files again and removes abandoned staging.
+Cleanup retains the current version and the newest other version, deferring removal of busy generations.
 
-Maintenance and setup refresh the runtime by copying into a temp folder and renaming it into place, then switching `current` atomically. They keep the newest two versions and never downgrade unless forced (`runtime install --force`).
+The dashboard captures the serving build once at startup. Ensure compares it to the verified active runtime, including
+after an explicit install. The Windows Startup loop waits for a fresh stable-launcher child on each iteration.
+A scheduled task uses the installed code and cannot discover a separate plugin checkout.
 
 Run any engine module through the launcher with `py -3 "%USERPROFILE%\.chitragupta\runtime\run.py" <module> [args]`. The modules are `agent`, `setup`, `doctor`, `cli`, `dashboard`, `redact`, `install`, `uninstall`, `runtime`, `plugin`, `migrate` and others.
 

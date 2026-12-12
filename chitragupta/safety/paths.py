@@ -17,6 +17,7 @@ Rejected before anything else: empty paths, UNC and device paths (\\\\server, \\
 alternate data streams (a ':' after the drive letter). Sources of copies are only read, never moved.
 A SQLite database file is opened only through sqlite_connect() (write roots checked; ATTACH refused).
 """
+import contextlib
 import fnmatch
 import os
 import re
@@ -215,9 +216,13 @@ def write_bytes(path, data, caller=""):
     check(path, caller=caller)
     makedirs(os.path.dirname(path), caller)
     tmp = _tmp_name(path)
-    with open(tmp, "wb") as f:
-        f.write(data)
-    _replace_retry(tmp, path)
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+        _replace_retry(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            delete(tmp)
 
 
 def _tmp_name(path):
@@ -230,7 +235,9 @@ def _replace_retry(tmp, path):
         try:
             os.replace(tmp, path)
             return
-        except PermissionError:  # file briefly locked by an editor / AV scanner
+        except OSError as e:  # file briefly locked by an editor / AV scanner
+            if not isinstance(e, PermissionError) and getattr(e, "winerror", None) not in (32, 33):
+                raise
             time.sleep(0.2 * (attempt + 1))
     os.replace(tmp, path)
 
@@ -258,6 +265,76 @@ def zip_writer(path, caller=""):
     return zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED)
 
 
+@contextlib.contextmanager
+def file_lock(path, timeout=0, message="file lock is busy"):
+    """An OS-held writer lock. Never unlink a lock file: a different inode could acquire a second lock.
+    The ownership check also detects an external replacement before the caller publishes."""
+    check(path)
+    makedirs(os.path.dirname(path))
+    deadline = time.monotonic() + timeout
+    with open(path, "a+b") as stream:
+        if os.fstat(stream.fileno()).st_size == 0:
+            stream.write(b"0")
+            stream.flush()
+        while True:
+            try:
+                stream.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(message)
+                time.sleep(0.02)
+
+        def held():
+            return not stream.closed and os.path.samestat(os.stat(path), os.fstat(stream.fileno()))
+
+        try:
+            yield held
+        finally:
+            # Unlock our handle only, even if the name now belongs to somebody else.
+            if os.name == "nt":
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+
+def retire_marker(path):
+    """Remove a generation's marker only if no stable launcher has it open. See hooks/run.py."""
+    check(path, "delete")
+    try:
+        if os.name == "nt":  # Windows refuses deletion while a reader has the file open.
+            os.remove(path)
+        else:
+            import fcntl
+            with open(path, "rb") as marker:
+                fcntl.flock(marker.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.remove(path)
+        return True
+    except OSError:
+        return False
+
+
+def clone_tree(src, dst, ignore=None):
+    """Share unchanged files between installed generations. Never link back into the plugin."""
+    check(src)
+    check(dst)
+
+    def link_or_copy(source, target):
+        try:
+            os.link(source, target)
+        except OSError:  # e.g. a filesystem without hard links
+            shutil.copy2(source, target)
+
+    shutil.copytree(src, dst, ignore=ignore, copy_function=link_or_copy)
+
+
 def create_exclusive(path, data=b"", caller=""):
     """Create `path` only if it doesn't exist (O_EXCL; a lock file). Returns the open fd; FileExistsError if taken."""
     check(path, caller=caller)
@@ -276,11 +353,11 @@ def mkstemp(prefix="cg-", suffix="", caller=""):
     return fd, p
 
 
-def replace(src, dst, caller=""):
+def replace(src, dst, caller="", retry=False):
     """Move within the write roots (both ends checked)."""
     check(src, "delete", caller)
     check(dst, caller=caller)
-    os.replace(src, dst)
+    (_replace_retry if retry else os.replace)(src, dst)
 
 
 def copy(src, dst, caller=""):
