@@ -971,6 +971,93 @@ def _known_tickets():
     return Store.all_ticket_ids()
 
 
+# --------------------------------------------------------------------------- a branch's ticket, read-only
+
+def main_worktree(folder):
+    """The main worktree of a linked worktree `folder`: its `.git` file names <main>/.git/worktrees/<name>, whose
+    `commondir` names <main>/.git. Bounded reads of those two small files, no git call; None for a main worktree, a
+    bare repository or a submodule, a folder that is gone, or anything unexpected."""
+    if not folder:
+        return None
+    try:
+        dot = os.path.join(folder, ".git")
+        if not os.path.isfile(dot):
+            return None
+        text = (common._read_small(dot) or "").strip()
+        target = text[7:].strip() if text.startswith("gitdir:") else ""
+        if not target or any(ord(ch) < 32 for ch in target):
+            return None
+        gd = os.path.normpath(target if os.path.isabs(target) else os.path.join(folder, target))
+        named = (common._read_small(os.path.join(gd, "commondir")) or "").strip()
+        if not named or any(ord(ch) < 32 for ch in named):
+            return None
+        cd = os.path.normpath(named if os.path.isabs(named) else os.path.join(gd, named))
+        if os.path.basename(cd).lower() != ".git" or not os.path.isdir(cd):
+            return None
+        return os.path.dirname(cd)
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def repo_keys(repo, cfg):
+    """The keys branch tracking may keep `repo`'s records and your /cg:branch decisions under (data/git/<key>/): the
+    folder's own, then, for a linked worktree, its repository's (the main worktree's, as /cg:branches names it), so a
+    link or unlink covers every worktree of the repository."""
+    if not repo:
+        return []
+    keys = [repo_key(repo)]
+    main = main_worktree(repo)
+    if main:
+        mk = _match_repo(cfg, repo_key(main))
+        if mk.lower() != keys[0].lower():
+            keys.append(mk)
+    return keys
+
+
+def link_repo_name(repo, cfg):
+    """The <repo> to name in a /cg:branch command for work in the folder `repo`: its repository's (every worktree)."""
+    keys = repo_keys(repo, cfg)
+    return keys[-1] if keys else "<repo>"
+
+
+def branch_link(repo, branch, cfg, data=None):
+    """(ticket, how, mine) of a work branch from branch tracking's cached records (data/git/<repo>/: repo.json's
+    manual links and branches.json; no git call, so any preview may ask). `repo` is the repository's path or folder
+    name; a linked worktree also reads its repository's records (repo_keys): an unlink under either rules the ticket
+    out, a link under the folder's own key comes first, and the folder's own branch record before the repository's.
+    In order: your /cg:branch link (it counts as yours); the key in the branch name, unless you unlinked it;
+    the record's ticket from its commit messages or the session that created it. `how` is None without a ticket.
+    mine: your link, or a commit of yours on the branch (its own commits, by a confirmed email). A base, release or
+    detached branch names no ticket, and neither does a parent issue or an ignored ticket."""
+    b = str(branch or "").strip()
+    if not b or b.startswith("detached@") or b.split("/")[0].lower() == "release":
+        return None, None, False
+    keys = repo_keys(repo, cfg) if repo else []
+    br = cfg.get("branching") if isinstance(cfg.get("branching"), dict) else {}
+    conf = next((k for k in keys if isinstance((br.get("repos") or {}).get(k), dict)), keys[0] if keys else "")
+    if role_of(b, repo_conf(cfg, conf)["bases"]):
+        return None, None, False
+    datas = [data] if data else [RepoData(k) for k in keys]
+    manuals = [(d.meta.get("manual") or {}) for d in datas]
+    unl = {t for m in manuals for t in (m.get("unlinks") or {}).get(b) or []}
+    rec = next((d.branches.get(b) for d in datas if d.branches.get(b)), None) or {}
+
+    def ok(t):
+        return bool(t) and t not in unl and not ignored(cfg, t) and not common.is_parent_ticket(t, cfg)
+    for manual in manuals:
+        ml = (manual.get("links") or {}).get(b)
+        if ok(ml):
+            return ml, "manual", True
+    mine = any(isinstance(c, dict) and c.get("mine") is True for c in rec.get("own") or [])
+    t = common.ticket_from_branch(b, cfg.get("ticket_prefixes") or [])
+    if ok(t):
+        return t, "branch name", mine
+    how = (rec.get("link") or {}).get("how")
+    if how in ("commit message", "session") and ok(rec.get("ticket")):  # never a patch-id match: a copy elsewhere
+        return rec["ticket"], how, mine
+    return None, None, False
+
+
 # --------------------------------------------------------------------------- inbox directives
 
 DIRECTIVE = re.compile(r"^(branch-link|branch-unlink|branch-abandon|branch-restore|strategy)\s*:\s*(.+)$", re.I)

@@ -204,7 +204,7 @@ function SendAgain({ day }) {
   const [id, setId] = useState('');
   const send = () => {
     setBusy(true);
-    runAction('worklog-resend', { day, request_id: id }).then((r) => { toast(r.duplicate ? 'Already asked; it goes out once' : 'Queued: the next background run sends it', 'ok'); setOpen(false); },
+    runAction('worklog-resend', { day, request_id: id }).then((r) => { toast(r.duplicate ? 'Already asked; it goes out once' : r.warning ? 'Queued, but ' + r.warning : 'Queued: the next background run sends it', r.warning ? 'info' : 'ok'); setOpen(false); },
       (e) => toast(e.message, 'bad')).finally(() => setBusy(false));
   };
   return html`<button type="button" class="btn" onClick=${() => { setId(rid()); setOpen(true); }}><${Icon} name="chat" size=${15} />Send again</button>
@@ -218,7 +218,9 @@ function SendHistory({ saved, day }) {
   const h = (saved && saved.history) || [];
   if (!h.length) return null;
   return html`<details class="more" style="margin-top:12px"><summary>Send history (${plural(h.length, 'version')}) and send again</summary>
-    <div class="btnline" style="margin:8px 0 12px"><${SendAgain} day=${day} /></div>
+    <div class="btnline" style="margin:8px 0 12px">${saved.resend_ok === false
+      ? html`<span class="muted small">Send again works for days from ${fmtDay(saved.resend_from)} on; this day is no longer sent.</span>`
+      : html`<${SendAgain} day=${day} />`}</div>
     <${Scroll} label="Send history"><table><caption class="sr">Every version of this day's message</caption>
       <thead><tr><th scope="col">Version</th><th scope="col">When</th><th scope="col">Why</th><th scope="col">Slack</th></tr></thead>
       <tbody>${h.map((x) => html`<tr key=${x.v}><td>${x.v}</td><td class="nowrap">${fmtTs(x.at)}</td><td>${x.why || x.kind || 'first'}</td>

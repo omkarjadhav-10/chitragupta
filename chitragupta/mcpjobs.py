@@ -451,7 +451,9 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
             server_down(health, n, state, err, source=jsrc if n == jres.get("server") else None)
             why.append("%s %s: %s" % (n, state, err[:160]))
         job_error(health, job, "; ".join(why))
-        raise JobError("server " + "; ".join(why), skip=True, transient=all(_pending(srv_state[n]) for n in bad))
+        ex = JobError("server " + "; ".join(why), skip=True, transient=all(_pending(srv_state[n]) for n in bad))
+        ex.calls = len(res["calls"])  # skipped after the run: a call it made may have reached the server (jirapost)
+        raise ex
     if rc != 0 and not res["out"]:
         job_error(health, job, "claude rc=%s" % rc)
         raise JobError("claude rc=%s: %s" % (rc, (se or so)[-300:].strip()))

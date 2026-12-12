@@ -96,7 +96,7 @@ class InboxTests(Base):
         with mock.patch.object(sources, "scan_sql", lambda cfg, st: []), \
                 mock.patch.object(sources, "scan_commits", lambda cfg, st, since: []), \
                 mock.patch.object(sources, "scan_bruno", lambda cfg, st: []), \
-                mock.patch.object(sources, "scan_inbox", lambda cfg, st: notes), \
+                mock.patch.object(sources, "scan_inbox", lambda cfg, st, defer=False: [(n, n["hash"], 1) for n in notes] if defer else notes), \
                 mock.patch.object(agent.Agent, "run_branches", lambda self: None):
             a = agent.Agent()
             a.run_sources()

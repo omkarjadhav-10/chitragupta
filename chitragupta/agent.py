@@ -42,6 +42,11 @@ from .store import Store  # noqa: E402
 from .safety import paths  # noqa: E402
 
 LOCK_STALE_S = 30 * 60
+TICK_BUDGET_S = 15 * 60  # one tick's model work (extraction, day close, MCP jobs) stops starting new work after this;
+# the rest waits for the next tick
+HARD_LIMIT_S = 20 * 60 - 90  # Task Scheduler and systemd stop a run at 20 minutes: an extraction call starts only when
+# its whole timeout still fits before this (hard_limited)
+INBOX_RETRIES = 3  # an inbox line that fails this often is given up (health jira_worklog.invalid_inbox)
 LOCK_WAIT_S = 300  # how long CLI commands that change state wait for a running tick
 LOCK_POLL_S = 10
 LOOP_INTERVAL_S = 300
@@ -54,13 +59,16 @@ time_params = timesheet.time_params  # (turn tail, idle) minutes of the time mod
 class Lock:
     def __init__(self, name="agent.lock"):
         self.path = common.wl("locks", name)
-        self.fd = None
+        self.token = None  # ownership is the token in the file, not an open handle
 
     def acquire(self):
         common.ensure_dir(os.path.dirname(self.path))
         for _ in range(2):
             try:
-                self.fd = paths.create_exclusive(self.path, ("%d %s" % (os.getpid(), common.now_iso())).encode())
+                token = "%d %s %s" % (os.getpid(), common.now_iso(), os.urandom(4).hex())
+                # O_EXCL claims the path. Close immediately so Windows can remove a stale lock.
+                os.close(paths.create_exclusive(self.path, token.encode()))
+                self.token = token
                 return True
             except FileExistsError:
                 try:
@@ -85,21 +93,45 @@ class Lock:
                 return False
             time.sleep(max(0.01, min(poll_s, left)))
 
+    def held(self):
+        """False once another run has taken this lock over (it went stale); True while the file still holds our token."""
+        if self.token is None:
+            return False
+        try:
+            with open(self.path, encoding="utf-8", errors="replace") as f:
+                return f.read() == self.token
+        except OSError:
+            return False
+
     def refresh(self):
-        """Keep a long-held lock from looking stale."""
+        """Keep a long-held lock from looking stale (never another run's lock)."""
+        if not self.held():
+            return
         try:
             paths.touch(self.path)
         except OSError:
             pass
 
     def release(self):
+        """Remove only the file still owned by this run, including after a stale-lock takeover."""
         try:
-            if self.fd is not None:
-                os.close(self.fd)
-                self.fd = None
+            if not self.held():
+                return
             paths.delete(self.path)
         except OSError:
             pass
+        finally:
+            self.token = None
+
+
+class LockLost(RuntimeError):
+    """Another run took the agent lock over: this run stops before it writes state.json or the store again."""
+
+
+def hard_limited():
+    """True when the scheduler stops a run at 20 minutes (Windows Task Scheduler, a systemd service); launchd and
+    cron runs have no such stop."""
+    return os.name == "nt" or bool(os.environ.get("INVOCATION_ID"))
 
 
 # --------------------------------------------------------------------------- raw reading
@@ -212,18 +244,27 @@ def time_only_sids():
     return out
 
 
-def attribute(events, prefixes, cfg=None):
+CONTINUE_S = 1800  # a follow-up continues the previous turn within 30 minutes of Claude's answer to it
+
+
+def attribute(events, prefixes, cfg=None, seed=()):
     """One ticket per session turn. Notifications continue the previous turn from any source within 30 minutes;
     short unnamed typed prompts continue only its own-words chain. Otherwise use prompt -> branch -> general carry.
-    Previous-turn time is its start, never its last tool event. Sets _t/_src and returns events in original order."""
+    The 30 minutes run from the previous turn's last answer (its last stop event), else from its start, never from a
+    tool event. A /cg: command keeps the previous turn's decision and changes nothing. `seed`: the same sessions'
+    earlier events (the previous work day's tail, prev_day_seed), attributed first as context only, so a turn that
+    runs past day_starts_at and its follow-ups keep their ticket; the general carry does not cross into `events`.
+    Sets _t/_src and returns `events` in original order."""
     cfg = dict(cfg if cfg is not None else common.load_config(), ticket_prefixes=list(prefixes or []))
     turn, carry, own, own_branch, previous, memo, bt_memo = {}, {}, {}, {}, {}, {}, {}
     # For the Jira worklog only (worklogattr): `_own` is the ticket you named in your own words in this turn
-    # (common.worklog_intent: a switch or a plain mention), or the turn's ticket when it is the one you last named that
-    # way in this session; `_intent` says how ("switch" | "named" | "reference", carried with a continuation) and
-    # `_refs` lists the tickets a comparison named. A ticket seen on a checkout, in a URL or in pasted text is never
-    # `_own`, and a comparison never is either. `_ctx` is the session's working context (its worktree). `_t` stays.
+    # (common.worklog_intent: a switch or a plain mention), or the turn's ticket when the 30-minute own-words chain
+    # continues it from the ticket you last named that way ("carry-recent"; never the general carry or the branch);
+    # `_intent` says how ("switch" | "named" | "reference"; a continuation is "named", never a new switch) and `_refs`
+    # lists the tickets a comparison named. A ticket seen on a checkout, in a URL or in pasted text is never `_own`,
+    # and a comparison never is either. `_ctx` is the session's working context (its worktree). `_t` stays.
     named, explicit, intent = {}, {}, {}
+    cg = set()  # sessions whose current turn is a /cg: command
 
     def decide(sid, pt, ps, selected_carry, recent=False):
         key = (pt, ps, own_branch.get(sid), own.get(sid), selected_carry, recent)
@@ -232,29 +273,39 @@ def attribute(events, prefixes, cfg=None):
                                              carry_recent=recent)
         return memo[key]
 
-    for ev in sorted(events, key=lambda e: e.get("ts") or ""):
+    def step(ev):
         sid = ev.get("session_id")
         repo = ev.get("repo_root")
         if repo and sid not in own:
             own[sid] = repo
         if ev.get("branch") and (not repo or common.norm_path(repo) == common.norm_path(own.get(sid))):
             own_branch[sid] = ev["branch"]
-        if ev.get("event") == "user-prompt":
-            prompt = str((ev.get("payload") or {}).get("prompt") or "")
+        kind = ev.get("event")
+        prompt = str((ev.get("payload") or {}).get("prompt") or "") if kind == "user-prompt" else ""
+        is_cg = kind == "user-prompt" and bool(ev.get("_cg") or common.is_cg_command(prompt))
+        if kind == "user-prompt" and sid in seeded:  # the first prompt after the work-day boundary
+            seeded.discard(sid)
+            prior = previous.get(sid) or {}
+            now, at = common.parse_ts(ev.get("ts")), prior.get("answered") or prior.get("at")
+            if is_cg and not (now and at and 0 <= (now - at).total_seconds() <= CONTINUE_S):
+                for m in (turn, explicit, intent):  # yesterday's last turn is over: a /cg: lookup keeps nothing of it
+                    m.pop(sid, None)
+        if is_cg:
+            cg.add(sid)  # a lookup in the worklog: the previous turn's decision stands, nothing is selected or carried
+        elif kind == "user-prompt":
+            cg.discard(sid)
             if ev.get("_time"):  # no text is available for time-only capture
                 pt, ps = (ev.get("ticket"), ev.get("ticket_src") or "prompt") if ev.get("ticket") else (None, None)
                 wi = time_intent(ev)
             else:
-                wi = common.worklog_intent(prompt, prefixes, cfg)
                 bk = (own_branch.get(sid), own.get(sid))
                 if bk not in bt_memo:
                     bt_memo[bk] = common.work_branch_ticket(bk[0], cfg, bk[1])
-                bt = bt_memo[bk]
-                pt, ps = common.prompt_ticket(prompt, prefixes, cfg, branch_ticket=bt)
+                pt, ps, wi = prompt_facts(ev, prefixes, cfg, branch_ticket=bt_memo[bk])
             now = common.parse_ts(ev.get("ts"))
             prior = previous.get(sid) or {}
-            at = prior.get("at")
-            timely = bool(now and at and 0 <= (now - at).total_seconds() <= 1800)
+            at = prior.get("answered") or prior.get("at")
+            timely = bool(now and at and 0 <= (now - at).total_seconds() <= CONTINUE_S)
             notification = common.is_task_notification(prompt)
             short = (not ev.get("_time") and len(prompt.split()) <= 12 and not common.find_tickets(prompt, prefixes))
             recent = bool(not pt and prior.get("ticket") and timely
@@ -268,18 +319,113 @@ def attribute(events, prefixes, cfg=None):
                 named[sid] = (wi[1], wi[0])
             if wi[0]:
                 explicit[sid], intent[sid] = (wi[1], (wi[0], tuple(wi[2])))
-            elif result[0] and result[0] == (named.get(sid) or (None,))[0]:  # a continuation of your own words
-                explicit[sid], intent[sid] = result[0], (named[sid][1], ())
+            elif (result[1] == "carry-recent" and prior.get("own_words")
+                  and result[0] == (named.get(sid) or (None,))[0]):  # the 30-minute chain of your own words
+                explicit[sid], intent[sid] = result[0], ("named", ())
             else:
                 explicit[sid], intent[sid] = None, (None, ())
             previous[sid] = {"ticket": result[0], "at": now,
                              "own_words": result[1] == "prompt" or (recent and bool(prior.get("own_words")))}
+        elif kind == "stop" and sid in previous and sid not in cg:  # Claude's answer: the window runs from here
+            previous[sid]["answered"] = common.parse_ts(ev.get("ts")) or previous[sid].get("answered")
         # Tools/stop events keep the decision made at the turn's start, including after the window expires.
         ev["_t"], ev["_src"] = turn[sid] if sid in turn else decide(sid, None, None, carry.get(sid))
-        ev["_own"] = explicit.get(sid)
-        ev["_intent"], ev["_refs"] = intent.get(sid) or (None, ())
+        if sid in cg:  # nothing in a /cg: turn is your own words about your work
+            ev["_own"], ev["_intent"], ev["_refs"] = None, None, ()
+        else:
+            ev["_own"] = explicit.get(sid)
+            ev["_intent"], ev["_refs"] = intent.get(sid) or (None, ())
         ev["_ctx"] = common.norm_path(own[sid]) if own.get(sid) else None
+
+    seeded = set()
+    for ev in sorted(seed or (), key=lambda e: e.get("ts") or ""):
+        step(ev)
+    seeded.update(ev.get("session_id") for ev in seed or ())
+    carry.clear()  # the previous work day's general carry stays there
+    for ev in sorted(events, key=lambda e: e.get("ts") or ""):
+        step(ev)
     return events
+
+
+def prompt_facts(ev, prefixes, cfg, branch_ticket=None):
+    """(ticket, src, intent) of a full prompt row: common.prompt_ticket and common.worklog_intent of its text. When the
+    capture shortened the text (common.prompt_cut), a hook row's ticket read from the whole prompt (`ticket` /
+    `ticket_src` "prompt" or "jira-title") and its recorded `intent` win, so what you typed after a long paste is never
+    lost; rows cut before `intent` was recorded count that ticket as named. A /cg: command names nothing."""
+    prompt = str((ev.get("payload") or {}).get("prompt") or "")
+    if common.is_cg_command(prompt):
+        return None, None, (None, None, [])
+    pt, ps = common.prompt_ticket(prompt, prefixes, cfg, branch_ticket=branch_ticket)
+    wi = common.worklog_intent(prompt, prefixes, cfg)
+    if ev.get("source") != "hook" or not common.prompt_cut(prompt):
+        return pt, ps, wi
+    t = common.ticket_key(ev.get("ticket"))
+    hooked = bool(t and ev.get("ticket_src") in ("prompt", "jira-title") and not common.is_placeholder(t)
+                  and t.split("-")[0] in {p.upper() for p in prefixes or []} and not common.is_parent_ticket(t, cfg))
+    if hooked:
+        pt, ps = t, ev["ticket_src"]
+    if "intent" in ev:  # recorded from the whole prompt (None: no ticket in your own words)
+        wi = time_intent({"intent": ev["intent"]})
+    elif hooked and ps == "prompt" and not wi[0]:
+        wi = ("named", t, [])
+    return pt, ps, wi
+
+
+SEED_BLOCK = 256 * 1024
+SEED_BYTES_MAX = 4 * 1024 * 1024
+
+
+def prev_day_seed(day, sid):
+    """Attribution context for a session's work-day file (attribute's `seed`): the same session's previous work-day
+    file from its first prompt within the file's last bytes (read backwards 256 KB, 1 MB, then at most
+    SEED_BYTES_MAX). [] when there is no such file or no prompt in that tail. Context only: never output."""
+    try:
+        prev = (_dt.date.fromisoformat(day) - _dt.timedelta(days=1)).isoformat()
+    except (TypeError, ValueError):
+        return []
+    path = common.wl("raw", prev, sid + ".jsonl")
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return []
+    n = 0
+    while n < min(size, SEED_BYTES_MAX):
+        n = min(size, SEED_BYTES_MAX, n * 4 if n else SEED_BLOCK)
+        evs = _tail_events(path, size - n, size)
+        first = next((i for i, e in enumerate(evs) if e.get("event") == "user-prompt"), None)
+        if first is not None:
+            return evs[first:]
+    return []
+
+
+def _tail_events(path, start, end):
+    """The complete JSON lines of a raw file between two byte offsets, skipping a partial first line."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, start - 1))
+            data = f.read(end - max(0, start - 1))
+    except OSError:
+        return []
+    if start > 0:  # begin after the first newline at or after start - 1: a line cut in half is never read
+        cut = data.find(b"\n")
+        data = data[cut + 1:] if cut >= 0 else b""
+    out = []
+    for raw in data.split(b"\n"):
+        if raw.strip():
+            try:
+                ev = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if isinstance(ev, dict):
+                out.append(ev)
+    return out
+
+
+def _seed_of(path):
+    """prev_day_seed for a raw file path (.worklog/raw/<day>/<session>.jsonl)."""
+    day = os.path.basename(os.path.dirname(path))
+    name = os.path.basename(path)
+    return prev_day_seed(day, name[:-6]) if name.endswith(".jsonl") else []
 
 
 def time_intent(row):
@@ -329,6 +475,12 @@ def fallback_keys(dd, sid):
     return [k for k in dd.get("fallback") or {} if k == sid or k.startswith(sid + "|")]
 
 
+def _before_resume(e, rs):
+    """An event a day stopped midway already covered (Agent._resume_at): read then, and before the resume point."""
+    at, t = common.parse_ts(rs.get("ts")), common.parse_ts(e.get("ts"))
+    return bool(e.get("_ln") and e["_ln"] <= int(rs.get("ln") or 0) and at and t and t < at)
+
+
 def blocks_minutes(stamps):
     """Sum of activity blocks (gaps <= 20 min) in minutes; each block gets +1 min."""
     ts = sorted(set(stamps))
@@ -361,6 +513,11 @@ class Agent:
         self.git_events = []  # post-tool hook events, for branch tracking (git commands, PR links)
         self.git_force = set()  # tickets whose branch picture must be recomputed (manual inbox decisions)
         self.features = featmod.Features(self)
+        self.deadline = time.monotonic() + TICK_BUDGET_S  # the tick's time budget (time_up)
+        self.hard_deadline = time.monotonic() + HARD_LIMIT_S if hard_limited() else float("inf")  # (no_time_for)
+        self.ran_model = False  # this run extracted: a store save that works now clears health.store_failed
+        self.store_failed = False  # the store could not be saved: state.json keeps the offsets it had (save_state)
+        self.lock = None  # the agent lock this run holds (cmd_tick), refreshed at each checkpoint
         from . import jiraworklog
         from . import kbjobs
         self.jwl = jiraworklog.JiraWorklog(self)
@@ -562,12 +719,14 @@ class Agent:
 
     def _read_turns(self, path, start, end=None, keep_time=True):
         """Captured events of a raw file between byte offsets, each with its turn's ticket (_t, _src). The file's
-        earlier events are read as context, so a turn that began before `start` keeps its prompt's ticket.
+        earlier events are read as context, so a turn that began before `start` keeps its prompt's ticket, and so is
+        the tail of the same session's previous work-day file (prev_day_seed), for a turn that crossed day_starts_at.
         Returns (events, new_offset)."""
         before = self._captured(read_lines(path, 0, start)[0], keep_time) if start else []
         evs, off = read_lines(path, start, end)
         evs = self._captured(evs, keep_time)
-        return attribute(before + evs, self.prefixes, self.cfg)[len(before):], off
+        seed = self._captured(_seed_of(path), keep_time)
+        return attribute(before + evs, self.prefixes, self.cfg, seed=seed)[len(before):], off
 
     def _captured(self, evs, keep_time=True):
         """Raw events under today's capture rules (common.capture_mode, memoized per folder for this run): events
@@ -591,9 +750,15 @@ class Agent:
             elif mode == "time" and keep_time:
                 row = {"ts": ev.get("ts"), "event": ev.get("event"), "session_id": ev.get("session_id"),
                        "source": ev.get("source"), "ticket": None, "_time": True}
-                if ev.get("event") == "user-prompt":
-                    prompt = (ev.get("payload") or {}).get("prompt", "")
-                    row.update(common.time_row_ticket(prompt, self.prefixes, self.cfg))
+                if ev.get("event") == "user-prompt":  # what common.time_row_ticket keeps, from the full row
+                    t, src, wi = prompt_facts(ev, self.prefixes, self.cfg)
+                    row["ticket"] = t
+                    if t:
+                        row["ticket_src"] = src
+                    if wi[0]:
+                        row["intent"] = [wi[0], wi[1], list(wi[2])]
+                    if common.is_cg_command((ev.get("payload") or {}).get("prompt")):
+                        row["_cg"] = True
                 out.append(row)
         return out
 
@@ -613,7 +778,9 @@ class Agent:
             self.state.pop("carry_todos", None)
 
     def day_events(self, day):
-        evs = []
+        """The work day's captured raw events with their turn's ticket. Each session's previous work-day tail
+        (prev_day_seed) is attribution context only: a turn that crossed day_starts_at keeps its ticket."""
+        evs, seed = [], []
         dp = common.wl("raw", day)
         try:
             names = os.listdir(dp)
@@ -623,14 +790,18 @@ class Agent:
             if fn.endswith(".jsonl"):
                 e, _ = read_lines(os.path.join(dp, fn), 0)
                 evs += e
-        return attribute(self._captured(dedupe_recovered(evs)), self.prefixes, self.cfg)
+                seed += prev_day_seed(day, fn[:-6])
+        return attribute(self._captured(dedupe_recovered(evs)), self.prefixes, self.cfg,
+                         seed=self._captured(dedupe_recovered(seed)))
 
     def recompute_minutes(self, day):
         """Minutes per ticket (and per no-ticket repo/branch group) of a work day, from its raw events: turn intervals
         with a short tail (timesheet.active_intervals; session-start/end are not activity), unioned across sessions,
-        overlapping time split evenly between the tickets active then (timesheet.union_minutes)."""
+        overlapping time split evenly between the tickets active then (timesheet.union_minutes). Ticket and group
+        minutes that are no longer there (a group whose time moved to a ticket, events now ignored) go to 0."""
         evs = self.day_events(day)
         if not evs:
+            self._zero_minutes(day)
             return
         dd = self.store.day(day)
         per_t, where = {}, {}
@@ -673,7 +844,31 @@ class Agent:
                 slot = dd["other"].setdefault(k[1], {"minutes": 0, "items": {}, "queries": {}, "apis": {}, "tables": {},
                                                      "integrations": {}, "files_changed": [], "what_i_did": []})
                 slot["minutes"] = int(round(m))
+        for g, slot in (dd.get("other") or {}).items():  # a group that lost its time (it moved to a ticket) has none
+            if isinstance(slot, dict) and slot.get("minutes") and mins.get(("other", g), 0) < 1:
+                slot["minutes"] = 0
         self.store.touch_day(day)
+
+    def _zero_minutes(self, day):
+        """recompute_minutes for a day with no captured events left: every ticket and group row keeps 0 minutes."""
+        if day not in self.store.days and not os.path.isfile(storemod.day_path(day)):
+            return  # never recorded: nothing to clear, and no empty day is written
+        dd = self.store.day(day)
+        changed = False
+        for t, slot in (dd.get("tickets") or {}).items():
+            if isinstance(slot, dict) and slot.get("minutes"):
+                slot["minutes"] = 0
+                tl = self.store.ticket(t)["timeline"].get(day)
+                if tl:
+                    tl["minutes"] = 0
+                self.store.touch_ticket(t)
+                changed = True
+        for slot in (dd.get("other") or {}).values():
+            if isinstance(slot, dict) and slot.get("minutes"):
+                slot["minutes"] = 0
+                changed = True
+        if changed:
+            self.store.touch_day(day)
 
     # ------------------------------------------------------------------ extraction
     def extraction_due(self, s, now):
@@ -694,40 +889,111 @@ class Agent:
         return s.get("ended") or idle >= trig.get("idle_minutes", 10) or since >= trig.get("max_interval_minutes", 20)
 
     def run_extractions(self, only_day=None, any_size=False):
+        """Extract the sessions that are due, oldest first, within the tick's time budget (time_up), with a checkpoint
+        after each one (store, then state.json and health), so a run stopped later loses at most the session it was
+        in. Sessions left when the budget is used wait for the next tick."""
+        if self.model_on_hold():  # day close and evening sends also call this outside the main tick's guard
+            return
         now = common.now()
         gb = common.parse_ts(self.state.get("global_backoff_until"))
         if gb and gb > now and not self.force:
             return
-        budget_s, t0 = 14 * 60, time.time()
         for sid, s in sorted(self.state.get("sessions", {}).items(), key=lambda kv: kv[1].get("last_event") or ""):
-            if time.time() - t0 > budget_s:
-                break
             due = self.extraction_due(s, now) or (any_size and s.get("pending_chars", 0) > 0 and
                                                    not (s.get("fail", {}).get("next") and common.parse_ts(s["fail"]["next"]) > now))
             if not due:
                 continue
             if only_day and only_day not in s.get("days", []):
                 continue
+            if self.time_up():
+                self.deferred("extraction of the remaining sessions")
+                break
             ok = self.extract_session(sid, s)
-            if not ok and self.state.get("global_backoff_until"):
+            self.checkpoint()
+            if self.store_failed:  # nothing more until the knowledge base can be saved (save_store)
+                break
+            if ok is False and self.state.get("global_backoff_until"):
                 break
 
+    def time_up(self):
+        """The tick's time budget (TICK_BUDGET_S) is used: start no more model work this run."""
+        return time.monotonic() >= getattr(self, "deadline", float("inf"))
+
+    def no_time_for(self, seconds):
+        """A call of up to `seconds` would run past the scheduler's hard stop (HARD_LIMIT_S): don't start it."""
+        return time.monotonic() + seconds > getattr(self, "hard_deadline", float("inf"))
+
+    def model_on_hold(self):
+        """The knowledge base could not be saved lately (health.store_failed): extraction and the other model work wait
+        (backing off) so the same events aren't sent to the model again on every tick."""
+        if self.store_failed:
+            return True
+        until = common.parse_ts((self.health.get("store_failed") or {}).get("next"))
+        return bool(until and until > common.now() and not self.force)
+
+    def deferred(self, what):
+        common.log("agent", "tick time budget used: %s left for the next run" % what)
+
+    def save_store(self):
+        """Write the store. -> False (logged) when it can't be written; state.json then keeps the session offsets it
+        has on disk (save_state), so that work is read and extracted again rather than lost."""
+        try:
+            self.store.save()  # every file changed this run (the dirty sets are kept), so a later save catches up
+            self.store_failed = False
+            if self.ran_model:
+                self.health.pop("store_failed", None)
+            return True
+        except Exception:
+            self.store_failed = True
+            common.log("agent", "store save failed: " + traceback.format_exc())
+            sf = self.health.get("store_failed") if isinstance(self.health.get("store_failed"), dict) else {}
+            n = int(sf.get("n") or 0) + (0 if getattr(self, "save_fail_counted", False) else 1)  # once per run
+            self.save_fail_counted = True
+            nxt = common.now() + _dt.timedelta(minutes=min(5 * 2 ** (n - 1), 360))
+            self.health["store_failed"] = {"n": n, "at": common.now_iso(),
+                                           "next": nxt.isoformat(timespec="seconds")}
+            return False
+
+    def checkpoint(self):
+        """Store first, then state.json and health.json (with the model spend so far). Keeps the agent lock fresh; a
+        run whose lock another run took over stops here (LockLost) and writes nothing more."""
+        if self.lock is not None and not self.lock.held():
+            raise LockLost("another run took the agent lock over")
+        if self.save_store():
+            try:
+                save_state(self)
+            except Exception:
+                common.log("agent", "state save failed: " + traceback.format_exc())
+        if self.lock is not None:
+            self.lock.refresh()
+
     def extract_session(self, sid, s):
-        by_day = {}
+        """Extract a session's unread events, one work day at a time; each day that succeeds is marked extracted at
+        once. -> True (done), False (failed: retried later with backoff) or None (the tick's time budget ran out
+        between days or chunks: the rest waits, and a day stopped midway resumes after the chunks it finished)."""
+        by_day, keys = {}, {}
         for key, f in sorted(s["files"].items()):
             if f["read"] > f["extracted"]:
                 evs, _ = self._read_turns(raw_path(key), f["extracted"], f["read"], keep_time=False)
                 for e in evs:
                     if e.get("_ln"):
                         e["_ref"] = "raw/%s:%d" % (key, e["_ln"])
+                rs = f.get("resume") if isinstance(f.get("resume"), dict) else None
+                if rs and rs.get("from") == f["extracted"]:  # this day stopped midway: its earlier chunks are done
+                    evs = [e for e in evs if not _before_resume(e, rs)]
                 day = raw_day(key)
                 by_day.setdefault(day, []).extend(evs)
+                keys.setdefault(day, []).append(key)
         if not by_day:
             s["pending_chars"] = 0
             return True
-        for day, evs in sorted(by_day.items()):
+        for i, (day, evs) in enumerate(sorted(by_day.items())):
+            if i and self.time_up():
+                self.deferred("extraction of session %s from %s" % (sid[:8], day))
+                return None
             evs.sort(key=lambda e: e.get("ts") or "")
             if not any(e.get("event") in ("user-prompt", "stop", "post-tool") for e in evs):
+                self._day_extracted(s, keys[day])
                 continue
             enrich = extract.enrich_events(s.get("transcript_path"), evs) if s.get("source") == "hook" else []
             all_evs = sorted(evs + enrich, key=lambda e: e.get("ts") or "")
@@ -744,38 +1010,79 @@ class Agent:
             already = storemod.already_recorded(self.store, cands)
             meta = {"session": sid, "day": day, "repo": ctx["repo"], "branch": ctx["branch"],
                     "lines": self.jwl.current_lines(day, cands, common.parse_ts(evs[0].get("ts")))}
+            cost, stopped = 0.0, False
+            timeout = int(self.cfg.get("extract_timeout_s") or 600)
             try:
-                cost = 0.0
-                for n, chunk in enumerate(extract.build_digests(all_evs, meta, cands, already)):
+                chunks = extract.build_digests(all_evs, meta, cands, already)
+                for n, chunk in enumerate(chunks):
+                    if self.no_time_for(timeout) or (n and self.time_up()):
+                        if not n:  # nothing of this day was run: it waits whole
+                            self.deferred("extraction of session %s from %s" % (sid[:8], day))
+                            return None
+                        stopped = True  # the chunks done so far are saved; the rest of the day waits
+                        break
                     if n:  # K3: a later chunk sees what the earlier ones recorded
                         chunk = extract.with_already(chunk, storemod.already_recorded(self.store, cands))
+                    self.ran_model = True
                     res, c = extract.call_claude("extract", chunk, self.cfg)
                     cost += c
                     cctx = dict(ctx, default=chunk.default, turns=chunk.turns)  # untagged items: their turn's ticket
                     storemod.merge_extraction(self.store, res, cctx, self.prefixes)
                     self.features.after_extraction(res, cctx)
                     self.jwl.merge_extraction(day, res, evs)
-                dd = self.store.day(day)
-                dd["stats"]["cost_usd"] = round((dd["stats"].get("cost_usd") or 0) + cost, 4)
+                    dd = self.store.day(day)
+                    dd["stats"]["cost_usd"] = round((dd["stats"].get("cost_usd") or 0) + c, 4)
+                    self._add_cost(day, c)
+                    self.store.touch_day(day)
+                    if n + 1 < len(chunks):  # a checkpoint after each chunk: a run stopped later starts at the next one
+                        self._resume_at(s, keys[day], evs, chunks[n + 1])
+                        self.checkpoint()
+                        if self.store_failed:
+                            return None
+                if stopped:
+                    self.deferred("extraction of session %s on %s after %d chunk(s)" % (sid[:8], day, n))
+                    return None
                 dd["sessions"].setdefault(sid, {})["extracted"] = True
                 for k in fallback_keys(dd, sid):
                     dd["fallback"].pop(k, None)
-                self._add_cost(day, cost)
-                self.store.touch_day(day)
+                self._day_extracted(s, keys[day])
                 common.log("agent", "extracted %s day %s cands=%s cost=$%.4f" % (sid[:8], day, cands, cost))
             except extract.ExtractError as e:
                 self._extraction_failed(sid, s, day, evs, ctx, str(e), e.limit)
                 return False
+            except LockLost:
+                raise
             except Exception as e:  # never let one session wedge the agent
                 self._extraction_failed(sid, s, day, evs, ctx, "unexpected: %r" % e, False)
                 common.log("agent", traceback.format_exc())
                 return False
         for f in s["files"].values():
             f["extracted"] = f["read"]
+            f.pop("resume", None)
         s["pending_chars"] = 0
         s["last_extract"] = common.now_iso()
         s.pop("fail", None)
         return True
+
+    @staticmethod
+    def _day_extracted(s, keys):
+        for key in keys:
+            f = s["files"][key]
+            f["extracted"] = f["read"]
+            f.pop("resume", None)
+
+    @staticmethod
+    def _resume_at(s, keys, evs, chunk):
+        """Remember where a day stopped midway: the first turn of the chunk not run (its first event's time), for the
+        lines read so far, so the next run starts there. Without a turn to start from, the whole day runs again."""
+        first = (chunk.turns or [None])[0]
+        ln = first[3] if first and len(first) > 3 else None
+        at = next((e.get("ts") for e in evs if ln and e.get("_ln") == ln), None)
+        top = max([e["_ln"] for e in evs if e.get("_ln")] or [0])
+        if at and top:
+            for key in keys:
+                f = s["files"][key]
+                f["resume"] = {"from": f["extracted"], "ts": at, "ln": top}
 
     def _extraction_failed(self, sid, s, day, evs, ctx, msg, limit):
         fail = s.setdefault("fail", {"n": 0})
@@ -867,6 +1174,8 @@ class Agent:
         return best[1] if best else None
 
     def run_sources(self):
+        """Commits, Bruno requests, SQL scripts and inbox.md lines, then branches. Each item is applied on its own
+        (_each): one that fails is logged and skipped, and the rest of the tick goes on."""
         cfg, st = self.cfg, self.state
         # commits
         last = common.parse_ts(st.get("last_commit_scan"))
@@ -874,112 +1183,159 @@ class Agent:
             since = last - _dt.timedelta(days=1)
         else:
             since = common.day_bounds(common.workday(common.now(), cfg), cfg)[0]
-        commits = sources.scan_commits(cfg, st, since)
-        for c in commits:
-            day = common.workday(c["date"], cfg)
-            dd = self.store.day(day)
-            rec = {k: c[k] for k in ("sha", "short", "repo_name", "date", "ref", "subject", "ticket")}
-            if c.get("ae"):
-                rec["ae"] = c["ae"]  # the author email the scan matched exactly: lets a later profile change recheck it
-            rec["files_count"] = len(c["files"])
-            if c["sha"] not in [x["sha"] for x in dd["commits"]]:
-                dd["commits"].append(rec)
-                self.store.touch_day(day)
-            if c["ticket"]:
-                slot = self.ensure_tslot(day, c["ticket"], c["repo"], c["ref"])
-                tk = self.store.ticket(c["ticket"])
-                tk["commits"][c["sha"]] = dict(rec, files=[fl["path"] for fl in c["files"]][:200])
-                for fl in c["files"]:
-                    old = tk["files"].get(fl["path"]) or {}
-                    tk["files"][fl["path"]] = dict(old, path=fl["path"], role=old.get("role", ""), changed=True, last=day,
-                                                   verified=True, verified_by="commit", committed=True,
-                                                   repo=old.get("repo") or c["repo_name"])
-                    if fl["path"] not in slot["files_changed"]:
-                        slot["files_changed"].append(fl["path"])
-                storemod.mark_applied_fixes(tk, day)  # a fix naming a committed file is applied
-                self.store.touch_ticket(c["ticket"])
+        commits = self._each("commits", "commit scan", lambda: sources.scan_commits(cfg, st, since), self._commit)
         if commits:
             self.extras.append("+%d commit%s" % (len(commits), "" if len(commits) == 1 else "s"))
-        sources.mark_commits_seen(st, commits)
-        st["last_commit_scan"] = common.now_iso()
+        if commits is not None:  # a failed commit is not marked seen: the next scan offers it again
+            sources.mark_commits_seen(st, commits)
+            st["last_commit_scan"] = common.now_iso()
+        self._each("bruno", "Bruno scan", lambda: sources.scan_bruno(cfg, st), self._bruno)
+        self._each("sql", "SQL script scan", lambda: sources.scan_sql(cfg, st), self._sql)
+        tries = st.setdefault("inbox_retries", {})
+        scanned = []
 
-        # Bruno
-        for b in sources.scan_bruno(cfg, st):
-            day = common.workday(b["ts"], cfg)
-            b["ticket"] = b.get("ticket") or self.active_ticket_at(b["ts"])
-            dd = self.store.day(day)
-            key = b["collection"] + "/" + b["path"]
-            if (key, b["ts"]) not in [(x["collection"] + "/" + x["path"], x["ts"]) for x in dd["outside"]["bruno"]]:
-                dd["outside"]["bruno"].append(b)
-                self.store.touch_day(day)
-            if b["ticket"]:
-                self.ensure_tslot(day, b["ticket"])
-                tk = self.store.ticket(b["ticket"])
-                tk["bruno"][key] = {"method": b["method"], "url": b["url"], "name": b["name"], "collection": b["collection"], "last": day}
-
-        # SQL scripts
-        for q in sources.scan_sql(cfg, st):
-            day = common.workday(q["ts"], cfg)
-            q["ticket"] = q.get("ticket") or self.active_ticket_at(q["ts"])
-            dd = self.store.day(day)
-            dd["outside"]["sql"].append(q)
-            self.store.touch_day(day)
-            if q["ticket"]:
-                slot = self.ensure_tslot(day, q["ticket"])
-                tk = self.store.ticket(q["ticket"])
-                qid = storemod.query_id(q["ticket"], q["text"])
-                if qid not in tk["queries"]:
-                    tk["queries"][qid] = {"id": qid, "date": day, "time": common.hhmm(q["ts"]), "dialect": q["dialect"],
-                                          "text": q["text"], "purpose": "SQL script " + q["name"], "tables": [], "kind": "read",
-                                          "revealed": "", "sent": None,  # a script you saved: unknown whether it ran
-                                          "evidence": [q.get("path") or q["name"]]}
-                    self.store.bump(q["ticket"], "queries")
-                if qid not in slot["query_ids"]:
-                    slot["query_ids"].append(qid)
-
-        # inbox
-        for n in sources.scan_inbox(cfg, st):
-            if self.handle_branch_directive(n):
-                continue  # branch-link: / branch-unlink: / branch-abandon: / branch-restore: / strategy: lines
-            if self.handle_release_directive(n):
-                continue  # release-map: / release-unmap: / release-pick: / release-branch: / release-repos: / uat: lines
-            if self.jwl.handle_inbox(n):
-                continue  # time: / leave: / half-day: / holiday: / workday: / resend: lines (jira worklog)
-            rd = offticket.parse_directive(n["text"]) if n.get("ticket") else None
-            if rd:  # K8: "<KEY>: keep <id>" / "<KEY>: move <id> <OTHER>" resolve a "Needs review" item
-                ok, msg = offticket.apply_directive(self.store, n["ticket"], rd, n.get("ts"), self.prefixes)
-                common.log("agent", "inbox review: " + msg)
-                if ok:
-                    continue
-            day = common.workday(n["ts"], cfg)
-            dd = self.store.day(day)
-            dd["outside"]["inbox"].append(n)
-            self.store.touch_day(day)
-            if n["ticket"] and n["text"].lower().startswith("pin "):
-                from . import replay
-                if replay.pin_inbox(self.store, n["ticket"], n["text"], n["ts"], day):
-                    self.ensure_tslot(day, n["ticket"])
-                    self.store.ticket(n["ticket"]).setdefault("replay", {})["force"] = True
-                    self.features.day_note(day, n["ticket"], "requests_changed", "pinned a request from inbox.md")
-                continue
-            if n["ticket"]:
-                slot = self.ensure_tslot(day, n["ticket"])
-                tk = self.store.ticket(n["ticket"])
-                iid = common.stable_id(n["ticket"], "note", n["text"])
-                if iid not in tk["items"]:
-                    tk["items"][iid] = {"id": iid, "kind": "note", "title": common.truncate(n["text"], 90),
-                                        "detail": n["text"] if len(n["text"]) > 90 else "", "evidence": ["inbox.md"],
-                                        "confidence": "confirmed", "date": day, "time": common.hhmm(n["ts"]),
-                                        "session": "inbox", "first_date": day}
-                    self.store.bump(n["ticket"], "findings")
-                if iid not in slot["item_ids"]:
-                    slot["item_ids"].append(iid)
+        def scan():
+            scanned.extend(sources.scan_inbox(cfg, st, defer=True))
+            return scanned
+        read = self._each("inbox", "inbox", scan, lambda it: self._inbox_line(it[0]))
+        if read is not None:  # a line that failed stays unread and is offered again, up to INBOX_RETRIES times
+            sources.mark_inbox_read(st, read)
+            done = {h for _l, h, _n in read}
+            for h in list(tries):
+                if h in done:
+                    tries.pop(h, None)
+            for it in [it for it in scanned if it[1] not in done]:
+                tries[it[1]] = int(tries.get(it[1]) or 0) + 1
+                if tries[it[1]] >= INBOX_RETRIES:
+                    sources.mark_inbox_read(st, [it])
+                    tries.pop(it[1], None)
+                    self.jwl._invalid_line(it[0].get("text"), "failed %d times; see agent.log" % INBOX_RETRIES)
+        if not tries:
+            st.pop("inbox_retries", None)
 
         # branches, commits and PRs per ticket; after the inbox, so manual links / abandons apply at once
         try:
             self._timed("branches",self.run_branches)
         except Exception:
             common.log("agent", "branch tracking failed: " + traceback.format_exc())
+
+    def _each(self, name, label, scan, fn):
+        """fn(item) for each item scan() returns. An item that fails (or the scan itself) is logged and skipped, so
+        one bad file or line never stops the rest; the failure shows in health.step_errors[name] until a run where
+        everything went through. -> the items that went through, or None when the scan itself failed."""
+        errs = self.health.setdefault("step_errors", {})
+        bad, done = None, []
+        try:
+            items = list(scan())
+        except Exception:
+            items, bad = None, traceback.format_exc()
+            common.log("agent", "%s failed: %s" % (label, bad))
+        for it in items or []:
+            try:
+                fn(it)
+                done.append(it)
+            except Exception:
+                bad = traceback.format_exc()
+                common.log("agent", "%s: one item failed and was skipped: %s" % (label, bad))
+        if bad:
+            errs[name] = {"at": common.now_iso(), "label": label, "error": bad.strip().splitlines()[-1][:200]}
+        else:
+            errs.pop(name, None)
+        return None if items is None else done
+
+    def _commit(self, c):
+        cfg = self.cfg
+        day = common.workday(c["date"], cfg)
+        dd = self.store.day(day)
+        rec = {k: c[k] for k in ("sha", "short", "repo_name", "date", "ref", "subject", "ticket")}
+        if c.get("ae"):
+            rec["ae"] = c["ae"]  # the author email the scan matched exactly: lets a later profile change recheck it
+        rec["files_count"] = len(c["files"])
+        if c["sha"] not in [x["sha"] for x in dd["commits"]]:
+            dd["commits"].append(rec)
+            self.store.touch_day(day)
+        if c["ticket"]:
+            slot = self.ensure_tslot(day, c["ticket"], c["repo"], c["ref"])
+            tk = self.store.ticket(c["ticket"])
+            tk["commits"][c["sha"]] = dict(rec, files=[fl["path"] for fl in c["files"]][:200])
+            for fl in c["files"]:
+                old = tk["files"].get(fl["path"]) or {}
+                tk["files"][fl["path"]] = dict(old, path=fl["path"], role=old.get("role", ""), changed=True, last=day,
+                                               verified=True, verified_by="commit", committed=True,
+                                               repo=old.get("repo") or c["repo_name"])
+                if fl["path"] not in slot["files_changed"]:
+                    slot["files_changed"].append(fl["path"])
+            storemod.mark_applied_fixes(tk, day)  # a fix naming a committed file is applied
+            self.store.touch_ticket(c["ticket"])
+
+    def _bruno(self, b):
+        day = common.workday(b["ts"], self.cfg)
+        b["ticket"] = b.get("ticket") or self.active_ticket_at(b["ts"])
+        dd = self.store.day(day)
+        key = b["collection"] + "/" + b["path"]
+        if (key, b["ts"]) not in [(x["collection"] + "/" + x["path"], x["ts"]) for x in dd["outside"]["bruno"]]:
+            dd["outside"]["bruno"].append(b)
+            self.store.touch_day(day)
+        if b["ticket"]:
+            self.ensure_tslot(day, b["ticket"])
+            tk = self.store.ticket(b["ticket"])
+            tk["bruno"][key] = {"method": b["method"], "url": b["url"], "name": b["name"], "collection": b["collection"], "last": day}
+
+    def _sql(self, q):
+        day = common.workday(q["ts"], self.cfg)
+        q["ticket"] = q.get("ticket") or self.active_ticket_at(q["ts"])
+        dd = self.store.day(day)
+        dd["outside"]["sql"].append(q)
+        self.store.touch_day(day)
+        if q["ticket"]:
+            slot = self.ensure_tslot(day, q["ticket"])
+            tk = self.store.ticket(q["ticket"])
+            qid = storemod.query_id(q["ticket"], q["text"])
+            if qid not in tk["queries"]:
+                tk["queries"][qid] = {"id": qid, "date": day, "time": common.hhmm(q["ts"]), "dialect": q["dialect"],
+                                      "text": q["text"], "purpose": "SQL script " + q["name"], "tables": [], "kind": "read",
+                                      "revealed": "", "sent": None,  # a script you saved: unknown whether it ran
+                                      "evidence": [q.get("path") or q["name"]]}
+                self.store.bump(q["ticket"], "queries")
+            if qid not in slot["query_ids"]:
+                slot["query_ids"].append(qid)
+
+    def _inbox_line(self, n):
+        if self.handle_branch_directive(n):
+            return  # branch-link: / branch-unlink: / branch-abandon: / branch-restore: / strategy: lines
+        if self.handle_release_directive(n):
+            return  # release-map: / release-unmap: / release-pick: / release-branch: / release-repos: / uat: lines
+        if self.jwl.handle_inbox(n):
+            return  # time: / untime: / leave: / half-day: / holiday: / workday: / clear: / resend: / active: lines
+        rd = offticket.parse_directive(n["text"]) if n.get("ticket") else None
+        if rd:  # K8: "<KEY>: keep <id>" / "<KEY>: move <id> <OTHER>" resolve a "Needs review" item
+            ok, msg = offticket.apply_directive(self.store, n["ticket"], rd, n.get("ts"), self.prefixes)
+            common.log("agent", "inbox review: " + msg)
+            if ok:
+                return
+        day = common.workday(n["ts"], self.cfg)
+        dd = self.store.day(day)
+        dd["outside"]["inbox"].append(n)
+        self.store.touch_day(day)
+        if n["ticket"] and n["text"].lower().startswith("pin "):
+            from . import replay
+            if replay.pin_inbox(self.store, n["ticket"], n["text"], n["ts"], day):
+                self.ensure_tslot(day, n["ticket"])
+                self.store.ticket(n["ticket"]).setdefault("replay", {})["force"] = True
+                self.features.day_note(day, n["ticket"], "requests_changed", "pinned a request from inbox.md")
+            return
+        if n["ticket"]:
+            slot = self.ensure_tslot(day, n["ticket"])
+            tk = self.store.ticket(n["ticket"])
+            iid = common.stable_id(n["ticket"], "note", n["text"])
+            if iid not in tk["items"]:
+                tk["items"][iid] = {"id": iid, "kind": "note", "title": common.truncate(n["text"], 90),
+                                    "detail": n["text"] if len(n["text"]) > 90 else "", "evidence": ["inbox.md"],
+                                    "confidence": "confirmed", "date": day, "time": common.hhmm(n["ts"]),
+                                    "session": "inbox", "first_date": day}
+                self.store.bump(n["ticket"], "findings")
+            if iid not in slot["item_ids"]:
+                slot["item_ids"].append(iid)
 
     def handle_branch_directive(self, n):
         d = gittrack.parse_directive(n.get("text") or "")
@@ -1094,26 +1450,44 @@ class Agent:
 
     # ------------------------------------------------------------------ day close
     def close_days(self):
+        """Close each earlier day not closed yet, oldest first, within the tick's time budget. A day that fails is
+        logged and skipped (the others still close); it is tried again next tick. RuntimeError at the end names the
+        days that failed, so the step shows as failed in health."""
         today = common.workday(common.now(), self.cfg)
+        failed = []
         for day in Store.all_days():
             if day >= today:
                 continue
-            dd = self.store.day(day)
-            if dd.get("closed"):
+            if self.store.day(day).get("closed"):
                 continue
-            pending = [sid for sid, s in self.state.get("sessions", {}).items()
-                       if day in s.get("days", []) and s.get("pending_chars", 0) > 0]
-            if pending:
-                self.run_extractions(only_day=day, any_size=True)
-                pending = [sid for sid in pending if self.state["sessions"][sid].get("pending_chars", 0) > 0]
-            end = common.day_bounds(day, self.cfg)[1]
-            if pending and (common.now() - end).total_seconds() < 6 * 3600 and not self.force:
-                continue
-            # run_sources() already ran this tick with a window reaching back past the previous scan,
-            # so the day's commits are in before it is consolidated
-            self.consolidate(day)
-            if dd.get("closed"):
-                self.refresh_briefs(sorted(dd.get("tickets") or {}))
+            if self.time_up():
+                self.deferred("closing %s and later days" % day)
+                break
+            try:
+                self._close_day(day)
+            except Exception:
+                failed.append(day)
+                common.log("agent", "closing %s failed: %s" % (day, traceback.format_exc()))
+        if failed:
+            raise RuntimeError("could not close %s (details in agent.log)" % ", ".join(failed))
+
+    def _close_day(self, day):
+        dd = self.store.day(day)
+        pending = [sid for sid, s in self.state.get("sessions", {}).items()
+                   if day in s.get("days", []) and s.get("pending_chars", 0) > 0]
+        if pending:
+            self.run_extractions(only_day=day, any_size=True)
+            pending = [sid for sid in pending if self.state["sessions"][sid].get("pending_chars", 0) > 0]
+        end = common.day_bounds(day, self.cfg)[1]
+        if pending and (common.now() - end).total_seconds() < 6 * 3600 and not self.force:
+            return
+        if pending and self.time_up():
+            return  # its extraction waits for the next run: close it then
+        # run_sources() already ran this tick with a window reaching back past the previous scan,
+        # so the day's commits are in before it is consolidated
+        self.consolidate(day)
+        if dd.get("closed"):
+            self.refresh_briefs(sorted(dd.get("tickets") or {}))
 
     def refresh_briefs(self, keys):
         """Day close: rewrite the brief of each ticket (plus any left pending by the cap) whose inputs changed since its
@@ -1274,8 +1648,9 @@ class Agent:
             warnings.append("Worklog recorder status: today's model spend $%.2f reached the $%.2f cap "
                             "(budget.model_daily_usd); supersession and briefs wait until tomorrow, extraction "
                             "continues." % (mb["usd"], mb["cap"]))
-        if h.get("send_warning"):
-            warnings.append("Worklog recorder status: " + str(h["send_warning"]))
+        sw = h.get("send_warning") or (h.get("jira_worklog") or {}).get("send_warning")  # the sender keeps it there
+        if sw:
+            warnings.append("Worklog recorder status: " + str(sw))
         for name, e in sorted((h.get("step_errors") or {}).items()):
             if isinstance(e, dict):
                 warnings.append("Worklog recorder status: the %s step failed in the last run (%s); details in agent.log."
@@ -1367,24 +1742,37 @@ class Agent:
         paused = os.path.exists(common.wl("PAUSED"))
         self._timed("ensure_repo",gitsync.ensure_repo,self.cfg)
         self._timed("safety_net",self.safety_net,paused)
+        self.checkpoint()  # the transcript offsets of the lines just recovered: a run stopped later won't add them twice
+        hold = self.model_on_hold()  # the knowledge base could not be saved lately: no model work until it can
+        if hold and not paused:
+            self.deferred("model work (the knowledge base could not be saved; retried %s)"
+                          % common.hhmm((self.health.get("store_failed") or {}).get("next")))
         if not paused:
             self._timed("ingest",self.ingest)
-            self._timed("extractions",self.run_extractions)
-            self._timed("fallbacks",self.refresh_fallbacks)
+            if not hold:
+                self._timed("extractions",self.run_extractions)
+            self._guarded("fallbacks", "pending summaries", self.refresh_fallbacks)
             self._timed("sources",self.run_sources)
             self._guarded("profile", "profile", lambda: _mod("profile").tick(self.store, self.cfg, self.state))  # identity changes, context line
             self._guarded("activity", "activity", lambda: _mod("activity").tick(self.store, self.cfg, self.state))  # your commits and PRs (progress)
             if configstore.on(self.cfg, "artifacts.enabled"):  # off: queued files wait until it's back on
                 self._guarded("artifacts", "artifacts", self.features.process_artifacts)
-            self._guarded("curate", "curate and generate", self.features.curate_and_generate, self.force)
+            if self.time_up() or hold:  # model work: the next run does it
+                self.deferred("curate and generate")
+            else:
+                self._guarded("curate", "curate and generate", self.features.curate_and_generate, self.force)
             self._guarded("pathcheck", "pathcheck", lambda: _mod("pathcheck").run(self.store, self.cfg))  # model-mentioned file paths checked against git (read-only)
-            self._timed("close_days",self.close_days)
-            self._guarded("worklog", "jira worklog", self.jwl.tick)
-            self._guarded("jobs", "mcp jobs", self.jobs.tick)
+            self._guarded("close_days", "day close", self.close_days)
+            self._guarded("worklog", "jira worklog", self.jwl.tick)  # the evening message never waits for the budget
+            if self.time_up() or hold:
+                self.deferred("MCP jobs")
+            else:
+                self._guarded("jobs", "mcp jobs", self.jobs.tick)
         if self.cfg_dirty:
             common.save_config(self.cfg, base=self.cfg_base)
             self.cfg_base = copy.deepcopy(self.cfg)
-        self._timed("save",self.store.save)
+        if not self._timed("save",self.save_store):
+            raise RuntimeError("the knowledge base could not be saved (details in agent.log)")
         if not paused:
             # the canonical database-flow records from saved files: no query, no model
             self._guarded("dbingest", "db ingest", lambda: _mod("dbingest").tick(self.cfg, self.state))
@@ -1433,9 +1821,28 @@ def _graph_tick(cfg, touched):
     return report
 
 
+SCAN_STATE = ("inbox_hashes", "inbox_retries", "commits_seen", "last_commit_scan", "bruno_mtimes", "bruno_baselined",
+              "sql_hashes")
+
+
 def save_state(agent):
+    """state.json and health.json. When the store could not be saved (agent.store_failed), state.json keeps the
+    session offsets and the source-scan marks (SCAN_STATE) it has on disk, so those events, commits, files and inbox
+    lines are read again instead of lost. A run whose lock another run took over writes nothing (LockLost)."""
     modelbudget.drain(agent.health, agent.cfg)  # model calls made since the last health update
-    common.write_json(common.wl("state.json"), agent.state)
+    lock = getattr(agent, "lock", None)
+    if lock is not None and not lock.held():
+        raise LockLost("another run took the agent lock over")
+    state = agent.state
+    if getattr(agent, "store_failed", False):
+        disk = common.read_json(common.wl("state.json")) or {}
+        state = dict(state, sessions=disk.get("sessions") if isinstance(disk.get("sessions"), dict) else {})
+        for k in SCAN_STATE:  # what the source scans read: their store changes weren't saved either
+            if k in disk:
+                state[k] = disk[k]
+            else:
+                state.pop(k, None)
+    common.write_json(common.wl("state.json"), state)
     common.write_json(common.wl("health.json"), agent.health)
 
 
@@ -1458,13 +1865,17 @@ def cmd_tick(force=False):
         except Exception:
             common.log("agent", "migration failed: " + traceback.format_exc())
         agent = Agent(force=force)
+        agent.lock = lock  # refreshed at each checkpoint, so a long run never looks stale
         agent.tick()
         outcome = "ok"
         return 0
-    except Exception:
+    except Exception as e:
+        lock_lost = isinstance(e, LockLost)  # another run owns the data now: write nothing more
         common.log("agent", "tick failed: " + traceback.format_exc())
         if agent:
             agent.health["last_error"] = common.now_iso() + " tick: " + traceback.format_exc().splitlines()[-1][:200]
+            if hasattr(agent, "save_store") and not lock_lost:
+                agent.save_store()  # what the run did before the failure is kept, before state.json moves past it
         return 1
     finally:
         if agent:

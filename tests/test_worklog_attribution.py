@@ -97,7 +97,7 @@ class Base(Isolated, unittest.TestCase):
 
     def my_branch(self, ticket, branch, day=D):
         """A commit of yours recorded on `branch` for `ticket`: the branch is your verified working branch of it
-        (a branch name alone selects nothing when two tickets are In Development)."""
+        (a branch name alone doesn't verify it)."""
         from chitragupta.store import Store
         st = Store()
         sha = ("%040x" % abs(hash((ticket, branch))))[:40]
@@ -185,7 +185,7 @@ class TwoDevTickets(Base):
         pend = [h for h in res["attribution"]["held"] if h["state"] == "pending"]
         self.assertEqual([h["minutes"] for h in pend], [40])
         self.assertIn("choose the active ticket", pend[0]["reason"])
-        self.assertIn("Not in the Jira entries: 40m (pending: choose the active ticket", res["text"])
+        self.assertIn("Not in the Jira entries (40m): Needs you: 40m from 10:00 (choose the active ticket", res["text"])
         d = self.draft()
         self.assertEqual(self.draft_minutes(d), {C: 20})
         self.assertEqual([h["minutes"] for h in d["held"]], [40])
@@ -357,8 +357,9 @@ class EvidenceArrivesLater(Base):
         jirapost._ledger_put(posted["entries"][0]["hash"], {"day": D, "issue_key": A, "status": "posted",
                                                             "worklog_id": "10001"})
         d = jirapost.ensure(D, common.load_config())
-        self.assertEqual(d["entries"], posted["entries"])
-        self.assertIn("30m more since it was posted", "\n".join(d.get("posted_notes") or []))
+        self.assertEqual(d["entries"][0], posted["entries"][0])
+        # the 30m measured beyond it is a follow-up entry of its own (KEY#2), never a change to the posted one
+        self.assertEqual([(jirapost.entry_id(e), e["minutes"]) for e in d["entries"][1:]], [(A + "#2", 30)])
 
 
 class SurfacesAgree(Base):

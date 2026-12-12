@@ -45,12 +45,21 @@ class Features:
 
     # ------------------------------------------------------------------ helpers
     def ticket_of(self, ev, session):
-        if ev.get("event") == "user-prompt":
-            t = common.prompt_ticket((ev.get("payload") or {}).get("prompt", ""), self.prefixes, self.cfg)[0]
-            if t:
-                session["sticky"] = t
-        raw_t = None if common.is_placeholder(ev.get("ticket")) else ev.get("ticket")  # raw lines from before
-        return ev.get("_t") or common.ticket_from_branch(ev.get("branch"), self.prefixes) or raw_t or session.get("sticky")
+        """The turn's ticket (`_t`, agent.attribute: prompt -> recent own words -> the session's own work branch ->
+        carry, with every exclusion), so test runs, requests, artifacts and blocks land where the turn's time does.
+        An event no turn rule has seen gets the work branch's ticket of the session's own repo only. The session
+        remembers its latest turn's ticket (`sticky`) for the untracked-files sweep."""
+        if "_t" in ev:
+            t = None if common.is_placeholder(ev["_t"]) else ev["_t"]
+        else:
+            repo, own = ev.get("repo_root"), session.get("repo_root")
+            same = not repo or not own or common.norm_path(repo) == common.norm_path(own)
+            t = common.work_branch_ticket(ev.get("branch"), self.cfg, repo or own) if same else None
+        if t:
+            session["sticky"] = t
+        else:
+            session.pop("sticky", None)
+        return t
 
     def slot(self, day, t):
         dd = self.store.day(day)
@@ -262,7 +271,7 @@ class Features:
                 continue
             done[sid] = s.get("last_event")
             first = common.parse_ts(s.get("first")) or last
-            t = s.get("sticky") or common.ticket_from_branch(s.get("branch"), self.prefixes)
+            t = s.get("sticky") or common.work_branch_ticket(s.get("branch"), self.cfg, repo)  # the last turn's ticket
             try:
                 files = artmod.untracked(self.cfg, repo)
             except Exception:

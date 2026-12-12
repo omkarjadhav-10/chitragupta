@@ -118,22 +118,23 @@ class CliTest(Isolated, unittest.TestCase):
 
     # ---- log
     def test_log_appends_one_valid_line(self):
+        today = common.workday(common.now(), common.load_config())
         cases = [(["leave:", "2026-10-20"], "leave: 2026-10-20"),
                  (["leave", "2026-10-20..2026-10-22"], "leave: 2026-10-20..2026-10-22"),
                  (["half-day:", "2026-10-24"], "half-day: 2026-10-24"),
                  (["holiday:", "2026-11-09", "Festival"], "holiday: 2026-11-09 Festival"),
                  (["workday:", "2026-10-25"], "workday: 2026-10-25"),
-                 (["resend:", "2026-10-16"], "resend: 2026-10-16"),
+                 (["resend:", today], "resend: " + today),  # resend: takes today or one of the last late_days days
                  (["time:", "2026-10-16", "18:30", "1h", "ABC-1001", "Connected with Alex."],
                   "time: 2026-10-16 18:30 1h ABC-1001 Connected with Alex."),
-                 (["TIME:", "1h 30m abc-1002 Reviewed the fix."], "time: 1h 30m abc-1002 Reviewed the fix.")]
+                 # a line without a day gets the day /cg:log checked it against
+                 (["TIME:", "1h 30m abc-1002 Reviewed the fix."], "time: %s 1h 30m abc-1002 Reviewed the fix." % today)]
         for argv, line in cases:
             rc, out, err = run_cli("log", *argv)
             self.assertEqual(rc, 0, err)
             self.assertIn(line, out)
         lines = self.inbox().splitlines()
         self.assertEqual(lines, [l for _, l in cases])
-        today = common.workday(common.now(), common.load_config())
         for l in lines:  # what the agent will read back
             d = T.parse_directive(l, today)
             self.assertNotEqual(d["kind"], "invalid", l)

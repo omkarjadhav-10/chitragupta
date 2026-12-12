@@ -371,6 +371,33 @@ TICKET_DENY = {
 }
 _TICKET_ANY = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,9})-(\d{1,6})(?![A-Za-z0-9])")
 _TICKET_ANY_I = re.compile(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,6})(?![A-Za-z0-9])")
+# Words in branch names that are never a ticket prefix someone hasn't configured (setup's detection and the branch
+# rule share it): branch kinds, base names, and tool or version names ("S3-2", "V2-1", "OPENAPI3-1"; see not_prefix).
+NOT_PREFIX = set(TICKET_DENY) | {
+    "FEATURE", "FEAT", "BUGFIX", "BUG", "FIX", "HOTFIX", "RELEASE", "REL", "CHORE", "DEPENDABOT", "RENOVATE",
+    "SPRINT", "VERSION", "BUILD", "MAIN", "MASTER", "DEVELOP", "DEV", "QA", "UAT", "STAGING", "PROD", "TASK",
+    "STORY", "EPIC", "ISSUE", "WIP", "TMP", "TEMP", "BACKUP", "WORKTREE", "AGENT", "REVERT", "MERGE", "SPIKE",
+    "DOCS", "REFACTOR", "PERF", "CI", "BUMP", "UPDATE", "PATCH", "MINOR", "MAJOR",
+    "ISSUES", "BUGS", "GH", "GHSA", "PULL", "MR", "EC2", "K8S", "I18N", "L10N", "A11Y",
+}
+# a single letter with digits (S3, V2, H2) or a tool name with its version (OPENAPI3, HTTP2, OAUTH2, PY3, ES6, JAVA17)
+_VERSION_LIKE = re.compile(r"^(?:[A-Z]\d+|(?:VER|OPENAPI|SWAGGER|HTTP|OAUTH|ES|PY|PYTHON|JAVA|JDK|JRE|NODE|NET|PHP|GO|"
+                           r"UTF|SHA|MD|IPV|TLS|SSL|ANGULAR|REACT|VUE|SPRING|JUNIT|LOG4J|GRADLE|MAVEN)\d+)$")
+
+
+# NOT_PREFIX words that are also common real Jira project keys: setup never suggests them, but a branch's
+# DEV-123 / QA-12 still counts (and its prefix is learned), as it always did
+PROJECT_LIKE = {"DEV", "QA", "UAT", "TASK", "STORY", "CI"}
+
+
+def not_prefix(p, branch=False):
+    """True for an uppercase word that looks like a ticket prefix but is not one (NOT_PREFIX, or a version-like
+    name). Used only for prefixes nobody configured: a configured prefix is always a prefix. `branch`: the branch
+    rule, which still accepts PROJECT_LIKE words (DEV-123)."""
+    p = str(p or "").upper()
+    if branch and p in PROJECT_LIKE:
+        return False
+    return p in NOT_PREFIX or bool(_VERSION_LIKE.match(p))
 
 
 _KEY_RX = re.compile(r"^([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,6})$")
@@ -531,9 +558,10 @@ def prompt_ticket(text, prefixes, cfg=None, branch_ticket=None):
         lines_of(m.group(1), True)
         pos = m.end()
     lines_of(text[pos:], False)
-    cands = []
+    cands, had = [], set()
     for k, src in [(k, "prompt") for k in own] + [(k, "jira-title") for k in crumbs + pasted + parents]:
-        if k not in [c[0] for c in cands]:
+        if k not in had:
+            had.add(k)
             cands.append((k, src))
     keys = [c[0] for c in cands]
     for group, src, last in ((own, "prompt", False), (crumbs, "jira-title", True),
@@ -556,6 +584,7 @@ _SWITCH = (r"(?:switch(?:ing|ed)?|mov(?:e|ing|ed)|chang(?:e|ing|ed))\s+(?:my\s+|
            r"|(?:work(?:ing)?|focus(?:ing)?)\s+on|continu(?:e|ing)(?:\s+(?:with|on|working\s+on))?"
            r"|back\s+(?:on|to)|let'?s\s+(?:do|work\s+on|move\s+to|start(?:\s+on)?)|now\s+on")
 _SWITCH_TAIL = r"\s+(?:the\s+|my\s+)?(?:ticket\s+|issue\s+|story\s+|bug\s+|task\s+)?"
+_SWITCH_TO = re.compile(r"\b(?:%s)%s([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,6})(?![0-9A-Za-z])" % (_SWITCH, _SWITCH_TAIL), re.I)
 _REFERENCE = re.compile(
     r"\b(?:compar(?:e|es|ing|ed|ison)|vs\.?|versus|similar|same\s+as|as\s+(?:in|done\s+in|on)|differ(?:s|ence)?|"
     r"check(?:ing|ed)?\s+how|see\s+how|look(?:ing|ed)?\s+(?:at|into)|refer(?:ence|ring)?|borrow|copy\s+from|"
@@ -593,10 +622,10 @@ def worklog_intent(text, prefixes, cfg=None):
     keys = [k for k in find_tickets(own_s, prefixes) if cfg is None or not is_parent_ticket(k, cfg)]
     if not keys:
         return None, None, []
-    for k in keys:
-        num = k.split("-")[1]
-        rx = r"(?:%s)%s%s0*%s(?![0-9A-Za-z])" % (_SWITCH, _SWITCH_TAIL, re.escape(k.split("-")[0] + "-"), num)
-        if re.search(r"\b" + rx, own_s, re.I):
+    known = set(keys)
+    for m in _SWITCH_TO.finditer(own_s):  # one pass over the text, however many keys it names
+        k = "%s-%d" % (m.group(1).upper(), int(m.group(2)))
+        if k in known:
             return "switch", k, [x for x in keys if x != k]
     if len(keys) > 1 or _REFERENCE.search(own_s):
         return "reference", None, keys
@@ -605,7 +634,10 @@ def worklog_intent(text, prefixes, cfg=None):
 
 def time_row_ticket(prompt, prefixes, cfg):
     """What a time-only row keeps of a prompt instead of its text: {"ticket", "ticket_src", "intent"} (the hook, the
-    safety net and the capture-scope conversion all write it; agent.time_intent reads it)."""
+    safety net and the capture-scope conversion all write it; agent.time_intent reads it). A /cg: command names no
+    ticket (is_cg_command)."""
+    if is_cg_command(prompt):
+        return {"ticket": None}
     t, src = prompt_ticket(prompt or "", prefixes, cfg)
     wi = worklog_intent(prompt or "", prefixes, cfg)
     out = {"ticket": t}
@@ -684,25 +716,31 @@ def ticket_for_turn(cfg, prompt_t=None, prompt_src="prompt", branch=None, repo=N
 
 
 def ticket_from_branch(branch, prefixes):
-    """Ticket key from a branch name. Configured prefixes match case-insensitively;
-    other UPPERCASE prefixes are accepted too (and later auto-added to config)."""
+    """Ticket key from a branch name. A key with a configured prefix (matched case-insensitively) anywhere in the name
+    wins; only without one does another UPPERCASE key count (and is later auto-added to config), and never one whose
+    prefix is a known look-alike (not_prefix: BUG-7, ISSUE-42, S3-2, V2-1, OPENAPI3-1…; DEV-123 or QA-12 still count)."""
     if not branch:
         return None
     allowed = {p.upper() for p in prefixes or []}
+    other = None
     for m in _TICKET_ANY_I.finditer(branch):
         p = m.group(1).upper()
-        if p in TICKET_DENY or p[0].isdigit():
+        key = "%s-%s" % (p, int(m.group(2)))
+        if p in TICKET_DENY or p[0].isdigit() or key in _PLACEHOLDERS:
             continue
-        if (p in allowed or m.group(1).isupper()) and "%s-%s" % (p, int(m.group(2))) not in _PLACEHOLDERS:
-            return "%s-%s" % (p, int(m.group(2)))
-    return None
+        if p in allowed:
+            return key
+        if other is None and m.group(1).isupper() and not not_prefix(p, branch=True):
+            other = key
+    return other
 
 
 def new_branch_prefix(branch, prefixes):
+    """The unconfigured prefix of a branch's ticket, to learn, or None (ticket_from_branch never gives a look-alike)."""
     t = ticket_from_branch(branch, prefixes)
     if t:
         p = t.split("-")[0]
-        if p not in {x.upper() for x in prefixes or []}:
+        if p not in {x.upper() for x in prefixes or []} and not not_prefix(p, branch=True):
             return p
     return None
 
@@ -739,7 +777,8 @@ def _git_dir(repo_root):
 
 
 def read_branch(repo_root):
-    """Current branch from .git/HEAD (follows worktree gitdir). Detached -> short sha."""
+    """Current branch from .git/HEAD (follows worktree gitdir). Detached -> short sha, except while a rebase or a
+    bisect runs: then the branch being rebased or bisected (_busy_branch)."""
     if not repo_root:
         return None
     gd = _git_dir(repo_root)
@@ -749,7 +788,25 @@ def read_branch(repo_root):
     if head.startswith("ref:"):
         ref = head[4:].strip()
         return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
-    return ("detached@" + head[:8]) if head else None
+    if not head:
+        return None
+    return _busy_branch(gd) or ("detached@" + head[:8])
+
+
+def _busy_branch(git_dir):
+    """The branch a rebase (rebase-merge/head-name, rebase-apply/head-name) or a bisect (BISECT_START) in progress
+    started from, or None: bounded reads of small files, and only a plain branch name counts."""
+    for rel, full in ((("rebase-merge", "head-name"), True), (("rebase-apply", "head-name"), True),
+                      (("BISECT_START",), False)):
+        text = (_read_small(os.path.join(git_dir, *rel), 1024) or "").strip()
+        if not text:
+            continue
+        if not full and _COMMIT_ID.match(text):
+            continue  # a bisect started from a detached HEAD
+        ref = text if full else "refs/heads/" + text
+        if ref.startswith("refs/heads/") and _ref_ok(ref):
+            return ref[len("refs/heads/"):]
+    return None
 
 
 CONTROL_FILE_MAX = 4096              # HEAD, a gitdir file, commondir, one loose ref
@@ -891,6 +948,40 @@ def normalize_title(s):
 def truncate(s, n):
     s = s or ""
     return s if len(s) <= n else s[: max(0, n - 20)] + " …[truncated]"
+
+
+PROMPT_CUT = "\n…[truncated]…\n"
+PROMPT_HEAD_MIN = 500  # agent.dedupe_recovered compares a prompt's first 500 characters
+
+
+def truncate_prompt(s, n):
+    """A prompt kept to n characters as its head and its tail, so what you type after a long paste (the ticket, what to
+    do) survives. The head keeps two thirds (at least PROMPT_HEAD_MIN characters); the tail starts after a whitespace,
+    so it never begins inside a word or a token."""
+    s = s or ""
+    if len(s) <= n:
+        return s
+    keep = max(0, n - len(PROMPT_CUT))
+    head = min(keep, max(PROMPT_HEAD_MIN, keep * 2 // 3))
+    window = s[len(s) - (keep - head):] if keep > head else ""
+    m = re.search(r"\s", window)
+    tail = window[m.end():] if m else ""
+    return s[:head] + PROMPT_CUT + tail
+
+
+def prompt_cut(text):
+    """True when a stored prompt was shortened (truncate_prompt, or truncate for rows written before it)."""
+    t = str(text or "")
+    return PROMPT_CUT in t or t.endswith(" …[truncated]")
+
+
+_CG_PROMPT = re.compile(r"^\s*(?:/cg:[A-Za-z0-9_-]+(?:\s|$)|<command-(?:message|name)>\s*/?cg:[A-Za-z0-9_-]+)")
+
+
+def is_cg_command(text):
+    """True for a prompt that runs one of Chitragupta's own /cg: commands. Such a prompt is about the worklog, never a
+    ticket selection: a ticket it names (`/cg:ticket ABC-1002`) is a lookup."""
+    return bool(_CG_PROMPT.match(str(text or "")))
 
 
 def scope_allows(cwd, cfg):

@@ -365,9 +365,12 @@ copy (`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli …`).
 - **Prerequisites:** none to compose it; Slack connected (`setup add-slack`, `setup slack-user`) to receive the DM; Jira
   MCP (`mcp.jira.enabled`) to subtract time already logged in Jira.
 - **What happens:** `/cg:log` asks Claude to turn your words into **one** directive (`time: 2026-11-20 18:30 1h
-  ABC-1001 Synced with the team.`, `leave: …`, `half-day: …`, `holiday: …`, `workday: …`, `clear: …`, `resend: …`),
-  runs `cli log <directive>`, which validates and appends it to `inbox.md`. The next tick applies it. A line for a day
-  already messaged (up to 3 days back) produces one "Corrected update" DM ~15 min later.
+  ABC-1001 Synced with the team.`, `untime: …` to remove a wrong `time:` entry, `leave: …`, `half-day: …`,
+  `holiday: …`, `workday: …`, `clear: …`, `resend: …`), runs `cli log <directive>`, which validates and appends it to
+  `inbox.md` (with the day written in when you gave none). The next tick applies it. A line for a day already messaged
+  (up to 3 days back) produces one "Corrected update" DM ~15 min later; a line for a recent day that had no message
+  (a weekend, a day with nothing tracked) sends one. `resend:` takes today or the last 3 days; before 20:00 it sends
+  today so far and the 20:00 message still follows.
 - **What changes:** `inbox.md` immediately; `data\timesheets\<day>.json` and the daily note later; one Slack DM to you.
   Chitragupta doesn't write these to Jira by itself: you copy the entries into Jira, or review them with
   `/cg:worklog <day>` (one entry per ticket, with a hash; `edit` to correct one) and, with `mcp.jira.worklog_post`

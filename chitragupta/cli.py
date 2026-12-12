@@ -12,7 +12,8 @@
   worklog show|draft [<day>|--from A --to B] [--json]   the Jira worklog draft of a day (or up to 14 days): one
                                          entry per ticket, each with its hash, and the hash to type to post it;
                                          show builds and saves it when there is none, draft builds it again
-  worklog edit <day> <KEY> [--time "1h 30m"] [--start HH:MM] [--comment "text"] [--drop]   change one entry
+  worklog edit <day> <KEY|KEY#2> [--time "1h 30m"] [--start HH:MM] [--comment "text"] [--drop|--restore]
+                                         change one entry (--restore undoes your drop and edits of it)
   worklog post <day>|--from A --to B <hash>   add the reviewed draft's entries to Jira: only inside the
                                          /cg:worklog-post command you typed (safety rule 6, safety/approval.py)
   pause | resume | status                the PAUSED switch (<home>/.worklog/PAUSED)
@@ -68,13 +69,14 @@ KEY_RX = re.compile(r"^[A-Za-z][A-Za-z0-9]{1,9}-\d{1,6}$")
 # The /cg: skills inject `cli ticket '$0'`; typed without an argument, Claude Code leaves the placeholder as it is.
 SKILL_PLACEHOLDER = re.compile(r"^\$(?:\d+|ARGUMENTS(?:\[\d+\])?)$")
 GRAMMAR = """Accepted lines (one per call):
-  time: [YYYY-MM-DD] [HH:MM] <2h|1h 30m|45m> <TICKET> <what you did>
+  time: [YYYY-MM-DD] [HH:MM] <2h|1h 30m|45m> <TICKET> <what you did>   (16h at most)
+  untime: [YYYY-MM-DD] [HH:MM] [<duration>] <TICKET>   (removes that day's matching time: entries)
   leave: YYYY-MM-DD[..YYYY-MM-DD]
   half-day: YYYY-MM-DD
   holiday: YYYY-MM-DD [name]
   workday: YYYY-MM-DD
   clear: YYYY-MM-DD[..YYYY-MM-DD]   (removes a leave/half-day/holiday/workday mark)
-  resend: YYYY-MM-DD
+  resend: YYYY-MM-DD   (today or one of the last late_days days)
   active: [YYYY-MM-DD] [HH:MM] <TICKET> [in <folder>]   (your active In Development ticket from then on, for the
           Jira worklog; scoped to the worktree it is run in, to every context when run outside a repository)"""
 
@@ -766,31 +768,44 @@ def cmd_hours(a):
 def normalize_directive(words):
     line = " ".join(w for w in words if w is not None).strip()
     line = re.sub(r"^\s*[-*]\s*", "", line)
-    m = re.match(r"^(time|leave|half-day|holiday|workday|clear|resend|active)\b\s*:?\s*", line, re.I)
+    m = re.match(r"^(time|untime|leave|half-day|holiday|workday|clear|resend|active)\b\s*:?\s*", line, re.I)
     if m:  # "leave 2026-10-20" -> "leave: 2026-10-20"
         line = "%s: %s" % (m.group(1).lower(), line[m.end():].strip())
     return line.strip()
 
 
-def validate_directive(line, today):
-    """-> (parsed, error)."""
+def validate_directive(line, today, cfg=None):
+    """-> (parsed, error). The same checks the agent applies when it reads the line (timesheet.parse_directive: real
+    dates and clock times, 16h at most), plus: a time: line needs a description, and resend: takes only a day the
+    agent still sends (today or one of the last late_days days)."""
     if "\n" in line or "\r" in line:
         return None, "one line only"
     try:
         d = T.parse_directive(line, today)
-    except ValueError as ex:  # e.g. 2026-02-30
+    except ValueError as ex:  # never expected: parse_directive reports bad dates itself
         return None, "bad date: %s" % ex
     if not d:
         return None, "not a worklog directive"
     if d["kind"] == "invalid":
-        return None, "could not read %r" % line
+        return None, d.get("reason") or "could not read %r" % line
     if d["kind"] == "time" and not d.get("text"):
         return None, "time: needs a short description of what you did"
-    if d["kind"] in ("time", "active") and d.get("start"):
-        hh, mm = map(int, d["start"].split(":"))
-        if hh > 23 or mm > 59:
-            return None, "bad start time %s" % d["start"]
+    if d["kind"] == "resend":
+        from . import jiraworklog
+        first, _ = jiraworklog.late_window(today, cfg)
+        if any(not first <= day <= today for day in d["days"]):
+            return None, ("resend: takes a day from %s to %s (an older day is not sent again; a later day has no "
+                          "message yet)" % (first, today))
     return d, None
+
+
+def with_date(line, d):
+    """A time:, untime: or active: line without a date gets the day it was checked against, so the agent applies it to
+    that day even when it reads the line after the work day has changed."""
+    m = T.DIRECTIVE.match(line)
+    if not m or d["kind"] not in ("time", "untime", "active") or re.match(r"\d{4}-\d{2}-\d{2}\b", m.group(2).strip()):
+        return line
+    return "%s: %s %s" % (m.group(1).lower(), d["days"][0], m.group(2).strip())
 
 
 def cmd_log(a):
@@ -801,10 +816,11 @@ def cmd_log(a):
                                                   cfg.get("day_starts_at") or "04:00"))
         return 0
     line = normalize_directive(a.directive)
-    d, err = validate_directive(line, today)
+    d, err = validate_directive(line, today, cfg)
     if err:
         sys.stderr.write("Not added: %s.\n%s\n" % (err, GRAMMAR))
         return 2
+    line = with_date(line, d)
     if d["kind"] == "active" and not d.get("ctx"):
         root = common.find_repo_root(os.getcwd())  # the pick belongs to this worktree, not to your other ones
         if root:
@@ -812,7 +828,9 @@ def cmd_log(a):
     from . import jiraworklog
     if d["kind"] == "resend" and len(d["days"]) == 1 and line == "resend: " + d["days"][0]:
         import uuid  # an action line: every request counts, so a repeat is added (each command is its own request)
-        jiraworklog.request_resend(d["days"][0], "cli-" + uuid.uuid4().hex)
+        warn = jiraworklog.request_resend(d["days"][0], "cli-" + uuid.uuid4().hex).get("warning")
+        if warn:
+            out("Note: " + warn + ".")
     elif d["kind"] in ("resend", "leave", "half-day", "holiday", "workday", "clear"):  # counted lines: repeats count
         _append_inbox(line, repeat=True)
     elif not _append_inbox(line):
@@ -820,12 +838,78 @@ def cmd_log(a):
         return 0
     out("Added to inbox.md: `%s`" % line)
     out("The background agent applies it on its next tick (within about 5 minutes).")
+    if d["kind"] == "active":
+        _active_report(d, cfg)
+    ts, (first, _) = T.settings(cfg), jiraworklog.late_window(today, cfg)
     for day in d["days"]:
         sh = jiraworklog.load_sheet(day)
-        age = (_dt.date.fromisoformat(today) - _dt.date.fromisoformat(day)).days
-        if d["kind"] != "resend" and sh.get("status") in ("sent", "nudged") and 0 <= age <= 3:
-            out("%s was already messaged, so a \"Corrected update\" follows about 15 minutes later." % day)
+        recent = first <= day <= today
+        if d["kind"] == "resend":
+            if day == today and sh.get("status") in (None, "") and common.now() < _send_at(day, ts):
+                out("%s's message goes out at %s as usual: this sends the day so far now, and the %s message still "
+                    "follows." % (day, ts["send_at"], ts["send_at"]))
+        elif sh.get("status") in ("sent", "nudged") and recent:
+            out("%s was already messaged, so a \"Corrected update\" follows about %d minutes later."
+                % (day, int(ts.get("correction_debounce_minutes") or 15)))
+        elif sh.get("status") == "none" and recent:
+            out("%s had no message; the next tick sends one if the day now has time to log." % day)
     return 0
+
+
+def _active_report(d, cfg):
+    """What an `active:` pick reaches: the day's time waiting for a pick in its working context from its time on
+    (counted as the note counts it: time shared with other work split between them), or a note when no work of that
+    day was recorded there (a pick typed in another folder changes nothing). A pick without `in` names every context
+    it reaches, and a ticket that wasn't yours and In Development then is named too. Cached records only, nothing
+    written; the line is added either way."""
+    try:
+        from . import agent as agentmod
+        from . import worklogattr as W
+        if W.mode(cfg)[0] == "off":
+            return
+        day = d["days"][0]
+        at = common.workday_instant(day, d["start"], cfg) if d.get("start") else common.day_bounds(day, cfg)[0]
+        ctx = W.ctx_key(d["ctx"]) if d.get("ctx") else None
+        every = [r for r in agentmod.Agent().jwl.attribution(day).get("intervals") or [] if r["end"] > at]
+        here = [r for r in every if r.get("kind") == "turn" and (ctx is None or W.ctx_key(r.get("ctx")) == ctx)]
+        where = "in %s " % d["ctx"] if ctx else ""
+        if not here:
+            out("Note: no work of %s %swas recorded after %s, so this pick changes nothing yet." % (
+                day, where, common.hhmm(at)))
+            return
+        if ctx is None:
+            places = list(dict.fromkeys(str(W.pick_folder(r) or r.get("ctx")) for r in here))
+            out("Note: this line names no folder, so it applies to every worktree and session of %s (%s); in a "
+                "worktree on your own ticket's branch that branch still decides. For one worktree only, run /cg:log "
+                "there or add ` in <folder>`." % (day, common.truncate(", ".join(places), 200)))
+        kind, detail = W.Evidence(cfg).state(d["ticket"], at, at)
+        if kind == "completed":
+            out("Note: %s was %s at %s, so its time counts only with a PR of yours for it opened that day."
+                % (d["ticket"], detail, common.hhmm(at)))
+        elif kind == "other":
+            out("Note: %s was %s at %s, not In Development, so its time is kept out of the Jira entries."
+                % (d["ticket"], detail, common.hhmm(at)))
+        elif kind in ("not-mine", "outside"):
+            out("Note: %s at %s, so this pick doesn't count." % (detail, common.hhmm(at)))
+        wait = {id(r) for r in here if r.get("state") == "pending" and r.get("code") in ("choose", "named")}
+        share = T.union_minutes([(max(r["start"], at), r["end"], r["ticket"] if r.get("state") == "allocated"
+                                  else "~%d" % k) for k, r in enumerate(every)])
+        mins = sum(share.get("~%d" % k, 0) for k, r in enumerate(every) if id(r) in wait)
+        wait = [r for r in here if id(r) in wait]
+        if mins >= 1:
+            out("%s %shas %s waiting for a pick from %s on." % (day, where, T.jira_dur(int(mins + 1e-6)),
+                                                               common.hhmm(max(wait[0]["start"], at))))
+    except Exception:  # noqa: the report is a hint; the line is in inbox.md
+        import traceback
+        common.log("agent", "active: report failed: " + traceback.format_exc())
+
+
+def _send_at(day, ts):
+    try:
+        h, m = map(int, str(ts.get("send_at") or "20:00").split(":"))
+        return _dt.datetime.combine(_dt.date.fromisoformat(day), _dt.time(h, m)).astimezone()
+    except (TypeError, ValueError):
+        return _dt.datetime.combine(_dt.date.fromisoformat(day), _dt.time(20, 0)).astimezone()
 
 
 # --------------------------------------------------------------------------- Jira worklog draft / post
@@ -841,20 +925,27 @@ def cmd_worklog(a):
         if not args:
             sys.stderr.write("usage: worklog post <day> <hash> | worklog post --from <day> --to <day> <hash>\n")
             return 2
+        # a post you typed: its jobs count with the runs you ask for, apart from the background budget and the 20:00
+        # reserve (jirapost.MAX_POSTS and POST_BUDGET_S bound it per command)
+        os.environ["CHITRAGUPTA_MCP_MANUAL"] = os.environ["WORKLOG_MCP_MANUAL"] = "1"
         res = jirapost.post(args)
         print(json.dumps(res, indent=1)) if a.json else out(jirapost.report(res))
         return 0 if res.get("ok") else 1
     try:
         if a.action == "edit":
             if len(tgt) != 2:
-                sys.stderr.write('usage: worklog edit <day> <KEY> [--time "1h 30m"] [--start HH:MM] '
-                                 '[--comment "text"] [--drop]\n')
+                sys.stderr.write('usage: worklog edit <day> <KEY|KEY#2> [--time "1h 30m"] [--start HH:MM] '
+                                 '[--comment "text"] [--drop | --restore]\n')
                 return 2
-            if a.time is None and a.start is None and a.comment is None and not a.drop:
-                sys.stderr.write("worklog edit: nothing to change (--time, --start, --comment or --drop)\n")
+            if a.time is None and a.start is None and a.comment is None and not a.drop and not a.restore:
+                sys.stderr.write("worklog edit: nothing to change (--time, --start, --comment, --drop or --restore)\n")
                 return 2
             day = jirapost.resolve_day(tgt[0], cfg)
-            d = jirapost.edit(day, tgt[1], cfg, time_spent=a.time, start=a.start, comment=a.comment, drop=a.drop)
+            d = jirapost.edit(day, tgt[1], cfg, time_spent=a.time, start=a.start, comment=a.comment, drop=a.drop,
+                              restore=a.restore)
+            from . import worklogattr
+            if worklogattr.measured(cfg):  # shown as the post will see it (the rules and the time already in Jira
+                d = jirapost.ensure(day, cfg)  # apply to an edit too), so the hash shown is one a post accepts
             drafts = [d]
         else:
             if len(tgt) > 1 or (tgt and (a.frm or a.to)):
@@ -989,7 +1080,8 @@ def parser():
     s.add_argument("--time", help="edit: time spent in Jira's form (1h 30m, 2h, 45m)")
     s.add_argument("--start", help="edit: start time HH:MM")
     s.add_argument("--comment", help="edit: the comment (plain sentences)")
-    s.add_argument("--drop", action="store_true", help="edit: leave this ticket out of the draft")
+    s.add_argument("--drop", action="store_true", help="edit: leave this entry out of the draft")
+    s.add_argument("--restore", action="store_true", help="edit: undo your drop and edits of this entry")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_worklog)
     s = sub.add_parser("share")

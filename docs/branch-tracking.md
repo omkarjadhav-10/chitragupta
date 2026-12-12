@@ -101,11 +101,24 @@ They are stored for good in `data/git/<repo>/events.jsonl` (append-only), becaus
 
 Tried in order; the ticket page shows which one made each link:
 
-1. the ticket key in the branch name
-2. the ticket key in its commit messages
-3. the branch was created during a Claude Code session on that ticket
-4. it holds commits with the same patch as the ticket's commits (catches cherry-pick branches with other names)
-5. a manual link (`/cg:branch link`)
+1. a manual link (`/cg:branch link`); `/cg:branch unlink` rules a ticket out for that branch, whichever way below
+   would find it
+2. the ticket key in the branch name
+3. the ticket key in its commit messages
+4. the branch was created during a Claude Code session on that ticket
+5. it holds commits with the same patch as the ticket's commits (catches cherry-pick branches with other names)
+
+The same link (1 to 4, never a patch-id match) also decides which ticket's Jira worklog gets the time you spend on
+that branch, when [Jira-aware attribution](worklog-planning.md#jira-aware-attribution) is on. A manual link also
+counts as proof that the branch is yours, like a commit of yours on it. So when a branch's name carries no key or the
+wrong one, `/cg:branch link` moves that branch's time once the background agent applies it (its next tick, or
+`/cg:check`). It doesn't change the ticket a turn's findings and notes are filed under, and a base, release or
+detached branch names no ticket.
+
+A link or unlink made under the repository's name covers every worktree of it: work in a linked worktree reads the
+worktree folder's own records and its repository's (found from the worktree's `.git` file, without running git). A
+link under the worktree's own name comes first, and an unlink under either name rules that ticket out. The
+`/cg:branch link` line the worklog suggests names the repository. Two separate clones stay separate.
 
 ### Where a branch came from
 
@@ -183,7 +196,7 @@ The very first tick after installing v0.2.0 computes everything once and can tak
 |---|---|
 | `/cg:branches <KEY>` | Branches, PRs, the delivery summary per target, and alerts, in the chat |
 | `/cg:check [KEY]` | Fetch and refresh now, then report |
-| `/cg:branch link\|unlink <repo> <branch> <KEY>` | Fix a wrong link |
+| `/cg:branch link\|unlink <repo> <branch> <KEY>` | Fix a wrong link (in every worktree of `<repo>`) |
 | `/cg:branch abandon\|restore <repo> <branch>` | Mark a branch abandoned (or undo it) |
 | `/cg:branch strategy <repo> <name>` | Set a repo's strategy |
 | `/cg:branch strategy <KEY> <name>` | Set one ticket's strategy |

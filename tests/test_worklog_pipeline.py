@@ -288,8 +288,8 @@ class AC03TwoDevTickets(Pipeline):
         self.assertEqual(self.jira_minutes(res), {A: 30})
         pend = [h for h in res["attribution"]["held"] if h["state"] == "pending"]
         self.assertEqual(sum(h["minutes"] for h in pend), 20)
-        self.assertIn("active: 10:30 ABC-1003", pend[0]["reason"])
-        self.pick("active: 2026-11-04 10:30 ABC-1003")
+        self.assertIn("active: 2026-11-04 10:30 ABC-1003 in %s" % REPO, pend[0]["reason"])  # ready to paste
+        self.pick("active: 2026-11-04 10:30 ABC-1003 in %s" % REPO)  # as the hint gives it
         self.assertEqual(self.jira_minutes(self.build()), {A: 30, C: 20})
 
 
@@ -443,9 +443,12 @@ class AC06StatusChangesAndRefresh(Pipeline):
         self.prs([{"number": 21, "created_at": iso(D, 14, 25), "branch": "feature/ABC-1004-export", "target": "main"}])
         d2 = self.draft()
         self.assertEqual(d2["entries"][0]["minutes"], 35)  # the posted entry stays as it was posted
-        self.assertIn("20m more since it was posted", "\n".join(d2.get("posted_notes") or []))
+        # the 20m settled since is a follow-up entry; nothing describes it yet, so it needs a description first
+        from chitragupta import jirapost
+        self.assertEqual([(jirapost.entry_id(e), e["minutes"]) for e in d2["entries"]], [(DD, 35), (DD + "#2", 20)])
+        self.assertTrue(d2["entries"][1].get("needs_comment"))
         r = self.post(d2["hash"])
-        self.assertEqual([x["status"] for x in r["results"]], ["skipped-already-posted"])
+        self.assertEqual([x["status"] for x in r["results"]], ["skipped-already-posted", "needs-description"])
         self.assertEqual(len(fj.posts), 1)
 
     def test_an_assignment_transfer(self):

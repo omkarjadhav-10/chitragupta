@@ -239,13 +239,15 @@ def inbox_counts_from_legacy(hashes, text):
     return {h: max(1, occ.get(h, 0)) for h in hashes if isinstance(h, str)}
 
 
-def scan_inbox(cfg, state, only=None):
+def scan_inbox(cfg, state, only=None, defer=False):
     """New non-template lines of inbox.md. state["inbox_hashes"] = {line hash: copies read}. A data line (a note,
     time: ...) is read once however often it appears; an action line (resend:, and the calendar marks leave:,
     half-day:, holiday:, workday:, clear:) is counted, so each new copy of an identical line is read once more. Counts never go down (a file
     caught mid-save can't replay old lines). The file itself is never rewritten.
     `only(line) -> bool` reads just the lines it accepts; the others stay unread for the next full scan (copies of a
-    line share its hash and its text, so they are all accepted or all left)."""
+    line share its hash and its text, so they are all accepted or all left).
+    `defer`: count nothing yet and return (line, hash, copy) tuples; mark_inbox_read counts the ones applied, so a line
+    that fails stays unread and is offered again."""
     path = common.hp("inbox.md")
     text = common.read_text(path)
     seen = state.get("inbox_hashes")
@@ -265,10 +267,20 @@ def scan_inbox(cfg, state, only=None):
         line = {"hash": h, "ts": common.now_iso(), "ticket": ticket, "text": redact(text_)[:1000]}
         if only is not None and not only(line):
             continue
-        seen[h] = n
-        out.append(line)
+        if defer:
+            out.append((line, h, n))
+        else:
+            seen[h] = n
+            out.append(line)
     state["inbox_hashes"] = seen
     return out
+
+
+def mark_inbox_read(state, read):
+    """Count the (line, hash, copy) tuples of scan_inbox(defer=True) that were applied as read."""
+    seen = state.setdefault("inbox_hashes", {})
+    for _line, h, n in read or []:
+        seen[h] = max(int(seen.get(h, 0)), n)
 
 
 # --------------------------------------------------------------------------- transcript safety net
@@ -276,7 +288,8 @@ def scan_inbox(cfg, state, only=None):
 def transcripts_root():
     if common.env("TRANSCRIPTS_DIR"):
         return common.env("TRANSCRIPTS_DIR")
-    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    base = (common.env("CLAUDE_DIR") or os.environ.get("CLAUDE_CONFIG_DIR")  # CHITRAGUPTA_CLAUDE_DIR: tests
+            or os.path.join(os.path.expanduser("~"), ".claude"))
     return os.path.join(base, "projects")
 
 
@@ -340,7 +353,7 @@ def transcript_events(path, offset):
             if not txt or txt.startswith(("<local-command", "<command-", "Caveat:", "<system-reminder")):
                 continue
             events.append({"ts": ts, "event": "user-prompt", "branch": rec.get("gitBranch"), "cwd": rec.get("cwd"),
-                           "payload": {"prompt": redact(common.truncate(txt, 4000))}})
+                           "payload": {"prompt": redact(common.truncate_prompt(txt, 4000))}})
         elif t == "assistant" and isinstance(content, list):
             for b in content:
                 if not isinstance(b, dict):

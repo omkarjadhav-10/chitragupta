@@ -165,12 +165,15 @@ daily file's "Jira worklog" section, even when Slack isn't connected). They chan
 relative dates against today (mind `day_starts_at`) and append ONE line to `inbox.md` (or run
 `py -3 "{{LAUNCHER}}" cli log <line>`, which checks the line first):
 - "log 1h on ABC-1234 at 18:30: connected with Alex" → `time: 2026-10-16 18:30 1h ABC-1234 Connected with Alex.`
-  (duration `2h`, `1h 30m`, `45m`; start optional; the text is their words as a past-tense worklog line)
+  (duration `2h`, `1h 30m`, `45m`, 16h at most per line; start optional; the text is their words as a past-tense worklog line)
+- "that 1h on ABC-1234 yesterday was wrong" → `untime: 2026-10-15 1h ABC-1234` (removes that day's 1h `time:` entries of
+  the ticket; leave out the duration for all of them, add the start to remove only the matching one; to change one, `untime:` it, then log a new `time:`)
+- "I'm working on ABC-1234 from 10:30" → `active: 2026-10-16 10:30 ABC-1234` (the active ticket for the Jira worklog)
 - "I'm on leave Monday" → `leave: 2026-10-20` · a range → `leave: 2026-10-20..2026-10-22`
 - "half day on Friday" → `half-day: 2026-10-24` · "holiday on 9 Nov" → `holiday: 2026-11-09 Festival`
 - "Saturday 25 Oct is a working day" → `workday: 2026-10-25`
 - "Monday isn't leave after all" → `clear: 2026-10-20` (removes that day's leave/half-day/holiday/workday mark)
-- "resend today's worklog" → `resend: <day>` (every request sends again, even the same line)
+- "resend today's worklog" → `resend: <day>` (today or one of the last `jira_worklog.late_days` days, default 3; every request sends again)
 A line for a day already messaged (up to 3 days back) makes the agent send one "Corrected update" 15 min later.
 "Show today's worklog" is a read-only preview of exactly what 20:00 sends, from the last Jira data and condensed
 lines (nothing sent, no Jira or model call): `/cg:today`, or
@@ -279,7 +282,7 @@ replay.sh or any other request against an API. If the user wants one of those, t
 
 ## The only writes allowed (only when the user explicitly asks)
 - Append one line to `{{HOME}}\inbox.md` (prefix `TICKET-123:` to attach it; `ABC-1234: pin curl ...` pins a request;
-  `time:` / `leave:` / `half-day:` / `holiday:` / `workday:` / `clear:` / `resend:` lines for the Jira worklog, and
+  `time:` / `untime:` / `active:` / `leave:` / `half-day:` / `holiday:` / `workday:` / `clear:` / `resend:` lines for the Jira worklog, and
   `branch-link:` / `branch-unlink:` / `branch-abandon:` / `branch-restore:` / `strategy:` lines for branch tracking;
   `release-map:` / `release-unmap:` / `release-pick:` / `release-branch:` / `release-repos:` / `uat:` / `uat-deployed:` / `uat-accepted:` lines for release
   tracking;
