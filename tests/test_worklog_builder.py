@@ -235,6 +235,7 @@ class InboxCounting(BuilderCase):
 
     def test_cli_repeats_action_lines_only(self):
         from chitragupta import cli, common
+        self.clock(D, 20, 30)  # resend: takes today or one of the last late_days days
         for argv in (["resend:", D], ["resend:", D], ["leave:", "2026-10-20"], ["clear:", "2026-10-20"], ["leave:", "2026-10-20"],
                      ["time:", D, "1h", "ABC-1", "call"], ["time:", D, "1h", "ABC-1", "call"]):
             with redirect_stdout(io.StringIO()):

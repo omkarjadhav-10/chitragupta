@@ -858,11 +858,8 @@ def calendar(frm=None, to=None, cfg=None):
         raise ValueError("from is after to")
     start = max(start, end - _dt.timedelta(days=CALENDAR_MAX_DAYS - 1))
     ts = T.settings(cfg)
-    try:
-        hours = float(ts.get("hours_per_day") or 8)
-    except (TypeError, ValueError):
-        hours = 8.0
-    full = int(round(hours * 60))
+    full = T.day_minutes(ts)  # the same target as the evening message (7.5 hours -> 450 minutes)
+    hours = full / 60.0
     cal = read_json_cached(common.hp("data", "calendar.json")) or {}
     days = []
     d = start

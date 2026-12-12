@@ -32,6 +32,8 @@ CONDENSE_KEEP_DAYS = 14
 FACTS_REUSE_S = 30 * 60  # a Slack retry reuses evening facts fetched this recently (no second Jira job)
 FACTS_RETRIES = 3  # evening facts attempts in all when the Jira server was still connecting ("pending")
 FACTS_RETRY_GAP_S = 10 * 60  # between those attempts, on later ticks of the same work day
+STUCK_S = 15 * 60  # a message composed this long ago whose send never finished (the run stopped) is sent again
+CARRY_CAP_DAYS = 14  # attribution.carry_days work days are looked for at most this many calendar days back
 
 EXAMPLES = [  # synthetic style examples (one per kind of day); your own edited descriptions take their place
     "Checked how the validation works on a related branch and identified the missing check.",
@@ -210,15 +212,23 @@ class JiraWorklog:
         return self.a.store
 
     # ------------------------------------------------------------------ inbox directives (§5)
+    def late_window(self, today=None):
+        """The days the sender still handles: (first, last) = (today - late_days, today)."""
+        return late_window(today, self.cfg)
+
     def handle_inbox(self, n):
-        """True when the inbox line was a worklog directive (consumed here)."""
+        """True when the inbox line was a worklog directive (consumed here). A line that can't be used (an impossible
+        date or time, a resend: of a day outside late_days) is kept in health jira_worklog.invalid_inbox with why."""
         today = common.workday(common.now(), self.cfg)
         d = T.parse_directive(n.get("raw") or n.get("text") or "", today)
         if not d:
             return False
-        h = self.a.health.setdefault("jira_worklog", {})
+        raw = n.get("raw") or n.get("text") or ""
+        first, _ = self.late_window(today)
+        if d["kind"] == "resend" and any(not first <= day <= today for day in d["days"]):
+            d = {"kind": "invalid", "line": raw, "reason": "resend: takes a day from %s to %s" % (first, today)}
         if d["kind"] == "invalid":
-            h["invalid_inbox"] = (h.get("invalid_inbox") or [])[-4:] + [d["line"][:120]]
+            self._invalid_line(d.get("line") or raw, d.get("reason"))
             return True
         cal = load_cal()
         if d["kind"] == "resend":
@@ -228,17 +238,36 @@ class JiraWorklog:
                 save_sheet(day, sh)
             return True
         days = T.apply_directive(cal, d)
+        if d["kind"] == "untime" and not days:
+            self._invalid_line(raw, "it matched no time: entry of %s on %s" % (d["ticket"], d["days"][0]))
+            return True
         common.write_json(cal_path(), cal)
+        self.changed(days, today)
+        return True
+
+    def _invalid_line(self, line, reason=None):
+        """An inbox directive that can't be used: kept (the last 5) in health jira_worklog.invalid_inbox with why."""
+        h = self.a.health.setdefault("jira_worklog", {})
+        line = (line or "")[:120] + (" (%s)" % reason if reason else "")
+        h["invalid_inbox"] = (h.get("invalid_inbox") or [])[-4:] + [line]
+        common.log("agent", "inbox line not applied: " + line)
+
+    def changed(self, days, today=None):
+        """Days whose calendar entries changed (a /cg:log line, a "Worklog note:" the extraction found): a day already
+        messaged within late_days gets a "Corrected update" (debounced); one never sent (saved without Slack, or with
+        nothing to send then) is composed again as a first message."""
+        today = today or common.workday(common.now(), self.cfg)
+        first, _ = self.late_window(today)
         for day in days:
+            if not first <= day <= today:
+                continue
             sh = load_sheet(day)
-            recent = (_dt.date.fromisoformat(today) - _dt.date.fromisoformat(day)).days <= 3
-            if sh.get("status") in ("sent", "nudged") and recent:
+            if sh.get("status") in ("sent", "nudged"):
                 sh["pending_correction"] = common.now_iso()  # debounced: sent >= 15 min after the last change
                 save_sheet(day, sh)
-            elif sh.get("status") == "not_connected" and recent:
-                sh["resend"] = common.now_iso()  # never sent: re-compose the saved message (no "Corrected" header)
+            elif sh.get("status") in ("not_connected", "none"):
+                sh["resend"] = common.now_iso()
                 save_sheet(day, sh)
-        return True
 
     # ------------------------------------------------------------------ extraction additions (§3)
     def current_lines(self, day, cands, first_ts):
@@ -279,6 +308,7 @@ class JiraWorklog:
         entries = res.get("time_entries") or []
         if entries:
             cal = load_cal()
+            before = json.dumps(cal.get("time") or {}, sort_keys=True, default=str)
             for te in entries:
                 try:
                     dday = te.get("date") or day
@@ -286,12 +316,15 @@ class JiraWorklog:
                     m = int(te.get("minutes") or 0)
                 except (ValueError, TypeError):
                     continue
-                if m <= 0 or not te.get("ticket") or common.is_placeholder(te["ticket"]):
+                if m <= 0 or m > T.MAX_MINUTES or not te.get("ticket") or common.is_placeholder(te["ticket"]):
                     continue
-                st = te.get("start") if re.fullmatch(r"\d{1,2}:\d{2}", te.get("start") or "") else None
+                st = te.get("start") if T.hhmm_ok(te.get("start")) else None  # 24:00 or 18:75: no start
                 T.apply_directive(cal, {"kind": "time", "days": [dday], "start": st and st.zfill(5), "minutes": m,
                                         "ticket": te["ticket"].upper(), "text": " ".join((te.get("text") or "").split())})
-            common.write_json(cal_path(), cal)
+            if json.dumps(cal.get("time") or {}, sort_keys=True, default=str) != before:  # an entry it hadn't yet
+                common.write_json(cal_path(), cal)
+                old = json.loads(before)
+                self.changed(sorted(d for d, v in cal["time"].items() if old.get(d) != v))
 
     # ------------------------------------------------------------------ activity -> blocks (§2.1)
     def points(self, day, until=None, jira_comments=None):
@@ -330,20 +363,28 @@ class JiraWorklog:
                 except ValueError:
                     pass
             sticky, named, own, intent = None, None, None, (None, ())
+            words_at = None  # your own words' last turn: its answer (stop), else its start
+            from .agent import CONTINUE_S, time_intent
             for r in sorted(rows, key=lambda r: r.get("ts") or ""):
+                ts = common.parse_ts(r.get("ts"))
                 if r.get("event") == "user-prompt":
                     if r.get("ticket") and not common.is_placeholder(r["ticket"]):
                         sticky = r["ticket"]  # the session's ticket observed (knowledge), never intent by itself
-                    from .agent import time_intent
                     kind, t, refs = time_intent(r)
+                    timely = bool(ts and words_at and 0 <= (ts - words_at).total_seconds() <= CONTINUE_S)
                     if kind in ("switch", "named"):
                         named = (t, kind)
                     if kind:
                         own, intent = t, (kind, tuple(refs))
-                    elif named and sticky == named[0]:  # a continuation of the ticket you named
-                        own, intent = named[0], (named[1], ())
+                    elif named and sticky == named[0] and timely:
+                        # a continuation of the ticket you named, within 30 minutes of that turn (agent.attribute's
+                        # own-words chain): a plain mention, never a new switch
+                        own, intent = named[0], ("named", ())
                     else:
                         own, intent = None, (None, ())
+                    words_at = ts if own else None
+                elif r.get("event") == "stop" and words_at and ts:
+                    words_at = ts
                 if sticky or r.get("where") == "home":  # worklog-system sessions without a ticket are not work
                     evs.append({"ts": r.get("ts"), "event": r.get("event"), "session_id": "time:" + fn, "_t": sticky,
                                 "_own": own, "_intent": intent[0], "_refs": intent[1], "_ctx": "time:" + fn})
@@ -426,25 +467,64 @@ class JiraWorklog:
             memo["pr_sig"] = tuple(sig)
             memo["verified"] = {}
             self.ledger_reads = getattr(self, "ledger_reads", 0) + 1
+        gsig = []
+        g = common.hp("data", "git")
+        for name in sorted(os.listdir(g)) if os.path.isdir(g) else []:
+            for fn in ("branches.json", "repo.json"):
+                try:
+                    st = os.stat(os.path.join(g, name, fn))
+                    gsig.append((name, fn, st.st_mtime_ns, st.st_size))
+                except OSError:
+                    continue
+        if memo.get("git_sig") != tuple(gsig):  # branch tracking's records changed: links and verifications again
+            memo["git_sig"] = tuple(gsig)
+            memo["links"], memo["verified"] = {}, {}
         return memo["ev"], memo["prs"]
 
+    def branch_link(self, branch, repo=None):
+        """(ticket, how, mine) of a work branch from branch tracking's cached records (gittrack.branch_link: your
+        /cg:branch link first, an unlink honoured; no git call), memoized while those records are unchanged."""
+        from . import gittrack
+        self._attr_inputs()
+        memo = self.__dict__["_attr_memo"].setdefault("links", {})
+        k = (branch or "", common.norm_path(repo) if repo else "")
+        if k not in memo:
+            try:
+                memo[k] = gittrack.branch_link(repo, branch, self.cfg)
+            except Exception:  # noqa: an unreadable record: the branch name alone, as before
+                common.log("agent", "branch link of %s failed: %s" % (branch, traceback.format_exc()))
+                memo[k] = None
+        return memo[k]
+
     def verified_branch(self, ticket, branch, repo=None):
-        """Your own working branch of `ticket`: a commit of yours recorded on it for that ticket, or a PR of yours from
-        it. A branch whose name merely contains the key is not verified (cached records only)."""
+        """Your own working branch of `ticket`: a commit of yours recorded on it for that ticket, a PR of yours from
+        it, your /cg:branch link of it to that ticket, or (branch tracking) commits of yours on the branch whose ticket
+        it is. A branch whose name merely contains the key is not verified (cached records only)."""
         from . import worklogattr as W
         b = W._norm_branch(branch)
         if not ticket or not b or b.startswith("detached@"):
             return False
         _, prs = self._attr_inputs()
         memo = self.__dict__["_attr_memo"].setdefault("verified", {})
-        k = (ticket, b)
+        k = (ticket, b, common.norm_path(repo) if repo else "")
         if k not in memo:
             commits = (self.store.ticket(ticket).get("commits") or {}).values()
             ok = any(isinstance(c, dict) and W._norm_branch(c.get("ref")) == b for c in commits)
             ok = ok or (bool(prs.by_branch.get(b)) and
                         common.ticket_from_branch(b, self.cfg.get("ticket_prefixes") or []) == ticket)
-            memo[k] = ok
+            link = self.branch_link(b, repo) if not ok else None
+            memo[k] = ok or bool(link and link[0] == ticket and link[2])
         return memo[k]
+
+    def ticket_repos(self, ticket):
+        """The repositories (folder keys) where `ticket` has a branch (branch tracking) or a recorded commit: where a
+        PR of yours for it could be, so only their PR reads must be complete to prove there was none."""
+        from .gitcmd import repo_key
+        tk = self.store.ticket(ticket)
+        out = {repo_key(c.get("repo_name") or "") for c in (tk.get("commits") or {}).values()
+               if isinstance(c, dict) and c.get("repo_name")}
+        g = tk.get("git") if isinstance(tk.get("git"), dict) else {}
+        return out | set((g.get("repos") or {}).keys())
 
     def attribution(self, day, until=None, jira_comments=None):
         """Which Jira ticket gets each measured interval of `day` (worklogattr.Resolver): {"on", "mode", "why",
@@ -456,34 +536,49 @@ class JiraWorklog:
         ivs = self.intervals(day, until, jira_comments)
         if m == "off":
             return {"on": False, "mode": m, "why": why, "intervals": ivs}
-        ev, prs = self._attr_inputs()
-        res = W.Resolver(self.cfg, day, ev=ev, prs=prs, cal=load_cal(), carried=self._carried(day),
-                         verify=self.verified_branch).resolve(ivs)
+        res = self._resolver(day, carried=self._carried(day)).resolve(ivs)
         blocks, held = W.summarize(res["intervals"], T.time_params(self.cfg)[1])
         res.update(on=True, mode=m, why=why, blocks=blocks, held=held)
         return res
 
+    def _resolver(self, day, carried=None):
+        """worklogattr.Resolver for `day` on this JiraWorklog's shared inputs: the Jira read, your PRs, your picks,
+        your verified branches, branch tracking's links and each ticket's repositories."""
+        from . import worklogattr as W
+        ev, prs = self._attr_inputs()
+        return W.Resolver(self.cfg, day, ev=ev, prs=prs, cal=load_cal(), carried=carried, verify=self.verified_branch,
+                          link=self.branch_link, scope=self.ticket_repos)
+
     def _carried(self, day):
-        """The selection each working context ended an earlier workday with (up to attribution.carry_days back), so a
-        selection survives checkouts and restarts. Resolved lazily, earlier days without their own carry-over."""
+        """The selection each working context ended an earlier work day with, so a selection survives checkouts,
+        restarts and days off. It looks back attribution.carry_days work days (a day with activity, or a workday of
+        your calendar: weekends, holidays and leave without work don't count), at most CARRY_CAP_DAYS calendar days.
+        Resolved lazily, earlier days without their own carry-over."""
         from . import worklogattr as W
         memo = self.__dict__.setdefault("_carry_memo", {})
         days = int(W.settings(self.cfg)["carry_days"])
 
         def get(ctx):
-            for k in range(1, days + 1):
+            cal, n = None, 0
+            for k in range(1, CARRY_CAP_DAYS + 1):
+                if n >= days:
+                    break
                 d = (_dt.date.fromisoformat(day) - _dt.timedelta(days=k)).isoformat()
                 if d not in memo:
                     try:
                         ivs = self.intervals(d)
-                        ev, prs = self._attr_inputs()
-                        memo[d] = W.Resolver(self.cfg, d, ev=ev, prs=prs, cal=load_cal(), carried=None,
-                                             verify=self.verified_branch).resolve(ivs)["final"] if ivs else {}
+                        memo[d] = (self._resolver(d).resolve(ivs)["final"] if ivs else {}, bool(ivs))
                     except Exception:  # noqa: an earlier day that can't be read carries nothing
                         common.log("agent", "attribution carry-over of %s failed: %s" % (d, traceback.format_exc()))
-                        memo[d] = {}
-                if memo[d].get(ctx):
-                    return memo[d][ctx]
+                        memo[d] = ({}, False)
+                final, busy = memo[d]
+                if final.get(ctx):
+                    return final[ctx]
+                if not busy:
+                    cal = load_cal() if cal is None else cal
+                    if T.day_kind(d, cal, self.ts) not in ("workday", "half_day"):
+                        continue  # a day off without work: not one of the carry_days
+                n += 1
             return None
         return get
 
@@ -902,7 +997,22 @@ class JiraWorklog:
         h, m = map(int, self.ts["send_at"].split(":"))
         return _dt.datetime.combine(_dt.date.fromisoformat(day), _dt.time(h, m)).astimezone()
 
+    def _stuck(self, sh, now):
+        """The day's last version was composed at least STUCK_S ago and its send never finished (no answer from Slack
+        was saved: a shutdown or a stopped run between "composed" and the send). -> that version, or None."""
+        if sh.get("status") != "composed":
+            return None
+        vs = sh.get("versions") or []
+        v = vs[-1] if vs and isinstance(vs[-1], dict) else None
+        if not v or v.get("slack") is not None:
+            return None
+        at = common.parse_ts(v.get("at"))
+        return v if at and (now - at).total_seconds() >= STUCK_S else None
+
     def due_days(self, now=None):
+        """[(day, why)] to compose (and send) now, oldest first. why: first | retry (a failed send, or one that never
+        finished) | resend | correction. Today waits for send_at, except a resend: (sent then, and the day keeps its
+        evening message)."""
         now = now or common.now()
         today = common.workday(now, self.cfg)
         since = (self.a.health.get("jira_worklog") or {}).get("active_from") or today
@@ -922,7 +1032,21 @@ class JiraWorklog:
                     out.append((day, "correction"))
             elif sh.get("status") in (None, "", "failed") and int(sh.get("attempts") or 0) < 4:
                 out.append((day, "retry" if sh.get("status") == "failed" and sh.get("attempts") else "first"))
+            elif int(sh.get("attempts") or 0) < 4 and self._stuck(sh, now):
+                out.append((day, "correction" if self._stuck(sh, now).get("why") == "correction" else "retry"))
         return out
+
+    def _pre_send_read(self):
+        """The attribution read right before a day's first message is built (KBJobs.pre_send_read), so its afternoon
+        isn't left "waiting for a Jira read". -> jobs run (0 or 1)."""
+        jobs = getattr(self.a, "jobs", None)
+        if jobs is None:
+            return 0
+        try:
+            return jobs.pre_send_read()
+        except Exception:
+            common.log("agent", "pre-send attribution read failed: " + traceback.format_exc())
+            return 0
 
     def tick(self):
         if not self.ts.get("enabled", True):
@@ -943,25 +1067,101 @@ class JiraWorklog:
             except Exception:
                 common.log("agent", "evening facts retry failed: " + traceback.format_exc())
             return
-        for day, why in due:
-            if why in ("first", "resend"):  # make the lines current before composing
-                try:
-                    self.a.run_extractions(only_day=day, any_size=True)
-                except Exception:
-                    common.log("agent", "pre-send extraction failed: " + traceback.format_exc())
-            self.run_day(day, why)
+        read = False
+        for day, why in due:  # one day that fails never holds back the others
+            try:
+                if why in ("first", "resend"):  # make the lines current before composing
+                    try:
+                        self.a.run_extractions(only_day=day, any_size=True)
+                    except Exception:
+                        common.log("agent", "pre-send extraction failed: " + traceback.format_exc())
+                if why == "first" and not read:
+                    read = True
+                    self._pre_send_read()
+                self._note_stuck(day, h)
+                self.run_day(day, why)
+            except Exception:
+                self._compose_failed(day, why, traceback.format_exc(), h)
+
+    def _compose_failed(self, day, why, tb, h):
+        """A day whose message could not be composed: counted like a failed send (at most 4 tries in all, the retries
+        reuse the evening Jira data of the last 30 minutes), then the day's request is dropped; health says so."""
+        err = tb.strip().splitlines()[-1][:200]
+        common.log("agent", "worklog of %s failed: %s" % (day, tb))
+        sh = load_sheet(day)
+        sh["last_error"] = err
+        if why in ("first", "retry"):
+            sh["attempts"] = int(sh.get("attempts") or 0) + 1
+            sh["status"] = "failed"
+        else:  # a resend or correction request: dropped after 4 tries; the day's own message is not held back
+            n = sh["request_attempts"] = int(sh.get("request_attempts") or 0) + 1
+            if n >= 4:
+                for k in ("resend", "pending_correction", "request_attempts"):
+                    sh.pop(k, None)
+        save_sheet(day, sh)
+        h["send_warning"] = "%s: the message could not be composed (%s); details in agent.log" % (day, err[:120])
+
+    def _note_stuck(self, day, h):
+        """A day whose send never finished: count the try (at most 4, like a failed send) and say so in health."""
+        now = common.now()
+        sh = load_sheet(day)
+        v = self._stuck(sh, now)
+        if not v:
+            return
+        sh["attempts"] = int(sh.get("attempts") or 0) + 1
+        save_sheet(day, sh)
+        h["interrupted"] = {"day": day, "composed_at": v.get("at"), "retried_at": now.isoformat(timespec="seconds")}
+        h["send_warning"] = ("%s: the message composed at %s was never sent (the run stopped before Slack answered); "
+                             "sending it again" % (day, common.hhmm(v.get("at"))))
+        common.log("agent", "worklog of %s: composed at %s but not sent; sending again" % (day, v.get("at")))
+
+    def check_settled(self, now=None):
+        """After a good attribution read: a day already messaged (within late_days) whose message left time pending
+        that the read has now settled gets one "Corrected update" through the debounced correction path. The day is
+        compared up to its message's time, so later work doesn't count. -> the days marked."""
+        from . import worklogattr as W
+        if not W.active(self.cfg):
+            return []
+        rec = common.read_json(W.tickets_path(), {}) or {}
+        read_at = common.parse_ts(rec.get("read_at")) if isinstance(rec, dict) else None
+        if not read_at:
+            return []
+        first, today = self.late_window(common.workday(now or common.now(), self.cfg))
+        out = []
+        d = _dt.date.fromisoformat(first)
+        while d.isoformat() <= today:
+            day, d = d.isoformat(), d + _dt.timedelta(days=1)
+            sh = load_sheet(day)
+            before = int(sh.get("pending_minutes") or 0)
+            if (sh.get("status") not in ("sent", "nudged") or before <= 0 or sh.get("pending_correction")
+                    or sh.get("resend") or sh.get("settle_correction")):
+                continue
+            vs = sh.get("versions") or []
+            at = common.parse_ts(vs[-1].get("at")) if vs and isinstance(vs[-1], dict) else None
+            if not at or read_at <= at:
+                continue
+            comments = (evening_cache(day).get("facts") or {}).get("comments")  # as the message's build had them
+            if pending_minutes(self.attribution(day, at, comments).get("held")) < before:
+                sh["pending_correction"] = sh["settle_correction"] = common.now_iso()  # one per day
+                save_sheet(day, sh)
+                out.append(day)
+        return out
 
     def run_day(self, day, why, send=True):
         """Compose and send `day`. why: first | retry (a failed send again: reuses the evening facts fetched within
-        FACTS_REUSE_S) | resend | correction."""
+        FACTS_REUSE_S) | resend | correction. A resend of today before send_at sends the day so far and leaves the
+        day's status as it was, so its evening message still goes out at send_at."""
         sh = load_sheet(day)
-        today = common.workday(common.now(), self.cfg)
+        now = common.now()
+        today = common.workday(now, self.cfg)
+        early = why == "resend" and day == today and now < self.send_time(day) and sh.get("status") in (None, "")
         res = self.build(day, today, facts="recent" if why == "retry" else "live", condense="model",
                          correction=(why == "correction"))
-        sh.pop("resend", None)
-        sh.pop("pending_correction", None)
+        for k in ("resend", "pending_correction", "request_attempts"):
+            sh.pop(k, None)
         if res["kind"] == "none":
-            sh.update(status="none", reason=res.get("reason"), checked_at=common.now_iso())
+            if not early:  # an early resend with nothing to send yet leaves the evening run as it was
+                sh.update(status="none", reason=res.get("reason"), checked_at=common.now_iso())
             save_sheet(day, sh)
             return sh
         text = res["text"]
@@ -972,7 +1172,13 @@ class JiraWorklog:
                               if k in ("ticket", "minutes", "start_hhmm", "desc", "manual", "known", "needs_description")}
                              for e in res["entries"]]
             sh["tracked"], sh["target"] = res.get("tracked"), res.get("target")
+        pend = pending_minutes((res.get("attribution") or {}).get("held"))
+        if pend:  # time the message left pending: a later Jira read that settles it sends a corrected update
+            sh["pending_minutes"] = pend
+        else:
+            sh.pop("pending_minutes", None)
         sh.setdefault("versions", []).append(ver)
+        before = {k: sh.get(k) for k in ("status", "attempts")}
         sh["status"] = "composed"
         save_sheet(day, sh)
         self.store.touch_day(day)  # the daily file shows the message under "## Jira worklog"
@@ -984,9 +1190,11 @@ class JiraWorklog:
             sh.update(status="not_connected", slack=sstate, checked_at=common.now_iso())
             ver["slack"] = {"ok": False, "state": sstate}  # nothing was sent; the history says why
             sh.pop("attempts", None)
-            save_sheet(day, sh)
             h["slack"] = sstate
             h["slack_note"] = slack.OFF_NOTE if sstate == "off" else slack.NOT_CONNECTED_NOTE
+            if early:
+                _restore(sh, before)
+            save_sheet(day, sh)
             return sh
         h.pop("slack", None)
         h.pop("slack_note", None)
@@ -994,7 +1202,11 @@ class JiraWorklog:
         ver["slack"] = {k: r.get(k) for k in ("ok", "ts", "error", "tokens", "mismatch")}
         if r.get("tokens"):
             h.setdefault("tokens", {})[day] = r["tokens"]
-        if r.get("ok"):
+        if early:  # the day so far, on request: the evening message still follows at send_at
+            if not r.get("ok"):
+                sh["last_error"] = r.get("error")
+            _restore(sh, before)
+        elif r.get("ok"):
             sh.update(status="nudged" if res["kind"] == "nudge" else "sent", sent_at=common.now_iso(), attempts=0,
                       slack_ts=r.get("ts"))
             h.pop("send_warning", None)
@@ -1007,6 +1219,20 @@ class JiraWorklog:
                     day, sh["attempts"], (r.get("error") or "")[:120])
         save_sheet(day, sh)
         return sh
+
+
+def _restore(sh, before):
+    """Put a sheet's status and attempts back as they were (an early resend leaves the day due at send_at)."""
+    for k, v in before.items():
+        if v in (None, ""):
+            sh.pop(k, None)
+        else:
+            sh[k] = v
+
+
+def pending_minutes(held):
+    """Minutes an attribution result left pending (its "held" rows in state pending)."""
+    return sum(int(r.get("minutes") or 0) for r in held or [] if isinstance(r, dict) and r.get("state") == "pending")
 
 
 # --------------------------------------------------------------------------- navigation-only turns
@@ -1109,14 +1335,20 @@ def _attr_row(r):
 
 def preview_view(res, ts):
     """build()'s result as plain JSON-ready data for a preview: the exact text plus the per-entry fields, the Jira
-    data's time ("Jira data as of HH:MM") and which descriptions are still condensed at 20:00."""
+    data's time ("Jira data as of HH:MM") and which descriptions are still condensed at 20:00. Per entry
+    `description_masked` says the public pass changed its description (never a Jira comment then) and `start_known`
+    whether its start is real (a measured `time:` line without a start shows day_start). `gross`: with Jira-aware
+    attribution, each ticket's measured plus manual minutes before your time already in Jira is taken off."""
     msg = res.get("kind") == "message"
+    measured = bool(res.get("measured"))
     entries = []
     for e in res.get("entries") or []:
         m = int(e.get("minutes") or 0)
         desc = e.get("desc") or ""
+        shown = redact(desc, mode="public") if msg else desc
         entries.append({"ticket": e.get("ticket"), "start": e.get("start_hhmm") or "", "minutes": m,
-                        "duration": T.jira_dur(m), "description": redact(desc, mode="public") if msg else desc,
+                        "duration": T.jira_dur(m), "description": shown, "description_masked": shown != desc,
+                        "start_known": e.get("start") is not None or not measured,
                         "manual": bool(e.get("manual")), "pending_condense": bool(e.get("pending_condense")),
                         "needs_description": bool(e.get("needs_description"))})
     at = res.get("facts_at")
@@ -1126,7 +1358,8 @@ def preview_view(res, ts):
             "facts": bool(res.get("facts")), "facts_at": at, "facts_source": res.get("facts_source"),
             "facts_as_of": ("Jira data as of %s" % common.hhmm(at)) if at else "",
             "pending_condense": bool(res.get("pending_condense")), "condensed": not res.get("pending_condense"),
-            "measured": bool(res.get("measured")), "attribution": res.get("attribution") or {"on": False}}
+            "measured": measured, "attribution": res.get("attribution") or {"on": False},
+            "gross": {k: int(v) for k, v in (res.get("gross") or {}).items()} if measured else {}}
 
 
 def previews(days):
@@ -1249,14 +1482,29 @@ def append_inbox(line, repeat=False):
     return True
 
 
+def late_window(today=None, cfg=None):
+    """(first, today): the days the sender still composes and sends, today - late_days .. today (work days)."""
+    cfg = cfg if cfg is not None else common.load_config()
+    today = today or common.workday(common.now(), cfg)
+    try:
+        late = max(0, int(T.settings(cfg).get("late_days")))
+    except (TypeError, ValueError):
+        late = T.DEFAULTS["late_days"]
+    return (_dt.date.fromisoformat(today) - _dt.timedelta(days=late)).isoformat(), today
+
+
 def request_resend(day, request_id):
     """Ask for `day`'s message to be sent again: adds one `resend: <day>` line to inbox.md (the next tick sends it).
     A request whose id was already seen in the last RESEND_WINDOW_S seconds (a double click) counts once.
-    -> {"ok": True, "duplicate": bool, "day", "line"}; ValueError for a bad day or an empty id."""
+    -> {"ok": True, "duplicate": bool, "day", "line"}; ValueError for a bad day, a day the sender no longer handles
+    or hasn't reached (outside today - late_days .. today) or an empty id."""
     _dt.date.fromisoformat(day)
     rid = str(request_id or "").strip()[:100]
     if not rid:
         raise ValueError("a resend request needs an id")
+    first, today = late_window()
+    if not first <= day <= today:
+        raise ValueError("resend: takes a day from %s to %s" % (first, today))
     line = "resend: " + day
     with _REQUESTS:
         path = common.wl("resend_requests.json")

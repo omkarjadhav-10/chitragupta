@@ -971,6 +971,40 @@ def _known_tickets():
     return Store.all_ticket_ids()
 
 
+# --------------------------------------------------------------------------- a branch's ticket, read-only
+
+def branch_link(repo, branch, cfg, data=None):
+    """(ticket, how, mine) of a work branch from branch tracking's cached records (data/git/<repo>/: repo.json's
+    manual links and branches.json; no git call, so any preview may ask). `repo` is the repository's path or folder
+    name. In order: your /cg:branch link (it counts as yours); the key in the branch name, unless you unlinked it;
+    the record's ticket from its commit messages or the session that created it. `how` is None without a ticket.
+    mine: your link, or a commit of yours on the branch (its own commits, by a confirmed email). A base, release or
+    detached branch names no ticket, and neither does a parent issue or an ignored ticket."""
+    b = str(branch or "").strip()
+    if not b or b.startswith("detached@") or b.split("/")[0].lower() == "release":
+        return None, None, False
+    if role_of(b, repo_conf(cfg, repo_key(repo) if repo else "")["bases"]):
+        return None, None, False
+    data = data or (RepoData(repo_key(repo)) if repo else None)
+    manual = (data.meta.get("manual") or {}) if data else {}
+    unl = set((manual.get("unlinks") or {}).get(b) or [])
+    rec = (data.branches.get(b) if data else None) or {}
+
+    def ok(t):
+        return bool(t) and t not in unl and not ignored(cfg, t) and not common.is_parent_ticket(t, cfg)
+    ml = (manual.get("links") or {}).get(b)
+    if ok(ml):
+        return ml, "manual", True
+    mine = any(isinstance(c, dict) and c.get("mine") is True for c in rec.get("own") or [])
+    t = common.ticket_from_branch(b, cfg.get("ticket_prefixes") or [])
+    if ok(t):
+        return t, "branch name", mine
+    how = (rec.get("link") or {}).get("how")
+    if how in ("commit message", "session") and ok(rec.get("ticket")):  # never a patch-id match: a copy elsewhere
+        return rec["ticket"], how, mine
+    return None, None, False
+
+
 # --------------------------------------------------------------------------- inbox directives
 
 DIRECTIVE = re.compile(r"^(branch-link|branch-unlink|branch-abandon|branch-restore|strategy)\s*:\s*(.+)$", re.I)

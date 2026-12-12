@@ -80,6 +80,27 @@ overlapping its allocated windows, and `describe(measured=True)` rejects claims 
 (`mine`), so a colleague's worklog is never a duplicate. Acceptance tests: `tests/test_worklog_pipeline.py`; the
 benchmark: `scripts/bench_worklog.py`.
 
+Unreleased (worklog posting): the posted ledger is read per (day, ticket, part) (`jirapost.ledger_groups`), so a
+comment edit never lifts the lock of an entry that may be in Jira, and a try refused before any call is recorded
+`sent: false` and stays editable. With attribution on, `jirapost.reconcile` adds a follow-up entry (`part` 2, 3 …,
+`KEY#2`) for a posted ticket's later time (its gross minutes from `measured_entries(gross=…)` via `preview_view`, less
+the ledger and your other Jira worklogs) and caps the day (`_cap`) so time already in Jira is never offered again on
+another ticket. Typed posts count as manual MCP runs, at most `MAX_POSTS` per command. Tests:
+`tests/test_worklog_post_topup.py`.
+
+Unreleased (tick robustness and the evening message): `Agent.checkpoint` saves the store, then `state.json` and
+health (model spend drained), and refreshes the agent lock; it runs after the safety net and after each extracted
+session. `extract_session` marks each finished day extracted and stops between days or chunks when `time_up()`
+(`TICK_BUDGET_S`, one deadline per tick; a day stopped midway keeps `files.<key>.resume` and continues after it).
+`save_state` keeps the on-disk session offsets while `store_failed`. `run_sources` applies each item through `_each`.
+`Lock.release` removes only its own token. `timesheet.parse_directive` reports impossible dates, clock times and
+durations (`MAX_MINUTES`) as `{"kind": "invalid", "reason"}`; `untime:` removes `time:` entries; `day_minutes` is the
+one day target (message, half day, leave entry, dashboard). `JiraWorklog.changed` marks a changed day for a
+correction or a first message; `tick` guards each day (`_compose_failed`), retries a stuck `composed` day after
+`STUCK_S`, runs `KBJobs.pre_send_read` before a first message (`EVENING_RESERVE` 3), and `check_settled` corrects a
+sent day once a later read settles its `pending_minutes`. An early `resend:` for today leaves the day's status as it
+was. Tests: `tests/test_tick_checkpoint.py`, `tests/test_worklog_directives.py`, `tests/test_evening_send.py`.
+
 The `/cg:trace` command applies the same ticket visibility check as `/cg:ticket` and `/cg:branches` before reading saved database evidence.
 
 `/cg:check` rejects malformed ticket arguments before invoking the branch-check engine, preventing a mistyped ticket from becoming an all-ticket check.

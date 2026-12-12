@@ -27,8 +27,29 @@ def settings(cfg):
     return out
 
 
+def day_minutes(ts):
+    """A full day's target in minutes from hours_per_day, exactly (7.5 -> 450); 8 hours when it is not a number."""
+    try:
+        h = float((ts or {}).get("hours_per_day"))
+    except (TypeError, ValueError):
+        return DEFAULTS["hours_per_day"] * 60
+    return int(round(h * 60)) if h > 0 else DEFAULTS["hours_per_day"] * 60
+
+
+MAX_MINUTES = 16 * 60  # one time: entry at most (jirapost.MAX_MINUTES: the most one Jira entry takes)
+
+
+def hhmm_ok(s):
+    """True for a real clock time "H:MM" / "HH:MM" (00:00-23:59)."""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", str(s or ""))
+    return bool(m and int(m.group(1)) <= 23 and int(m.group(2)) <= 59)
+
+
 def at_clock(day, hhmm, ts=None):
-    """The moment of "HH:MM" on work day `day`: before the work-day boundary is after midnight (the next date)."""
+    """The moment of "HH:MM" on work day `day`: before the work-day boundary is after midnight (the next date).
+    ValueError for a time that is not a real clock time (hhmm_ok)."""
+    if not hhmm_ok(hhmm):
+        raise ValueError("not a clock time: %r" % (hhmm,))
     h, m = map(int, hhmm.split(":"))
     d = _dt.date.fromisoformat(day)
     if ts and h * 60 + m < mins(ts.get("day_starts_at") or "00:00"):
@@ -330,41 +351,95 @@ def _overlap_minutes(wins, others):
     return tot
 
 
-def measured_entries(blocks, manual, already=None):
+def _merged(wins):
+    """Windows [(start, end)] with overlaps joined, in order."""
+    out = []
+    for a, b in sorted(w for w in wins if w[1] > w[0]):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def _block_wins(b):
+    return b.get("alloc") or b.get("spans") or ([(b["start"], b["end"])] if b.get("start") else [])
+
+
+def _window_cuts(blocks, mwins):
+    """{block index: the minutes of that block's own share inside the manual windows `mwins`}. Parallel blocks split
+    the minutes they share (union_minutes over their allocated windows), so a manual window takes from each block
+    only its share of the window, never the raw overlap. A block's share is scaled by its minutes over its union
+    share, so time it also shared with held or pending work is not taken twice."""
+    keyed = []
+    for i, b in enumerate(blocks):
+        if b.get("ticket") and float(b.get("minutes") or 0) > 0:
+            keyed += [(s, e, i) for s, e in _block_wins(b)]
+    if not keyed:
+        return {}
+    total, segs = union_minutes(keyed, segments=True)
+    inside = {}
+    for a, z, keys in segs:
+        ov = _overlap_minutes([(a, z)], mwins)
+        if ov > 0:
+            for k in keys:
+                inside[k] = inside.get(k, 0.0) + ov / len(keys)
+    out = {}
+    for i, v in inside.items():
+        m = float(blocks[i]["minutes"])
+        if total.get(i):
+            out[i] = min(m, v * min(1.0, m / total[i]))
+    return out
+
+
+def measured_entries(blocks, manual, already=None, gross=None):
     """Jira-aware attribution's entries: one per ticket, its allocated minutes as measured (whole minutes, rounded
     down per ticket), at its first real start. Nothing is stretched to a target, spread from other time, rounded up to
-    a step or moved to a placeholder ticket. Minutes already logged in Jira that day by you (`already`) are taken off
-    the ticket's entry. Manual time entries stay as you wrote them, and a manual entry with a start takes its window's
-    automatic minutes away from every ticket (each minute counts once). -> entries in work order."""
+    a step or moved to a placeholder ticket. Manual time entries stay as you wrote them, and a manual entry with a
+    start takes its window's automatic minutes away (each minute counts once: each parallel block loses only its own
+    share of the window). Minutes already logged in Jira that day by you (`already`) are taken off the ticket's
+    time: its automatic minutes first, then its manual entries. `gross` (a dict, optional) receives each ticket's
+    minutes before that: automatic plus manual. -> entries in work order."""
     import math
     per, order = {}, []
-    mwins = [(m["start_dt"], m["start_dt"] + _dt.timedelta(minutes=int(m["minutes"]))) for m in manual or []
-             if m.get("start_dt") and int(m.get("minutes") or 0) > 0]
-    for b in blocks:
+    mwins = _merged([(m["start_dt"], m["start_dt"] + _dt.timedelta(minutes=int(m["minutes"]))) for m in manual or []
+                     if m.get("start_dt") and int(m.get("minutes") or 0) > 0])
+    cuts = _window_cuts(blocks, mwins) if mwins else {}
+    for i, b in enumerate(blocks):
         t = b.get("ticket")
         if not t or float(b.get("minutes") or 0) <= 0:
             continue
-        if mwins:
-            wins = b.get("alloc") or b.get("spans") or ([(b["start"], b["end"])] if b.get("start") else [])
-            cut = min(float(b["minutes"]), _overlap_minutes(wins, mwins))
-            if cut > 0:
-                b = dict(b, minutes=float(b["minutes"]) - cut)
-                if b["minutes"] <= 1e-6:
-                    continue
+        if cuts.get(i, 0) > 0:
+            b = dict(b, minutes=float(b["minutes"]) - cuts[i])
+            if b["minutes"] <= 1e-6:
+                continue
         if t not in per:
             per[t] = {"ticket": t, "minutes": 0.0, "manual": False, "lines": [], "notes": [], "start": b.get("start"),
                       "known": b.get("start") is not None, "spans": []}
             order.append(t)
         _absorb(per[t], dict(b, known=b.get("start") is not None))
-    done = dict(already or [])
+    left = {}
+    for t, m in already or []:
+        left[t] = left.get(t, 0) + int(m)
+    gross = {} if gross is None else gross
     items = []
     for t in order:
         e = per[t]
-        e["minutes"] = max(0, int(math.floor(e["minutes"] + 1e-6)) - int(done.get(t, 0)))
+        m = int(math.floor(e["minutes"] + 1e-6))
+        gross[t] = gross.get(t, 0) + m
+        take = min(m, max(0, left.get(t, 0)))
+        left[t] = left.get(t, 0) - take
+        e["minutes"] = m - take
         if e["minutes"] > 0:
             items.append(e)
-    for m in manual:
-        items.append({"ticket": m["ticket"], "minutes": int(m["minutes"]), "manual": True, "text": m.get("text") or "",
+    for m in manual or []:
+        mins = int(m["minutes"])
+        gross[m["ticket"]] = gross.get(m["ticket"], 0) + mins
+        take = min(max(0, mins), max(0, left.get(m["ticket"], 0)))
+        left[m["ticket"]] = left.get(m["ticket"], 0) - take
+        if take and mins - take <= 0:
+            continue  # already in Jira in full
+        items.append({"ticket": m["ticket"], "minutes": mins - take, "manual": True, "text": m.get("text") or "",
                       "lines": [], "start": m.get("start_dt"), "known": m.get("start_dt") is not None, "spans": []})
     known = sorted([i for i in items if i["known"]], key=lambda i: i["start"])
     return known + [i for i in items if not i["known"]]
@@ -449,13 +524,19 @@ def nudge(day, send_day, example_ticket="ABC-1234"):
 
 _DATE = r"\d{4}-\d{2}-\d{2}"
 _DUR = r"(?:\d+(?:\.\d+)?\s*h(?:\s*\d+\s*m)?|\d+\s*m)"
-DIRECTIVE = re.compile(r"^\s*(?:[-*]\s*)?(time|leave|half-day|holiday|workday|clear|resend|active)\s*:\s*(.*)$", re.I)
+DIRECTIVE = re.compile(r"^\s*(?:[-*]\s*)?(time|untime|leave|half-day|holiday|workday|clear|resend|active)\s*:\s*(.*)$",
+                       re.I)
 MARKS = ("leave", "half_day", "holiday", "workday")  # the calendar marks a clear: line removes
 _TIME = re.compile(r"^(?:(" + _DATE + r")\s+)?(?:(\d{1,2}:\d{2})\s+)?(" + _DUR + r")\s+([A-Za-z][A-Za-z0-9]{1,9}-\d+)\s*:?\s*(.*)$", re.I)
+# `untime: [day] [HH:MM] [duration] KEY [anything]`: removes that day's time: entries of KEY with that start and
+# duration (each only when given), so the time: line itself with "un" in front removes it
+_UNTIME = re.compile(r"^(?:(" + _DATE + r")\s+)?(?:(\d{1,2}:\d{2})\s+)?(?:(" + _DUR + r")\s+)?([A-Za-z][A-Za-z0-9]{1,9}-\d+)"
+                     r"(?:\b.*)?$", re.I)
 # `active: [day] [HH:MM] KEY [in <worktree>]`: the worktree scopes the pick to that working context (/cg:log adds the
 # folder it runs in); without it the pick applies to every context of the day
 _ACTIVE = re.compile(r"^(?:(" + _DATE + r")\s+)?(?:(\d{1,2}:\d{2})\s+)?([A-Za-z][A-Za-z0-9]{1,9}-\d+)"
                      r"(?:\s+in\s+(\S.*?))?\s*$")
+MAX_RANGE_DAYS = 62  # a leave: / holiday: … range covers at most this many days
 
 
 def parse_dur(s):
@@ -466,22 +547,54 @@ def parse_dur(s):
     return int(round(float(m.group(1) or 0) * 60)) + int(m.group(2) or 0)
 
 
+def _date(s):
+    """A real calendar date "YYYY-MM-DD" -> its ISO text; ValueError("<s> is not a date") otherwise (2026-02-30)."""
+    try:
+        return _dt.date.fromisoformat(s).isoformat()
+    except (TypeError, ValueError):
+        raise ValueError("%s is not a date" % s)
+
+
 def _dates(spec):
+    """"<day>[ .. <day>] [name]" -> ([days], name); (None, spec) when it does not start with a date. Spaces around
+    ".." are fine. ValueError (with the reason) for an impossible date, a range that ends before it starts or one
+    longer than MAX_RANGE_DAYS."""
     spec = spec.strip()
-    m = re.fullmatch(r"(" + _DATE + r")(?:\s*\.\.\s*(" + _DATE + r"))?", spec.split()[0] if spec else "")
+    m = re.match(r"(" + _DATE + r")(?:\s*\.\.\s*(" + _DATE + r"))?(?=\s|$)", spec)
     if not m:
         return None, spec
-    a = _dt.date.fromisoformat(m.group(1))
-    b = _dt.date.fromisoformat(m.group(2)) if m.group(2) else a
+    a = _dt.date.fromisoformat(_date(m.group(1)))
+    b = _dt.date.fromisoformat(_date(m.group(2))) if m.group(2) else a
+    if b < a:
+        raise ValueError("the range %s ends before it starts" % m.group(0))
+    if (b - a).days >= MAX_RANGE_DAYS:
+        raise ValueError("the range %s is longer than %d days" % (m.group(0), MAX_RANGE_DAYS))
     out = []
-    while a <= b and len(out) < 62:
+    while a <= b:
         out.append(a.isoformat())
         a += _dt.timedelta(days=1)
-    return out, spec[len(spec.split()[0]):].strip()
+    return out, spec[m.end():].strip()
+
+
+def _invalid(line, reason):
+    return {"kind": "invalid", "line": line, "reason": reason}
+
+
+def _clock_and_day(line, day, start, today):
+    """Checks shared by time:, untime: and active: -> (day, start, None) or (None, None, the invalid directive)."""
+    try:
+        day = _date(day) if day else today
+    except ValueError as ex:
+        return None, None, _invalid(line, str(ex))
+    if start and not hhmm_ok(start):
+        return None, None, _invalid(line, "%s is not a clock time (00:00 to 23:59)" % start)
+    return day, start and start.zfill(5), None
 
 
 def parse_directive(line, today):
-    """One inbox line -> {kind, days:[...], ...} or None. `today` = current work day (for a time: line without date)."""
+    """One inbox line -> {kind, days:[...], ...} or None. `today` = current work day (for a time: line without date).
+    A line that names a directive but can't be used -> {"kind": "invalid", "line", "reason"}: an impossible date or
+    range, a start that is not a clock time, or a duration of 0 or over MAX_MINUTES (16h)."""
     m = DIRECTIVE.match(line or "")
     if not m:
         return None
@@ -489,26 +602,47 @@ def parse_directive(line, today):
     if kind == "time":
         t = _TIME.match(rest)
         if not t:
-            return {"kind": "invalid", "line": line}
+            return _invalid(line, "a time: line is [day] [HH:MM] <duration> <KEY> <what you did>")
+        day, start, bad = _clock_and_day(line, t.group(1), t.group(2), today)
+        if bad:
+            return bad
         minutes = parse_dur(t.group(3))
-        if not minutes:
-            return {"kind": "invalid", "line": line}
-        return {"kind": "time", "days": [t.group(1) or today], "start": t.group(2) and t.group(2).zfill(5),
-                "minutes": minutes, "ticket": t.group(4).upper(), "text": t.group(5).strip()}
+        if not minutes or minutes > MAX_MINUTES:
+            return _invalid(line, "the duration must be more than 0 and at most %s" % jira_dur(MAX_MINUTES))
+        return {"kind": "time", "days": [day], "start": start, "minutes": minutes, "ticket": t.group(4).upper(),
+                "text": t.group(5).strip()}
+    if kind == "untime":  # removes time: entries (yours or ones the extraction found)
+        t = _UNTIME.match(rest)
+        if not t:
+            return _invalid(line, "an untime: line is [day] [HH:MM] [duration] <KEY>")
+        day, start, bad = _clock_and_day(line, t.group(1), t.group(2), today)
+        if bad:
+            return bad
+        minutes = parse_dur(t.group(3)) if t.group(3) else None
+        if t.group(3) and not minutes:
+            return _invalid(line, "the duration must be more than 0")
+        return {"kind": "untime", "days": [day], "start": start, "minutes": minutes, "ticket": t.group(4).upper()}
     if kind == "active":  # your pick of the active In Development ticket (worklogattr), from that time on
         t = _ACTIVE.match(rest)
         if not t:
-            return {"kind": "invalid", "line": line}
-        return {"kind": "active", "days": [t.group(1) or today], "start": t.group(2) and t.group(2).zfill(5),
-                "ticket": t.group(3).upper(), "ctx": (t.group(4) or "").strip() or None}
-    days, tail = _dates(rest)
+            return _invalid(line, "an active: line is [day] [HH:MM] <KEY> [in <folder>]")
+        day, start, bad = _clock_and_day(line, t.group(1), t.group(2), today)
+        if bad:
+            return bad
+        return {"kind": "active", "days": [day], "start": start, "ticket": t.group(3).upper(),
+                "ctx": (t.group(4) or "").strip() or None}
+    try:
+        days, tail = _dates(rest)
+    except ValueError as ex:
+        return _invalid(line, str(ex))
     if not days:
-        return {"kind": "invalid", "line": line}
+        return _invalid(line, "%s: needs a day as YYYY-MM-DD (or a range like 2026-10-20..2026-10-22)" % kind)
     return {"kind": kind, "days": days, "name": tail}
 
 
 def apply_directive(cal, d):
-    """Update data/calendar.json content (dict) with a parsed directive. Returns the days it affects."""
+    """Update data/calendar.json content (dict) with a parsed directive. Returns the days it affects ([] for an
+    untime: line that matched no entry)."""
     for k in ("leave", "half_day", "holiday", "workday", "time"):
         cal.setdefault(k, {})
     kind = d["kind"]
@@ -525,6 +659,21 @@ def apply_directive(cal, d):
         rec = {"ticket": d["ticket"], "start": d.get("start"), "minutes": d["minutes"], "text": d["text"]}
         if rec not in lst:
             lst.append(rec)
+    elif kind == "untime":  # the day's time: entries of that ticket, with that start and duration when given
+        day = d["days"][0]
+        lst = cal["time"].get(day) or []
+
+        def hit(r):
+            return (isinstance(r, dict) and str(r.get("ticket") or "").upper() == d["ticket"]
+                    and (not d.get("start") or str(r.get("start") or "").zfill(5) == d["start"])
+                    and (not d.get("minutes") or int(r.get("minutes") or 0) == d["minutes"]))
+        keep = [r for r in lst if not hit(r)]
+        if len(keep) == len(lst):
+            return []  # nothing matched: no day changed
+        if keep:
+            cal["time"][day] = keep
+        else:
+            cal["time"].pop(day, None)
     elif kind in ("leave", "half-day", "holiday", "workday"):
         key = kind.replace("-", "_")
         for day in d["days"]:
@@ -558,6 +707,18 @@ TAGS = {"workday": "", "half_day": "half day", "weekend": "weekend", "holiday": 
 
 # --------------------------------------------------------------------------- compose a day
 
+def _start_ok(day, m):
+    """A stored time: entry's start is a real clock time. One that is not (24:00, typed into the calendar by hand) is
+    logged and dropped, so the entry counts without a start instead of breaking the day's message."""
+    if hhmm_ok(m.get("start")):
+        return True
+    from . import common
+    common.log("agent", "time: entry of %s on %s has start %r, which is not a clock time; it counts without a start"
+               % (m.get("ticket"), day, m.get("start")))
+    m["start"] = None
+    return False
+
+
 def compose(day, send_day, blocks, manual, cal, ts, already=None, correction=False, describe=None, unassigned_minutes=0,
             placeholders=(), measured=False, held=None):
     """-> {"kind": "message"|"nudge"|"none", "text", "entries", "note"}.
@@ -586,7 +747,7 @@ def compose(day, send_day, blocks, manual, cal, ts, already=None, correction=Fal
     unassigned += unassigned_minutes
     have = any(v > 0 for v in tracked.values())
     tag = TAGS[kind]
-    hours = int(ts["hours_per_day"]) * 60
+    hours = day_minutes(ts)
     if kind == "leave" and not have:
         if ts.get("leave_ticket"):
             manual = [{"ticket": ts["leave_ticket"], "minutes": hours, "text": "Leave"}]
@@ -610,7 +771,7 @@ def compose(day, send_day, blocks, manual, cal, ts, already=None, correction=Fal
     already = [(t, m) for t, m in (already or []) if m > 0]
     target -= sum(m for _, m in already)
     for m in manual:
-        if m.get("start"):
+        if m.get("start") and _start_ok(day, m):
             m["start_dt"] = _dt.datetime.combine(_dt.date.fromisoformat(day), _dt.time(*map(int, m["start"].split(":")))).astimezone()
     if target <= 0:
         note = closing_note([], {}, False, "", already) + " That covers the full %s, so there is nothing left to log." % (
@@ -619,6 +780,10 @@ def compose(day, send_day, blocks, manual, cal, ts, already=None, correction=Fal
     entries = allocate(blocks, manual, target, step, int(ts["max_entries"]), unassigned_ticket)
     if not entries:  # e.g. a weekend with only slivers of ticket time: every block rounds below one step
         return {"kind": "none", "reason": "%s (no ticket block reaches %d min)" % (kind, step)}
+    auto = [e for e in entries if not e.get("manual")]
+    if padded and target % step and auto:  # a target that isn't whole steps (half of 7h 30m): the largest entry evens it
+        big = max(auto, key=lambda e: e["minutes"])
+        big["minutes"] = max(1, big["minutes"] + target - sum(e["minutes"] for e in entries))
     layout(entries, ts["day_start"], ts["lunch"], with_lunch=target > 240)
     if describe:
         describe(entries)
@@ -646,16 +811,17 @@ def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, corre
         tracked[m["ticket"]] = tracked.get(m["ticket"], 0) + m["minutes"]
     have = any(v > 0 for v in tracked.values())
     if kind == "leave" and not have and ts.get("leave_ticket"):
-        manual = [{"ticket": ts["leave_ticket"], "minutes": int(ts["hours_per_day"]) * 60, "text": "Leave"}]
+        manual = [{"ticket": ts["leave_ticket"], "minutes": day_minutes(ts), "text": "Leave"}]
     elif not have and not held:
         if kind == "workday" or kind == "half_day":
             return {"kind": "nudge", "text": nudge(day, send_day, ts.get("example_ticket") or "ABC-1234")}
         return {"kind": "none", "reason": kind}
     for m in manual:
-        if m.get("start"):
+        if m.get("start") and _start_ok(day, m):
             m["start_dt"] = at_clock(day, m["start"], ts)
     already = [(t, m) for t, m in (already or []) if m > 0]
-    entries = measured_entries(blocks, manual, already)
+    gross = {}
+    entries = measured_entries(blocks, manual, already, gross=gross)
     for e in entries:
         e["start_hhmm"] = clock(e["start"].hour * 60 + e["start"].minute) if e.get("start") else ts["day_start"]
     if describe and entries:
@@ -677,4 +843,4 @@ def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, corre
     text = render_message(header(day, send_day, tag, correction), entries, note)
     return {"kind": "message", "text": text, "entries": entries, "note": note, "target": total, "measured": True,
             "held": list(held or []), "tracked": {k: round(v) for k, v in tracked.items()}, "unassigned": 0,
-            "day_kind": kind}
+            "day_kind": kind, "gross": gross}
