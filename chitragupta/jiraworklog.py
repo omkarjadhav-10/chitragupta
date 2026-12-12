@@ -1373,6 +1373,7 @@ def preview_view(res, ts):
             "facts_as_of": ("Jira data as of %s" % common.hhmm(at)) if at else "",
             "pending_condense": bool(res.get("pending_condense")), "condensed": not res.get("pending_condense"),
             "measured": measured, "attribution": res.get("attribution") or {"on": False},
+            "manual_windows": res.get("manual_windows") or [],
             "gross": {k: int(v) for k, v in (res.get("gross") or {}).items()} if measured else {}}
 
 

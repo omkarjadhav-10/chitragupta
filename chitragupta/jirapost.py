@@ -222,6 +222,7 @@ def source_info(day, cfg, pv=None):
         rec = jiraworklog.evening_cache(day) if pv.get("facts") else {}
         return {"source": "attributed worklog", "rows": _rows_of(pv), "attributed": True, "mode": m, "why": why,
                 "held": list(att.get("held") or []), "gross": gross, "windows": wins, "kept_out": kept_out,
+                "manual_windows": pv.get("manual_windows"),
                 "jira_worklogs": [w for w in ((rec.get("facts") or {}).get("worklogs") or []) if isinstance(w, dict)],
                 "jira_now": _jira_now(rec, cfg)}
     source, rows = _legacy_rows(day, pv)
@@ -553,6 +554,7 @@ def reconcile(old, fresh, info=None):
         parts = sorted(p for k, p in groups if k == key and is_frozen(k, p))
         if parts:
             posts[key] = _posted(key, parts, groups, old_by, info, day, cfg)
+    windows, destinations = _allocation(day, info, cfg, posts)
     covered = _merge_wins([w for pk in posts.values() for w in pk["blocks"] + (pk["windows"] or [])])
     for key in order:
         f = fresh_by.get(key)
@@ -566,7 +568,7 @@ def reconcile(old, fresh, info=None):
                     out.append(_from_ledger(key, p, g))  # not in the saved draft: as the ledger has it
             if attributed and pk["sized"]:
                 t = _follow_up(day, key, max(pk["parts"]) + 1, f, pk, [old_by.get(entry_id(key, p)) for p in pk["parts"]],
-                               gross, info, groups, edits, dropped, cfg, covered)
+                               gross, windows, edits, dropped, covered)
                 if t:
                     out.append(t)
             elif f and f["minutes"] > pk["posted"]:
@@ -594,11 +596,11 @@ def reconcile(old, fresh, info=None):
             e["edited"] = sorted(ed)
         out.append(e)
     if attributed and posts:
-        _cap(out, posts, gross, fresh_by, groups, day, notes, info, cfg, covered)
+        _cap(out, posts, gross, fresh_by, groups, day, notes, windows, destinations, cfg, covered)
     for e in out:
         r = e.pop("_rules", None)
         if r is not None:
-            _set_basis(e, r, day, info, cfg)
+            _set_basis(e, r, info, windows)
     edits = {k: v for k, v in edits.items() if not is_frozen(*parse_entry_id(k))}
     d = dict(fresh, entries=out, dropped=dropped)
     d.pop("edits", None)
@@ -666,11 +668,6 @@ def _mins(wins):
     return int(round(sum((z - s).total_seconds() for s, z in wins) / 60))
 
 
-def _overlap(a, b):
-    """The common part of two merged window lists."""
-    return sorted((max(s, bs), min(z, bz)) for s, z in a for bs, bz in b if min(z, bz) > max(s, bs))
-
-
 def _first_free(wins, covered):
     """The first minute of `wins` (sorted) outside `covered` (merged), else None."""
     for s, z in wins:
@@ -728,17 +725,17 @@ def _posted(key, parts, groups, old_by, info, day, cfg):
     return pk
 
 
-def _set_basis(e, rules, day, info, cfg):
+def _set_basis(e, rules, info, windows):
     """BASIS of a postable entry: what a post of it stands for (post() records it with the post)."""
     e["measured"] = max(0, int(rules))
-    e["windows"] = _wins_json(_merge_wins(_windows(day, e["issue_key"], info, cfg)))
+    e["windows"] = _wins_json(windows.get(e["issue_key"], []))
     if e["minutes"] > e["measured"]:
         e["kept_out"] = _wins_json(_iso_wins(info.get("kept_out")))
     else:
         e.pop("kept_out", None)
 
 
-def _follow_up(day, key, part, f, pk, olds, gross, info, groups, edits, dropped, cfg, covered):
+def _follow_up(day, key, part, f, pk, olds, gross, windows, edits, dropped, covered):
     """The follow-up entry (part `part`) of `key`, whose earlier parts are in Jira or may be (`pk`: _posted), or None.
     Its minutes: the ticket's time beyond what those parts cover: its gross minutes now, less your own other worklogs
     on it that day, less Σmax(P, M, J) (so time you took off an entry before posting it, or rounded away, never comes
@@ -754,7 +751,7 @@ def _follow_up(day, key, part, f, pk, olds, gross, info, groups, edits, dropped,
     left = int(g_min) - int(pk["other"]) - int(pk["covers"])
     if left < TOPUP_MIN:
         return None
-    at = _first_free(_windows(day, key, info, cfg), covered) or pk["end"]
+    at = _first_free(windows.get(key, []), covered) or pk["end"]
     start = common.hhmm(at.astimezone()) if at else ((f or {}).get("start") or "10:30")
     done = set()
     for o in olds:
@@ -773,19 +770,50 @@ def _follow_up(day, key, part, f, pk, olds, gross, info, groups, edits, dropped,
     return e
 
 
-def _windows(day, key, info, cfg):
-    """The day's windows of `key`'s time: its allocated intervals and its `time:` lines with a start."""
-    wins = []
-    for a, b in (info.get("windows") or {}).get(key) or []:
-        s, e = common.parse_ts(a), common.parse_ts(b)
-        if s and e and e > s:
-            wins.append((s, e))
-    for r in info.get("rows") or []:
-        if r.get("manual") and r.get("start_known", True) is not False and common.ticket_key(r.get("ticket")) == key:
-            s = _when(day, r.get("start"), cfg)
-            if s:
-                wins.append((s, s + _dt.timedelta(minutes=int(r.get("minutes") or 0))))
-    return sorted(wins)
+def _allocation(day, info, cfg, posts):
+    """Split today's allocation at every change in recipients or prior coverage. The same ticket counts once
+    across parallel sessions. Pending/held work shares the clock, and timed manual entries replace automatic
+    work in their windows, as in timesheet.measured_entries. Each destination's minutes are shared by all
+    overlapping prior posts, so two posts cannot both exhaust the same half of a parallel hour."""
+    spans = []
+    for key, pairs in (info.get("windows") or {}).items():
+        spans.extend((a, b, ("auto", key)) for a, b in _iso_wins(pairs))
+    for i, pair in enumerate(info.get("kept_out") or []):
+        spans.extend((a, b, ("pending", i)) for a, b in _iso_wins([pair]))
+    manual = info.get("manual_windows")
+    if manual is None:  # preview without gross manual windows
+        manual = [(r.get("ticket"), r.get("start"), r.get("minutes")) for r in info.get("rows") or []
+                  if r.get("manual") and r.get("start_known", True)]
+    for ticket, start, minutes in manual:
+        key = common.ticket_key(ticket)
+        a = _when(day, start, cfg) if HHMM.match(str(start or "")) else common.parse_ts(start)
+        if key and a:
+            spans.append((a, a + _dt.timedelta(minutes=int(minutes or 0)), ("manual", key)))
+    for key, pk in posts.items():
+        spans.extend((a, b, ("held", key)) for a, b in pk["windows"] or [])
+        if pk["raised"]:
+            spans.extend((a, b, ("claimed", key)) for a, b in pk["kept_out"])
+
+    windows, destinations, totals = {}, {}, {}
+    for a, b, active in T.union_minutes(spans, segments=True)[1]:
+        manual = [k for kind, k in active if kind == "manual"]
+        recipients = manual or [k for kind, k in active if kind == "auto"]
+        if not recipients:
+            continue
+        divisor = 1 if manual else sum(kind in ("auto", "pending") for kind, _ in active)
+        share = (b - a).total_seconds() / 60 / divisor
+        for key in recipients:
+            windows.setdefault(key, []).append((a, b))
+            # Round once per ticket, not per fragment. Carry fractions across adjacent segments.
+            before = totals.get(key, 0.0)
+            totals[key] = before + share
+            minutes = int(totals[key] + 1e-6) - int(before + 1e-6)
+            if minutes:
+                spot = {"ticket": key, "left": minutes}
+                for kind, source in active:
+                    if kind in ("held", "claimed") and source != key:
+                        destinations.setdefault((kind, source), []).append(spot)
+    return {k: _merge_wins(v) for k, v in windows.items()}, destinations
 
 
 def _in_jira(key, groups, info, day, cfg):
@@ -853,7 +881,7 @@ def _in_jira(key, groups, info, day, cfg):
     return {"other": sum(w["m"] for i, w in enumerate(rows) if i not in claimed and w["today"]), "parts": parts}
 
 
-def _cap(out, posts, gross, fresh_by, groups, day, notes, info, cfg, covered):
+def _cap(out, posts, gross, fresh_by, groups, day, notes, windows, destinations, cfg, covered):
     """Time already in Jira is never offered again on another ticket (`posts`: _posted of each posted ticket).
     - A posted ticket's surplus is the rules' time its posts hold in Jira (`rules`) plus your own other worklogs on it,
       beyond the minutes the rules give it now (at most `rules`): that time left it. The windows its posts stood for
@@ -874,14 +902,10 @@ def _cap(out, posts, gross, fresh_by, groups, day, notes, info, cfg, covered):
     mine = {}
     for e in pool:
         mine.setdefault(e["issue_key"], []).append(e)
-    tickets = {common.ticket_key(k) for k in info.get("windows") or {}} | set(mine) | set(posts) | {
-        common.ticket_key(r.get("ticket")) for r in info.get("rows") or [] if r.get("manual")}
-    tickets = sorted(t for t in tickets if t)
-    now = {x: _merge_wins(_windows(day, x, info, cfg)) for x in tickets}
     other = {k: posts[k]["other"] for k in posts}
     have = {k: int((gross.get(k, 0) if gross is not None else (fresh_by.get(k) or {}).get("minutes")) or 0)
             for k in posts}
-    landed, done, used, cut = dict.fromkeys(posts, 0), dict.fromkeys(posts, 0), {}, []
+    landed, done, cut = dict.fromkeys(posts, 0), dict.fromkeys(posts, 0), []
     rep = {k: {"held": {}, "claimed": {}, "lost": 0, "from": {}} for k in posts}
 
     def take(e, n, by, kind):
@@ -890,21 +914,17 @@ def _cap(out, posts, gross, fresh_by, groups, day, notes, info, cfg, covered):
         rep[by][kind][entry_id(e)] = rep[by][kind].get(entry_id(e), 0) + n
         cut.append(e)
 
-    def land(by, t, wins, kind):
-        """Up to t minutes of `by`'s time in Jira, lying in `wins`, placed on the tickets that hold those minutes now
-        -> the minutes placed."""
-        spots = []
-        for x in tickets:
-            ov = _overlap(wins, now[x]) if x != by else []
-            n = _mins(ov) - used.get((kind, by, x), 0)
-            if n > 0:
-                spots.append((ov[0][0], x, n))
+    def land(by, t, kind):
+        """Follow at most t posted minutes to their current recipients in chronological order."""
         placed = 0
-        for _at, x, n in sorted(spots):
-            n = min(n, t - placed)
-            if n <= 0:
+        for spot in destinations.get((kind, by), ()):
+            if placed >= t:
                 break
-            used[(kind, by, x)] = used.get((kind, by, x), 0) + n
+            x = spot["ticket"]
+            n = min(spot["left"], t - placed)
+            if n <= 0:
+                continue
+            spot["left"] -= n
             rest = n
             for e in sorted(mine.get(x) or [], key=lambda e: (-e["minutes"], entry_id(e))):
                 c = min(e["minutes"], rest)
@@ -929,7 +949,7 @@ def _cap(out, posts, gross, fresh_by, groups, day, notes, info, cfg, covered):
 
     for k in sorted(posts):  # your raises: time kept out then that another ticket holds now
         if posts[k]["raised"] > 0 and posts[k]["kept_out"]:
-            land(k, posts[k]["raised"], posts[k]["kept_out"], "claimed")
+            land(k, posts[k]["raised"], "claimed")
     for _round in range(2 * len(posts) + 1):
         moved = False
         for k in sorted(posts):
@@ -941,7 +961,7 @@ def _cap(out, posts, gross, fresh_by, groups, day, notes, info, cfg, covered):
             if pk["windows"] is None:
                 largest(k, s)
                 continue
-            s -= land(k, s, pk["windows"], "held")
+            s -= land(k, s, "held")
             n = min(s, pk["startless"])
             if n > 0:
                 pk["startless"] -= n
@@ -976,7 +996,7 @@ def _cap(out, posts, gross, fresh_by, groups, day, notes, info, cfg, covered):
     for e in {id(e): e for e in cut}.values():
         if e["minutes"] <= 0 or "start" in (e.get("edited") or []):
             continue
-        at = _first_free(_windows(day, e["issue_key"], info, cfg), covered)
+        at = _first_free(windows.get(e["issue_key"], []), covered)
         if at is None:  # every window of its own is already in Jira: right after the posted window it starts in
             t = _when(day, e.get("start"), cfg)
             at = next((bz for bs, bz in covered if t and bs <= t < bz), None)

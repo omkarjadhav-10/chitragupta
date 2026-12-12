@@ -59,15 +59,15 @@ time_params = timesheet.time_params  # (turn tail, idle) minutes of the time mod
 class Lock:
     def __init__(self, name="agent.lock"):
         self.path = common.wl("locks", name)
-        self.fd = None
-        self.token = None  # what this holder wrote into the file ("pid time"): release() removes only that
+        self.token = None  # ownership is the token in the file, not an open handle
 
     def acquire(self):
         common.ensure_dir(os.path.dirname(self.path))
         for _ in range(2):
             try:
                 token = "%d %s %s" % (os.getpid(), common.now_iso(), os.urandom(4).hex())
-                self.fd = paths.create_exclusive(self.path, token.encode())
+                # O_EXCL claims the path. Close immediately so Windows can remove a stale lock.
+                os.close(paths.create_exclusive(self.path, token.encode()))
                 self.token = token
                 return True
             except FileExistsError:
@@ -113,16 +113,10 @@ class Lock:
             pass
 
     def release(self):
-        """Close and remove the lock file, unless another run has taken it over meanwhile (it went stale): that run's
-        lock stays."""
+        """Remove only the file still owned by this run, including after a stale-lock takeover."""
         try:
-            if self.fd is not None:
-                os.close(self.fd)
-                self.fd = None
-            if self.token is not None:
-                with open(self.path, encoding="utf-8", errors="replace") as f:
-                    if f.read() != self.token:
-                        return
+            if not self.held():
+                return
             paths.delete(self.path)
         except OSError:
             pass
@@ -898,6 +892,8 @@ class Agent:
         """Extract the sessions that are due, oldest first, within the tick's time budget (time_up), with a checkpoint
         after each one (store, then state.json and health), so a run stopped later loses at most the session it was
         in. Sessions left when the budget is used wait for the next tick."""
+        if self.model_on_hold():  # day close and evening sends also call this outside the main tick's guard
+            return
         now = common.now()
         gb = common.parse_ts(self.state.get("global_backoff_until"))
         if gb and gb > now and not self.force:

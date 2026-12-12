@@ -97,6 +97,11 @@ class StoreBeforeState(TickCase):
 
     def test_a_store_that_cannot_be_saved_keeps_the_old_offsets(self):
         from chitragupta import agent, common, store
+        # Exercise the pre-send extraction path on every runner, including before the evening send time.
+        self.now = common.workday_instant(self.day, "20:30", common.load_config())
+        clock = mock.patch.object(common, "now", return_value=self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
         self.session("s1")
         with mock.patch.object(store.Store, "save", side_effect=OSError("disk full")):
             self.assertEqual(agent.cmd_tick(), 1)
@@ -394,6 +399,28 @@ class AgentLock(Isolated, unittest.TestCase):
     def setUp(self):
         self.isolate()
         write_config(self.home, {"ticket_prefixes": ["ABC"]})
+
+    def test_lock_token_is_published_without_keeping_an_open_file(self):
+        from chitragupta import agent
+        from chitragupta.safety import paths
+        lock = agent.Lock()
+        self.addCleanup(lock.release)
+        opened = []
+        create = paths.create_exclusive
+
+        def capture(*args):
+            opened.append(create(*args))
+            return opened[-1]
+
+        with mock.patch.object(paths, "create_exclusive", side_effect=capture), mock.patch.object(
+                os, "close", wraps=os.close) as close:
+            self.assertTrue(lock.acquire())
+            close.assert_any_call(opened[0])  # an open handle prevents stale-file removal on Windows
+        self.assertTrue(lock.held())
+        other = agent.Lock()
+        self.assertFalse(other.acquire())
+        other.release()
+        self.assertTrue(lock.held())
 
     def test_release_leaves_a_lock_another_run_took_over(self):
         from chitragupta import agent, common

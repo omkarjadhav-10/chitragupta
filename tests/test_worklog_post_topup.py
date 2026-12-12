@@ -70,6 +70,69 @@ def jira_read(fj, hh, mm, extra=()):
 # =============================================================================== cross-ticket cap (e2e#1)
 
 class CrossTicketCap(Pipeline):
+    def reassign_hour(self):
+        self.jira({k: ("In Development", True, []) for k in (A, B, C, DD)})
+        self.turn("s1", 9, 0, 60, "feature/ABC-1003-retry", "Add a retry for the payment call.")
+        self.lines(C, [(9, 0, 9, 55, "Added a retry for the payment call.")])
+        self.lines(A, [(9, 0, 9, 55, "Updated the order form validation.")])
+        self.lines(B, [(9, 0, 9, 55, "Added the missing check to the order form.")])
+        fj = self.fake_jira()
+        self.assertTrue(self.post(self.draft()["hash"])["ok"])
+        self.assertEqual(sent(fj), [(C, "1h", "09:00")])
+        self.pick("active: %s 09:00 %s in %s" % (D, A, REPO))
+        return fj
+
+    def test_reassigned_hour_split_between_two_tickets_is_not_posted_again(self):
+        fj = self.reassign_hour()
+        self.turn("s2", 9, 0, 60, "feature/ABC-1002-rules", repo=WT2)
+        self.assertEqual(self.jira_minutes(self.build()), {A: 30, B: 30})
+        d = self.draft()
+        self.assertEqual(postable(d), {})
+        self.assertTrue(self.post(d["hash"])["ok"])
+        self.assertEqual(sent(fj), [(C, "1h", "09:00")])
+
+    def test_parallel_cut_preserves_the_first_tickets_later_time(self):
+        fj = self.reassign_hour()
+        self.turn("s2", 9, 0, 60, "feature/ABC-1002-rules", repo=WT2)
+        self.turn("s1", 11, 0, 60, "feature/ABC-1003-retry")
+        self.lines(A, [(11, 0, 11, 55, "Updated the validation checks.")])
+        d = self.draft()
+        self.assertEqual(postable(d), {A: 60})
+        self.assertTrue(self.post(d["hash"])["ok"])
+        self.assertEqual(sent(fj), [(C, "1h", "09:00"), (A, "1h", "11:00")])
+        self.assertEqual(postable(self.draft()), {})
+
+    def test_manual_replacement_owns_the_posted_window(self):
+        fj = self.reassign_hour()
+        self.pick("time: 09:00 1h ABC-1002 Reviewed the order form.")
+        self.turn("s1", 11, 0, 60, "feature/ABC-1003-retry")
+        self.lines(A, [(11, 0, 11, 55, "Updated the validation checks.")])
+        d = self.draft()
+        self.assertEqual(postable(d), {A: 60})
+        self.assertTrue(self.post(d["hash"])["ok"])
+        self.assertEqual(sent(fj), [(C, "1h", "09:00"), (A, "1h", "11:00")])
+
+    def test_two_parallel_posts_cannot_both_consume_the_same_reassigned_share(self):
+        self.jira({k: ("In Development", True, []) for k in (A, B, C, DD)})
+        self.turn("s1", 9, 0, 60, "feature/ABC-1003-retry")
+        self.turn("s2", 9, 0, 60, "feature/ABC-1004-export", repo=WT2)
+        self.lines(C, [(9, 0, 9, 55, "Added a retry for the payment call.")])
+        self.lines(DD, [(9, 0, 9, 55, "Updated the export mapping.")])
+        fj = self.fake_jira()
+        self.assertTrue(self.post(self.draft()["hash"])["ok"])
+        self.assertEqual(jira_minutes(fj), {C: 30, DD: 30})
+        self.pick("active: 09:00 %s in %s" % (A, REPO))
+        self.pick("active: 09:00 %s in %s" % (B, WT2))
+        self.assertEqual(self.jira_minutes(self.build()), {A: 30, B: 30})
+        self.assertEqual(postable(self.draft()), {})
+
+    def test_manual_replacement_already_in_jira_still_blocks_the_automatic_window(self):
+        self.reassign_hour()
+        self.pick("time: 09:00 1h ABC-1002 Reviewed the order form.")
+        self.evening(worklogs=[(B, 9, 0, 60, ME)])
+        self.turn("s1", 11, 0, 60, "feature/ABC-1003-retry")
+        self.assertEqual(postable(self.draft()), {A: 60})
+
     def test_time_posted_on_one_ticket_is_not_offered_again_on_another(self):
         self.jira({A: ("In Development", True, []), C: ("In Development", True, [])})
         self.turn("s0", 15, 0, 60, "feature/ABC-1003-retry", "Let's work on ABC-1003: start the retry change.", day=PREV)

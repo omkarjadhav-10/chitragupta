@@ -240,7 +240,9 @@ ticket has than its posted entry, for you to add in Jira yourself.
 **Less time after a post.** When the rules now give a posted ticket less than the rules' time its post holds in Jira
 (they decided the day again, for example after a later commit, pick or status read), those minutes are not offered
 again on another ticket. They are held back from the entries that hold the posted minutes now, earliest first, and
-the draft says so, for example: "ABC-1001: 2h is in Jira, but the rules now give it 1h; that time is not offered
+each parallel ticket takes only its measured share. For example, when a posted hour moves to two tickets that
+shared that hour equally, the draft holds back 30 minutes on each. A timed manual entry takes precedence over
+automatic work in its window, even if Jira already covers the manual entry. The draft explains the adjustment, for example: "ABC-1001: 2h is in Jira, but the rules now give it 1h; that time is not offered
 again on another ticket (held back: 1h of ABC-1002). If it belongs to another ticket, change the worklog in Jira
 yourself." Other entries keep their time. Minutes that went to no ticket (held or pending now, or removed with
 `untime:`) hold nothing back: the draft only says how much, and you change or delete the worklog in Jira yourself if

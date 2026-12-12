@@ -878,4 +878,7 @@ def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, corre
     text = render_message(header(day, send_day, tag, correction), entries, note)
     return {"kind": "message", "text": text, "entries": entries, "note": note, "target": total, "measured": True,
             "held": list(held or []), "tracked": {k: round(v) for k, v in tracked.items()}, "unassigned": 0,
-            "day_kind": kind, "gross": gross}
+            "day_kind": kind, "gross": gross,
+            # Keep the original window even when Jira already covers part or all of the manual entry.
+            "manual_windows": [(m["ticket"], m["start_dt"].isoformat(), int(m["minutes"]))
+                               for m in manual if m.get("start_dt")]}

@@ -141,6 +141,7 @@ or chunks when `time_up()` (`TICK_BUDGET_S`), and before any chunk whose `extrac
 `SCAN_STATE` while `store_failed`; `health.store_failed` (`n`, `next`) holds model work back (`model_on_hold`) until a
 run that extracted saves the store. `run_sources` applies each item through `_each`; inbox lines are read with
 `scan_inbox(defer=True)` and counted by `mark_inbox_read` only once applied (`inbox_retries`, `INBOX_RETRIES`).
+`Lock.acquire` closes the file immediately after exclusive creation so Windows can reclaim a stale lock.
 `Lock.release` and `Lock.refresh` touch only their own token. `agent.attribute` drops a seeded (previous-day) turn
 at a first `/cg:` prompt more than `CONTINUE_S` after it. `common.not_prefix(p, branch=True)` accepts `PROJECT_LIKE`. `timesheet.parse_directive` reports impossible dates, clock times and
 durations (`MAX_MINUTES`) as `{"kind": "invalid", "reason"}`; `untime:` removes `time:` entries; `day_minutes` is the
