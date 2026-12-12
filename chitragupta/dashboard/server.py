@@ -7,7 +7,7 @@ Routes
   /manifest.webmanifest  app/manifest.webmanifest
   /vendor/mermaid.min.js the vendored Mermaid build (third_party/mermaid)
   /vendor/preact.module.js, /vendor/hooks.module.js   the vendored Preact build (third_party/preact)
-  /api/health            identity: {"app", "version", "pid", "home"} — the port is the lock, this says who holds it
+  /api/health            identity: {"app", "version", "pid", "home", "build_id"} — the port is the lock, this says who holds it
   /api/today             time per ticket today + tonight's Jira-worklog preview (read-only, no model call);
                          ?view=summary: only the totals and the worklog (Today's first screen: no lanes, commits,
                          branch events or alerts)
@@ -156,6 +156,9 @@ class DashboardServer(ThreadingHTTPServer):
 
     def __init__(self, port, cfg=None):
         self.cfg = cfg if cfg is not None else common.load_config()
+        from .. import runtime
+        # Capture once from the serving package, never from the mutable active descriptor.
+        self.build_id = runtime.source_build().id[:16]
         self.started_at = common.now_iso()
         self.token = secrets.token_urlsafe(24)
         self.page_token = secrets.token_urlsafe(32)  # sent to the page in a <meta>; every write must echo it
@@ -207,7 +210,7 @@ class DashboardServer(ThreadingHTTPServer):
         return {"127.0.0.1:%d" % self.port, "localhost:%d" % self.port}
 
     def identity(self):
-        return {"app": APP, "version": VERSION, "pid": os.getpid(), "home": self.home}
+        return {"app": APP, "version": VERSION, "pid": os.getpid(), "home": self.home, "build_id": self.build_id}
 
     def write_token(self):
         p = token_path(self.port)

@@ -1,7 +1,7 @@
 """Plugin glue that the SessionStart hook needs: the set-up check, paths under the Claude Code config folder,
 the detached maintenance process and the weekly MCP reminder.
 
-Kept import-light (hook.py loads it on every event): nothing here imports beyond `common`.
+Keep imports for detached work inside the worker. Hooks only check version and file presence.
 
     python -m chitragupta plugin maintain          the detached maintenance run SessionStart starts
     python -m chitragupta plugin status [--json]   set-up state, runtime and maintenance stamps
@@ -13,16 +13,12 @@ import time
 
 from . import __version__
 from . import common
-from .safety import paths
 
 NOT_SET_UP = "Chitragupta isn't set up yet — run /cg:setup to finish."
 REMINDER_DAYS = 7
 MAINTENANCE_EVERY = 600       # seconds between maintenance spawns while the runtime is current
 MAINTENANCE_STALE_EVERY = 120  # ... and while the runtime is behind the plugin
 LOCK_TTL = 900                # a maintenance lock older than this is abandoned
-
-# Windows process creation flags for a detached, windowless child.
-
 
 
 # --------------------------------------------------------------------------- paths outside the data home
@@ -73,11 +69,17 @@ def write_not_set_up():
 
 
 def runtime_current():
-    """True when the stable runtime holds this package's version and its launcher exists (two cheap reads)."""
+    """Scheduling hint only. Read the version, active generation and required file presence."""
     rt = runtime_dir()
     cur = common.read_text(os.path.join(rt, "current")).strip()
-    return cur == __version__ and os.path.isfile(os.path.join(rt, "run.py")) \
-        and os.path.isfile(os.path.join(rt, cur, "chitragupta", "__init__.py"))
+    if cur != __version__ or not os.path.isfile(os.path.join(rt, "run.py")):
+        return False
+    base = os.path.join(rt, cur)
+    meta = common.read_json(os.path.join(base, "build.json"))
+    gen = meta.get("generation", "") if isinstance(meta, dict) else ""
+    if not isinstance(gen, str) or (gen and (not gen.startswith("g-") or not gen[2:].isalnum())):
+        return False
+    return os.path.isfile(os.path.join(base, gen, "chitragupta", "__init__.py"))
 
 
 def dashboard_available():
@@ -130,8 +132,7 @@ def own_launcher():
     plugin_run = os.path.join(os.path.dirname(common.PACKAGE_DIR), "hooks", "run.py")
     if os.path.isfile(plugin_run):
         return plugin_run
-    runtime_run = os.path.join(os.path.dirname(os.path.dirname(common.PACKAGE_DIR)), "run.py")
-    return runtime_run if os.path.isfile(runtime_run) else common.launcher()
+    return common.launcher()
 
 
 def maintenance_due(now=None):
@@ -177,67 +178,67 @@ def _lock_path():
 
 
 def _take_lock():
-    p = _lock_path()
-    common.ensure_dir(os.path.dirname(p))
-    for _ in range(2):
-        try:
-            os.close(paths.create_exclusive(p, ("%d %s\n" % (os.getpid(), common.now_iso())).encode()))
-            return True
-        except FileExistsError:
-            try:
-                if time.time() - os.path.getmtime(p) > LOCK_TTL:
-                    paths.delete(p)
-                    continue
-            except OSError:
-                continue
-            return False
-    return False
+    from .agent import Lock
+    lock = Lock(_lock_path(), stale_s=LOCK_TTL)
+    return lock if lock.acquire() else None
 
 
 def maintain(mcp_refresh=None):
-    """Refresh the runtime when it is behind, keep the dashboard running (if this version has one), and refresh
-    the MCP status cache once a day (only if setup created it). Returns a list of what was done."""
-    done = []
-    if not _take_lock():
-        return ["another maintenance run is active"]
+    """One detached reconciliation. A failed install cannot become the target of a dashboard restart."""
+    from .safety import paths
     try:
+        # Serialize even the stale-token takeover. A slow live worker cannot lose its token to a timer.
+        with paths.file_lock(os.path.join(runtime_dir(), "worker.lock")) as held:
+            lock = _take_lock()
+            if lock:
+                try:
+                    return _maintain(mcp_refresh, lambda: held() and lock.held())
+                finally:
+                    lock.release()
+    except TimeoutError:
+        pass
+    return ["another maintenance run is active"]
+
+
+def _maintain(mcp_refresh, held):
+    done = []
+    try:
+        from . import runtime
+        result = runtime.install(automatic=True, owner=held)
+        if result.get("detail"):
+            done.append("runtime " + result["detail"])
+        elif result["changed"]:
+            done.append("runtime %s installed (%s)" % (result["version"], result["build_id"]))
+    except Exception as e:  # noqa: BLE001 — do not log paths from filesystem exceptions
+        result = None
+        cause = str(e) if isinstance(e, RuntimeError) else type(e).__name__
+        done.append("runtime failed: %s. Run /cg:setup from the intended plugin." % cause)
+    if result and result["verified"] and held() and dashboard_available():
         try:
-            from . import runtime
-            if runtime.needs_refresh():
-                res = runtime.install()
-                done.append("runtime %s %s" % (res.get("version"), "installed" if res.get("changed") else "unchanged"))
+            from . import dashboard
+            r = dashboard.ensure(timeout=1.5, wait=6.0, activated=result)
+            done.append("dashboard %s%s" % (r["status"], " " + r["detail"] if r.get("detail") else ""))
         except Exception as e:  # noqa: BLE001
-            done.append("runtime failed: %r" % e)
-        if dashboard_available():
-            try:
-                from . import dashboard  # Phase 4 module; tolerated absent
-                ensure = getattr(dashboard, "ensure", None)
-                if callable(ensure):
-                    done.append("dashboard %s" % (ensure(),))
-            except Exception as e:  # noqa: BLE001
-                done.append("dashboard failed: %r" % e)
-        try:
-            path = mcp_status_cache()
-            if os.path.isfile(path) and time.time() - os.path.getmtime(path) > 86400:
-                if mcp_refresh is None:
-                    from . import setup
-                    setup.mcp_status(probe=True)
-                else:
-                    mcp_refresh()
-                done.append("mcp status refreshed")
-        except Exception as e:  # noqa: BLE001
-            done.append("mcp status failed: %r" % e)
-    finally:
-        try:
-            paths.delete(_lock_path())
-        except OSError:
-            pass
+            done.append("dashboard failed: %s" % type(e).__name__)
+    try:
+        path = mcp_status_cache()
+        if os.path.isfile(path) and time.time() - os.path.getmtime(path) > 86400:
+            if mcp_refresh is None:
+                from . import setup
+                setup.mcp_status(probe=True)
+            else:
+                mcp_refresh()
+            done.append("mcp status refreshed")
+    except Exception as e:  # noqa: BLE001
+        done.append("mcp status failed: %r" % e)
     if is_set_up():
         common.log("maintenance", "; ".join(done) or "nothing to do")
     return done
 
 
 def status():
+    from . import runtime
+    rt = runtime.status()
     stamp = None
     try:
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(os.path.getmtime(_stamp())))
@@ -245,7 +246,8 @@ def status():
         pass
     return {"version": __version__, "set_up": is_set_up(), "home": common.home(), "user_dir": common.user_dir(),
             "pointer": common.read_text(common.home_pointer()).strip() or None,
-            "home_env": os.environ.get("CHITRAGUPTA_HOME") or None, "runtime_current": runtime_current(),
+            "home_env": os.environ.get("CHITRAGUPTA_HOME") or None, "runtime_current": rt["current_ok"] and rt["verified"],
+            "runtime_state": rt["state"], "build_id": rt["build_id"],
             "last_maintenance_spawn": stamp, "claude_dir": claude_dir()}
 
 

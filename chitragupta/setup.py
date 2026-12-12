@@ -707,8 +707,8 @@ def apply(home, prefixes=(), repos=(), bruno=(), task=True, github_remote=None, 
         from . import runtime
         try:
             r = runtime.install()
-            step("runtime", True, "%s %s" % (r["path"], "kept (newer)" if r.get("kept_newer") else
-                                             "updated" if r["changed"] else "unchanged"))
+            outcome = "kept (newer)" if r.get("kept_newer") else "updated" if r["changed"] else "unchanged"
+            step("runtime", r["verified"], r.get("detail") or "%s %s" % (r["path"], outcome))
         except Exception as e:  # noqa: BLE001
             step("runtime", False, "runtime install failed: %s" % e)
 

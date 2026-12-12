@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from tests.support import Isolated, rd, rmtree
 from tests.support import wr as _wr
@@ -286,6 +287,33 @@ class DetectTests(SetupCase):
 
 
 class DoctorTests(SetupCase):
+    def test_diagnostic_states_never_repair(self):
+        from chitragupta import dashboard, doctor, runtime
+        self.apply(run_doctor=False)
+
+        def check(expected, ok):
+            with mock.patch.object(runtime, "install", side_effect=AssertionError("install")), \
+                    mock.patch.object(dashboard, "ensure", side_effect=AssertionError("ensure")):
+                st = runtime.status()
+                row = next(r for r in doctor.run(mcp={}) if r["name"] == "runtime")
+                self.assertEqual((st["state"], row["ok"], row["detail"]), (expected, ok, st["detail"]))
+                return st
+
+        asset = os.path.join(runtime.runtime_dir(), runtime.current_version(), "chitragupta", "dashboard", "app", "app.css")
+        os.remove(asset)
+        before = check("mismatch", False)
+        self.assertEqual(before["component"], "dashboard asset")
+        self.assertTrue(before["needs_refresh"])
+        self.assertFalse(os.path.exists(asset))
+        runtime.install()
+        self.assertFalse(check("verified", True)["needs_refresh"])
+        with mock.patch.object(runtime, "source_build", side_effect=PermissionError):
+            self.assertIn("intended plugin", check("unavailable", False)["detail"])
+        wr(os.path.join(runtime.runtime_dir(), "pending.json"), "{}")
+        check("interrupted", False)
+        runtime.install(automatic=True)
+        check("verified", True)
+
     def test_rows_and_failures(self):
         from chitragupta import doctor
         self.apply(run_doctor=False)

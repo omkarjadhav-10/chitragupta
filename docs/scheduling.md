@@ -9,7 +9,18 @@ Chitragupta's background run (`agent tick`) turns captured events into daily fil
 | Linux | systemd user timer | `~/.config/systemd/user/chitragupta.service` and `chitragupta.timer` | every 5 minutes on the clock, 1 minute after login, and a run missed while asleep or off is caught up (`Persistent=true`) |
 | Linux without a systemd user session | cron | one line in your crontab, marked `# chitragupta` | every 5 minutes |
 
-Every backend runs the same command: the Python that set it up, Chitragupta's stable launcher (`~/.chitragupta/current/hooks/run.py`), `agent tick --from-task`, in the data home. launchd, systemd and cron start with a short `PATH`, so the job sets one that includes the Python's folder, `~/.local/bin` (Claude Code's native install), `/opt/homebrew/bin` and `/usr/local/bin`.
+Every backend runs the same command: the Python that set it up, Chitragupta's stable launcher (`~/.chitragupta/runtime/run.py`), `agent tick --from-task`, in the data home. launchd, systemd and cron start with a short `PATH`, so the job sets one that includes the Python's folder, `~/.local/bin` (Claude Code's native install), `/opt/homebrew/bin` and `/usr/local/bin`.
+
+Every fresh invocation uses the active build. An eligible [plugin maintenance run](install.md#refreshing-a-local-plugin)
+can publish changes even at the same version. Scheduled jobs keep their original command and registration.
+
+The Windows Startup fallback runs one hidden `agent loop`. It waits for one guarded `agent tick --from-task` child
+to finish, sleeps for the configured interval, then starts the next child through the stable launcher. Each child
+reads the pause state, takes the normal tick lock and checks the dashboard. Changes take effect between ticks.
+
+**One-time transition for older Startup loops.** A loop already running the old in-process implementation cannot
+adopt this behavior by itself. After its tick finishes, sign out and back in once to restart that loop. Normal
+scheduled tasks and loops already using the new implementation need no restart.
 
 ## Commands
 

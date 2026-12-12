@@ -7,6 +7,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from tests.support import Isolated, rmtree, run_hook, write_config
 from tests.support import wr as _wr
@@ -165,6 +166,118 @@ class MaintenanceTests(PluginCase):
         again = self.plugin.maintain(mcp_refresh=refresh)  # runtime current, cache fresh
         self.assertFalse([d for d in again if d.startswith(("runtime", "mcp"))], again)
         self.assertEqual(refreshed, [1])
+
+    def test_hook_only_schedules_and_fails_open(self):
+        from chitragupta import dashboard, runtime, runtimebuild
+        from chitragupta.safety import commands
+        runtime.install()
+        with mock.patch.object(runtimebuild, "scan", side_effect=AssertionError("sync scan")) as scan, \
+                mock.patch.object(runtime, "publication_lock", side_effect=AssertionError("sync lock")) as lock, \
+                mock.patch.object(dashboard, "probe", side_effect=AssertionError("sync probe")) as probe, \
+                mock.patch.object(commands, "spawn") as spawn:
+            self.assertTrue(self.plugin.after_session_start())
+            self.assertFalse(self.plugin.after_session_start())
+            stamp = os.path.getmtime(self.plugin._stamp())
+            self.assertFalse(self.plugin.maintenance_due(stamp + 599))
+            self.assertTrue(self.plugin.maintenance_due(stamp + 600))
+            os.remove(runtime.launcher_path())
+            self.assertFalse(self.plugin.maintenance_due(stamp + 119))
+            self.assertTrue(self.plugin.maintenance_due(stamp + 120))
+            os.remove(self.plugin._stamp())
+            spawn.side_effect = RuntimeError("simulated")
+            self.assertFalse(self.plugin.after_session_start())
+            self.assertEqual(spawn.call_count, 2)
+            scan.assert_not_called()
+            lock.assert_not_called()
+            probe.assert_not_called()
+
+    def test_dashboard_start_failure_retries_without_recopy(self):
+        from chitragupta import dashboard, runtime
+        os.environ["CHITRAGUPTA_DASHBOARD"] = "1"
+        with mock.patch.object(dashboard, "probe", return_value={"state": "down"}), \
+                mock.patch.object(dashboard, "spawn", return_value=None):
+            done = self.plugin.maintain()
+        self.assertIn("dashboard failed", " ".join(done))
+        st = runtime.status()
+        self.assertTrue(st["verified"])
+        healthy = {"state": "ours", "health": {"pid": 45, "version": st["current"], "home": self.home,
+                                              "build_id": st["build_id"]}}
+        with mock.patch.object(runtime.paths, "copytree", side_effect=AssertionError("recopy")) as cp, \
+                mock.patch.object(dashboard, "probe", return_value={"state": "down"}), \
+                mock.patch.object(dashboard, "spawn", return_value=45), \
+                mock.patch.object(dashboard, "_wait_state", return_value=healthy) as wait:
+            self.assertIn("dashboard started", self.plugin.maintain())
+            cp.assert_not_called()
+            self.assertEqual(wait.call_args.args[2], 6.0)
+
+    def test_rejected_build_skips_restart_and_preserves_mcp(self):
+        from chitragupta import dashboard, runtime
+        cache = self.plugin.mcp_status_cache()
+        wr(cache, "{}")
+        os.utime(cache, (1, 1))
+        refresh = mock.Mock()
+        with mock.patch.object(runtime.paths, "copytree", side_effect=OSError("private path")), \
+                mock.patch.object(dashboard, "ensure") as ensure:
+            report = " ".join(self.plugin.maintain(mcp_refresh=refresh))
+        self.assertIn("runtime failed", report)
+        self.assertNotIn("private path", report)
+        refresh.assert_called_once()
+        ensure.assert_not_called()
+
+    def test_slow_worker_cannot_be_preempted_by_its_age(self):
+        from chitragupta import runtime
+        original = runtime.install
+
+        def slow(*a, **kw):
+            os.utime(self.plugin._lock_path(), (1, 1))
+            self.assertEqual(self.plugin.maintain(), ["another maintenance run is active"])
+            return original(*a, **kw)
+
+        with mock.patch.object(runtime, "install", side_effect=slow):
+            self.assertIn("installed", " ".join(self.plugin.maintain()))
+
+    def test_losing_worker_leaves_winner_lock_and_files(self):
+        from chitragupta import runtime
+        original = runtime.paths.copytree
+
+        def takeover(*args, **kwargs):
+            original(*args, **kwargs)
+            wr(self.plugin._lock_path(), "winner")
+
+        with mock.patch.object(runtime.paths, "copytree", side_effect=takeover):
+            self.assertIn("lock lost", " ".join(self.plugin.maintain()))
+        self.assertEqual(self.plugin.common.read_text(self.plugin._lock_path()), "winner")
+        self.assertFalse(os.path.exists(runtime.launcher_path()))
+        self.assertEqual(runtime.status()["state"], "interrupted")
+        os.remove(self.plugin._lock_path())
+        self.plugin.maintain()
+        self.assertTrue(runtime.status()["verified"])
+        self.assertFalse([n for n in os.listdir(runtime.runtime_dir()) if n.startswith("stage-")])
+
+    def test_business_files_and_settings_survive_refresh_and_failure(self):
+        from pathlib import Path
+        from chitragupta import runtime
+        runtime.install()
+        for path in ("data/tickets/ABC-1001.json", "data/timesheets/2026-01-01.json", "daily/notes.md",
+                     ".worklog/state.json", "inbox.md"):
+            wr(os.path.join(self.home, path), "user authored")
+        wr(self.plugin.common.home_pointer(), self.home)
+        wr(self.plugin.skill_path(), "my installed skill")
+        wr(os.path.join(self.claude_dir, "settings.json"), "{}")
+        wr(os.path.join(self.user_dir, "custom.txt"), "mine")
+
+        def snapshot():
+            return {p: (p.read_bytes(), p.stat().st_mtime_ns) for root in (self.home, self.user_dir)
+                    for p in Path(root).rglob("*") if p.is_file() and p.relative_to(root).parts[0] != "runtime"
+                    and p.relative_to(root).parts[:2] not in ((".worklog", "logs"), (".worklog", "locks"))}
+
+        before = snapshot()
+        os.remove(os.path.join(runtime.runtime_dir(), runtime.current_version(), "chitragupta", "agent.py"))
+        with mock.patch.object(runtime.paths, "copytree", side_effect=OSError):
+            self.assertIn("runtime failed", " ".join(self.plugin.maintain()))
+        self.assertEqual(snapshot(), before)
+        self.assertIn("installed", " ".join(self.plugin.maintain()))
+        self.assertEqual(snapshot(), before)
 
     def test_lock_keeps_one_run(self):
         os.makedirs(self.user_dir, exist_ok=True)

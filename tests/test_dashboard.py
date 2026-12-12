@@ -414,7 +414,11 @@ class TestHttp(Base):
         r, body = self.get("/api/health")
         self.assertEqual(r.status, 200)
         h = json.loads(body)
-        self.assertEqual(h, {"app": "chitragupta", "version": VERSION, "pid": os.getpid(), "home": common.home()})
+        from chitragupta import runtime
+        self.assertEqual(h, {"app": "chitragupta", "version": VERSION, "pid": os.getpid(), "home": common.home(),
+                             "build_id": runtime.source_build().id[:16]})
+        with mock.patch.object(runtime, "source_build", side_effect=AssertionError("identity was re-read")):
+            self.assertEqual(self.srv.identity(), h)
 
     def test_bound_to_loopback_only(self):
         self.assertEqual(self.srv.server_address[0], "127.0.0.1")
@@ -592,6 +596,10 @@ STUB = textwrap.dedent("""
     port, body = int(sys.argv[1]), sys.argv[2]
     class H(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path == "/api/shutdown?token=fixture":
+                self.send_response(200)
+                self.end_headers()
+                raise SystemExit(0)
             b = body.replace("PID", str(os.getpid())).encode()
             self.send_response(200 if self.path == "/api/health" else 404)
             self.send_header("Content-Length", str(len(b)))
@@ -628,7 +636,11 @@ class TestDaemon(Isolated, unittest.TestCase):
                 if p.poll() is None:
                     p.kill()
                 p.wait(10)
-            time.sleep(0.2)
+            from chitragupta.safety import commands
+            for proc in list(commands._spawned):
+                if isinstance(proc, subprocess.Popen) and str(self.port) in proc.args:
+                    proc.wait(10)
+                    commands._spawned.remove(proc)
             self.restore()
 
     def stub(self, body):
@@ -661,9 +673,51 @@ class TestDaemon(Isolated, unittest.TestCase):
         self.assertTrue(s["stopped"], s)
         self.assertEqual(dashboard.probe(self.port)["state"], "down")
 
+    def owned_stub(self, version):
+        from chitragupta.dashboard import server
+        proc = self.stub(json.dumps({"app": "chitragupta", "version": version, "pid": "PID",
+                                     "home": self.home}).replace('"PID"', "PID"))
+        _w(server.token_path(self.port), {"pid": proc.pid, "token": "fixture", "version": version})
+        return proc
+
+    def test_legacy_equal_version_is_replaced_once(self):
+        from chitragupta import dashboard
+        legacy = self.owned_stub(VERSION)
+        result = dashboard.ensure(timeout=1.5, wait=15)
+        self.assertEqual(result["status"], "replaced", result)
+        legacy.wait(10)
+        next_run = dashboard.ensure(timeout=1.5)
+        self.assertEqual((next_run["status"], next_run["pid"]), ("running", result["pid"]))
+
+    def test_unverified_and_disabled_never_stop_or_spawn(self):
+        from chitragupta import dashboard
+        unowned = self.stub(json.dumps({"app": "chitragupta", "version": VERSION, "pid": "PID",
+                                        "home": self.home}).replace('"PID"', "PID"))
+        with mock.patch.object(dashboard, "spawn", side_effect=AssertionError("spawned")):
+            self.assertEqual(dashboard.ensure(timeout=1.5)["status"], "other")
+            with mock.patch.object(dashboard, "probe", side_effect=AssertionError("probed")):
+                self.assertEqual(dashboard.ensure({"dashboard": {"autostart": False}})["status"], "disabled")
+                os.environ["CHITRAGUPTA_DASHBOARD"] = "0"
+                self.assertEqual(dashboard.ensure()["status"], "disabled")
+        self.assertIsNone(unowned.poll())
+
+    def test_bad_restart_identity_is_bounded(self):
+        from chitragupta import dashboard, runtime
+        runtime.install()
+        bad = {"state": "ours", "health": {"version": VERSION, "home": self.home, "build_id": "wrong", "pid": 123}}
+        with mock.patch.object(dashboard, "probe", side_effect=[{"state": "down"}, bad, bad]), \
+                mock.patch.object(dashboard, "_wait_state", return_value=bad), \
+                mock.patch.object(dashboard, "spawn", return_value=123) as spawn, \
+                mock.patch.object(dashboard, "stop", return_value={"stopped": True}) as stop:
+            self.assertEqual(dashboard.ensure(wait=1)["status"], "failed")
+            self.assertEqual(dashboard.ensure(wait=1)["status"], "failed")  # one later retry
+            self.assertIn("persistent", dashboard.ensure(wait=1)["detail"])
+            self.assertEqual(spawn.call_count, 2)
+            stop.assert_called_once()
+
     def test_replace_older_version(self):
         from chitragupta import dashboard
-        old = self.stub(json.dumps({"app": "chitragupta", "version": "0.0.1", "pid": "PID", "home": self.home}).replace('"PID"', "PID"))
+        old = self.owned_stub("0.0.1")
         st = dashboard.probe(self.port, 1.5)
         self.assertEqual(st["state"], "ours")
         self.assertEqual(st["health"]["version"], "0.0.1")
