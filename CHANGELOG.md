@@ -5,6 +5,9 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Changed
+- Sessions in the same worktree now share the latest ticket selection. A pick survives consecutive workdays within `carry_days` until a checkout ends its hold. If the ticket moves to Development Completed, its time waits for your PR for that ticket on the same workday.
+- A commit or PR on an identically named branch in another repository no longer verifies your working branch. Linked worktrees still share repository evidence.
+- After removing a manual entry with `untime:`, you can log the identical `time:` line again. Repeating a line without removing it still counts once.
 - Jira worklog drafts now deduct previously posted time from each parallel ticket's share, preserving later work and timed manual entries. Multiple posts can no longer claim the same share twice.
 - Windows can reclaim stale agent locks while the original process is still running. Evening sends and day close respect the extraction backoff after a failed save.
 - The recall skill and the `/cg:help` table now know `untime:` and `active:`, the `resend:` window (today or the last `jira_worklog.late_days` days) and the 16h limit per `time:` line; the configuration reference says `carry_days` counts work days, never more than 14 calendar days back.

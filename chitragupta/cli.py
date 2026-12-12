@@ -555,9 +555,9 @@ def cmd_check(a):
     return 0
 
 
-def _append_inbox(line, repeat=False):
+def _append_inbox(line, repeat=False, today=None):
     from . import jiraworklog
-    return jiraworklog.append_inbox(line, repeat)
+    return jiraworklog.append_inbox(line, repeat, today)
 
 
 def cmd_branch(a):
@@ -833,7 +833,7 @@ def cmd_log(a):
             out("Note: " + warn + ".")
     elif d["kind"] in ("resend", "leave", "half-day", "holiday", "workday", "clear"):  # counted lines: repeats count
         _append_inbox(line, repeat=True)
-    elif not _append_inbox(line):
+    elif not _append_inbox(line, today=today):
         out("Already in inbox.md: `%s` (the agent ignores repeated lines, so nothing was added)." % line)
         return 0
     out("Added to inbox.md: `%s`" % line)

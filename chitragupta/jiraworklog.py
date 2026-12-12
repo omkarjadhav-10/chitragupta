@@ -504,16 +504,14 @@ class JiraWorklog:
         it is. A branch whose name merely contains the key is not verified (cached records only)."""
         from . import worklogattr as W
         b = W._norm_branch(branch)
-        if not ticket or not b or b.startswith("detached@"):
+        if not ticket or not b or not repo or b.startswith("detached@"):
             return False
         _, prs = self._attr_inputs()
         memo = self.__dict__["_attr_memo"].setdefault("verified", {})
-        k = (ticket, b, common.norm_path(repo) if repo else "")
+        k = (ticket, b, common.norm_path(repo))
         if k not in memo:
             commits = (self.store.ticket(ticket).get("commits") or {}).values()
-            ok = any(isinstance(c, dict) and W._norm_branch(c.get("ref")) == b for c in commits)
-            ok = ok or (bool(prs.by_branch.get(b)) and
-                        common.ticket_from_branch(b, self.cfg.get("ticket_prefixes") or []) == ticket)
+            ok = prs.verifies_branch(repo, b, ticket, commits)
             link = self.branch_link(b, repo) if not ok else None
             memo[k] = ok or bool(link and link[0] == ticket and link[2])
         return memo[k]
@@ -538,51 +536,58 @@ class JiraWorklog:
         ivs = self.intervals(day, until, jira_comments)
         if m == "off":
             return {"on": False, "mode": m, "why": why, "intervals": ivs}
-        res = self._resolver(day, carried=self._carried(day)).resolve(ivs)
+        cal = load_cal()
+        contexts = {iv["ctx"] for iv in ivs if iv.get("ctx")}
+        carried = self._carried(day, contexts, cal)
+        res = self._resolver(day, cal, carried).resolve(ivs)
         blocks, held = W.summarize(res["intervals"], T.time_params(self.cfg)[1])
         res.update(on=True, mode=m, why=why, blocks=blocks, held=held)
         return res
 
-    def _resolver(self, day, carried=None):
+    def _resolver(self, day, cal, carried):
         """worklogattr.Resolver for `day` on this JiraWorklog's shared inputs: the Jira read, your PRs, your picks,
         your verified branches, branch tracking's links and each ticket's repositories."""
         from . import worklogattr as W
         ev, prs = self._attr_inputs()
-        return W.Resolver(self.cfg, day, ev=ev, prs=prs, cal=load_cal(), carried=carried, verify=self.verified_branch,
+        return W.Resolver(self.cfg, day, ev=ev, prs=prs, cal=cal, carried=carried, verify=self.verified_branch,
                           link=self.branch_link, scope=self.ticket_repos)
 
-    def _carried(self, day):
-        """The selection each working context ended an earlier work day with, so a selection survives checkouts,
-        restarts and days off. It looks back attribution.carry_days work days (a day with activity, or a workday of
-        your calendar: weekends, holidays and leave without work don't count), at most CARRY_CAP_DAYS calendar days.
-        Resolved lazily, earlier days without their own carry-over."""
+    def _carried(self, day, contexts, cal):
+        """Replay only the requested contexts, oldest day first. Yesterday's final selection depends on which
+        earlier picks are still inside today's window, so cache intervals, never a day's standalone selection."""
         from . import worklogattr as W
-        memo = self.__dict__.setdefault("_carry_memo", {})
-        days = int(W.settings(self.cfg)["carry_days"])
-
-        def get(ctx):
-            cal, n = None, 0
-            for k in range(1, CARRY_CAP_DAYS + 1):
-                if n >= days:
-                    break
-                d = (_dt.date.fromisoformat(day) - _dt.timedelta(days=k)).isoformat()
-                if d not in memo:
-                    try:
-                        ivs = self.intervals(d)
-                        memo[d] = (self._resolver(d).resolve(ivs)["final"] if ivs else {}, bool(ivs))
-                    except Exception:  # noqa: an earlier day that can't be read carries nothing
-                        common.log("agent", "attribution carry-over of %s failed: %s" % (d, traceback.format_exc()))
-                        memo[d] = ({}, False)
-                final, busy = memo[d]
-                if final.get(ctx):
-                    return final[ctx]
-                if not busy:
-                    cal = load_cal() if cal is None else cal
-                    if T.day_kind(d, cal, self.ts) not in ("workday", "half_day"):
-                        continue  # a day off without work: not one of the carry_days
-                n += 1
-            return None
-        return get
+        remaining = W.settings(self.cfg)["carry_days"]
+        if not contexts or not remaining:
+            return {}
+        date = _dt.date.fromisoformat(day)
+        history = []
+        for offset in range(1, min(CARRY_CAP_DAYS + 1, date.toordinal())):
+            d = (date - _dt.timedelta(days=offset)).isoformat()
+            try:
+                ivs = self.intervals(d)
+            except Exception:  # noqa: an unreadable day may contain a checkout, so stop looking further back
+                common.log("agent", "attribution carry-over of %s failed: %s" % (d, traceback.format_exc()))
+                break
+            if not ivs and T.day_kind(d, cal, self.ts) not in ("workday", "half_day"):
+                continue
+            relevant = [iv for iv in ivs if iv.get("ctx") in contexts]
+            if relevant:
+                history.append((d, relevant))
+            remaining -= 1
+            if not remaining:
+                break
+        carried = {}
+        for d, ivs in reversed(history):
+            try:
+                final = self._resolver(d, cal, carried).resolve(ivs)["final"]
+            except Exception:  # noqa: don't carry a stale selection past a failed resolution
+                common.log("agent", "attribution carry-over of %s failed: %s" % (d, traceback.format_exc()))
+                final = {}
+            # A context with no activity keeps its selection. One that lost its ticket must forget it.
+            for ctx in {iv["ctx"] for iv in ivs}:
+                carried.pop(ctx, None)
+            carried.update(final)
+        return carried
 
     def blocks(self, day, until=None, jira_comments=None, attr=None):
         """Activity blocks per ticket with their description lines. With Jira-aware attribution (`attr`, an
@@ -1501,13 +1506,14 @@ def preview_exact(day, wait_s=None):
 _REQUESTS = threading.Lock()
 
 
-def append_inbox(line, repeat=False):
-    """Append one line to inbox.md (never rewritten). A line already there is skipped unless `repeat` (action lines
-    such as resend: count every copy). -> True when written."""
+def append_inbox(line, repeat=False, today=None):
+    """Append one line to inbox.md. Skip duplicates except repeatable actions and time edits since undone."""
     path = common.hp("inbox.md")
     existing = common.read_text(path)
     if not repeat and any(l.strip() == line for l in existing.splitlines()):
-        return False
+        from . import sources
+        if not sources.repeat_time_edit(existing, line, today):
+            return False
     paths.append_text(path, ("\n" if existing and not existing.endswith("\n") else "") + line + "\n")
     return True
 

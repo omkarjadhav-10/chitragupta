@@ -61,7 +61,7 @@ import os
 
 from . import common
 
-RULES_V = 2
+RULES_V = 3
 DEFAULTS = {"enabled": True, "dev_statuses": ["In Development"], "completed_statuses": ["Development Completed"],
             "refresh_minutes": 60, "reads_per_day": 6, "carry_days": 3}
 INSPECTED_LINE = "Compared a related implementation on another branch."
@@ -336,7 +336,7 @@ FIXABLE_READS = ("unavailable", "partial", "unconfigured")
 
 class PRIndex:
     """Your authored PRs from every ledger kept under the profile signature now, read and indexed once (per draft
-    build): by the ticket each one links to and by source branch, plus each repository's last PR read (complete or
+    build): by ticket and by repository and source branch. Keep each repository's last PR read (complete or
     not, and when: needed to prove that no PR was opened). `hostless`: the latest read of a repository with no Git
     host (no PR can be opened there), which proves no PR when no repository has a Git host at all."""
 
@@ -345,13 +345,17 @@ class PRIndex:
         pol = profile.Policy(cfg or {})
         sig = profile.signature(cfg or {})
         prefixes = (cfg or {}).get("ticket_prefixes") or []
-        self.by_ticket, self.by_branch = {}, {}
+        self.by_ticket, self.branches = {}, set()
+        self.locations = {}
+        for path in pol.p["repos"]:
+            self._location(path)
         self.reads = {}  # repository key -> (status, read time when complete else None, name)
         self.hostless = None
         for led in leds if leds is not None else ledgers():
             if led.get("profile_sig") != sig:
                 continue
             repo = led.get("repo") if isinstance(led.get("repo"), dict) else {}
+            location = self._location(repo.get("path"))
             prs = led.get("prs") if isinstance(led.get("prs"), dict) else {}
             status = prs.get("status")
             if not repo.get("provider"):  # no Git host: no PR of yours can be there, so it never holds the proof up
@@ -380,9 +384,33 @@ class PRIndex:
                 row = (c, it, repo.get("name") or "")
                 if key:
                     self.by_ticket.setdefault(key, []).append(row)
-                if br:
-                    self.by_branch.setdefault(br, []).append(row)
+                    if br and location:
+                        self.branches.add((location, br, key))
         self.complete_at, self.incomplete, self.fixable = self.completeness()
+
+    def _location(self, path):
+        """Remember the full location behind a folder name. Linked worktrees share their main repository."""
+        from . import gittrack
+        if not isinstance(path, str) or not path:
+            return None
+        folder = common.norm_path(path)
+        root = common.norm_path(gittrack.main_worktree(path) or path)
+        self.locations.setdefault(os.path.basename(folder), set()).add(root)
+        return root
+
+    def verifies_branch(self, repo, branch, ticket, commits):
+        """A PR from this branch in this repository, or a recorded commit on it for this ticket. Ticket commit
+        records have just a folder name. Never use a name shared by distinct known repositories as proof."""
+        from . import gittrack
+        if not repo:
+            return False
+        root = common.norm_path(gittrack.main_worktree(repo) or repo)
+        if (root, branch, ticket) in self.branches:
+            return True
+        names = {os.path.basename(common.norm_path(repo)), os.path.basename(root)}
+        usable = {name for name in names if name and self.locations.get(name, {root}) == {root}}
+        return any(isinstance(c, dict) and _norm_branch(c.get("ref")) == branch and
+                   str(c.get("repo_name") or "").lower() in usable for c in commits)
 
     def completeness(self, repos=None):
         """(complete_at, [incomplete "name (status)"], [names a setting of yours keeps incomplete]) over the
@@ -548,6 +576,11 @@ SOURCES = {"only": "your only In Development ticket", "branch": "your working br
            "switch": "you switched to it", "named": "you named it", "carried": "your earlier selection"}
 
 
+def _explicit(sel):
+    """A pick or words of yours, including one carried from an earlier work day."""
+    return sel.get("source") in EXPLICIT or sel.get("hold", False)
+
+
 class Resolver:
     def __init__(self, cfg, day, ev=None, leds=None, cal=None, carried=None, verify=None, prs=None, link=None,
                  scope=None):
@@ -605,8 +638,7 @@ class Resolver:
     def _held(iv, sel):
         """Your pick or your own words made `sel` (today, or on an earlier day: `hold`) on the branch the context is
         on in this interval: it holds over that branch."""
-        return bool(sel and (sel.get("source") in EXPLICIT or sel.get("hold")) and sel.get("branch") and
-                    sel["branch"] == _ctx_branch(iv))
+        return bool(sel and _explicit(sel) and sel.get("branch") and sel["branch"] == _ctx_branch(iv))
 
     def _active(self, iv, sel):
         """The active ticket of the interval's context: (row, sel). In this order (docs/worklog-planning.md, rule 2):
@@ -616,7 +648,7 @@ class Resolver:
            status, held on it;
         3. else (a colleague's branch, a base, release or detached branch) the selection, the branch inspected for it;
         4. with no selection: your only In Development ticket, else you choose.
-        A ticket your pick or your words selected today that is no longer In Development is never replaced by another
+        A ticket your pick or your words selected that is no longer In Development is never replaced by another
         one (_left): Development Completed, the PR rule; another status of yours, held on it."""
         t0, t1 = iv["start"], iv["end"]
         sel = self._moved(iv, sel)
@@ -627,7 +659,7 @@ class Resolver:
                 return _row(iv, None, "pending", detail), sel
             if kind == "dev":
                 return self._allocate_active(iv, sel), sel
-            if sel.get("source") in EXPLICIT and kind in ("completed", "other"):
+            if kind in ("completed", "other"):
                 return self._left(iv, sel, kind, detail)
             sel = None  # it left development (or you): the branch, then the rest decide
         if bt and iv.get("intent") != "reference":
@@ -658,7 +690,7 @@ class Resolver:
                 return _row(iv, None, "pending", detail), sel
             if kind == "dev":
                 return self._allocate_active(iv, sel), sel
-            if sel.get("source") in EXPLICIT and kind in ("completed", "other"):
+            if _explicit(sel) and kind in ("completed", "other"):
                 return self._left(iv, sel, kind, detail)
             sel = None  # it left development (or you): choose again
         dev, why = self.ev.dev_tickets(t0, t1)
@@ -819,28 +851,19 @@ class Resolver:
             ctx_sel = self._carried(ctx)
             if ctx_sel:  # an earlier day's selection: your pick or words still hold on the branch they were made on
                 # (until the context checks out another); any other holds on no branch (your own ticket's branch decides)
-                hold = bool(ctx_sel.get("source") in EXPLICIT or ctx_sel.get("hold"))
+                hold = _explicit(ctx_sel)
                 ctx_sel = dict(ctx_sel, source="carried", hold=hold, branch=ctx_sel.get("branch") if hold else None)
-            sess, applied = {}, set()
+            # A checkout or switch changes the worktree for every session using it. Outside a repository the
+            # context already identifies just one session. Apply each pick once, in chronological order.
+            next_pick = 0
             for iv in ivs:
-                for k, p in enumerate(mine):
-                    if p["at"] <= iv["start"] and k not in applied:
-                        # each pick once per context, at its time: for the sessions running then, and a later session
-                        # starts from the context's selection (the pick, or a switch made after it). A pick for this
-                        # context holds on its branch then; one without `in` holds on no branch (your own ticket's
-                        # branch still decides in your other worktrees)
-                        applied.add(k)
-                        ctx_sel = {"ticket": p["ticket"], "since": p["at"].isoformat(timespec="seconds"),
-                                   "source": "confirmed", "branch": _ctx_branch(iv) if p["ctx"] else None}
-                        sess = {s: ctx_sel for s in sess}
-                sid = iv.get("session") or ""
-                if sid not in sess:
-                    sess[sid] = ctx_sel  # a new session (a restart) starts from the context's selection
-                row, sel = self.decide(iv, sess[sid])
+                while next_pick < len(mine) and mine[next_pick]["at"] <= iv["start"]:
+                    p = mine[next_pick]
+                    next_pick += 1
+                    # A pick without a folder holds on no branch.
+                    ctx_sel = _sel(p["ticket"], p["at"], "confirmed", iv if p["ctx"] else None)
+                row, ctx_sel = self.decide(iv, ctx_sel)
                 rows.append(row)
-                sess[sid] = sel
-                if sel:
-                    ctx_sel = sel
             if ctx_sel:
                 final[ctx] = ctx_sel
         rows.sort(key=lambda r: (r["start"], r.get("id") or ""))

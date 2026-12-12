@@ -77,20 +77,24 @@ branch or title. Hooks stay offline and fast: they record nothing new.
      repository is named `in session:<id>`, as the note's ready line gives it. A pick written without `in` (what
      `/cg:log` writes outside a repository, and says so) applies to every context of the day but holds on no branch,
      so your own ticket's branch still decides in a worktree on it. A pick applies once, at its time: to the sessions
-     running in that context then and to later sessions there. A ticket you picked or switched to that is no longer
-     In Development never hands its time to another ticket: Development Completed follows rule 3, another status of
-     yours is *held* on it, and a ticket no longer yours ends the pick.
+     running in that context then and to later sessions there. A checkout in any of those sessions ends the hold
+     for the entire worktree. Returning to the old branch does not restore it. If your selected ticket leaves
+     In Development, its minutes stay with it even when you selected it on an earlier workday. Development
+     Completed follows rule 3. In another status, time is *held* on the ticket. Reassignment ends the pick.
    - **Your own ticket's branch.** The branch's ticket is your `/cg:branch link` for it, else the key in its name, else
      the ticket branch tracking found from the commit messages on it or the session that created it (never a patch-id
      match). When that ticket is yours and In Development it becomes the active ticket, with or without a commit. When
      it is Development Completed, rule 3 decides if the branch is verified as yours (a commit of yours recorded for that
-     ticket on it, the source branch of a PR of yours for it, or your link); otherwise the time stays *pending* with the
-     `/cg:branch link` command that settles it. In another status the time is *held* on it, with a `time:` line to add
-     if it was for another ticket. Work on your own ticket's branch is never "inspected".
+     ticket on it, the source branch of a PR of yours for it, or your link). This proof belongs to the repository
+     where you worked, including its linked worktrees. The same branch name elsewhere does not count. Without
+     verification the time stays *pending* with the `/cg:branch link` command that settles it. In another status
+     the time is *held* on it, with a `time:` line to add if it was for another ticket. Work on your own ticket's
+     branch is never "inspected".
    - **The context's selection**: made earlier that day, or carried from the last `attribution.carry_days` work days
      (a day with work, or a work day or half day in your calendar; at most 14 calendar days back), across checkouts
-     and restarts. A colleague's branch, a release branch, detached HEAD or a comparison you asked for is inspected
-     for it.
+     and restarts. The resolver follows the workdays in that window in order, so an intervening day on the
+     same branch preserves your pick without extending its expiry. A colleague's branch, a release branch,
+     detached HEAD or a comparison you asked for is inspected for it.
    - **With no selection**, your only In Development ticket. With several, the time stays *pending* ("choose the
      active ticket") with a ready `active:` line for each.
 
@@ -111,7 +115,7 @@ branch or title. Hooks stay offline and fast: they record nothing new.
    ticket. Its comment uses that work's own worklog lines when they are plain investigation ("Checked how the
    validation works on a related branch…": no other ticket key, no fix, change, test, deployment or PR claim), else one
    neutral line saying another branch was inspected, never the other ticket. Sessions in two worktrees are independent;
-   a new session in the same worktree starts from that worktree's selection.
+   all sessions in the same worktree share the latest selection.
 3. *Development Completed tickets* get only the time you spent explicitly on them (named in your own words, a short
    follow-up within 30 minutes of that, or work on its branch verified as yours) on a workday when your own PR for
    exactly that ticket was opened, to any target branch. A colleague's PR, your review, comment or merge, a PR from an

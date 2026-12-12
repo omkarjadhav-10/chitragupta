@@ -99,18 +99,22 @@ or `in time:<file>` names a context that is not a folder (`ctx_key`, `pick_folde
 mention (`_intent` `named`, continuations included) of the selected ticket goes through `_active` like any other
 turn: only a switch (or a legacy row without an intent) re-pins a selection. `Resolver._active` decides the branch's
 ticket first: your In Development ticket's branch selects it (source `branch`), your Development Completed ticket's
-verified branch goes to `_completed`, another status of yours is held; a ticket your pick or words selected today
-that left development goes to `_left` (rule 3, or held on it), never to your only In Development ticket.
+verified branch goes to `_completed`, another status of yours is held. An explicit selection that left development
+goes to `_left` (rule 3, or held on it), including one carried from a previous workday. `Resolver.resolve` uses a
+single selection per context so a checkout in one session ends the hold in every session of the worktree.
 `gittrack.branch_link` (cached records only) gives your manual link, then the name's key, then the record's ticket
 from a commit message or the session that made the branch, reading a linked worktree's repository's records too
 (`gittrack.repo_keys`, `main_worktree`: the `.git` file and `commondir`, bounded reads); `JiraWorklog.branch_link` and
-`verified_branch` use it, and the link hint names the repository (`link_repo_name`).
+`verified_branch` use it, and the link hint names the repository (`link_repo_name`). `PRIndex.verifies_branch`
+checks the repository, source branch and ticket. Commit records with just a folder name cannot resolve an
+ambiguous match across known repositories.
 `Evidence._status_at` keeps an earlier history up to `history_at` when a later changelog read fails, and `dev_tickets`
 names the ticket whose history is missing. `PRIndex._mine` compares the whole `profile.account_key`, and
 `completeness(repos)` needs complete reads only of the ticket's repositories; with none on a Git host the latest
 read of one without (`hostless`) is complete, and a Git host without your account (`unconfigured`) is fixable.
 `cli._active_report` counts waiting time as the note does and lists where a pick without `in` applies. `summarize` groups kept-out rows by
-cause (`code`, `params`) with a pasteable hint; `JiraWorklog._carried` counts work days within `CARRY_CAP_DAYS`. Tests:
+cause (`code`, `params`) with a pasteable hint. `JiraWorklog._carried` replays the requested contexts in chronological
+order inside `carry_days` and `CARRY_CAP_DAYS`, reusing cached intervals. Tests:
 `tests/test_worklog_selection.py`.
 
 Unreleased (worklog posting): the posted ledger is read per (day, ticket, part) (`jirapost.ledger_groups`), so a
@@ -144,8 +148,10 @@ run that extracted saves the store. `run_sources` applies each item through `_ea
 `Lock.acquire` closes the file immediately after exclusive creation so Windows can reclaim a stale lock.
 `Lock.release` and `Lock.refresh` touch only their own token. `agent.attribute` drops a seeded (previous-day) turn
 at a first `/cg:` prompt more than `CONTINUE_S` after it. `common.not_prefix(p, branch=True)` accepts `PROJECT_LIKE`. `timesheet.parse_directive` reports impossible dates, clock times and
-durations (`MAX_MINUTES`) as `{"kind": "invalid", "reason"}`; `untime:` removes `time:` entries; `day_minutes` is the
-one day target (message, half day, leave entry, dashboard). Legacy `compose` takes time already in Jira off `time:`
+durations (`MAX_MINUTES`) as `{"kind": "invalid", "reason"}`. The CLI and the inbox scan use `sources._time_change`
+and the calendar's `untime_matches` predicate so a matching removal lets the same time entry be added again.
+`day_minutes` supplies the target for the message, half day, leave entry and dashboard.
+Legacy `compose` takes time already in Jira off `time:`
 entries too (`_less_already`: the ticket's tracked minutes first) and evens the day out on its largest entry only
 when that entry stays at least one step (else the closing note says the entries miss the target). `interval_blocks`
 gives each block its `shares` of the union (held and pending rows included), and `_window_cuts` cuts a block by

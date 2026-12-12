@@ -51,7 +51,8 @@ then; report that.
 
 `untime:` removes that day's `time:` entries of the ticket; add the start and the duration to remove only the one that
 matches (`untime: 2026-10-16 18:30 1h ABC-1234`). To change a `time:` entry, remove it with `untime:`, then log the
-right one with `time:`.
+right one with `time:`. You can restore a removed entry by logging the very same line. An identical line still
+present in the calendar counts only once.
 
 `resend:` before today's evening message has gone out sends the day so far; the evening message still follows at
 the usual time, even when that early send was cut off. A day older than the last 3 days (`jira_worklog.late_days`) or a
