@@ -69,8 +69,9 @@ development status) keeps everything measured and pending, never the per-turn es
 `common.worklog_intent` reads only your own words (outside pasted content, code and links) as switch | named |
 reference; `agent.attribute` carries it as `_intent`/`_refs`, also for time-only rows (`common.time_row_ticket`, used
 by the hook without importing `agent`). `agent.dedupe_recovered` drops transcript copies of hooked events. A branch
-selects a ticket only when verified (`JiraWorklog.verified_branch`: your recorded commit on that ref, or your PR from
-it). `Evidence.cut_points` and `worklogattr.split_at` decide a turn in parts at status/assignee changes, the read time
+of another ticket selects it only when verified (`JiraWorklog.verified_branch`: your recorded commit on that ref, or
+your PR from it); your own In Development ticket's branch selects it directly (see "active ticket" below).
+`Evidence.cut_points` and `worklogattr.split_at` decide a turn in parts at status/assignee changes, the read time
 and picks; `active:` picks carry an optional worktree (`ctx`). `PRIndex` indexes your authored PRs once per build
 (`JiraWorklog._attr_inputs` caches it and the Jira record by file signature; `ledger_reads` counts rebuilds of it).
 `jiraworklog.nav_turns` gives branch-only turns zero minutes; `measured_lines` describes an entry only from evidence
@@ -79,6 +80,27 @@ overlapping its allocated windows, and `describe(measured=True)` rejects claims 
 `jirapost.post_one` reports `unknown` when Jira's answer may be lost; `parse_existing` marks a worklog's author
 (`mine`), so a colleague's worklog is never a duplicate. Acceptance tests: `tests/test_worklog_pipeline.py`; the
 benchmark: `scripts/bench_worklog.py`.
+
+Unreleased (turn capture): a prompt over the hook's limit keeps its beginning and end (`common.truncate_prompt`,
+`PROMPT_CUT`), and the hook records the `intent` it read from the whole text, which `agent.prompt_facts` prefers.
+`/cg:` prompts (`common.is_cg_command`) never select or carry a ticket. `agent.attribute` sets `_own` only for a
+ticket you named or a short follow-up within `CONTINUE_S` of the previous turn's answer (a continuation is `named`,
+never `switch`), and seeds each session's day with the tail of its previous work-day file (`prev_day_seed`, at most
+`SEED_BYTES_MAX`). `common.read_branch` reads the work branch during a rebase or bisect (`_busy_branch`);
+`ticket_from_branch` prefers a configured prefix and never takes a `NOT_PREFIX` look-alike. `recompute_minutes` zeroes
+a group whose time moved to a ticket (`_zero_minutes`). Tests: `tests/test_turn_capture.py`.
+
+Unreleased (active ticket): a selection records the branch it was made on (`worklogattr._sel`); a pick, a switch or a
+named In Development ticket holds on that branch until the worktree checks out another (`Resolver._held`), and each
+`active:` pick applies once per context, at its time. `Resolver._active` decides the branch's ticket first: your In
+Development ticket's branch selects it (source `branch`), your Development Completed ticket's verified branch goes to
+`_completed`, another status of yours is held. `gittrack.branch_link` (cached records only) gives your manual link,
+then the name's key, then the record's ticket from a commit message or the session that made the branch; `JiraWorklog.branch_link` and `verified_branch` use it.
+`Evidence._status_at` keeps an earlier history up to `history_at` when a later changelog read fails, and `dev_tickets`
+names the ticket whose history is missing. `PRIndex._mine` compares the whole `profile.account_key`, and
+`completeness(repos)` needs complete reads only of the ticket's repositories. `summarize` groups kept-out rows by
+cause (`code`, `params`) with a pasteable hint; `JiraWorklog._carried` counts work days within `CARRY_CAP_DAYS`. Tests:
+`tests/test_worklog_selection.py`.
 
 Unreleased (worklog posting): the posted ledger is read per (day, ticket, part) (`jirapost.ledger_groups`), so a
 comment edit never lifts the lock of an entry that may be in Jira, and a try refused before any call is recorded
