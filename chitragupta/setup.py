@@ -126,12 +126,7 @@ def home_state():
 # --------------------------------------------------------------------------- detections
 
 _BRANCH_TICKET = re.compile(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,6})(?![0-9])")
-NOT_PREFIX = set(common.TICKET_DENY) | {
-    "FEATURE", "FEAT", "BUGFIX", "BUG", "FIX", "HOTFIX", "RELEASE", "REL", "CHORE", "DEPENDABOT", "RENOVATE",
-    "SPRINT", "VERSION", "BUILD", "MAIN", "MASTER", "DEVELOP", "DEV", "QA", "UAT", "STAGING", "PROD", "TASK",
-    "STORY", "EPIC", "ISSUE", "WIP", "TMP", "TEMP", "BACKUP", "WORKTREE", "AGENT", "REVERT", "MERGE", "SPIKE",
-    "DOCS", "REFACTOR", "PERF", "CI", "BUMP", "UPDATE", "PATCH", "MINOR", "MAJOR",
-}
+NOT_PREFIX = common.NOT_PREFIX  # shared with the branch rule (common.not_prefix)
 _PRUNE = {".git", "node_modules", "target", "build", "dist", "bin", "obj", ".venv", "venv", "__pycache__", ".idea",
           ".gradle", ".vs", ".vscode", "out", ".next", "coverage"}
 
@@ -205,7 +200,7 @@ def prefixes_from_branches(branches):
     for b in branches:
         for m in _BRANCH_TICKET.finditer(b):
             p = m.group(1).upper()
-            if p in NOT_PREFIX or p[0].isdigit():
+            if common.not_prefix(p) or p[0].isdigit():
                 continue
             found.setdefault(p, set()).add("%s-%d" % (p, int(m.group(2))))
     return found

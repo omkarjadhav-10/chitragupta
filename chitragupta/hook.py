@@ -274,16 +274,22 @@ def _capture(event, common):
     branch = common.read_branch(repo_root)
     prefixes = cfg.get("ticket_prefixes") or []
     pt = ps = None  # the prompt's ticket; the hook keeps no turn memory (the engine recomputes each turn)
+    extra = {}
 
     payload = {}
     if event == "session-start":
         payload = {"source": inp.get("source"), "model": inp.get("model"),
                    "session_title": inp.get("session_title")}
     elif event == "user-prompt":
-        prompt = inp.get("user_prompt") or inp.get("prompt") or ""
-        payload = {"prompt": redact(common.truncate(str(prompt), LIMITS["prompt"]))}
-        pt, ps = common.prompt_ticket(str(prompt), prefixes, cfg,
-                                      branch_ticket=common.work_branch_ticket(branch, cfg, repo_root))
+        prompt = str(inp.get("user_prompt") or inp.get("prompt") or "")
+        kept = common.truncate_prompt(prompt, LIMITS["prompt"])  # head and tail: the words after a paste survive
+        payload = {"prompt": redact(kept)}
+        if not common.is_cg_command(prompt):  # a /cg: command is a lookup, never a ticket selection
+            pt, ps = common.prompt_ticket(prompt, prefixes, cfg,
+                                          branch_ticket=common.work_branch_ticket(branch, cfg, repo_root))
+            if kept != prompt:  # what the stored text lost, read from the whole prompt (agent.prompt_facts)
+                wi = common.worklog_intent(prompt, prefixes, cfg)
+                extra["intent"] = [wi[0], wi[1], list(wi[2])] if wi[0] else None
     elif event == "post-tool":
         tool = str(inp.get("tool_name") or "")
         env = _qa_env(tool, inp.get("tool_input"), cfg, common)
@@ -325,6 +331,7 @@ def _capture(event, common):
         "branch": branch, "ticket": ticket, "ticket_src": src, "agent_type": inp.get("agent_type"),
         "payload": payload,
     }
+    ev.update(extra)
     day = common.workday(common.now(), cfg)
     common.append_line(common.wl("raw", day, sid + ".jsonl"), json.dumps(ev, ensure_ascii=False))
 

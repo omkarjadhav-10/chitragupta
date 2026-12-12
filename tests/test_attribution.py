@@ -173,7 +173,7 @@ class TurnAttributionTests(AttrCase):
         b = "fix/ABC-1001-x"
         t, src = self.att([ev("user-prompt", 10, 0, branch=b, prompt="look at ABC-1002 login"),
                            ev("post-tool", 10, 2, branch=b), ev("stop", 10, 5, branch=b),
-                           ev("user-prompt", 10, 31, branch=b, prompt="continue"), ev("post-tool", 10, 32, branch=b)])
+                           ev("user-prompt", 10, 36, branch=b, prompt="continue"), ev("post-tool", 10, 37, branch=b)])
         self.assertEqual(t, ["ABC-1002"] * 3 + ["ABC-1001"] * 2)
         self.assertEqual(src, ["prompt"] * 3 + ["branch"] * 2)
 

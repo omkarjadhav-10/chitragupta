@@ -340,7 +340,7 @@ def transcript_events(path, offset):
             if not txt or txt.startswith(("<local-command", "<command-", "Caveat:", "<system-reminder")):
                 continue
             events.append({"ts": ts, "event": "user-prompt", "branch": rec.get("gitBranch"), "cwd": rec.get("cwd"),
-                           "payload": {"prompt": redact(common.truncate(txt, 4000))}})
+                           "payload": {"prompt": redact(common.truncate_prompt(txt, 4000))}})
         elif t == "assistant" and isinstance(content, list):
             for b in content:
                 if not isinstance(b, dict):

@@ -212,18 +212,27 @@ def time_only_sids():
     return out
 
 
-def attribute(events, prefixes, cfg=None):
+CONTINUE_S = 1800  # a follow-up continues the previous turn within 30 minutes of Claude's answer to it
+
+
+def attribute(events, prefixes, cfg=None, seed=()):
     """One ticket per session turn. Notifications continue the previous turn from any source within 30 minutes;
     short unnamed typed prompts continue only its own-words chain. Otherwise use prompt -> branch -> general carry.
-    Previous-turn time is its start, never its last tool event. Sets _t/_src and returns events in original order."""
+    The 30 minutes run from the previous turn's last answer (its last stop event), else from its start, never from a
+    tool event. A /cg: command keeps the previous turn's decision and changes nothing. `seed`: the same sessions'
+    earlier events (the previous work day's tail, prev_day_seed), attributed first as context only, so a turn that
+    runs past day_starts_at and its follow-ups keep their ticket; the general carry does not cross into `events`.
+    Sets _t/_src and returns `events` in original order."""
     cfg = dict(cfg if cfg is not None else common.load_config(), ticket_prefixes=list(prefixes or []))
     turn, carry, own, own_branch, previous, memo, bt_memo = {}, {}, {}, {}, {}, {}, {}
     # For the Jira worklog only (worklogattr): `_own` is the ticket you named in your own words in this turn
-    # (common.worklog_intent: a switch or a plain mention), or the turn's ticket when it is the one you last named that
-    # way in this session; `_intent` says how ("switch" | "named" | "reference", carried with a continuation) and
-    # `_refs` lists the tickets a comparison named. A ticket seen on a checkout, in a URL or in pasted text is never
-    # `_own`, and a comparison never is either. `_ctx` is the session's working context (its worktree). `_t` stays.
+    # (common.worklog_intent: a switch or a plain mention), or the turn's ticket when the 30-minute own-words chain
+    # continues it from the ticket you last named that way ("carry-recent"; never the general carry or the branch);
+    # `_intent` says how ("switch" | "named" | "reference"; a continuation is "named", never a new switch) and `_refs`
+    # lists the tickets a comparison named. A ticket seen on a checkout, in a URL or in pasted text is never `_own`,
+    # and a comparison never is either. `_ctx` is the session's working context (its worktree). `_t` stays.
     named, explicit, intent = {}, {}, {}
+    cg = set()  # sessions whose current turn is a /cg: command
 
     def decide(sid, pt, ps, selected_carry, recent=False):
         key = (pt, ps, own_branch.get(sid), own.get(sid), selected_carry, recent)
@@ -232,29 +241,31 @@ def attribute(events, prefixes, cfg=None):
                                              carry_recent=recent)
         return memo[key]
 
-    for ev in sorted(events, key=lambda e: e.get("ts") or ""):
+    def step(ev):
         sid = ev.get("session_id")
         repo = ev.get("repo_root")
         if repo and sid not in own:
             own[sid] = repo
         if ev.get("branch") and (not repo or common.norm_path(repo) == common.norm_path(own.get(sid))):
             own_branch[sid] = ev["branch"]
-        if ev.get("event") == "user-prompt":
-            prompt = str((ev.get("payload") or {}).get("prompt") or "")
+        kind = ev.get("event")
+        prompt = str((ev.get("payload") or {}).get("prompt") or "") if kind == "user-prompt" else ""
+        if kind == "user-prompt" and (ev.get("_cg") or common.is_cg_command(prompt)):
+            cg.add(sid)  # a lookup in the worklog: the previous turn's decision stands, nothing is selected or carried
+        elif kind == "user-prompt":
+            cg.discard(sid)
             if ev.get("_time"):  # no text is available for time-only capture
                 pt, ps = (ev.get("ticket"), ev.get("ticket_src") or "prompt") if ev.get("ticket") else (None, None)
                 wi = time_intent(ev)
             else:
-                wi = common.worklog_intent(prompt, prefixes, cfg)
                 bk = (own_branch.get(sid), own.get(sid))
                 if bk not in bt_memo:
                     bt_memo[bk] = common.work_branch_ticket(bk[0], cfg, bk[1])
-                bt = bt_memo[bk]
-                pt, ps = common.prompt_ticket(prompt, prefixes, cfg, branch_ticket=bt)
+                pt, ps, wi = prompt_facts(ev, prefixes, cfg, branch_ticket=bt_memo[bk])
             now = common.parse_ts(ev.get("ts"))
             prior = previous.get(sid) or {}
-            at = prior.get("at")
-            timely = bool(now and at and 0 <= (now - at).total_seconds() <= 1800)
+            at = prior.get("answered") or prior.get("at")
+            timely = bool(now and at and 0 <= (now - at).total_seconds() <= CONTINUE_S)
             notification = common.is_task_notification(prompt)
             short = (not ev.get("_time") and len(prompt.split()) <= 12 and not common.find_tickets(prompt, prefixes))
             recent = bool(not pt and prior.get("ticket") and timely
@@ -268,18 +279,111 @@ def attribute(events, prefixes, cfg=None):
                 named[sid] = (wi[1], wi[0])
             if wi[0]:
                 explicit[sid], intent[sid] = (wi[1], (wi[0], tuple(wi[2])))
-            elif result[0] and result[0] == (named.get(sid) or (None,))[0]:  # a continuation of your own words
-                explicit[sid], intent[sid] = result[0], (named[sid][1], ())
+            elif (result[1] == "carry-recent" and prior.get("own_words")
+                  and result[0] == (named.get(sid) or (None,))[0]):  # the 30-minute chain of your own words
+                explicit[sid], intent[sid] = result[0], ("named", ())
             else:
                 explicit[sid], intent[sid] = None, (None, ())
             previous[sid] = {"ticket": result[0], "at": now,
                              "own_words": result[1] == "prompt" or (recent and bool(prior.get("own_words")))}
+        elif kind == "stop" and sid in previous and sid not in cg:  # Claude's answer: the window runs from here
+            previous[sid]["answered"] = common.parse_ts(ev.get("ts")) or previous[sid].get("answered")
         # Tools/stop events keep the decision made at the turn's start, including after the window expires.
         ev["_t"], ev["_src"] = turn[sid] if sid in turn else decide(sid, None, None, carry.get(sid))
-        ev["_own"] = explicit.get(sid)
-        ev["_intent"], ev["_refs"] = intent.get(sid) or (None, ())
+        if sid in cg:  # nothing in a /cg: turn is your own words about your work
+            ev["_own"], ev["_intent"], ev["_refs"] = None, None, ()
+        else:
+            ev["_own"] = explicit.get(sid)
+            ev["_intent"], ev["_refs"] = intent.get(sid) or (None, ())
         ev["_ctx"] = common.norm_path(own[sid]) if own.get(sid) else None
+
+    for ev in sorted(seed or (), key=lambda e: e.get("ts") or ""):
+        step(ev)
+    carry.clear()  # the previous work day's general carry stays there
+    for ev in sorted(events, key=lambda e: e.get("ts") or ""):
+        step(ev)
     return events
+
+
+def prompt_facts(ev, prefixes, cfg, branch_ticket=None):
+    """(ticket, src, intent) of a full prompt row: common.prompt_ticket and common.worklog_intent of its text. When the
+    capture shortened the text (common.prompt_cut), a hook row's ticket read from the whole prompt (`ticket` /
+    `ticket_src` "prompt" or "jira-title") and its recorded `intent` win, so what you typed after a long paste is never
+    lost; rows cut before `intent` was recorded count that ticket as named. A /cg: command names nothing."""
+    prompt = str((ev.get("payload") or {}).get("prompt") or "")
+    if common.is_cg_command(prompt):
+        return None, None, (None, None, [])
+    pt, ps = common.prompt_ticket(prompt, prefixes, cfg, branch_ticket=branch_ticket)
+    wi = common.worklog_intent(prompt, prefixes, cfg)
+    if ev.get("source") != "hook" or not common.prompt_cut(prompt):
+        return pt, ps, wi
+    t = common.ticket_key(ev.get("ticket"))
+    hooked = bool(t and ev.get("ticket_src") in ("prompt", "jira-title") and not common.is_placeholder(t)
+                  and t.split("-")[0] in {p.upper() for p in prefixes or []} and not common.is_parent_ticket(t, cfg))
+    if hooked:
+        pt, ps = t, ev["ticket_src"]
+    if "intent" in ev:  # recorded from the whole prompt (None: no ticket in your own words)
+        wi = time_intent({"intent": ev["intent"]})
+    elif hooked and ps == "prompt" and not wi[0]:
+        wi = ("named", t, [])
+    return pt, ps, wi
+
+
+SEED_BLOCK = 256 * 1024
+SEED_BYTES_MAX = 4 * 1024 * 1024
+
+
+def prev_day_seed(day, sid):
+    """Attribution context for a session's work-day file (attribute's `seed`): the same session's previous work-day
+    file from its first prompt within the file's last bytes (read backwards 256 KB, 1 MB, then at most
+    SEED_BYTES_MAX). [] when there is no such file or no prompt in that tail. Context only: never output."""
+    try:
+        prev = (_dt.date.fromisoformat(day) - _dt.timedelta(days=1)).isoformat()
+    except (TypeError, ValueError):
+        return []
+    path = common.wl("raw", prev, sid + ".jsonl")
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return []
+    n = 0
+    while n < min(size, SEED_BYTES_MAX):
+        n = min(size, SEED_BYTES_MAX, n * 4 if n else SEED_BLOCK)
+        evs = _tail_events(path, size - n, size)
+        first = next((i for i, e in enumerate(evs) if e.get("event") == "user-prompt"), None)
+        if first is not None:
+            return evs[first:]
+    return []
+
+
+def _tail_events(path, start, end):
+    """The complete JSON lines of a raw file between two byte offsets, skipping a partial first line."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, start - 1))
+            data = f.read(end - max(0, start - 1))
+    except OSError:
+        return []
+    if start > 0:  # begin after the first newline at or after start - 1: a line cut in half is never read
+        cut = data.find(b"\n")
+        data = data[cut + 1:] if cut >= 0 else b""
+    out = []
+    for raw in data.split(b"\n"):
+        if raw.strip():
+            try:
+                ev = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if isinstance(ev, dict):
+                out.append(ev)
+    return out
+
+
+def _seed_of(path):
+    """prev_day_seed for a raw file path (.worklog/raw/<day>/<session>.jsonl)."""
+    day = os.path.basename(os.path.dirname(path))
+    name = os.path.basename(path)
+    return prev_day_seed(day, name[:-6]) if name.endswith(".jsonl") else []
 
 
 def time_intent(row):
@@ -562,12 +666,14 @@ class Agent:
 
     def _read_turns(self, path, start, end=None, keep_time=True):
         """Captured events of a raw file between byte offsets, each with its turn's ticket (_t, _src). The file's
-        earlier events are read as context, so a turn that began before `start` keeps its prompt's ticket.
+        earlier events are read as context, so a turn that began before `start` keeps its prompt's ticket, and so is
+        the tail of the same session's previous work-day file (prev_day_seed), for a turn that crossed day_starts_at.
         Returns (events, new_offset)."""
         before = self._captured(read_lines(path, 0, start)[0], keep_time) if start else []
         evs, off = read_lines(path, start, end)
         evs = self._captured(evs, keep_time)
-        return attribute(before + evs, self.prefixes, self.cfg)[len(before):], off
+        seed = self._captured(_seed_of(path), keep_time)
+        return attribute(before + evs, self.prefixes, self.cfg, seed=seed)[len(before):], off
 
     def _captured(self, evs, keep_time=True):
         """Raw events under today's capture rules (common.capture_mode, memoized per folder for this run): events
@@ -591,9 +697,15 @@ class Agent:
             elif mode == "time" and keep_time:
                 row = {"ts": ev.get("ts"), "event": ev.get("event"), "session_id": ev.get("session_id"),
                        "source": ev.get("source"), "ticket": None, "_time": True}
-                if ev.get("event") == "user-prompt":
-                    prompt = (ev.get("payload") or {}).get("prompt", "")
-                    row.update(common.time_row_ticket(prompt, self.prefixes, self.cfg))
+                if ev.get("event") == "user-prompt":  # what common.time_row_ticket keeps, from the full row
+                    t, src, wi = prompt_facts(ev, self.prefixes, self.cfg)
+                    row["ticket"] = t
+                    if t:
+                        row["ticket_src"] = src
+                    if wi[0]:
+                        row["intent"] = [wi[0], wi[1], list(wi[2])]
+                    if common.is_cg_command((ev.get("payload") or {}).get("prompt")):
+                        row["_cg"] = True
                 out.append(row)
         return out
 
@@ -613,7 +725,9 @@ class Agent:
             self.state.pop("carry_todos", None)
 
     def day_events(self, day):
-        evs = []
+        """The work day's captured raw events with their turn's ticket. Each session's previous work-day tail
+        (prev_day_seed) is attribution context only: a turn that crossed day_starts_at keeps its ticket."""
+        evs, seed = [], []
         dp = common.wl("raw", day)
         try:
             names = os.listdir(dp)
@@ -623,14 +737,18 @@ class Agent:
             if fn.endswith(".jsonl"):
                 e, _ = read_lines(os.path.join(dp, fn), 0)
                 evs += e
-        return attribute(self._captured(dedupe_recovered(evs)), self.prefixes, self.cfg)
+                seed += prev_day_seed(day, fn[:-6])
+        return attribute(self._captured(dedupe_recovered(evs)), self.prefixes, self.cfg,
+                         seed=self._captured(dedupe_recovered(seed)))
 
     def recompute_minutes(self, day):
         """Minutes per ticket (and per no-ticket repo/branch group) of a work day, from its raw events: turn intervals
         with a short tail (timesheet.active_intervals; session-start/end are not activity), unioned across sessions,
-        overlapping time split evenly between the tickets active then (timesheet.union_minutes)."""
+        overlapping time split evenly between the tickets active then (timesheet.union_minutes). Ticket and group
+        minutes that are no longer there (a group whose time moved to a ticket, events now ignored) go to 0."""
         evs = self.day_events(day)
         if not evs:
+            self._zero_minutes(day)
             return
         dd = self.store.day(day)
         per_t, where = {}, {}
@@ -673,7 +791,31 @@ class Agent:
                 slot = dd["other"].setdefault(k[1], {"minutes": 0, "items": {}, "queries": {}, "apis": {}, "tables": {},
                                                      "integrations": {}, "files_changed": [], "what_i_did": []})
                 slot["minutes"] = int(round(m))
+        for g, slot in (dd.get("other") or {}).items():  # a group that lost its time (it moved to a ticket) has none
+            if isinstance(slot, dict) and slot.get("minutes") and mins.get(("other", g), 0) < 1:
+                slot["minutes"] = 0
         self.store.touch_day(day)
+
+    def _zero_minutes(self, day):
+        """recompute_minutes for a day with no captured events left: every ticket and group row keeps 0 minutes."""
+        if day not in self.store.days and not os.path.isfile(storemod.day_path(day)):
+            return  # never recorded: nothing to clear, and no empty day is written
+        dd = self.store.day(day)
+        changed = False
+        for t, slot in (dd.get("tickets") or {}).items():
+            if isinstance(slot, dict) and slot.get("minutes"):
+                slot["minutes"] = 0
+                tl = self.store.ticket(t)["timeline"].get(day)
+                if tl:
+                    tl["minutes"] = 0
+                self.store.touch_ticket(t)
+                changed = True
+        for slot in (dd.get("other") or {}).values():
+            if isinstance(slot, dict) and slot.get("minutes"):
+                slot["minutes"] = 0
+                changed = True
+        if changed:
+            self.store.touch_day(day)
 
     # ------------------------------------------------------------------ extraction
     def extraction_due(self, s, now):
