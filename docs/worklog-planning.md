@@ -38,7 +38,11 @@ It has three modes (`worklogattr.mode`):
   and says why. It never falls back to the turn's own ticket or a branch name, and never fills the daily target; a
   composed evening message or a saved draft from before can't put that time in a post either.
 - **off**: `enabled` is `false`, or the Jira MCP is off. The worklog keeps its earlier behaviour (each turn's own
-  ticket, stretched to the day's target), and the `/cg:worklog` draft says its entries are that estimate.
+  ticket, stretched to the day's target), and the `/cg:worklog` draft says its entries are that estimate. Time you
+  already logged in Jira that day comes off the target, and off a ticket's `time:` lines once its tracked minutes are
+  used up, so a meeting logged in both places is not listed again. The largest entry evens the day out to the target
+  but never drops below `step_minutes`; when your `time:` lines or the short entries leave no room for that, the
+  closing note says the entries don't add up to the target.
 
 **Evidence.** The background tick runs one read-only job, `jira-worklog-tickets` (`mcpjobs.jira_worklog_tickets`):
 one `jira_search` for tickets assigned to your confirmed Jira accounts in `attribution.dev_statuses` or
@@ -67,10 +71,15 @@ branch or title. Hooks stay offline and fast: they record nothing new.
    It is decided in this order:
    - **Your pick or your own words.** An `active:` pick, a switch in your own words, or naming your In Development
      ticket while nothing is active selects it, and it holds on the branch where you made it until that context
-     checks out another branch. Pick with `/cg:log`, which adds an
-     `active: [YYYY-MM-DD] [HH:MM] <TICKET> in <this worktree>` line (the folder it runs in; a pick written without
-     `in` applies to every context of the day). A pick applies once, at its time: to the sessions running in that
-     context then and to later sessions there.
+     checks out another branch, on the next work days too (a turn in another repository of the same session checks
+     nothing out). Pick with `/cg:log`, which adds an
+     `active: [YYYY-MM-DD] [HH:MM] <TICKET> in <this worktree>` line (the folder it runs in). A session outside a
+     repository is named `in session:<id>`, as the note's ready line gives it. A pick written without `in` (what
+     `/cg:log` writes outside a repository, and says so) applies to every context of the day but holds on no branch,
+     so your own ticket's branch still decides in a worktree on it. A pick applies once, at its time: to the sessions
+     running in that context then and to later sessions there. A ticket you picked or switched to that is no longer
+     In Development never hands its time to another ticket: Development Completed follows rule 3, another status of
+     yours is *held* on it, and a ticket no longer yours ends the pick.
    - **Your own ticket's branch.** The branch's ticket is your `/cg:branch link` for it, else the key in its name, else
      the ticket branch tracking found from the commit messages on it or the session that created it (never a patch-id
      match). When that ticket is yours and In Development it becomes the active ticket, with or without a commit. When
@@ -93,7 +102,9 @@ branch or title. Hooks stay offline and fast: they record nothing new.
    - *a ticket named without either* ("Does ABC-1003 have the same bug?") while another is active stays *pending*
      with the smallest way to settle it: "if you switched to ABC-1003, add
      `active: 2026-11-04 10:30 ABC-1003 in C:/work/shop-api` with /cg:log (and another for ABC-1001 from when you went
-     back to it)";
+     back to it)". Naming the ticket that is already selected, or a short follow-up, is such a mention too: it never
+     ties the selection to the branch you are on, so after a checkout your own ticket's branch decides and the
+     mention there waits for you;
    - a ticket seen on a checkout, in a URL, in pasted text or in code never switches.
 
    Work with no allocation of its own (a colleague's branch, a release branch, detached HEAD) goes to the active
@@ -108,9 +119,11 @@ branch or title. Hooks stay offline and fast: they record nothing new.
    title naming only that ticket, its author is checked against your whole confirmed Git-host account (provider,
    instance and account id) and its creation time against the configured workday. The PR adds no minutes of its own:
    without measured preparation time the ticket gets none. Until such a PR shows up the time is *pending* ("waiting for
-   authored PR evidence"). When a repository's PR read was partial or failed, the reason names it and how to fix it:
-   install the Git host's CLI and confirm your account in `/cg:setup`, or take the repository out of your profile. A
-   repository with no Git host configured never holds this up. Once the day is over and a complete later read of the
+   authored PR evidence"). When a repository's PR read was partial or failed, or its Git host has no confirmed
+   account of yours, the reason names it and how to fix it: install the Git host's CLI and confirm your account in
+   `/cg:setup`, or take the repository out of your profile. A repository with no Git host configured never holds this
+   up; when none of your repositories has one, no PR can be shown, and the time is *held* once a read after the day
+   finds that. Once the day is over and a complete later read of the
    repositories where the ticket has branches or commits (every repository when none is known) still shows none, it
    is *held*. A comparison you ask for on that branch follows rule 2. Development time earned before a same-day move
    to Development Completed stays.
@@ -122,7 +135,8 @@ branch or title. Hooks stay offline and fast: they record nothing new.
    placeholder. Your `time:` lines and a leave day's `leave_ticket` stay as you set them; a `time:` line with a start
    takes its window's automatic minutes away, so the same minutes are never in both. When sessions ran in parallel
    in that window, each loses only its own share of it (two sessions side by side over a 30-minute `time:` line lose
-   15 minutes each), so the window is never taken away twice.
+   15 minutes each), so the window is never taken away twice. Held and pending work counts in that split too: a
+   session that shared time with held work outside the window keeps that share, and loses only its share inside.
    A turn whose only tool calls check out, switch or list branches (`git checkout`, `switch`, `branch --list`,
    `status`, `fetch`) adds no minutes, and an open window with nothing happening is idle as before. Transcript events
    recovered after a restart that the hooks also captured are dropped, so they never add a second turn.
@@ -141,11 +155,13 @@ the day and the worktree; **Settles by itself** (waiting for a Jira read, a stat
 ticket: ABC-1001, ABC-1002: add `active: 2026-11-04 10:00 ABC-1001 in C:/work/shop-api` or
 `active: 2026-11-04 10:00 ABC-1002 in C:/work/shop-api` with /cg:log). Settles by itself: 30m from 14:05 (waiting for
 a Jira read after the last one at 14:00)." When you add an `active:` line, `/cg:log` says how much of that day's time
-in that folder was waiting for a pick from its time on, or warns when no work of that day was recorded there after
-it (a pick typed in another folder changes nothing). `build()` returns every interval under
-`attribution.intervals`, and the dashboard preview carries the same rows. The 20:00 message, the dashboard preview,
-`/cg:today`, `/cg:worklog` and the MCP `get_day` tool (the recall skill's retrospective handoff, under "attributed
-now") show the same entries; tracked time and the daily target stay visible as estimates beside them.
+in that folder was waiting for a pick from its time on (counted as the note counts it), or warns when no work of
+that day was recorded there after it (a pick typed in another folder changes nothing). A line without a folder lists
+every worktree and session it applies to, and a picked ticket that wasn't yours and In Development then is named.
+`build()` returns every interval under `attribution.intervals`, and the dashboard preview carries the same rows. The
+20:00 message, the dashboard preview, `/cg:today`, `/cg:worklog` and the MCP `get_day` tool (the recall skill's
+retrospective handoff, under "attributed now") show the same entries; tracked time and the daily target stay visible
+as estimates beside them.
 
 **Descriptions.** Each entry's comment comes only from that ticket's allocated evidence of that day: its worklog
 lines whose window overlaps the allocated minutes, the plain-investigation lines of work inspected for it, session notes
@@ -194,32 +210,49 @@ it needs the Jira MCP (`mcp.jira.enabled`).
    worklog and keeps your edits and drops (the previous one is kept as `<day>.prev.json`). Any change gives a new
    hash, so you review the table again before posting. An entry already in Jira can't be edited or restored; one whose
    outcome is unknown keeps the time and start that were sent (its comment can change), and `--restore` after you
-   dropped it brings it back exactly as it was sent.
+   dropped it brings it back exactly as it was sent. Dropping it leaves out that entry only: later time on the ticket
+   still comes as a follow-up entry.
 3. **Post.** Type the command yourself: `/cg:worklog-post 2026-12-01 3fa9c1d2e4b5` (or
    `/cg:worklog-post --from 2026-12-01 --to 2026-12-05 <hash>`). Telling Claude "ok, post it" does nothing: the safety
    guard accepts the post only in the turn of the command you typed, with exactly the arguments you typed. It refuses
    when the draft changed since its hash was shown.
 
-**More time after a post.** With attribution on, an entry already posted stays exactly as it was sent. When the
-ticket's measured time grows past it later (more work that evening, or evidence such as your PR showing up after the
-post), the rest becomes a follow-up entry, `ABC-1001#2` (then `#3`, …). Its time is the ticket's measured time and
-its `time:` lines (before your Jira time is taken off), less what Chitragupta posted for it (or may have: an *unknown*
-outcome counts as posted) and less your other worklogs on it that day. It starts at the ticket's first allocated
-minute after the posted entry, else right after it. Its comment is the ticket's lines the posted entries don't
-already have, else it needs a description. Less than 5 minutes is left out. A follow-up entry is reviewed, hashed,
-edited (`/cg:worklog edit 2026-12-01 ABC-1001#2 …`) and posted like any other, through the same typed command; it
-never changes the posted one. With attribution off a draft has one entry per ticket a day, so the draft says how much
-more the ticket has than its posted entry, for you to add in Jira yourself.
+**What a post stands for.** With attribution on, an entry already posted stays exactly as it was sent, and the
+ledger also keeps what the rules measured for it then and the minutes of the day it stood for. A post stands for the
+larger of what it sent, what the rules measured then and what the latest evening read finds of it in Jira (an
+*unknown* outcome counts as sent). So time you took off before posting, by an edit or by rounding, never comes back
+later.
 
-**Less time after a post.** When the rules now give a posted ticket less than is in Jira (they decided the day again,
-for example after a later commit, pick or status read, and moved those minutes to another ticket), the difference is
-not offered again on another ticket. It is taken off the day's postable entries, largest first, and the draft says
-so, for example: "ABC-1001: 2h is in Jira, but the rules now give it 1h; that time is not offered again on another
-ticket (held back: 1h of ABC-1002). If it belongs to another ticket, change the worklog in Jira yourself." An entry
-cut this way starts at its first minute outside the posted entries' windows, else right after the posted entry it
-overlaps (unless you set its start). Your own time edits are cut too, so the same minutes never reach Jira twice; the
-edit is kept as you gave it and counts again once that time is no longer in Jira, and `worklog edit` shows the draft
-as the post will see it.
+**More time after a post.** When the ticket's measured time grows past what its post stands for (more work that
+evening, evidence such as your PR showing up after the post, or a pick that gives it earlier minutes), the rest
+becomes a follow-up entry, `ABC-1001#2` (then `#3`, …). Its time is the ticket's measured time and its `time:` lines
+(before your Jira time is taken off), less what its posts stand for and less your other worklogs on it that day. It
+starts at the ticket's first minute not already in Jira, before or after the posted entry, else right after the
+posted entry. Its comment is the ticket's lines the posted entries don't already have, else it needs a description.
+Less than 5 minutes is left out. A follow-up entry is reviewed, hashed, edited (`/cg:worklog edit 2026-12-01
+ABC-1001#2 …`) and posted like any other, through the same typed command; it never changes the posted one. The draft
+file keeps follow-up entries in `follow_ups`, apart from the first entries, so an older version of Chitragupta never
+reads `ABC-1001#2` as the whole ticket. If you added a `time:` line for such time because an earlier version told you
+to, it now counts twice (your line and the measured time): remove the line with `untime:`, or edit or drop the
+follow-up entry. With attribution off a draft has one entry per ticket a day, so the draft says how much more the
+ticket has than its posted entry, for you to add in Jira yourself.
+
+**Less time after a post.** When the rules now give a posted ticket less than the rules' time its post holds in Jira
+(they decided the day again, for example after a later commit, pick or status read), those minutes are not offered
+again on another ticket. They are held back from the entries that hold the posted minutes now, earliest first, and
+the draft says so, for example: "ABC-1001: 2h is in Jira, but the rules now give it 1h; that time is not offered
+again on another ticket (held back: 1h of ABC-1002). If it belongs to another ticket, change the worklog in Jira
+yourself." Other entries keep their time. Minutes that went to no ticket (held or pending now, or removed with
+`untime:`) hold nothing back: the draft only says how much, and you change or delete the worklog in Jira yourself if
+it isn't that ticket's work. Minutes that went to another posted ticket move on from there the same way, so they
+never reach Jira twice. Your own other worklogs on the ticket that day, and changes you made to the posted worklog in
+Jira (lowered, moved or deleted), count once an evening read after the post shows them. Time you added by an edit
+before posting holds nothing back, except minutes that were pending or held then and are another ticket's now. A post
+from before this version, and a `time:` line without a start, have no minutes of the day to follow: their surplus
+comes off the postable entries largest first, as before. An entry cut this way starts at its first minute outside the
+posted entries and the minutes they stood for, else right after the posted entry it falls in (unless you set its
+start). Your own time edits are cut too; the edit is kept as you gave it and counts again once that time is no longer
+in Jira, and `worklog edit` shows the draft as the post will see it.
 
 For each entry the post first reads the issue's existing worklogs: an entry already posted by Chitragupta
 (`data/jira/worklog-posted.json`, looked up by day, ticket and part, so neither a new comment nor a rebuild posts it
@@ -235,8 +268,9 @@ added once. The report says, per entry, *posted* (with the Jira worklog id), *sk
 Jira), *needs a description*, *unknown*, *not sent* or *failed* and why; retyping the command retries only the entries
 not yet in Jira. A typed post counts with the other runs you ask for, apart from `mcp.daily_call_budget`, so it neither
 fails because the background budget is used up nor takes the 20:00 reserve. One command posts at most 30 entries:
-when a range has more, it is refused before anything is sent, and you post fewer days at a time. Chitragupta never
-edits or deletes a Jira worklog: change a posted one in Jira. See [safety](safety.md#the-one-jira-write) for how the
-gate works.
+when a range has more, it is refused before anything is sent, and you post fewer days at a time. It also starts no
+entry after 8 minutes: the entries it didn't reach are *not sent*, and typing the command again posts them.
+Chitragupta never edits or deletes a Jira worklog: change a posted one in Jira. See
+[safety](safety.md#the-one-jira-write) for how the gate works.
 
 See [configuration](configuration.md) for evening-worklog settings and [safety](safety.md) for integration limits.

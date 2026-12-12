@@ -211,7 +211,9 @@ def union_minutes(intervals, segments=False):
 def interval_blocks(intervals, join_minutes=IDLE_MINUTES):
     """Blocks for the timesheet from [(start, end, ticket)]: per ticket, its intervals less than join_minutes apart
     form one block; a block's minutes are that ticket's share of the union (union_minutes), so the day's blocks add up
-    to wall-clock time: [{ticket, start, end, minutes, spans, lines}] ordered by start."""
+    to wall-clock time: [{ticket, start, end, minutes, spans, lines, shares}] ordered by start. `shares` lists the
+    pieces of the union the block has a share of, [(start, end, 1/n)] with n keys active then, so a manual window can
+    take exactly the block's share of its minutes (_window_cuts)."""
     _, segs = union_minutes(intervals, segments=True)
     per = {}
     for a, b, t in sorted(intervals, key=lambda i: i[0]):
@@ -219,13 +221,14 @@ def interval_blocks(intervals, join_minutes=IDLE_MINUTES):
         if bl and (a - bl[-1]["end"]).total_seconds() < join_minutes * 60:
             bl[-1]["end"] = max(bl[-1]["end"], b)
         else:
-            bl.append({"ticket": t, "start": a, "end": b, "minutes": 0.0})
+            bl.append({"ticket": t, "start": a, "end": b, "minutes": 0.0, "shares": []})
     for a, b, keys in segs:
         share = (b - a).total_seconds() / 60 / len(keys)
         for k in keys:
             for blk in per.get(k) or []:
                 if blk["start"] <= a and b <= blk["end"]:
                     blk["minutes"] += share
+                    blk["shares"].append((a, b, 1.0 / len(keys)))
                     break
     out = []
     for bl in per.values():
@@ -367,28 +370,23 @@ def _block_wins(b):
 
 
 def _window_cuts(blocks, mwins):
-    """{block index: the minutes of that block's own share inside the manual windows `mwins`}. Parallel blocks split
-    the minutes they share (union_minutes over their allocated windows), so a manual window takes from each block
-    only its share of the window, never the raw overlap. A block's share is scaled by its minutes over its union
-    share, so time it also shared with held or pending work is not taken twice."""
-    keyed = []
-    for i, b in enumerate(blocks):
-        if b.get("ticket") and float(b.get("minutes") or 0) > 0:
-            keyed += [(s, e, i) for s, e in _block_wins(b)]
-    if not keyed:
-        return {}
-    total, segs = union_minutes(keyed, segments=True)
-    inside = {}
-    for a, z, keys in segs:
-        ov = _overlap_minutes([(a, z)], mwins)
-        if ov > 0:
+    """{block index: the minutes of that block's own share inside the manual windows `mwins`}, at most its minutes.
+    A block's share of each piece of time is its `shares` (interval_blocks: 1/n when n rows were active then, held and
+    pending rows included), so a manual window takes from each block exactly its share of the window: never the raw
+    overlap, and never time the block only had outside the window. Blocks without `shares` (built by hand) share
+    the time among themselves (union_minutes over their windows)."""
+    live = [i for i, b in enumerate(blocks) if b.get("ticket") and float(b.get("minutes") or 0) > 0]
+    shares = {i: list(blocks[i]["shares"]) for i in live if blocks[i].get("shares") is not None}
+    keyed = [(s, e, i) for i in live if i not in shares for s, e in _block_wins(blocks[i])]
+    if keyed:
+        for a, z, keys in union_minutes(keyed, segments=True)[1]:
             for k in keys:
-                inside[k] = inside.get(k, 0.0) + ov / len(keys)
+                shares.setdefault(k, []).append((a, z, 1.0 / len(keys)))
     out = {}
-    for i, v in inside.items():
-        m = float(blocks[i]["minutes"])
-        if total.get(i):
-            out[i] = min(m, v * min(1.0, m / total[i]))
+    for i, sh in shares.items():
+        v = sum(_overlap_minutes([(a, z)], mwins) * f for a, z, f in sh)
+        if v > 0:
+            out[i] = min(float(blocks[i]["minutes"]), v)
     return out
 
 
@@ -443,6 +441,36 @@ def measured_entries(blocks, manual, already=None, gross=None):
                       "lines": [], "start": m.get("start_dt"), "known": m.get("start_dt") is not None, "spans": []})
     known = sorted([i for i in items if i["known"]], key=lambda i: i["start"])
     return known + [i for i in items if not i["known"]]
+
+
+def _less_already(blocks, manual, already, unassigned_ticket=None):
+    """compose()'s manual entries without the minutes already logged in Jira that day (`already`, [(ticket,
+    minutes)]), taken off as measured_entries does: a ticket's minutes in Jira count against its tracked automatic
+    minutes first, then against its manual entries in order (one fully in Jira is dropped, one partly in is
+    shortened). The day's target already has `already` taken off, so this only keeps a logged meeting from being
+    listed again in full."""
+    import math
+    left = {}
+    for t, m in already or []:
+        left[t] = left.get(t, 0) + int(m)
+    auto = {}
+    for b in blocks:
+        t = b.get("ticket") or unassigned_ticket
+        if t in left:
+            auto[t] = auto.get(t, 0.0) + float(b.get("minutes") or 0)
+    for t, m in auto.items():
+        left[t] -= min(left[t], int(math.floor(m + 1e-6)))
+    out = []
+    for m in manual:
+        mins = int(m["minutes"])
+        take = min(max(0, mins), max(0, left.get(m["ticket"], 0)))
+        if take:
+            left[m["ticket"]] -= take
+            if mins - take <= 0:
+                continue  # already in Jira in full
+            m = dict(m, minutes=mins - take)
+        out.append(m)
+    return out
 
 
 def layout(entries, day_start="10:30", lunch=None, with_lunch=True):
@@ -569,10 +597,7 @@ def _dates(spec):
         raise ValueError("the range %s ends before it starts" % m.group(0))
     if (b - a).days >= MAX_RANGE_DAYS:
         raise ValueError("the range %s is longer than %d days" % (m.group(0), MAX_RANGE_DAYS))
-    out = []
-    while a <= b:
-        out.append(a.isoformat())
-        a += _dt.timedelta(days=1)
+    out = [(a + _dt.timedelta(days=i)).isoformat() for i in range((b - a).days + 1)]  # never steps past b (9999-12-31)
     return out, spec[m.end():].strip()
 
 
@@ -777,13 +802,17 @@ def compose(day, send_day, blocks, manual, cal, ts, already=None, correction=Fal
         note = closing_note([], {}, False, "", already) + " That covers the full %s, so there is nothing left to log." % (
             jira_dur(full_target))
         return {"kind": "message", "text": header(day, send_day, tag, correction) + "\n\n" + note, "entries": [], "note": note}
+    manual = _less_already(blocks, manual, already, unassigned_ticket)
     entries = allocate(blocks, manual, target, step, int(ts["max_entries"]), unassigned_ticket)
     if not entries:  # e.g. a weekend with only slivers of ticket time: every block rounds below one step
         return {"kind": "none", "reason": "%s (no ticket block reaches %d min)" % (kind, step)}
     auto = [e for e in entries if not e.get("manual")]
-    if padded and target % step and auto:  # a target that isn't whole steps (half of 7h 30m): the largest entry evens it
-        big = max(auto, key=lambda e: e["minutes"])
-        big["minutes"] = max(1, big["minutes"] + target - sum(e["minutes"] for e in entries))
+    off = target - sum(e["minutes"] for e in entries)
+    if padded and off:  # e.g. half of 7h 30m, or a 45m time: line: the largest entry evens the day out
+        big = max(auto, key=lambda e: e["minutes"]) if auto else None
+        if big and big["minutes"] + off >= step:  # never below one step: else the entries stay and the note says so
+            big["minutes"] += off
+            off = 0
     layout(entries, ts["day_start"], ts["lunch"], with_lunch=target > 240)
     if describe:
         describe(entries)
@@ -792,6 +821,12 @@ def compose(day, send_day, blocks, manual, cal, ts, already=None, correction=Fal
             e["desc"] = e.get("text") or e.get("desc") or ""
     label = jira_dur(full_target)
     note = closing_note(entries, tracked, padded, label, already, int(ts["stretch_note_below_minutes"]), unassigned)
+    if padded and off:
+        who = ("your time: entries stay as written, and no other entry" if any(e.get("manual") for e in entries)
+               else "no entry")
+        note = (note + " " if note else "") + (
+            "These entries come to %s, not the %s to log: %s can take the difference without going below %s."
+            % (jira_dur(target - off), jira_dur(target), who, jira_dur(step)))
     text = render_message(header(day, send_day, tag, correction), entries, note)
     return {"kind": "message", "text": text, "entries": entries, "note": note, "target": full_target,
             "tracked": {k: round(v) for k, v in tracked.items()}, "unassigned": round(unassigned), "day_kind": kind}

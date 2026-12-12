@@ -143,7 +143,7 @@ def style_examples(cfg, today=None):
         if len(out) >= STYLE_EXAMPLES_MAX:
             break
         dr = common.read_json(os.path.join(d, fn), {}) or {}
-        for e in dr.get("entries") or [] if isinstance(dr, dict) else []:
+        for e in [*(dr.get("entries") or []), *(dr.get("follow_ups") or [])] if isinstance(dr, dict) else []:
             if isinstance(e, dict) and "comment" in (e.get("edited") or []):
                 for ln in str(e.get("comment") or "").split("\n"):
                     ln = " ".join(ln.split())
@@ -483,7 +483,8 @@ class JiraWorklog:
 
     def branch_link(self, branch, repo=None):
         """(ticket, how, mine) of a work branch from branch tracking's cached records (gittrack.branch_link: your
-        /cg:branch link first, an unlink honoured; no git call), memoized while those records are unchanged."""
+        /cg:branch link first, an unlink honoured, a linked worktree's repository's records too; no git call),
+        memoized while those records are unchanged."""
         from . import gittrack
         self._attr_inputs()
         memo = self.__dict__["_attr_memo"].setdefault("links", {})
@@ -1387,8 +1388,20 @@ def _manual():
     return common.env("MCP_MANUAL") == "1"  # CLI runs the user typed: counted apart from the background budget
 
 
+def _held(lock):
+    """True while the lock file still holds `lock`'s token: a holder that looked stale (agent.LOCK_STALE_S) may have
+    been taken over by another run."""
+    try:
+        with open(lock.path, encoding="utf-8", errors="replace") as f:
+            return lock.token is not None and f.read() == lock.token
+    except OSError:
+        return False
+
+
 def _locked(wait_s, fn):
-    """fn(agent) under the agent lock: refresh and exact preview save health and caches, never beside a tick."""
+    """fn(agent) under the agent lock: refresh and exact preview save health and caches, never beside a tick. The
+    lock is `agent.lock`: a long fn refreshes it before each job and stops once _held says another run took it over;
+    such a run then saves no state, which is that other run's now."""
     from . import agent as agentmod
     lock = agentmod.Lock()
     if not lock.acquire_wait(wait_s):
@@ -1396,9 +1409,12 @@ def _locked(wait_s, fn):
     a = None
     try:
         a = agentmod.Agent()
+        a.lock = lock
         return fn(a)
     finally:
-        if a:
+        if a and not _held(lock):
+            common.log("agent", "the agent lock was taken over by another run: this run's state is not saved")
+        elif a:
             try:
                 agentmod.save_state(a)
             except Exception:

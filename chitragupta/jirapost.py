@@ -41,6 +41,8 @@ MAX_MINUTES = 16 * 60
 MAX_COMMENT = 1000
 PIN_TTL_S = 10 * 60
 MAX_POSTS = 30  # post jobs one typed command may run (plus its one read job)
+POST_BUDGET_S = 8 * 60  # one typed command starts no job after this (the skill waits 10 minutes for its report)
+_clock = time.monotonic  # the post's time budget; tests move it
 TOPUP_MIN = 5  # a follow-up entry needs at least this many minutes
 TIME_SPENT = re.compile(r"^(?:(\d{1,2})h)?\s*(?:(\d{1,3})m)?$")
 HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -147,8 +149,11 @@ def entry_hash(day, e):
 
 
 def rehash(d):
-    """Recompute every hash from the content (never trusted from the file)."""
+    """Recompute every hash from the content (never trusted from the file). The entries' order is the first parts in
+    their order, then the follow-up entries in theirs (the order a saved draft reads back in: see save)."""
     cfg = {"day_starts_at": common.load_config().get("day_starts_at")} if d.get("entries") else {}
+    ents = list(d.get("entries") or [])
+    d["entries"] = [e for e in ents if _part(e) <= 1] + [e for e in ents if _part(e) > 1]
     for e in d.get("entries") or []:
         e["time_spent"] = T.jira_dur(int(e["minutes"]))
         e["started"] = started(d["day"], e["start"], cfg)
@@ -189,19 +194,24 @@ def _rows_of(pv):
 
 
 def source_info(day, cfg, pv=None):
-    """{"source", "rows", "held", "attributed", "mode", "why"} for `day` (see source_rows). `pv`: a preview already
-    built for this day (jiraworklog.preview_view)."""
+    """{"source", "rows", "held", "attributed", "mode", "why"} for `day` (see source_rows). With attribution also
+    "gross" (each ticket's minutes before your Jira time is taken off), "windows" (each ticket's allocated windows),
+    "kept_out" (the windows of pending and held time), "jira_worklogs" (your worklogs in the evening facts) and
+    "jira_now" (_jira_now): what reconcile measures posted entries against. `pv`: a preview already built for this
+    day (jiraworklog.preview_view)."""
     from . import jiraworklog
     from . import worklogattr
     m, why = worklogattr.mode(cfg)
     if m != "off":
         pv = pv or jiraworklog.preview(day)
         att = pv.get("attribution") or {}
-        wins = {}
+        wins, kept_out = {}, []
         for r in att.get("intervals") or []:
             k = common.ticket_key(r.get("ticket"))
             if k and r.get("state") == "allocated":
                 wins.setdefault(k, []).append((r.get("start"), r.get("end")))
+            elif r.get("state") in ("pending", "held"):
+                kept_out.append((r.get("start"), r.get("end")))
         gross = None
         if isinstance(pv.get("gross"), dict):
             gross = {}
@@ -209,18 +219,35 @@ def source_info(day, cfg, pv=None):
                 k = common.ticket_key(t)
                 if k:
                     gross[k] = gross.get(k, 0) + int(v or 0)
+        rec = jiraworklog.evening_cache(day) if pv.get("facts") else {}
         return {"source": "attributed worklog", "rows": _rows_of(pv), "attributed": True, "mode": m, "why": why,
-                "held": list(att.get("held") or []), "gross": gross, "windows": wins,
-                "jira_worklogs": _facts_worklogs(day) if pv.get("facts") else []}
+                "held": list(att.get("held") or []), "gross": gross, "windows": wins, "kept_out": kept_out,
+                "jira_worklogs": [w for w in ((rec.get("facts") or {}).get("worklogs") or []) if isinstance(w, dict)],
+                "jira_now": _jira_now(rec, cfg)}
     source, rows = _legacy_rows(day, pv)
     return {"source": source, "rows": rows, "held": [], "attributed": False, "mode": m, "why": why}
 
 
-def _facts_worklogs(day):
-    """Your worklogs of `day` in the evening-facts cache the preview used: [{"ticket", "started", "minutes"}]."""
-    from . import jiraworklog
-    return [w for w in ((jiraworklog.evening_cache(day).get("facts") or {}).get("worklogs") or [])
-            if isinstance(w, dict)]
+def _jira_now(rec, cfg):
+    """When the evening facts (`rec`: jiraworklog.evening_cache) were read, and the worklogs their raw Jira answer
+    holds, with Jira's worklog ids: {"fetched": aware datetime or None, "issues": {key: {"rows": [{"id", "started",
+    "minutes", "mine"}], "complete"}}}. An issue whose answer has no worklog list is left out (an older record keeps
+    no raw answer: none); `complete`: the list is whole (Jira's `total` is given and no more than it) and every row
+    has a time."""
+    rec = rec if isinstance(rec, dict) else {}
+    raw = rec.get("raw") if isinstance(rec.get("raw"), dict) else {}
+    issues = {}
+    for iss in raw.get("issues") or []:
+        wl = iss.get("worklog") if isinstance(iss, dict) else None
+        k = common.ticket_key(iss.get("key")) if isinstance(wl, dict) else None
+        if not k or not isinstance(wl.get("worklogs"), list):
+            continue
+        got = parse_existing({"worklogs": wl["worklogs"]}, cfg)
+        rows = [dict(w, minutes=int(round(w["seconds"] / 60))) for w in got if isinstance(w["seconds"], int)]
+        total = wl.get("total")
+        issues[k] = {"rows": rows, "complete": len(rows) == len(wl["worklogs"]) and isinstance(total, int) and
+                     not isinstance(total, bool) and total <= len(wl["worklogs"])}
+    return {"fetched": common.parse_ts(rec.get("fetched_at")), "issues": issues}
 
 
 def _legacy_rows(day, pv=None):
@@ -307,17 +334,35 @@ def build(day, cfg, rows=None, source=None, info=None):
 
 
 def load(day):
+    """The saved draft of `day` (its follow-up entries merged back after the first parts), or None."""
     d = common.read_json(draft_path(day), None)
     if not isinstance(d, dict) or d.get("day") != day or not isinstance(d.get("entries"), list):
         return None
+    fu = d.pop("follow_ups", None)
+    if isinstance(fu, list):
+        d["entries"] = d["entries"] + [e for e in fu if isinstance(e, dict)]
     try:
         return rehash(d)
     except (KeyError, TypeError, ValueError):
         return None
 
 
+def _on_disk(d):
+    """The draft as it is written: `entries` holds the first parts only, exactly as older versions read them; the
+    follow-up entries (part 2 and up) are apart in `follow_ups`, which older versions don't read. An older version
+    keys a draft's entries by ticket, so a follow-up among them would replace the posted first part and be posted as
+    the ticket's whole day again; this way it sees the posted entry, and a save of its own only drops `follow_ups`
+    (this version builds them again from the ledger)."""
+    x = dict(d, entries=[e for e in d.get("entries") or [] if _part(e) <= 1])
+    x.pop("follow_ups", None)
+    fu = [e for e in d.get("entries") or [] if _part(e) > 1]
+    if fu:
+        x["follow_ups"] = fu
+    return x
+
+
 def save(d):
-    common.write_json(draft_path(d["day"]), rehash(d))
+    common.write_json(draft_path(d["day"]), _on_disk(rehash(d)))
     return d
 
 
@@ -338,12 +383,16 @@ def ensure(day, cfg, rebuild=False, pv=None):
     if old and not rebuild and new["hash"] == old["hash"]:
         keep = ("held", "rules", "blocked", "kept_edits", "estimate_note", "edits", "posted_notes", "source",
                 "lines_held_back")
-        if any(new.get(k) != old.get(k) for k in keep):
-            return save(new)  # only what was kept out changed: the same entries, the same hash
+        if any(new.get(k) != old.get(k) for k in keep) or _basis(new) != _basis(old):
+            return save(new)  # only what was kept out (or what a post would record) changed: the same hash
         return old
     if old:
-        common.write_json(common.hp("data", "jira", "worklog-drafts", day + ".prev.json"), old)
+        common.write_json(common.hp("data", "jira", "worklog-drafts", day + ".prev.json"), _on_disk(old))
     return save(new)
+
+
+def _basis(d):
+    return [(entry_id(e), [e.get(f) for f in BASIS]) for e in d.get("entries") or []]
 
 
 def _legacy_stale(day, old, cfg):
@@ -371,6 +420,12 @@ def ensure_range(days, cfg, rebuild=False):
 
 FROZEN = ("posted", "skipped-duplicate", "pending", "unknown", "failed")  # statuses that may be in Jira
 POSTED = ("posted", "skipped-duplicate")
+# What a postable entry stands for, kept on the draft entry (never hashed) and recorded with its post (optional
+# ledger fields; records without them read as before): `measured` the rules' own minutes for it (before your edits,
+# after _cap), `windows` its ticket's time then ([[start, end]]: allocated windows and `time:` lines with a start),
+# `kept_out` the windows of the day's pending and held time then (only when you raised it above `measured`).
+BASIS = ("measured", "windows", "kept_out")
+FACTS_LAG = _dt.timedelta(minutes=5)  # evening facts this much after a post may say it is gone from Jira
 _EDIT_FIELDS = {"time": "minutes", "start": "start", "comment": "comment"}
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 
@@ -463,13 +518,13 @@ def reconcile(old, fresh, info=None):
     ticket the rules give no time now leaves the entries even when you edited it: your edit is kept (`edits`, listed
     under `kept_edits`) and comes back with the ticket's time.
 
-    With Jira-aware attribution (`info` from source_info: the ticket's gross minutes, its allocated windows and your
-    worklogs in the evening facts):
-    - a ticket with an entry in Jira gets a follow-up entry (part 2, 3 …) for its measured time since: its gross
-      minutes less what the ledger has in Jira for it that day and less your own other worklogs on it that day; at
-      least TOPUP_MIN minutes, starting at its first allocated minute after the posted window;
-    - when the rules now give a posted ticket less than it holds in Jira, that surplus is not offered again on another
-      ticket: it comes off the postable entries, largest first, and `posted_notes` says so (_cap).
+    With Jira-aware attribution (`info` from source_info: the tickets' gross minutes and windows, the time kept out of
+    Jira, and your worklogs in the evening facts), what a posted ticket's entries stand for is read from the ledger
+    (_posted), and the rules deciding the day again are measured against that, never against an edited figure:
+    - time on it beyond what its posts cover becomes a follow-up entry (part 2, 3 …: _follow_up);
+    - time its posts hold that the rules now give another ticket is never offered again there (_cap), and
+      `posted_notes` says so; time that left it for no other ticket is only noted;
+    - each postable entry keeps what a post of it would stand for (BASIS), and the post records it.
     With attribution off a ticket gets one entry a day; time measured after it was posted is only noted.
     -> a new draft (hashes recomputed)."""
     info = info or {}
@@ -483,7 +538,7 @@ def reconcile(old, fresh, info=None):
     dropped = list(old.get("dropped") or [])
     edits = _edits_of(old)
     gross = info.get("gross") if isinstance(info.get("gross"), dict) else None
-    out, notes, kept, frozen, busy = [], [], [], {}, []
+    out, notes, kept = [], [], []
     held = {h.get("ticket"): h for h in fresh.get("held") or [] if h.get("ticket")}
 
     def is_frozen(k, p):
@@ -493,36 +548,31 @@ def reconcile(old, fresh, info=None):
     for k in list(fresh_by) + [e["issue_key"] for e in old_entries] + sorted(k for k, p in groups if is_frozen(k, p)):
         if k not in order:
             order.append(k)
+    posts = {}
     for key in order:
-        f = fresh_by.get(key)
         parts = sorted(p for k, p in groups if k == key and is_frozen(k, p))
         if parts:
-            posted, end, sized = 0, None, True
-            for p in parts:
+            posts[key] = _posted(key, parts, groups, old_by, info, day, cfg)
+    covered = _merge_wins([w for pk in posts.values() for w in pk["blocks"] + (pk["windows"] or [])])
+    for key in order:
+        f = fresh_by.get(key)
+        pk = posts.get(key)
+        if pk:
+            for p in pk["parts"]:
                 g, o = groups[(key, p)], old_by.get(entry_id(key, p))
                 if o:
                     out.append(dict(o))
                 elif entry_id(key, p) not in dropped and g.get("started") and g.get("last_minutes"):
                     out.append(_from_ledger(key, p, g))  # not in the saved draft: as the ledger has it
-                held_in_jira = max(g["minutes"], int((o or {}).get("minutes") or 0))
-                sized = sized and held_in_jira > 0  # a part of unknown size: no follow-up can be measured against it
-                posted += held_in_jira
-                st = common.parse_ts(g.get("started") or (o or {}).get("started"))
-                mins = g["last_minutes"] if g.get("started") else int((o or {}).get("minutes") or 0)
-                if st and mins:
-                    busy.append((st, st + _dt.timedelta(minutes=mins)))
-                if st and (end is None or st + _dt.timedelta(minutes=mins) > end):
-                    end = st + _dt.timedelta(minutes=mins)
-            frozen[key] = posted
-            if attributed and sized:
-                t = _follow_up(day, key, max(parts) + 1, f, posted, end, [old_by.get(entry_id(key, p)) for p in parts],
-                               gross, info, groups, edits, dropped, cfg)
+            if attributed and pk["sized"]:
+                t = _follow_up(day, key, max(pk["parts"]) + 1, f, pk, [old_by.get(entry_id(key, p)) for p in pk["parts"]],
+                               gross, info, groups, edits, dropped, cfg, covered)
                 if t:
                     out.append(t)
-            elif f and f["minutes"] > posted:
+            elif f and f["minutes"] > pk["posted"]:
                 notes.append("%s: %s more than its entry in Jira. With Jira-aware attribution off, Chitragupta posts one "
                              "entry per ticket a day: add the rest in Jira yourself" % (
-                                 key, T.jira_dur(f["minutes"] - posted)))
+                                 key, T.jira_dur(f["minutes"] - pk["posted"])))
             continue
         if key in dropped:
             continue
@@ -534,6 +584,8 @@ def reconcile(old, fresh, info=None):
                     key, ", ".join(sorted(ed)), key, " (%s: %s)" % (h["state"], h["reason"]) if h else ""))
             continue
         e = {k: f[k] for k in ("issue_key", "minutes", "start", "comment")}
+        if attributed:
+            e["_rules"] = f["minutes"]
         for fld, val in ed.items():
             e[_EDIT_FIELDS[fld]] = val
         if f.get("needs_comment") and "comment" not in ed:
@@ -541,8 +593,12 @@ def reconcile(old, fresh, info=None):
         if ed:
             e["edited"] = sorted(ed)
         out.append(e)
-    if attributed and frozen:
-        _cap(out, frozen, gross, fresh_by, groups, day, notes, busy, info, cfg)
+    if attributed and posts:
+        _cap(out, posts, gross, fresh_by, groups, day, notes, info, cfg, covered)
+    for e in out:
+        r = e.pop("_rules", None)
+        if r is not None:
+            _set_basis(e, r, day, info, cfg)
     edits = {k: v for k, v in edits.items() if not is_frozen(*parse_entry_id(k))}
     d = dict(fresh, entries=out, dropped=dropped)
     d.pop("edits", None)
@@ -570,30 +626,143 @@ def _from_ledger(key, part, g):
     return e
 
 
-def _follow_up(day, key, part, f, posted, end, olds, gross, info, groups, edits, dropped, cfg):
-    """The follow-up entry (part `part`) of `key`, whose earlier parts hold `posted` minutes in Jira (or may), or
-    None. Its minutes: the ticket's gross minutes less `posted` less your own other worklogs on it that day (the
-    evening facts' worklogs that match no ledger record), when at least TOPUP_MIN. Its comment: the fresh description
-    sentences the posted parts don't already have (none: it needs one)."""
+def _rec_basis(g, field):
+    """`field` of a ledger group's latest record that has it (among its posted records when it has any), else None."""
+    recs = g.get("recs") or []
+    for r in reversed([r for r in recs if r.get("status") in POSTED] or recs):
+        if r.get(field) is not None:
+            return r[field]
+    return None
+
+
+def _wins_of(val):
+    """Recorded windows [[start, end], …] -> merged [(start, end)]; None when not recorded or unreadable."""
+    if not isinstance(val, list):
+        return None
+    out = []
+    for w in val:
+        ok = isinstance(w, (list, tuple)) and len(w) == 2 and all(isinstance(x, str) for x in w)
+        s, z = (common.parse_ts(w[0]), common.parse_ts(w[1])) if ok else (None, None)
+        if not s or not z:
+            return None
+        out.append((s, z))
+    return _merge_wins(out)
+
+
+def _iso_wins(pairs):
+    out = []
+    for a, b in pairs or []:
+        s, z = common.parse_ts(a), common.parse_ts(b)
+        if s and z and z > s:
+            out.append((s, z))
+    return _merge_wins(out)
+
+
+def _wins_json(wins):
+    return [[s.isoformat(timespec="seconds"), z.isoformat(timespec="seconds")] for s, z in wins]
+
+
+def _mins(wins):
+    return int(round(sum((z - s).total_seconds() for s, z in wins) / 60))
+
+
+def _overlap(a, b):
+    """The common part of two merged window lists."""
+    return sorted((max(s, bs), min(z, bz)) for s, z in a for bs, bz in b if min(z, bz) > max(s, bs))
+
+
+def _first_free(wins, covered):
+    """The first minute of `wins` (sorted) outside `covered` (merged), else None."""
+    for s, z in wins:
+        t = s
+        for bs, bz in covered:
+            if bs <= t < bz:
+                t = bz
+        if t < z:
+            return t
+    return None
+
+
+def _posted(key, parts, groups, old_by, info, day, cfg):
+    """What `key`'s entries in Jira (or that may be) stand for: the model behind _follow_up and _cap. Per part, from
+    the ledger: P its minutes there (as sent: each posted worklog once; an unresolved part its largest try), M the
+    rules' own minutes for it when it was posted (`measured`: your edit left out; a record without it: P), J its
+    worklogs' minutes as the latest evening facts read them (_in_jira; when they can't say: P), W the windows of
+    time it stood for (`windows`; a record without them: unknown).
+    -> {"parts", "posted": ΣP, "covers": Σmax(P, M, J), the time its posts cover (a follow-up is the ticket's time
+    beyond it), "rules": Σmin(P, M, J), the rules' time it holds in Jira (a surplus is measured from it), "raised":
+    Σmax(0, min(P, J) - M), your raise still in Jira, "jira": ΣJ, "windows": merged W (None when a part's are
+    unknown), "startless": the part of `rules` no window holds (`time:` lines without a start), "kept_out": the
+    windows of time kept out of Jira when a raised part was posted, "blocks": each worklog's (start, end) in Jira,
+    "end": the latest end, "sized": every part's size is known, "other": your own other worklogs on it that day}."""
+    now = _in_jira(key, groups, info, day, cfg)
+    pk = {"parts": parts, "posted": 0, "covers": 0, "rules": 0, "raised": 0, "jira": 0, "windows": [], "kept_out": [],
+          "blocks": [], "end": None, "sized": True, "startless": 0, "other": now["other"]}
+    for p in parts:
+        g, o = groups[(key, p)], old_by.get(entry_id(key, p))
+        P = max(g["minutes"], int((o or {}).get("minutes") or 0))
+        m = _rec_basis(g, "measured")
+        M = int(m) if isinstance(m, (int, float)) and not isinstance(m, bool) and m >= 0 else P
+        J = now["parts"].get(p)
+        J = P if J is None else J
+        pk["sized"] = pk["sized"] and P > 0  # a part of unknown size: no follow-up can be measured against it
+        pk["posted"] += P
+        pk["covers"] += max(P, M, J)
+        pk["rules"] += min(P, M, J)
+        pk["raised"] += max(0, min(P, J) - M)
+        pk["jira"] += J
+        w = _wins_of(_rec_basis(g, "windows"))
+        pk["windows"] = None if w is None or pk["windows"] is None else pk["windows"] + w
+        if min(P, J) > M:
+            pk["kept_out"] += _wins_of(_rec_basis(g, "kept_out")) or []
+        st = common.parse_ts(g.get("started") or (o or {}).get("started"))
+        mins = g["last_minutes"] if g.get("started") else int((o or {}).get("minutes") or 0)
+        if st and mins:
+            pk["blocks"].append((st, st + _dt.timedelta(minutes=mins)))
+        if st and (pk["end"] is None or st + _dt.timedelta(minutes=mins) > pk["end"]):
+            pk["end"] = st + _dt.timedelta(minutes=mins)
+    if pk["windows"] is not None:
+        pk["windows"] = _merge_wins(pk["windows"])
+        pk["startless"] = max(0, pk["rules"] - _mins(pk["windows"]))
+    pk["kept_out"] = _merge_wins(pk["kept_out"])
+    return pk
+
+
+def _set_basis(e, rules, day, info, cfg):
+    """BASIS of a postable entry: what a post of it stands for (post() records it with the post)."""
+    e["measured"] = max(0, int(rules))
+    e["windows"] = _wins_json(_merge_wins(_windows(day, e["issue_key"], info, cfg)))
+    if e["minutes"] > e["measured"]:
+        e["kept_out"] = _wins_json(_iso_wins(info.get("kept_out")))
+    else:
+        e.pop("kept_out", None)
+
+
+def _follow_up(day, key, part, f, pk, olds, gross, info, groups, edits, dropped, cfg, covered):
+    """The follow-up entry (part `part`) of `key`, whose earlier parts are in Jira or may be (`pk`: _posted), or None.
+    Its minutes: the ticket's time beyond what those parts cover: its gross minutes now, less your own other worklogs
+    on it that day, less Σmax(P, M, J) (so time you took off an entry before posting it, or rounded away, never comes
+    back as new time, and a raise of yours counts in full), when at least TOPUP_MIN. It starts at the ticket's first
+    minute not in `covered` (the posted worklogs and the windows they stood for: before or after them), else right
+    after its posted window. Its comment: the fresh description sentences the posted parts don't already have (none:
+    it needs one). Only a drop of this entry itself (KEY#n) leaves it out: a dropped first part that may be in Jira
+    still counts as posted, and later time on the ticket is still offered."""
     eid = entry_id(key, part)
-    if key in dropped or eid in dropped:
+    if eid in dropped:
         return None
     g_min = (gross.get(key, 0) if gross is not None else int((f or {}).get("minutes") or 0))
-    left = int(g_min) - int(posted) - _other_minutes(key, groups, info)
+    left = int(g_min) - int(pk["other"]) - int(pk["covers"])
     if left < TOPUP_MIN:
         return None
-    wins = _windows(day, key, info, cfg)
-    at = end
-    if end is not None:
-        after = [max(s, end) for s, e in wins if e > end]
-        at = min(after) if after else end
+    at = _first_free(_windows(day, key, info, cfg), covered) or pk["end"]
     start = common.hhmm(at.astimezone()) if at else ((f or {}).get("start") or "10:30")
     done = set()
     for o in olds:
         done.update(_sentences((o or {}).get("comment")))
     new = [x for x in _sentences((f or {}).get("comment")) if x not in done]
     comment = " ".join(dict.fromkeys(new))[:MAX_COMMENT]
-    e = {"issue_key": key, "part": part, "minutes": min(left, MAX_MINUTES), "start": start, "comment": comment}
+    e = {"issue_key": key, "part": part, "minutes": min(left, MAX_MINUTES), "start": start, "comment": comment,
+         "_rules": min(left, MAX_MINUTES)}
     ed = edits.get(eid) or {}
     for fld, val in ed.items():
         e[_EDIT_FIELDS[fld]] = val
@@ -619,73 +788,204 @@ def _windows(day, key, info, cfg):
     return sorted(wins)
 
 
-def _other_minutes(key, groups, info):
-    """Minutes of your own worklogs on `key` in the evening facts that are none of Chitragupta's posts (a ledger
-    record of the same start, to the minute, and the same time)."""
+def _in_jira(key, groups, info, day, cfg):
+    """Your worklogs on `key` that day as the latest evening facts read them (`jira_now`: the raw answer with worklog
+    ids when it has the issue, else the facts' worklogs), matched to Chitragupta's posts of it: a worklog is a post's
+    when it has the post's worklog id; else when it has a post's start, to the minute, and its time; else, for a
+    posted part in facts read at least FACTS_LAG after it, its start alone (its time was changed in Jira).
+    -> {"other": minutes of the rest (your own other worklogs that day), "parts": {part: its minutes in Jira now, or
+    None when the facts can't say}}. A posted part none of whose worklogs is found counts 0 only when the issue's
+    list is complete and has ids; an unresolved part is never read from the facts (it stays as it may be)."""
+    jn = info.get("jira_now") or {}
+    fetched, iss = jn.get("fetched"), (jn.get("issues") or {}).get(key)
+    if iss is not None:
+        lo, hi = common.day_bounds(day, cfg or {})
+        rows = [{"id": r.get("id") or "", "at": r.get("started"), "m": r["minutes"], "mine": r.get("mine") is not False,
+                 "today": r.get("mine") is True and r.get("started") is not None and lo <= r["started"] < hi}
+                for r in iss["rows"]]
+    else:
+        rows = [{"id": "", "at": common.parse_ts(w.get("started")), "m": int(w.get("minutes") or 0), "mine": True,
+                 "today": True} for w in info.get("jira_worklogs") or [] if common.ticket_key(w.get("ticket")) == key]
     recs = []
-    for (k, _p), g in groups.items():
+    for (k, p), g in sorted(groups.items()):
         if k == key:
-            recs += [(common.parse_ts(r.get("started")), _rec_minutes(r)) for r in g.get("recs") or []]
-    used, other = set(), 0
-    for w in info.get("jira_worklogs") or []:
-        if common.ticket_key(w.get("ticket")) != key:
+            recs += [{"p": p, "state": g["state"], "st": common.parse_ts(r.get("started")), "m": _rec_minutes(r),
+                      "id": str(r.get("worklog_id") or ""), "at": common.parse_ts(r.get("at")),
+                      "posted": r.get("status") in POSTED, "row": None} for r in g.get("recs") or []]
+    claimed = set()
+
+    def fresh(rc):
+        return bool(fetched and rc["at"] and fetched >= rc["at"] + FACTS_LAG)
+
+    def same(rc, w, minutes):
+        return w["mine"] and rc["st"] and w["at"] and abs((rc["st"] - w["at"]).total_seconds()) < 60 and \
+            (not minutes or rc["m"] == w["m"])
+
+    for rc in recs:  # by worklog id (several records may name one worklog)
+        rc["row"] = next((i for i, w in enumerate(rows) if rc["id"] and w["id"] == rc["id"]), None)
+        if rc["row"] is not None:
+            claimed.add(rc["row"])
+    for minutes, ok in ((True, lambda rc: True), (False, lambda rc: rc["posted"] and fresh(rc))):
+        for rc in recs:
+            if rc["row"] is None and ok(rc):
+                rc["row"] = next((i for i, w in enumerate(rows) if i not in claimed and same(rc, w, minutes)), None)
+                if rc["row"] is not None:
+                    claimed.add(rc["row"])
+    parts = {}
+    has_ids = bool(iss) and (not iss["rows"] or any(w["id"] for w in rows))
+    for p in sorted({rc["p"] for rc in recs}):
+        prs = [rc for rc in recs if rc["p"] == p]
+        if prs[0]["state"] != "posted" or not all(fresh(rc) for rc in prs):
+            parts[p] = None
             continue
-        at, m = common.parse_ts(w.get("started")), int(w.get("minutes") or 0)
-        hit = next((i for i, (s, rm) in enumerate(recs) if i not in used and s and at and
-                    abs((s - at).total_seconds()) < 60 and rm == m), None)
-        if hit is None:
-            other += m
-        else:
-            used.add(hit)
-    return other
+        tot, seen = 0, set()
+        for rc in prs:
+            if not rc["posted"] or rc["row"] in seen:
+                continue
+            if rc["row"] is None:
+                if not (has_ids and iss["complete"] and rc["id"] and rc["id"] != "?"):
+                    tot = None  # not found, and the facts can't say it is gone
+                    break
+                continue  # gone from Jira
+            seen.add(rc["row"])
+            tot += rows[rc["row"]]["m"]
+        parts[p] = tot
+    return {"other": sum(w["m"] for i, w in enumerate(rows) if i not in claimed and w["today"]), "parts": parts}
 
 
-def _cap(out, frozen, gross, fresh_by, groups, day, notes, busy=(), info=None, cfg=None):
-    """The day's postable plus posted minutes never exceed what the rules measure now: when a posted ticket holds more
-    in Jira than its fresh gross minutes, the rules gave that time to other tickets, so the surplus comes off the
-    postable entries, largest first (a time you set yourself too: it may predate the move; your edit comes back when
-    the surplus goes). An entry cut this way starts at its first minute outside the windows already in Jira (`busy`),
-    else right after the posted window its start falls in, unless you set its start."""
+def _cap(out, posts, gross, fresh_by, groups, day, notes, info, cfg, covered):
+    """Time already in Jira is never offered again on another ticket (`posts`: _posted of each posted ticket).
+    - A posted ticket's surplus is the rules' time its posts hold in Jira (`rules`) plus your own other worklogs on it,
+      beyond the minutes the rules give it now (at most `rules`): that time left it. The windows its posts stood for
+      say where it went: it lands on the tickets that hold those minutes now, each up to its overlap, earliest first.
+      It comes off that ticket's postable entry (held back), and a posted ticket takes it as time of its own already
+      in Jira, so its own surplus grows and moves on the same way. What lands on no ticket left for none (it is held,
+      pending, removed with `untime:`, or not measured now): it is only noted, nothing else is held back for it.
+    - The earlier rule (the surplus comes off the postable entries, largest first) stays for what no window can
+      place: every surplus of a ticket with a part posted before its windows were recorded, and the rules' time its
+      posts hold that no window held (`time:` lines without a start).
+    - A raise of yours (a posted time above the rules' minutes then) is not the rules' time: it holds nothing back,
+      except that time kept out of Jira when you posted it (pending or held) that another ticket holds now is held
+      back from that ticket, up to your raise.
+    An entry cut this way keeps its `measured` less the cut (your edit stays as you gave it, and counts again once
+    the surplus is gone) and starts at its first minute outside `covered` (the posted worklogs and the windows they
+    stood for), else right after the posted window its start falls in, unless you set its start."""
     pool = [e for e in out if not frozen_entry(day, e, groups)]
-    cut = []
-    for key in sorted(frozen):
-        have = gross.get(key, 0) if gross is not None else int((fresh_by.get(key) or {}).get("minutes") or 0)
-        need = int(frozen[key]) - int(have)
-        taken = []
-        while need > 0:
+    mine = {}
+    for e in pool:
+        mine.setdefault(e["issue_key"], []).append(e)
+    tickets = {common.ticket_key(k) for k in info.get("windows") or {}} | set(mine) | set(posts) | {
+        common.ticket_key(r.get("ticket")) for r in info.get("rows") or [] if r.get("manual")}
+    tickets = sorted(t for t in tickets if t)
+    now = {x: _merge_wins(_windows(day, x, info, cfg)) for x in tickets}
+    other = {k: posts[k]["other"] for k in posts}
+    have = {k: int((gross.get(k, 0) if gross is not None else (fresh_by.get(k) or {}).get("minutes")) or 0)
+            for k in posts}
+    landed, done, used, cut = dict.fromkeys(posts, 0), dict.fromkeys(posts, 0), {}, []
+    rep = {k: {"held": {}, "claimed": {}, "lost": 0, "from": {}} for k in posts}
+
+    def take(e, n, by, kind):
+        e["minutes"] -= n
+        e["_rules"] = max(0, int(e.get("_rules") or 0) - n)
+        rep[by][kind][entry_id(e)] = rep[by][kind].get(entry_id(e), 0) + n
+        cut.append(e)
+
+    def land(by, t, wins, kind):
+        """Up to t minutes of `by`'s time in Jira, lying in `wins`, placed on the tickets that hold those minutes now
+        -> the minutes placed."""
+        spots = []
+        for x in tickets:
+            ov = _overlap(wins, now[x]) if x != by else []
+            n = _mins(ov) - used.get((kind, by, x), 0)
+            if n > 0:
+                spots.append((ov[0][0], x, n))
+        placed = 0
+        for _at, x, n in sorted(spots):
+            n = min(n, t - placed)
+            if n <= 0:
+                break
+            used[(kind, by, x)] = used.get((kind, by, x), 0) + n
+            rest = n
+            for e in sorted(mine.get(x) or [], key=lambda e: (-e["minutes"], entry_id(e))):
+                c = min(e["minutes"], rest)
+                if c > 0:
+                    take(e, c, by, kind)
+                    rest -= c
+            if x in posts:
+                landed[x] += n
+                rep[x]["from"][by] = rep[x]["from"].get(by, 0) + n
+            placed += n
+        return placed
+
+    def largest(by, t):  # the earlier rule
+        while t > 0:
             live = [e for e in pool if e["minutes"] > 0]
             if not live:
                 break
             e = min(live, key=lambda x: (-x["minutes"], entry_id(x)))
-            t = min(e["minutes"], need)
-            e["minutes"] -= t
-            need -= t
-            taken.append("%s of %s" % (T.jira_dur(t), entry_id(e)))
-            cut.append(e)
-        if taken:
-            notes.append("%s: %s is in Jira, but the rules now give it %s; that time is not offered again on another "
-                         "ticket (held back: %s). If it belongs to another ticket, change the worklog in Jira "
-                         "yourself" % (key, T.jira_dur(int(frozen[key])), T.jira_dur(int(have)) if have else "none",
-                                       ", ".join(taken)))
+            c = min(e["minutes"], t)
+            take(e, c, by, "held")
+            t -= c
+
+    for k in sorted(posts):  # your raises: time kept out then that another ticket holds now
+        if posts[k]["raised"] > 0 and posts[k]["kept_out"]:
+            land(k, posts[k]["raised"], posts[k]["kept_out"], "claimed")
+    for _round in range(2 * len(posts) + 1):
+        moved = False
+        for k in sorted(posts):
+            pk = posts[k]
+            s = min(pk["rules"] + landed[k], max(0, pk["rules"] + other[k] + landed[k] - have[k])) - done[k]
+            if s <= 0:
+                continue
+            moved, done[k] = True, done[k] + s
+            if pk["windows"] is None:
+                largest(k, s)
+                continue
+            s -= land(k, s, pk["windows"], "held")
+            n = min(s, pk["startless"])
+            if n > 0:
+                pk["startless"] -= n
+                largest(k, n)
+            rep[k]["lost"] += s - n
+        if not moved:
+            break
+    for k in sorted(posts):
+        pk, r = posts[k], rep[k]
+        if done[k] > 0:
+            own = " (%s of it your own worklogs)" % T.jira_dur(other[k]) if other[k] else ""
+            if r["from"]:
+                own += ", and %s of its time now is in Jira on %s" % (
+                    T.jira_dur(sum(r["from"].values())), ", ".join(sorted(r["from"])))
+            txt = "%s: %s is in Jira%s, but the rules now give it %s" % (
+                k, T.jira_dur(pk["jira"] + other[k]), own, T.jira_dur(have[k]) if have[k] else "none")
+            if done[k] > r["lost"]:
+                txt += "; that time is not offered again on another ticket"
+                if r["held"]:
+                    txt += " (held back: %s)" % _taken(r["held"])
+            if r["lost"]:
+                txt += "; %s of it is on no other entry now (held, pending, removed or not measured), so nothing " \
+                       "else is held back for it" % T.jira_dur(r["lost"])
+            txt += (". If it belongs to another ticket, change the worklog in Jira yourself" if done[k] > r["lost"]
+                    else ". If it isn't %s's work, change or delete the worklog in Jira yourself" % k)
+            notes.append(txt)
+        if r["claimed"]:
+            notes.append("%s: you posted %s more than the rules measured then, and time kept out of Jira then (pending "
+                         "or held) is another ticket's now; that much is not offered again (held back: %s)" % (
+                             k, T.jira_dur(pk["raised"]), _taken(r["claimed"])))
     out[:] = [e for e in out if e["minutes"] > 0 or frozen_entry(day, e, groups)]
-    taken_in = _merge_wins(busy)
-    for e in cut:
+    for e in {id(e): e for e in cut}.values():
         if e["minutes"] <= 0 or "start" in (e.get("edited") or []):
             continue
-        at = None
-        for s, z in _windows(day, e["issue_key"], info or {}, cfg or {}):
-            t = s
-            for bs, bz in taken_in:
-                if bs <= t < bz:
-                    t = bz
-            if t < z:
-                at = t
-                break
+        at = _first_free(_windows(day, e["issue_key"], info, cfg), covered)
         if at is None:  # every window of its own is already in Jira: right after the posted window it starts in
-            t = _when(day, e.get("start"), cfg or {})
-            at = next((bz for bs, bz in taken_in if t and bs <= t < bz), None)
+            t = _when(day, e.get("start"), cfg)
+            at = next((bz for bs, bz in covered if t and bs <= t < bz), None)
         if at is not None:
             e["start"] = common.hhmm(at.astimezone())
+
+
+def _taken(d):
+    return ", ".join("%s of %s" % (T.jira_dur(n), eid) for eid, n in d.items())
 
 
 def _merge_wins(wins):
@@ -965,14 +1265,23 @@ def post_one(e, cfg, health):
     return "posted", wid, ""
 
 
+def _tries(g):
+    """The ledger records behind a ledger_groups() entry, compared to see whether another run wrote one meanwhile."""
+    return {(r.get("hash"), r.get("status"), r.get("at")) for r in (g or {}).get("recs") or []}
+
+
 def post(args, gate=None, wait_s=60):
     """`cli worklog post`: args {"from", "to", "hash"} exactly as typed (safety.approval.parse_post_args).
     -> {"ok", "error", "results": [{day, issue_key, entry, time_spent, started, status, worklog_id, why}]}.
     status: posted | skipped-already-posted (ledger) | skipped-duplicate (already in Jira) | needs-description (no
     comment yet: nothing sent) | unknown (sent, Jira's answer lost: unresolved) | failed (its `why` starts "not sent"
-    when nothing reached Jira). More than MAX_POSTS entries to post: refused before any job."""
+    when nothing reached Jira). More than MAX_POSTS entries to post: refused before any job. No job starts once
+    POST_BUDGET_S has passed since the command started or another run has taken over the agent lock; the entries not
+    started get no ledger record (an unresolved one stays unknown), and each entry's ledger records are read again
+    right before its post, so one another run posted or tried meanwhile is not sent."""
     from . import jiraworklog
     from .safety import approval
+    t0 = _clock()
     cfg = common.load_config()
     st = state(cfg)
     if st != "on":
@@ -1028,26 +1337,51 @@ def post(args, gate=None, wait_s=60):
             return {"ok": False, "results": [], "error": "this command would post %d entries and one command posts at "
                                                          "most %d: review fewer days with /cg:worklog --from <day> --to "
                                                          "<day> and type the command it shows" % (len(todo), MAX_POSTS)}
+
+        def halt():
+            """Why this run starts no more jobs, else None (the lock is then refreshed, so a run that is alive never
+            looks stale to another: one job ends well within agent.LOCK_STALE_S)."""
+            if a.lock is not None:
+                if not jiraworklog._held(a.lock):
+                    return "another Chitragupta run took over the agent lock"
+                a.lock.refresh()
+            if _clock() - t0 >= POST_BUDGET_S:
+                return "this command's time ran out (it starts entries for up to %d minutes)" % (POST_BUDGET_S // 60)
+            return None
+
         keys = sorted({e["issue_key"] for _, e, _ in todo})
-        try:
-            existing = read_existing(keys, cfg, a.health)
-        except mcpjobs.JobError as ex:
-            existing, err = {}, "could not read the existing worklogs: %s" % str(ex)[:160]
-        else:
-            err = "could not read the existing worklogs of this issue"
+        stop, existing, err = halt(), {}, ""
+        if not stop:
+            try:
+                existing = read_existing(keys, cfg, a.health)
+            except mcpjobs.JobError as ex:
+                err = "could not read the existing worklogs: %s" % str(ex)[:160]
+            else:
+                err = "could not read the existing worklogs of this issue"
         for r, e, day in todo:
-            g = groups[day].get((e["issue_key"], _part(e))) or {}
+            gk = (e["issue_key"], _part(e))
+            g = groups[day].get(gk) or {}
             unresolved = g.get("state") == "unresolved"
-            if e["issue_key"] not in existing:  # unchecked for duplicates: never posted blind
+            stop = stop or halt()
+            if stop or e["issue_key"] not in existing:  # not started, or unchecked for duplicates: never posted blind
+                why = stop or err  # either way no ledger record: an entry never started is not frozen
                 if unresolved and g.get("status") in ("pending", "unknown"):
-                    r.update(status="unknown", why=err)
+                    r.update(status="unknown", why=why)
                 else:
-                    r.update(status="failed", why="not sent: %s; nothing reached Jira, type the command again later" % err)
+                    r.update(status="failed", why="not sent: %s; nothing reached Jira, type the command again later" % why)
+                continue
+            now = ledger_groups(day).get(gk) or {}  # read again: another run may have posted or tried it meanwhile
+            if now.get("state") == "posted":
+                r.update(status="skipped-already-posted", worklog_id=now.get("worklog_id") or "")
+                continue
+            if _tries(now) != _tries(g):
+                r.update(status="unknown", why="another post of this entry ran meanwhile")
                 continue
             dup = duplicate_of(e, existing[e["issue_key"]])
             base = {"day": day, "issue_key": e["issue_key"], "time_spent": e["time_spent"], "started": e["started"]}
             if _part(e) > 1:
                 base["part"] = _part(e)
+            base.update((f, e[f]) for f in BASIS if e.get(f) is not None)  # what this post stands for (reconcile)
             if dup:
                 r.update(status="skipped-duplicate", worklog_id=dup)
                 _ledger_put(e["hash"], dict(base, status="skipped-duplicate", worklog_id=dup))

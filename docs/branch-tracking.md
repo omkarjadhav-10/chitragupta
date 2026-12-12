@@ -115,6 +115,11 @@ wrong one, `/cg:branch link` moves that branch's time once the background agent 
 `/cg:check`). It doesn't change the ticket a turn's findings and notes are filed under, and a base, release or
 detached branch names no ticket.
 
+A link or unlink made under the repository's name covers every worktree of it: work in a linked worktree reads the
+worktree folder's own records and its repository's (found from the worktree's `.git` file, without running git). A
+link under the worktree's own name comes first, and an unlink under either name rules that ticket out. The
+`/cg:branch link` line the worklog suggests names the repository. Two separate clones stay separate.
+
 ### Where a branch came from
 
 1. the captured command (`git checkout -b X origin/qa`)
@@ -191,7 +196,7 @@ The very first tick after installing v0.2.0 computes everything once and can tak
 |---|---|
 | `/cg:branches <KEY>` | Branches, PRs, the delivery summary per target, and alerts, in the chat |
 | `/cg:check [KEY]` | Fetch and refresh now, then report |
-| `/cg:branch link\|unlink <repo> <branch> <KEY>` | Fix a wrong link |
+| `/cg:branch link\|unlink <repo> <branch> <KEY>` | Fix a wrong link (in every worktree of `<repo>`) |
 | `/cg:branch abandon\|restore <repo> <branch>` | Mark a branch abandoned (or undo it) |
 | `/cg:branch strategy <repo> <name>` | Set a repo's strategy |
 | `/cg:branch strategy <KEY> <name>` | Set one ticket's strategy |

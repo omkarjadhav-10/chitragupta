@@ -40,7 +40,7 @@ Turn the request into exactly one of these and run it:
 
 A link (or unlink) also decides which ticket's Jira worklog gets the time spent on that branch, and a link counts as proof the branch is yours, so it is the way to fix a branch whose name carries no key or the wrong one.
 
-`<repo>` is the repo folder's name as shown by `/cg:branches`. Keep a release name with spaces in double quotes. The command appends one line to `inbox.md`; the background agent applies it on its next tick (`/cg:check` applies it at once). Report what it printed. If it says "Not added", fix the arguments from its message or ask. Never edit `inbox.md` or any other file yourself.
+`<repo>` is the repo folder's name as shown by `/cg:branches`; a link or unlink there covers every worktree of that repository. Keep a release name with spaces in double quotes. The command appends one line to `inbox.md`; the background agent applies it on its next tick (`/cg:check` applies it at once). Report what it printed. If it says "Not added", fix the arguments from its message or ask. Never edit `inbox.md` or any other file yourself.
 
 ## Safety
 

@@ -37,12 +37,15 @@ Turn the request into ONE directive line. Resolve relative dates ("Monday", "yes
 | I'm working on ABC-1234 (my active ticket for the Jira worklog, from 10:30) | `active: 2026-10-17 10:30 ABC-1234` |
 
 `active:` picks the In Development ticket whose Jira worklog gets this worktree's time from then on, until it checks
-out another branch: the command adds ` in <this folder>` itself, so a pick here doesn't change your other worktrees.
+out another branch: run in a repository, the command adds ` in <this folder>` itself, so a pick there doesn't change
+your other worktrees. Run outside one, the line names no folder: it applies to every worktree and session that day
+(your own ticket's branch still decides where it is checked out), and the command lists them; report that.
 Use it only when they say they are working on (or switched to) that ticket; "compare with" or "look at" another
-ticket is not a switch. A line copied from the worklog's note (`active: 2026-11-04 10:30 ABC-1003 in C:/work/shop-api`)
-already names its day and folder: pass it as it is. The command then says how much of that day's time in that folder
-was waiting for a pick from that time on, or warns that no work was recorded there after it (so the pick changes
-nothing yet); report that.
+ticket is not a switch. A line copied from the worklog's note (`active: 2026-11-04 10:30 ABC-1003 in C:/work/shop-api`,
+or `… in session:<id>` for a session outside a repository) already names its day and folder: pass it as it is. The
+command then says how much of that day's time there was waiting for a pick from that time on, or warns that no work
+was recorded there after it (so the pick changes nothing yet), and names a picked ticket that wasn't In Development
+then; report that.
 
 `time:` details: duration `2h`, `1h 30m` or `45m` (16h at most); the start time is optional; the text is their words as a short past-tense worklog line (no file paths, SQL or code identifiers).
 

@@ -44,10 +44,12 @@ with a reason), show those lines too, under the table: that time is in no entry.
 tell them `/cg:log` can record their pick (an `active:` line). An entry marked "add a description first" has no
 comment yet: it is not posted until they give it one with `worklog edit <day> <entry> --comment "..."`, the entry as
 shown (`ABC-1001` or `ABC-1001#2`); write it from what they say they did, never from guesses. When the draft says
-attribution is blocked, or that its entries are estimates, say so plainly. An entry shown as `ABC-1001#2` ("follow-up entry") is time measured on that ticket after
-its first entry was posted: it is posted as a separate worklog and never changes the posted one. Show the lines under
-the table that explain posted time (time in Jira that the rules now give another ticket, or more time than a posted
-entry has) exactly as printed: they say what to change in Jira yourself, if anything. "not posted (nothing sent)"
+attribution is blocked, or that its entries are estimates, say so plainly. An entry shown as `ABC-1001#2` ("follow-up entry") is time the ticket got after
+its first entry was posted (later work, or earlier minutes the rules gave it since), beyond what that post stands for:
+it is posted as a separate worklog and never changes the posted one. Time they took off before posting never comes
+back as a follow-up. Show the lines under the table that explain posted time (time in Jira that the rules now give
+another ticket or no ticket, or more time than a posted entry has) exactly as printed: they say what to change in Jira
+yourself, if anything. "not posted (nothing sent)"
 means nothing reached Jira and the entry can be posted again; "outcome unknown" or "not posted (failed)" means it may
 be in Jira, so its time and start stay as they were sent. Then quote the last lines it printed exactly: the
 `/cg:worklog-post …` command with the draft's hash (or why posting isn't available). Say that the times come from

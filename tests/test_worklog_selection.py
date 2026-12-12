@@ -47,10 +47,14 @@ class PickAndSwitchHold(Selection):
         self.pick("active: 2026-11-04 10:30 ABC-1003 in %s" % REPO)
         self.assertEqual(self.jira_minutes(self.build()), {A: 30, C: 40})
 
-    def test_a_pick_without_a_folder_holds_too(self):
+    def test_a_pick_without_a_folder_never_takes_over_your_own_branch(self):
+        """attr#1: a line without `in` applies to every context and holds on no branch, so your own ticket's
+        branch still decides in a worktree on it (it used to hold there as if made on that branch)."""
         self.turn("s1", 10, 0, 40, "feature/ABC-1001-cache", "Continue the order export work.")
         self.turn("s1", 10, 40, 50, "feature/ABC-1001-cache", LONG)
         self.pick("active: 10:40 ABC-1003")
+        self.assertEqual(self.jira_minutes(self.build()), {A: 90})
+        self.pick("active: 10:40 ABC-1003 in %s" % REPO)  # the same pick for this worktree holds on its branch
         self.assertEqual(self.jira_minutes(self.build()), {A: 40, C: 50})
 
     def test_a_switch_holds_after_a_long_unnamed_prompt(self):
@@ -506,6 +510,417 @@ class TimeOnlyContinuation(Selection):
         got = [(i["start"].strftime("%H:%M"), i["explicit"], i["intent"])
                for i in self.agent().jwl.intervals(D) if i["kind"] == "turn"]
         self.assertEqual(got, [("09:00", C, "switch"), ("09:20", C, "named"), ("11:00", None, None)])
+
+
+# =============================================================================== review fixes (attr#1 … attr#8)
+
+def run_log(test, line, cwd=None):
+    """`/cg:log <line>` through the CLI, run in `cwd` (default: a new folder outside any repository)."""
+    import contextlib
+    import io
+    import tempfile
+    from chitragupta import cli, common
+    from tests.support import rmtree
+    if cwd is None:
+        cwd = tempfile.mkdtemp(prefix="cg-outside-")
+        test.addCleanup(rmtree, cwd)
+    old = os.getcwd()
+    os.chdir(cwd)
+    try:
+        test.assertIsNone(common.find_repo_root(cwd))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            test.assertEqual(cli.main(["log", line]), 0)
+    finally:
+        os.chdir(old)
+    return buf.getvalue()
+
+
+def tick_inbox(test):
+    """The tick's inbox step: every new inbox.md line applied as the agent applies it."""
+    from chitragupta import sources
+    ag = test.agent()
+    for n in sources.scan_inbox(ag.cfg, {}):
+        ag._inbox_line(n)
+    ag.store.save()
+
+
+class PicksOutsideARepository(Selection):
+    """attr#1: a session outside a repository has its own pick target (`in session:<id>`), and a pick without `in`
+    applies to every context but holds on no branch, so it never takes over your own ticket's branch."""
+
+    def setUp(self):
+        super().setUp()
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, [])})
+        self.turn("s9", 9, 0, 60, "", "Draft the design notes for the retry change.", repo="")
+        self.turn("s1", 9, 0, 120, "feature/ABC-1001-x", "Continue the cache change.")
+
+    def check_hint_settles_only_the_session(self):
+        import re
+        res = self.build()
+        self.assertEqual(self.jira_minutes(res), {A: 90})
+        hint = [h for h in res["attribution"]["held"] if h["code"] == "choose"][0]["hint"]
+        self.assertIn("`active: 2026-11-04 09:00 ABC-1003 in session:s9`", hint)
+        line = re.findall(r"`(active: [^`]*ABC-1003[^`]*)`", hint)[0]
+        text = run_log(self, line)
+        self.assertIn("Added to inbox.md: `%s`" % line, text)  # kept as it is: no folder added, none needed
+        self.assertIn("2026-11-04 in session:s9 has 30m waiting for a pick from 09:00 on.", text)  # as the note counts
+        self.assertNotIn("names no folder", text)
+        tick_inbox(self)
+        res = self.build()
+        self.assertEqual(self.jira_minutes(res), {A: 90, C: 30})
+        self.assertEqual([h for h in res["attribution"]["held"] if h["state"] == "pending"], [])
+        self.assertEqual(self.draft_minutes(self.draft()), {A: 90, C: 30})
+
+    def test_the_hint_for_the_session_settles_only_it(self):
+        self.check_hint_settles_only_the_session()
+
+    def test_the_hint_for_the_session_settles_only_it_with_a_verified_branch(self):
+        self.my_branch(A, "feature/ABC-1001-x")
+        self.check_hint_settles_only_the_session()
+
+    def test_a_pick_without_a_folder_says_where_it_applies_and_keeps_your_branch(self):
+        self.my_branch(A, "feature/ABC-1001-x")
+        self.turn("s2", 9, 0, 60, "main", "Look at the failing build.", repo=WT2)
+        text = run_log(self, "active: 2026-11-04 09:00 ABC-1003")
+        self.assertIn("Added to inbox.md: `active: 2026-11-04 09:00 ABC-1003`", text)
+        self.assertIn("this line names no folder, so it applies to every worktree and session of 2026-11-04", text)
+        self.assertIn(REPO, text)
+        self.assertIn("session:s9", text)
+        self.assertIn("2026-11-04 has 40m waiting for a pick from 09:00 on.", text)  # each minute once, as the note
+        tick_inbox(self)
+        res = self.build()
+        got = {r["branch"]: r["ticket"] for r in res["attribution"]["intervals"]}
+        self.assertEqual(got, {"feature/ABC-1001-x": A,  # your own ticket's branch still decides
+                               "main": C,  # a worktree on a base branch takes the pick
+                               "": C})  # and so does the session outside a repository
+        self.assertNotIn("your pick), on ABC-1001's branch", " ".join(r["reason"] for r in res["attribution"]
+                                                                     ["intervals"]))
+
+    def test_a_pick_names_a_session_in_any_case(self):
+        from chitragupta import worklogattr as W
+        self.assertEqual(W.ctx_key("Session:S9"), "session:s9")
+        self.assertEqual(W.ctx_key("session:s9"), W.ctx_key("session:S9 "))
+        self.pick("active: 2026-11-04 09:00 ABC-1003 in Session:S9")
+        self.assertEqual(self.jira_minutes(self.build()), {A: 90, C: 30})
+
+
+class PlainMentionsNeverPin(Selection):
+    """attr#2: naming the selected ticket plainly (or continuing it) never makes the selection yours or pins it to
+    the current branch: your own ticket's branch and a checkout still decide."""
+
+    def setUp(self):
+        super().setUp()
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, [])})
+
+    def pending(self, res):
+        return [(h["ticket"], h["minutes"], h["code"]) for h in res["attribution"]["held"] if h["state"] == "pending"]
+
+    def carried_then_mention(self, verified):
+        if verified:
+            self.my_branch(A, "feature/ABC-1001-x")
+        self.turn("s0", 16, 0, 30, "main", "Let's work on ABC-1003: the retry change.", day=PREV)
+        self.turn("s1", 9, 0, 30, "feature/ABC-1001-x", "Does ABC-1003 have the same bug?")
+        self.turn("s1", 9, 30, 120, "feature/ABC-1001-x", LONG)
+        res = self.build()
+        self.assertEqual(self.jira_minutes(res), {A: 120})
+        self.assertEqual(self.pending(res), [(C, 30, "named")])
+        self.assertEqual(self.draft_minutes(self.draft()), {A: 120})
+
+    def test_carried_selection_named_first_on_your_branch(self):
+        self.carried_then_mention(verified=False)
+
+    def test_carried_selection_named_first_on_your_verified_branch(self):
+        self.carried_then_mention(verified=True)
+
+    def switch_checkout_mention(self, verified, prompt):
+        if verified:
+            self.my_branch(A, "feature/ABC-1001-x")
+        self.turn("s1", 9, 0, 30, "main", "Switch my work to ABC-1003 now: the retry change.")
+        self.turn("s1", 9, 30, 30, "feature/ABC-1001-x", prompt)
+        self.turn("s1", 10, 0, 90, "feature/ABC-1001-x", LONG)
+        res = self.build()
+        self.assertEqual(self.jira_minutes(res), {C: 30, A: 90})
+        self.assertEqual(self.pending(res), [(C, 30, "named")])
+
+    def test_switch_checkout_then_a_mention(self):
+        self.switch_checkout_mention(False, "Is ABC-1003 broken here as well?")
+
+    def test_switch_checkout_then_a_mention_on_a_verified_branch(self):
+        self.switch_checkout_mention(True, "Is ABC-1003 broken here as well?")
+
+    def test_switch_checkout_then_a_short_continuation(self):
+        self.switch_checkout_mention(False, "Keep going.")
+
+    def test_switch_checkout_then_a_short_continuation_on_a_verified_branch(self):
+        self.switch_checkout_mention(True, "Keep going.")
+
+    def test_a_mention_of_the_held_ticket_on_its_branch_still_counts(self):
+        self.my_branch(A, "feature/ABC-1001-x")
+        self.turn("s1", 9, 0, 30, "feature/ABC-1001-x", "Switch my work to ABC-1003 now: the retry change.")
+        self.turn("s1", 9, 30, 30, "feature/ABC-1001-x", "Does ABC-1003 fail on a retry too?")
+        self.turn("s1", 10, 0, 30, "feature/ABC-1001-x", LONG)
+        self.assertEqual(self.jira_minutes(self.build()), {C: 90})
+
+    def test_a_typed_switch_to_the_selected_ticket_reads_as_a_switch(self):
+        self.turn("s0", 16, 0, 30, "main", "Let's work on ABC-1003: the retry change.", day=PREV)  # carried C
+        self.turn("s1", 9, 30, 30, "feature/ABC-1001-x", "Switch my work to ABC-1003 now: the retry change.")
+        self.turn("s1", 10, 0, 30, "feature/ABC-1001-x", LONG)
+        res = self.build()
+        self.assertEqual(self.jira_minutes(res), {C: 60})
+        self.assertIn("you switched to it", res["attribution"]["intervals"][-1]["reason"])
+
+
+class CheckoutEndsTheHoldOnEveryPath(Selection):
+    """attr#3: a checkout ends a pick's or switch's hold whatever the detour turn names."""
+
+    def setUp(self):
+        super().setUp()
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, []),
+                   B: ("In Development", False, []), DD: ("In Development", True, [])})
+
+    def detour(self, prompt):
+        self.turn("s1", 9, 0, 30, "feature/ABC-1001-x", "Switch my work to ABC-1003 now: the retry change.")
+        self.turn("s1", 9, 30, 30, "main", prompt)
+        self.turn("s1", 10, 0, 60, "feature/ABC-1001-x", LONG)
+        res = self.build()
+        back = [r for r in res["attribution"]["intervals"] if r["from"] == "10:00"]
+        self.assertEqual([(r["ticket"], r["state"]) for r in back], [(A, "allocated")], back)
+        return res
+
+    def test_a_detour_naming_a_colleagues_ticket(self):
+        res = self.detour("Does ABC-1002 handle the retry the same way?")
+        self.assertEqual(self.jira_minutes(res), {C: 30, A: 60})
+
+    def test_a_detour_naming_another_ticket_of_yours_in_development(self):
+        res = self.detour("Does ABC-1004 have the same bug?")
+        self.assertEqual(self.jira_minutes(res), {C: 30, A: 60})
+
+    def test_a_detour_naming_your_development_completed_ticket(self):
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, []),
+                   DD: ("Development Completed", True, [])})
+        self.detour("Does ABC-1004 have the same bug?")
+
+    def test_a_detour_naming_your_ticket_in_another_status(self):
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, []), DD: ("In Review", True, [])})
+        self.detour("Does ABC-1004 have the same bug?")
+
+    def test_a_detour_after_a_pick(self):
+        self.turn("s1", 9, 0, 30, "feature/ABC-1001-x", "Start on the cache change.")
+        self.turn("s1", 9, 30, 30, "main", "Does ABC-1002 handle the retry the same way?")
+        self.turn("s1", 10, 0, 60, "feature/ABC-1001-x", LONG)
+        self.pick("active: 2026-11-04 09:00 ABC-1003 in %s" % REPO)
+        res = self.build()
+        self.assertEqual([r["ticket"] for r in res["attribution"]["intervals"] if r["from"] == "10:00"], [A])
+
+    def test_a_named_ticket_keeps_the_selection_your_branch_made(self):
+        self.turn("s0", 16, 0, 30, "main", "Let's work on ABC-1003: the retry change.", day=PREV)
+        self.turn("s1", 9, 0, 60, "feature/ABC-1001-x", "Does ABC-1004 have the same bug?")
+        self.turn("s1", 10, 0, 60, "main", "Run the tests on main.")
+        res = self.build()
+        self.assertEqual(self.jira_minutes(res), {A: 60})  # the 10:00 main turn: A's branch made A the selection
+        self.assertEqual([(h["ticket"], h["code"]) for h in res["attribution"]["held"]], [(DD, "named")])
+
+
+class WorktreesOfOneRepository(Selection):
+    """attr#4: a /cg:branch link or unlink covers every worktree of the repository (a linked worktree's `.git` file
+    leads to its repository through `commondir`; files only, no git call)."""
+
+    def setUp(self):
+        import tempfile
+        from tests.support import rmtree
+        super().setUp()
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, [])})
+        box = tempfile.mkdtemp(prefix="cg-repos-")
+        self.addCleanup(rmtree, box)
+        self.main = os.path.join(box, "shop-api").replace("\\", "/")
+        self.wt = os.path.join(box, "shop-api-wt2").replace("\\", "/")
+        os.makedirs(os.path.join(self.main, ".git", "worktrees", "shop-api-wt2"))
+        with open(os.path.join(self.main, ".git", "worktrees", "shop-api-wt2", "commondir"), "w") as f:
+            f.write("../..\n")
+        os.makedirs(self.wt)
+        with open(os.path.join(self.wt, ".git"), "w") as f:
+            f.write("gitdir: %s/.git/worktrees/shop-api-wt2\n" % self.main)
+
+    def directive(self, line):
+        from chitragupta import common, gittrack
+        from chitragupta.store import Store
+        st = Store()
+        ok, msg = gittrack.apply_directive(gittrack.parse_directive(line), st, common.load_config())
+        st.save()
+        self.assertTrue(ok, msg)
+
+    def test_the_worktree_leads_to_its_repository(self):
+        from chitragupta import common, gittrack
+        cfg = common.load_config()
+        self.assertEqual(gittrack.main_worktree(self.wt).replace("\\", "/"), self.main)
+        self.assertIsNone(gittrack.main_worktree(self.main))  # the main worktree itself
+        self.assertIsNone(gittrack.main_worktree(self.wt + "-gone"))
+        self.assertEqual(gittrack.repo_keys(self.wt, cfg), ["shop-api-wt2", "shop-api"])
+        self.assertEqual(gittrack.repo_keys(self.main, cfg), ["shop-api"])
+        with open(os.path.join(self.wt, ".git"), "w") as f:
+            f.write("gitdir: \x00broken\n")
+        self.assertEqual(gittrack.repo_keys(self.wt, cfg), ["shop-api-wt2"])
+
+    def test_an_unlink_covers_every_worktree(self):
+        self.directive("branch-unlink: ABC-1001 shop-api feature/ABC-1001-old")
+        self.turn("s1", 9, 0, 30, "feature/ABC-1001-old", "Continue the change.", repo=self.main)
+        self.turn("s2", 10, 0, 30, "feature/ABC-1001-old", "Continue the change.", repo=self.wt)
+        res = self.build()
+        self.assertEqual(self.jira_minutes(res), {})
+        self.assertEqual([(h["minutes"], h["code"]) for h in res["attribution"]["held"]],
+                         [(30, "choose"), (30, "choose")])
+
+    def test_a_link_covers_every_worktree(self):
+        self.turn("s0", 16, 0, 30, "main", "Let's work on ABC-1001: the cache change.", day=PREV, repo=self.wt)
+        self.directive("branch-link: ABC-1003 shop-api misc-work")
+        self.turn("s1", 10, 0, 60, "misc-work", "Implement the retry backoff for the payment call.", repo=self.wt)
+        res = self.build()
+        self.assertEqual(self.jira_minutes(res), {C: 60})
+        self.assertIn("your working branch", res["attribution"]["intervals"][0]["reason"])
+
+    def test_a_decision_under_the_worktrees_own_name_still_counts(self):
+        self.directive("branch-unlink: ABC-1001 shop-api-wt2 feature/ABC-1001-old")
+        self.turn("s2", 10, 0, 30, "feature/ABC-1001-old", "Continue the change.", repo=self.wt)
+        self.turn("s1", 11, 0, 30, "feature/ABC-1001-old", "Continue the change.", repo=self.main)
+        res = self.build()
+        self.assertEqual(self.jira_minutes(res), {A: 30})  # the worktree's unlink: that folder only
+        self.directive("branch-link: ABC-1003 shop-api-wt2 feature/ABC-1001-old")
+        self.directive("branch-unlink: ABC-1003 shop-api feature/ABC-1001-old")  # ruled out for the repository
+        self.assertEqual(self.jira_minutes(self.build()), {A: 30})
+
+    def test_the_link_hint_names_the_repository(self):
+        self.jira({A: ("In Development", True, []),
+                   DD: ("Development Completed", True, [(8, 0, "In Development", "Development Completed")])})
+        self.turn("s2", 10, 0, 30, "feature/ABC-1004-export", "Prepare the pull request.", repo=self.wt)
+        res = self.build()
+        pend = [h for h in res["attribution"]["held"] if h["code"] == "branch_unverified"]
+        self.assertIn("/cg:branch link shop-api feature/ABC-1004-export ABC-1004", pend[0]["reason"])
+
+
+class AnotherRepositoryInTheSession(Selection):
+    """attr#5: a turn in another repository of the same session (an added directory) checks nothing out in the
+    worktree, so a pick or switch made there keeps holding."""
+
+    def other_repo_turn(self, prompt):
+        from chitragupta import common
+        p = common.wl("raw", D, "s1.jsonl")
+        t0 = at(D, 9, 30)
+        with open(p, "a", encoding="utf-8") as f:
+            for i in range(6):
+                ev = {"ts": (t0 + dt.timedelta(minutes=5 * i)).isoformat(), "session_id": "s1", "branch": "main",
+                      "repo_root": "C:/work/billing", "cwd": "C:/work/billing", "event": "post-tool", "payload": {}}
+                if not i:
+                    ev.update(event="user-prompt", payload={"prompt": prompt})
+                f.write(json.dumps(ev) + "\n")
+
+    def check(self, prompt):
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, [])})
+        self.my_branch(A, "feature/ABC-1001-x")
+        self.turn("s1", 9, 0, 30, "feature/ABC-1001-x", "Switch my work to ABC-1003 now: the retry change.")
+        self.other_repo_turn(prompt)
+        self.turn("s1", 10, 0, 60, "feature/ABC-1001-x", LONG)
+        res = self.build()
+        self.assertEqual(self.jira_minutes(res), {C: 120})
+        self.assertIn("you switched to it", res["attribution"]["intervals"][-1]["reason"])
+
+    def test_a_short_continuation_in_another_repository(self):
+        self.check("Look at how billing does it.")
+
+    def test_a_long_prompt_in_another_repository(self):
+        self.check(LONG)
+
+
+class HoldOnTheNextWorkDay(Selection):
+    """attr#6: a pick or a switch holds on its branch until that context checks out another branch, the next work
+    day included; a selection carried from another branch still gives way to your own ticket's branch."""
+
+    def test_yesterdays_switch_on_the_same_branch_holds(self):
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, [])})
+        self.turn("s0", 16, 0, 60, "feature/ABC-1001-x", "Switch my work to ABC-1003 now: the retry change.", day=PREV)
+        self.turn("s1", 9, 0, 60, "feature/ABC-1001-x", LONG)
+        res = self.build()
+        self.assertEqual(self.jira_minutes(res), {C: 60})
+        self.assertIn("your earlier selection", res["attribution"]["intervals"][0]["reason"])
+        self.turn("s1", 10, 0, 30, "main", "Run the whole suite on main.")  # a checkout ends it
+        self.turn("s1", 10, 30, 30, "feature/ABC-1001-x", LONG)
+        self.assertEqual(self.jira_minutes(self.build()), {C: 90, A: 30})
+
+    def test_yesterdays_pick_for_the_worktree_holds(self):
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, [])})
+        self.my_branch(A, "feature/ABC-1001-x")
+        self.turn("s0", 16, 0, 60, "feature/ABC-1001-x", "Continue the cache change.", day=PREV)
+        self.pick("active: %s 16:00 ABC-1003 in %s" % (PREV, REPO), day=PREV)
+        self.turn("s1", 9, 0, 60, "feature/ABC-1001-x", LONG)
+        self.assertEqual(self.jira_minutes(self.build()), {C: 60})
+
+
+class NoGitHostAnywhere(Selection):
+    """attr#7: with no repository on a Git host, completed-ticket time is held once the day is over (no PR can be
+    shown), instead of waiting for ever; a Git host without your confirmed account names the fix."""
+
+    def ledger(self, name, status, provider, fetched_at=None):
+        from chitragupta import common, profile
+        return {"v": 1, "repo": {"id": "github:github.com/acme/%s" % name if provider else "", "path": "C:/work/" + name,
+                                 "name": name, "key": name, "provider": provider,
+                                 "instance": "github.com" if provider else ""},
+                "profile_sig": profile.signature(common.load_config()),
+                "prs": {"status": status, "fetched_at": fetched_at or iso("2026-11-05", 9, 0), "items": {}}}
+
+    def test_every_repository_without_a_git_host(self):
+        from chitragupta import common, worklogattr as W
+        cfg = common.load_config()
+        during = [self.ledger("scripts", "unavailable", "", iso(D, 18, 0))]
+        st, why, _ = W.pr_proof(cfg, DD, D, leds=during)  # read before the day was over
+        self.assertEqual((st, why.code), ("waiting", "pr_wait"))
+        leds = [self.ledger("scripts", "unavailable", ""), self.ledger("tools", "unavailable", "")]
+        st, why, _ = W.pr_proof(cfg, DD, D, leds=leds)
+        self.assertEqual((st, why.code), ("missing", "pr_missing"))
+        self.assertIn("none of your repositories has a Git host", why)
+
+    def test_no_ledger_yet_still_waits(self):
+        from chitragupta import common, worklogattr as W
+        st, why, _ = W.pr_proof(common.load_config(), DD, D, leds=[])
+        self.assertEqual((st, why.code), ("waiting", "pr_wait"))
+
+    def test_a_git_host_without_your_account_names_the_fix(self):
+        from chitragupta import common, worklogattr as W
+        leds = [self.ledger("shop-api", "unconfigured", "github")]
+        st, why, _ = W.pr_proof(common.load_config(), DD, D, leds=leds)
+        self.assertEqual((st, why.code), ("waiting", "pr_partial"))
+        self.assertIn("shop-api (unconfigured)", why)
+        self.assertIn("/cg:setup", why)
+        self.assertEqual(W._group_of("pending", why.code), "you")
+
+
+class PickOfATicketNotInDevelopment(Selection):
+    """attr#8: a pick of your ticket that isn't In Development never gives its time to your only In Development
+    ticket: Development Completed follows the PR rule, another status is held on it."""
+
+    def test_a_pick_of_your_development_completed_ticket(self):
+        self.jira({A: ("In Development", True, []),
+                   DD: ("Development Completed", True, [(8, 0, "In Development", "Development Completed")])})
+        self.turn("s1", 9, 0, 60, "main", "Rebase and prepare the pull request.")
+        text = run_log(self, "active: 2026-11-04 09:00 ABC-1004 in %s" % REPO, cwd=None)
+        self.assertIn("ABC-1004 was Development Completed at 09:00, so its time counts only with a PR of yours", text)
+        tick_inbox(self)
+        res = self.build()
+        self.assertNotIn(A, self.jira_minutes(res))
+        pend = [h for h in res["attribution"]["held"] if h["ticket"] == DD]
+        self.assertEqual([(h["state"], h["minutes"], h["code"]) for h in pend], [("pending", 60, "pr_wait")])
+        self.prs([{"number": 7, "created_at": iso(D, 9, 50), "branch": "feature/ABC-1004-export", "target": "main"}])
+        self.assertEqual(self.jira_minutes(self.build()), {DD: 60})
+
+    def test_a_picked_ticket_moved_to_another_status_is_held_on_it(self):
+        self.jira({A: ("In Development", True, []), C: ("In Review", True, [(10, 0, "In Development", "In Review")])})
+        self.turn("s1", 9, 0, 60, "main", "Start the retry change.")
+        self.turn("s1", 10, 0, 60, "main", LONG)
+        self.pick("active: 2026-11-04 09:00 ABC-1003 in %s" % REPO)
+        res = self.build()
+        self.assertEqual(self.jira_minutes(res), {C: 60})
+        held = [h for h in res["attribution"]["held"] if h["ticket"] == C]
+        self.assertEqual([(h["state"], h["minutes"], h["code"]) for h in held], [("held", 60, "status_other")])
+        self.assertIn("ABC-1003 was In Review", held[0]["reason"])
 
 
 if __name__ == "__main__":

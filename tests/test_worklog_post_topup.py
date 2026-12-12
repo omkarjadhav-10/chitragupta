@@ -12,9 +12,10 @@ import json
 import os
 import unittest
 
+from tests.support import Isolated
 from tests.test_jira_worklog_post import DAY as OFF_DAY, Base as OffBase
 from tests.test_worklog_attribution import A, B, C, D, DD, ME, REPO, WT2, at, iso
-from tests.test_worklog_pipeline import Pipeline
+from tests.test_worklog_pipeline import OTHER, Pipeline
 
 PREV = "2026-11-03"
 
@@ -28,6 +29,42 @@ def postable(d):
 def ids(d):
     from chitragupta import jirapost
     return [(jirapost.entry_id(e), e["minutes"]) for e in d["entries"]]
+
+
+def sent(fj):
+    return [(p["issue_key"], p["time_spent"], p["started"][11:16]) for p in fj.posts]
+
+
+def jira_minutes(fj):
+    """{ticket: minutes} of every worklog the fake Jira holds."""
+    from chitragupta import jirapost
+    out = {}
+    for k, wls in fj.remote.items():
+        out[k] = out.get(k, 0) + sum(jirapost.parse_minutes(w["time_spent"]) or 0 for w in wls)
+    return out
+
+
+def jira_read(fj, hh, mm, extra=()):
+    """The evening facts as a read at hh:mm finds the fake Jira: its worklogs with their ids and Jira's `total`, the
+    raw answer kept beside the facts (as mcpjobs.jira_evening keeps it), plus `extra` [(key, hh, mm, minutes)] of
+    your own made by hand."""
+    from chitragupta import common, jirapost, mcpjobs
+    issues = {}
+    for k, wls in fj.remote.items():
+        iss = issues.setdefault(k, {"key": k, "id": k, "comments": [], "worklog": {"worklogs": []}})
+        for w in wls:
+            iss["worklog"]["worklogs"].append({"id": w["id"], "started": w["started"], "author": {"accountId": ME},
+                                               "timeSpentSeconds": jirapost.parse_minutes(w["time_spent"]) * 60})
+    for i, (k, h, m, mins) in enumerate(extra):
+        issues.setdefault(k, {"key": k, "id": k, "comments": [], "worklog": {"worklogs": []}})["worklog"][
+            "worklogs"].append({"id": str(90001 + i), "started": iso(D, h, m), "author": {"accountId": ME},
+                                "timeSpentSeconds": mins * 60})
+    for iss in issues.values():
+        iss["worklog"]["total"] = len(iss["worklog"]["worklogs"])
+    search = {"issues": list(issues.values())}
+    facts = mcpjobs.evening_facts(D, search, [], common.load_config())
+    common.write_json(common.hp("data", "jira", "_evening", D + ".json"),
+                      {"day": D, "facts": facts, "fetched_at": iso(D, hh, mm), "raw": search})
 
 
 # =============================================================================== cross-ticket cap (e2e#1)
@@ -142,6 +179,423 @@ class CrossTicketCap(Pipeline):
         shown = json.loads(buf.getvalue())
         self.assertEqual(postable(shown["drafts"][0]), {A: 60})
         self.assertEqual(shown["hash"], self.draft()["hash"])
+
+
+class MovedAfterAPost(Pipeline):
+    """C (ABC-1003) posted 2h for 09:00-11:00; a later pick gives 09:00-11:00 to A (ABC-1001) and C works 11:00-12:00."""
+
+    def moved(self, dd_minutes=0, own_c=0):
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, []), DD: ("In Development", True, [])})
+        self.turn("s0", 15, 0, 60, "feature/ABC-1003-retry", "Let's work on ABC-1003: start the retry change.", day=PREV)
+        self.turn("s1", 9, 0, 60, "feature/order-validation", "Add validation for the order form fields please.")
+        self.turn("s1", 10, 0, 60, "feature/order-validation", "Now cover the empty basket case and write the tests for it.")
+        self.lines(A, [(9, 0, 10, 55, "Added validation for the order form fields.")])
+        self.lines(C, [(9, 0, 10, 55, "Started the retry change.")])
+        remote = {}
+        if own_c:  # your own worklog on C, made by hand before the post
+            self.evening(worklogs=[(C, 8, 0, own_c, ME)])
+            remote = {C: [{"id": "60001", "started": iso(D, 8, 0), "time_spent": "%dm" % own_c,
+                           "author": {"account_id": ME}, "comment": "Checked the retry logs."}]}
+        fj = self.fake_jira(remote=remote)
+        d = self.draft()
+        self.assertEqual(self.draft_minutes(d), {C: 120 - own_c})
+        self.assertTrue(self.post(d["hash"])["ok"])
+        self.pick("active: %s 09:00 %s in %s" % (D, A, REPO))
+        self.my_branch(C, "feature/ABC-1003-retry")
+        self.turn("s1", 11, 0, 60, "feature/ABC-1003-retry", "Back to ABC-1003: finish the retry change.")
+        if dd_minutes:  # ABC-1004's own work in another repository that afternoon
+            self.my_branch(DD, "feature/ABC-1004-export")
+            self.turn("s2", 13, 0, dd_minutes, "feature/ABC-1004-export", "Work on ABC-1004: the export.",
+                      repo="C:/work/shop-web")
+            self.lines(DD, [(13, 0, 13 + dd_minutes // 60 - 1, 55, "Updated the export mapping.")])
+        return fj
+
+
+class CapPlacesTheSurplus(MovedAfterAPost):
+    """postcap#5: the surplus comes off the entry that now holds the posted minutes, never off an unrelated one."""
+
+    def test_a_larger_unrelated_ticket_keeps_its_time(self):
+        fj = self.moved(dd_minutes=180)
+        d = self.draft()
+        self.assertEqual(postable(d), {A: 60, DD: 180})
+        self.assertIn("held back: 1h of %s" % A, "\n".join(d["posted_notes"]))
+        self.assertTrue(self.post(d["hash"])["ok"])
+        self.assertEqual(sent(fj), [(C, "2h", "09:00"), (A, "1h", "11:00"), (DD, "3h", "13:00")])
+
+    def test_a_dropped_receiving_entry_takes_nothing_from_another(self):
+        from chitragupta import jirapost
+        fj = self.moved(dd_minutes=180)
+        self.draft()
+        jirapost.edit(D, A, self.cfg(), drop=True)
+        d = self.draft()
+        self.assertEqual(postable(d), {DD: 180})
+        self.assertNotIn("held back:", "\n".join(d["posted_notes"]))
+        self.post(d["hash"])
+        self.assertEqual(sent(fj), [(C, "2h", "09:00"), (DD, "3h", "13:00")])
+
+    def test_the_surplus_lands_on_the_earliest_posted_minutes_first(self):
+        """postcap#12: 09:00-10:00 is A's now and 10:00-11:00 ABC-1004's; C keeps 1h of its 2h (its 11:00 hour), so 1h
+        of the posted minutes left it: the earliest, A's."""
+        self.moved()
+        self.pick("active: %s 10:00 %s in %s" % (D, DD, REPO))
+        d = self.draft()
+        self.assertEqual(postable(d), {DD: 60})
+        self.assertIn("held back: 1h of %s" % A, "\n".join(d["posted_notes"]))
+
+    def test_a_part_posted_before_windows_were_recorded_keeps_the_earlier_rule(self):
+        """postcap#12: a ledger record without `windows` (an older post): the surplus comes off the largest entry."""
+        from chitragupta import common, jirapost
+        self.moved(dd_minutes=180)
+        led = common.read_json(jirapost.ledger_path())
+        for r in led["entries"].values():
+            r.pop("windows", None)
+        common.write_json(jirapost.ledger_path(), led)
+        d = self.draft()
+        self.assertEqual(postable(d), {A: 120, DD: 120})
+        self.assertIn("held back: 1h of %s" % DD, "\n".join(d["posted_notes"]))
+
+    def test_time_moved_twice_is_never_posted_twice(self):
+        """C's posted 09:00-11:00 moved to A, A's own posted hour (11:00-12:00) then moved to ABC-1004: the surplus
+        that lands on a posted ticket moves on from there."""
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, []), DD: ("In Development", True, [])})
+        self.turn("s0", 15, 0, 60, "feature/ABC-1003-retry", "Let's work on ABC-1003: start the retry change.", day=PREV)
+        self.turn("s1", 9, 0, 60, "feature/order-validation", "Add validation for the order form fields please.")
+        self.turn("s1", 10, 0, 60, "feature/order-validation", "Now cover the empty basket case and write the tests for it.")
+        self.lines(A, [(9, 0, 11, 55, "Added validation for the order form fields.")])
+        self.lines(C, [(9, 0, 10, 55, "Started the retry change.")])
+        fj = self.fake_jira()
+        self.assertTrue(self.post(self.draft()["hash"])["ok"])
+        self.pick("active: %s 09:00 %s in %s" % (D, A, REPO))
+        self.turn("s1", 11, 0, 60, "feature/order-validation", "Keep going with the validation.")
+        self.assertTrue(self.post(self.draft()["hash"])["ok"])
+        self.assertEqual(sent(fj), [(C, "2h", "09:00"), (A, "1h", "11:00")])
+        self.pick("active: %s 11:00 %s in %s" % (D, DD, REPO))
+        d = self.draft()
+        self.assertEqual(postable(d), {})  # 3h measured (A 2h, ABC-1004 1h), 3h in Jira
+        self.assertIn("held back: 1h of %s" % DD, "\n".join(d["posted_notes"]))
+        self.post(d["hash"])
+        self.assertEqual(len(fj.posts), 2)
+
+
+class CapWhenPostedTimeGoesToNoTicket(Pipeline):
+    """postcap#1: posted time that becomes held, pending or untimed takes nothing from an unrelated ticket."""
+
+    def morning_posted(self, manual=False):
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, [])})
+        self.my_branch(A, "feature/ABC-1001-validation")
+        self.my_branch(C, "feature/ABC-1003-retry")
+        if manual:
+            self.pick("time: 10:00 1h ABC-1001 Added validation for the order form fields.")
+        else:
+            self.turn("s1", 10, 0, 60, "feature/ABC-1001-validation", "Work on ABC-1001: the validation.")
+        self.lines(A, [(10, 0, 10, 55, "Added validation for the order form fields.")])
+        fj = self.fake_jira()
+        self.assertTrue(self.post(self.draft()["hash"])["ok"])
+        self.turn("s1", 14, 0, 60, "feature/ABC-1003-retry", "Work on ABC-1003: the retry change.")
+        self.lines(C, [(14, 0, 14, 55, "Added the retry change for failed orders.")])
+        return fj
+
+    def check(self, fj):
+        d = self.draft()
+        self.assertEqual(postable(d), {C: 60})
+        note = "\n".join(d["posted_notes"])
+        self.assertIn("on no other entry now", note)
+        self.assertIn("change or delete the worklog in Jira", note)
+        self.assertNotIn("held back:", note)
+        self.assertTrue(self.post(d["hash"])["ok"])
+        self.assertEqual(sent(fj), [(A, "1h", "10:00"), (C, "1h", "14:00")])
+
+    def test_posted_time_later_held(self):
+        from chitragupta import common
+        fj = self.morning_posted()
+        p = common.hp("data", "jira", "_worklog", "tickets.json")
+        rec = common.read_json(p)
+        rec["issues"][A]["assignee_me"] = False  # handed to a colleague before that morning
+        rec["issues"][A]["assignee_history"] = [{"at": iso(D, 9, 0), "from_id": ME, "to_id": OTHER}]
+        common.write_json(p, rec)
+        self.check(fj)
+
+    def test_posted_time_later_pending(self):
+        fj = self.morning_posted()
+        self.jira({A: ("Development Completed", True, [(9, 0, "In Development", "Development Completed")]),
+                   C: ("In Development", True, [])})
+        self.prs([], status="partial")
+        self.check(fj)
+
+    def test_posted_time_later_removed_with_untime(self):
+        fj = self.morning_posted(manual=True)
+        self.pick("untime: %s ABC-1001 10:00" % D)
+        self.check(fj)
+
+    def test_a_fragmented_move_is_still_cut(self):
+        """ABC-1001 posted 1h at 10:00 for 10:00-10:30 and 14:00-14:30; a pick moves 14:00-14:30 to ABC-1003."""
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, [])})
+        self.turn("s0", 15, 0, 60, "feature/ABC-1001-validation", "Let's work on ABC-1001: the validation.", day=PREV)
+        self.turn("s1", 10, 0, 30, "feature/order-work", "Add validation for the order form fields please.")
+        self.turn("s1", 14, 0, 30, "feature/order-work", "Now cover the empty basket case and write the tests.")
+        self.lines(A, [(10, 0, 14, 25, "Added validation for the order form fields.")])
+        self.lines(C, [(14, 0, 14, 25, "Started the retry change.")])
+        self.fake_jira()
+        self.assertTrue(self.post(self.draft()["hash"])["ok"])
+        self.pick("active: %s 14:00 %s in %s" % (D, C, REPO))
+        d = self.draft()
+        self.assertEqual(postable(d), {})
+        self.assertIn("held back: 30m of %s" % C, "\n".join(d["posted_notes"]))
+
+
+class CapCountsJira(MovedAfterAPost):
+    """postcap#6, #7: your own worklogs on the posted ticket count as in Jira, and so does a change you made there."""
+
+    def test_your_own_worklog_on_the_posted_ticket_counts(self):
+        fj = self.moved(own_c=30)  # C posted 1h 30m beside your own 30m
+        self.evening(worklogs=[(C, 8, 0, 30, ME), (C, 9, 0, 90, ME)])
+        d = self.draft()
+        self.assertEqual(postable(d), {A: 60})
+        self.assertIn("2h is in Jira (30m of it your own worklogs)", "\n".join(d["posted_notes"]))
+        self.assertTrue(self.post(d["hash"])["ok"])
+        self.assertEqual(sum(jira_minutes(fj).values()), 180)  # A 2h and C 1h measured
+
+    def test_a_worklog_you_lowered_in_jira_releases_the_time(self):
+        fj = self.moved()
+        fj.remote[C][0]["time_spent"] = "1h"  # as the note says: you change the posted worklog in Jira
+        jira_read(fj, 19, 45)
+        d = self.draft()
+        self.assertEqual(postable(d), {A: 120})
+        self.assertNotIn("posted_notes", d)
+        self.assertTrue(self.post(d["hash"])["ok"])
+        self.assertEqual(jira_minutes(fj), {C: 60, A: 120})
+
+    def test_an_hour_you_moved_by_hand_is_not_offered_again(self):
+        fj = self.moved()
+        fj.remote[C][0]["time_spent"] = "1h"
+        jira_read(fj, 19, 45, extra=[(A, 9, 0, 60)])
+        self.assertEqual(postable(self.draft()), {A: 60})
+
+    def test_your_edit_counts_again_once_jira_no_longer_holds_the_time(self):
+        from chitragupta import jirapost
+        fj = self.moved()
+        self.draft()
+        jirapost.edit(D, A, self.cfg(), time_spent="2h")
+        self.assertEqual(postable(self.draft()), {A: 60})
+        fj.remote[C][0]["time_spent"] = "1h"
+        jira_read(fj, 19, 45)
+        d = self.draft()
+        self.assertEqual(postable(d), {A: 120})
+        self.assertEqual(d["edits"], {A: {"time": 120}})
+
+    def test_a_worklog_you_deleted_in_jira_releases_the_time(self):
+        fj = self.moved()
+        fj.remote[C] = []
+        jira_read(fj, 19, 45)
+        self.assertEqual(postable(self.draft()), {A: 120})
+
+    def test_stale_or_incomplete_facts_keep_the_hold(self):
+        from chitragupta import common
+        fj = self.moved()
+        fj.remote[C][0]["time_spent"] = "1h"
+        jira_read(fj, 19, 32)  # read too soon after the post to say what it holds
+        self.assertEqual(postable(self.draft()), {A: 60})
+        fj.remote[C] = []
+        jira_read(fj, 19, 45)
+        p = common.hp("data", "jira", "_evening", D + ".json")
+        rec = common.read_json(p)
+        for iss in rec["raw"]["issues"]:
+            iss["worklog"].pop("total")  # Jira's answer doesn't say the list is whole
+        common.write_json(p, rec)
+        self.assertEqual(postable(self.draft()), {A: 60})
+
+
+class EditsBeforePosting(Pipeline):
+    """postcap#2, #8, #9: a time you set before posting is yours: it is never measured as the rules moving time."""
+
+    def one_ticket(self, minutes=120):
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, [])})
+        self.my_branch(A, "feature/ABC-1001-x")
+        self.my_branch(C, "feature/ABC-1003-retry")
+        self.turn("s1", 10, 0, minutes, "feature/ABC-1001-x", "Continue the cache work on the order list.")
+        end = 10 * 60 + minutes - 5
+        self.lines(A, [(10, 0, end // 60, end % 60, "Updated the cache expiry for the order list.")])
+        self.clock(D, 12, 30)
+        return self.fake_jira()
+
+    def test_an_edit_down_never_comes_back_as_a_follow_up(self):
+        from chitragupta import jirapost
+        fj = self.one_ticket(120)
+        self.draft()
+        d = jirapost.edit(D, A, self.cfg(), time_spent="1h", comment="Updated the cache expiry.")
+        self.assertTrue(self.post(self.draft()["hash"])["ok"])
+        rec = next(iter(jirapost.load_ledger().values()))
+        self.assertEqual((rec["time_spent"], rec["measured"]), ("1h", 120))  # what the post stands for
+        self.assertTrue(rec["windows"])
+        self.assertEqual(postable(self.draft()), {})
+        self.clock(D, 19, 30)
+        self.turn("s1", 15, 0, 30, "feature/ABC-1001-x", "Now add the cache hit metrics please.")
+        self.lines(A, [(15, 0, 15, 25, "Added cache hit metrics to the order list.")])
+        d = self.draft()
+        self.assertEqual(postable(d), {A + "#2": 30})  # only the new work
+        self.assertEqual(d["entries"][1]["start"], "15:00")
+        self.assertTrue(self.post(d["hash"])["ok"])
+        self.assertEqual(sent(fj), [(A, "1h", "10:00"), (A, "30m", "15:00")])
+
+    def test_rounding_down_never_comes_back(self):
+        from chitragupta import jirapost
+        self.one_ticket(70)
+        self.draft()
+        jirapost.edit(D, A, self.cfg(), time_spent="1h")
+        self.assertTrue(self.post(self.draft()["hash"])["ok"])
+        self.assertEqual(postable(self.draft()), {})
+
+    def test_an_edit_up_holds_back_nothing_from_another_ticket(self):
+        from chitragupta import jirapost
+        fj = self.one_ticket(60)
+        self.draft()
+        jirapost.edit(D, A, self.cfg(), time_spent="2h")  # an hour of work Claude Code didn't see
+        self.assertTrue(self.post(self.draft()["hash"])["ok"])
+        self.clock(D, 19, 30)
+        self.turn("s1", 14, 0, 60, "feature/ABC-1003-retry", "Work on ABC-1003: the retry change.")
+        self.lines(C, [(14, 0, 14, 55, "Added the retry change for failed orders.")])
+        d = self.draft()
+        self.assertEqual(postable(d), {C: 60})
+        self.assertNotIn("posted_notes", d)
+        self.assertTrue(self.post(d["hash"])["ok"])
+        self.assertEqual(sent(fj), [(A, "2h", "10:00"), (C, "1h", "14:00")])
+
+    def test_a_raise_that_claimed_time_kept_out_then_still_holds_it_back(self):
+        """You raised the entry to claim 30m that was pending then; a later pick gives those minutes to ABC-1003."""
+        from chitragupta import jirapost
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, [])})
+        self.my_branch(A, "feature/ABC-1001-x")
+        self.turn("s0", 9, 0, 30, "feature/order-validation", "Add validation for the order form fields please.")
+        self.lines(C, [(9, 0, 9, 25, "Added validation for the order form fields.")])
+        self.turn("s1", 10, 0, 60, "feature/ABC-1001-x", "Continue the cache work on the order list.")
+        self.lines(A, [(10, 0, 10, 55, "Updated the cache expiry for the order list.")])
+        self.clock(D, 12, 0)
+        fj = self.fake_jira()
+        d = self.draft()
+        self.assertEqual([(h["state"], h["minutes"]) for h in d["held"]], [("pending", 30)])
+        jirapost.edit(D, A, self.cfg(), time_spent="1h 30m")
+        self.assertTrue(self.post(self.draft()["hash"])["ok"])
+        self.pick("active: %s 09:00 %s in %s" % (D, C, REPO))
+        d = self.draft()
+        self.assertEqual(postable(d), {})
+        self.assertIn("held back: 30m of %s" % C, "\n".join(d["posted_notes"]))
+        self.post(d["hash"])
+        self.assertEqual(sent(fj), [(A, "1h 30m", "10:00")])
+
+
+class FollowUpStart(Pipeline):
+    def test_earlier_time_found_later_starts_at_its_own_first_minute(self):
+        """postcap#10: A posted 14:00-15:00; a later pick gives it the pending 09:00 hour too. The follow-up starts at
+        09:00, the first of its minutes not in Jira, not after the posted window."""
+        self.jira({A: ("In Development", True, []), C: ("In Development", True, [])})
+        self.my_branch(A, "feature/ABC-1001-x")
+        self.turn("s0", 9, 0, 60, "feature/order-validation", "Add validation for the order form fields please.")
+        self.turn("s1", 14, 0, 60, "feature/ABC-1001-x", "Continue the cache work on the order list.")
+        self.lines(A, [(14, 0, 14, 55, "Updated the cache expiry for the order list.")])
+        self.fake_jira()
+        d = self.draft()
+        self.assertEqual([(h["state"], h["minutes"]) for h in d["held"]], [("pending", 60)])
+        self.assertTrue(self.post(d["hash"])["ok"])
+        self.pick("active: %s 09:00 %s in %s" % (D, A, REPO))
+        d2 = self.draft()
+        self.assertEqual([(e.get("part"), e["minutes"], e["start"]) for e in d2["entries"]],
+                         [(None, 60, "14:00"), (2, 60, "09:00")])
+
+
+class DraftFileLayout(Pipeline):
+    """postcap#11: a follow-up is kept in the draft file's `follow_ups`, so a version from before follow-ups (one
+    entry per ticket in `entries`) reads only the posted first entry and never takes `KEY#2` for the whole ticket."""
+
+    def setUp(self):
+        super().setUp()
+        self.jira({A: ("In Development", True, [])})
+        self.turn("s1", 10, 0, 120, "feature/ABC-1001-x", "Continue the cache work on the order list.")
+        self.lines(A, [(10, 0, 11, 55, "Updated the cache expiry for the order list.")])
+        self.fake_jira()
+        self.assertTrue(self.post(self.draft()["hash"])["ok"])
+        self.turn("s1", 17, 30, 60, "feature/ABC-1001-x", "Now handle the empty cache case please.")
+        self.lines(A, [(17, 30, 18, 25, "Updated the empty cache handling for the order list.")])
+
+    def test_follow_ups_are_kept_apart_from_the_first_entries(self):
+        from chitragupta import common, jirapost
+        d = self.draft()
+        self.assertEqual(ids(d), [(A, 120), (A + "#2", 60)])
+        raw = common.read_json(jirapost.draft_path(D))
+        self.assertEqual([(e["issue_key"], e.get("part")) for e in raw["entries"]], [(A, None)])
+        self.assertEqual([(e["issue_key"], e.get("part")) for e in raw["follow_ups"]], [(A, 2)])
+        old_reader = {e["issue_key"]: e for e in raw["entries"]}
+        self.assertIn(old_reader[A]["hash"], jirapost.load_ledger())  # the posted entry: frozen there too
+
+    def test_a_file_without_its_follow_ups_rebuilds_them(self):
+        """What an older version leaves when it saves the draft: `entries` only."""
+        from chitragupta import common, jirapost
+        d = self.draft()
+        raw = common.read_json(jirapost.draft_path(D))
+        raw.pop("follow_ups")
+        common.write_json(jirapost.draft_path(D), raw)
+        d2 = self.draft()
+        self.assertEqual(ids(d2), [(A, 120), (A + "#2", 60)])
+        self.assertEqual(d2["hash"], d["hash"])
+
+    def test_a_comment_you_wrote_for_a_follow_up_still_teaches_the_wording(self):
+        from chitragupta import jirapost, jiraworklog
+        self.draft()
+        jirapost.edit(D, A + "#2", self.cfg(), comment="Handled the empty cache case for the order list.")
+        self.assertIn("Handled the empty cache case for the order list.", jiraworklog.style_examples(self.cfg(), D))
+
+
+class LedgerAndJira(Isolated, unittest.TestCase):
+    """postcap#12: how the ledger and Jira's worklogs are read for a posted entry."""
+
+    def setUp(self):
+        self.isolate()
+
+    def rec(self, status, wid, minutes=120, hh=10, at=(17, 0), part=None):
+        r = {"day": D, "issue_key": A, "status": status, "worklog_id": wid, "time_spent": "%dm" % minutes,
+             "started": iso(D, hh, 0), "at": iso(D, *at)}
+        if part:
+            r["part"] = part
+        return r
+
+    def test_one_worklog_named_by_two_records_counts_once(self):
+        from chitragupta import jirapost
+        led = {"h1": self.rec("posted", "501"), "h2": self.rec("skipped-duplicate", "501", at=(18, 0)),
+               "h3": self.rec("posted", "502", minutes=30, hh=17, part=2)}
+        g = jirapost.ledger_groups(D, led)
+        self.assertEqual((g[(A, 1)]["state"], g[(A, 1)]["minutes"]), ("posted", 120))
+        self.assertEqual(g[(A, 2)]["minutes"], 30)
+
+    def in_jira(self, rows, fetched=(19, 30), complete=True, led=None):
+        from chitragupta import common, jirapost
+        led = led or {"h1": self.rec("posted", "501")}
+        rows = [{"id": wid, "started": common.parse_ts(iso(D, hh, mm)), "minutes": m, "mine": True}
+                for wid, hh, mm, m in rows]
+        info = {"jira_now": {"fetched": common.parse_ts(iso(D, *fetched)),
+                             "issues": {A: {"rows": rows, "complete": complete}}}}
+        return jirapost._in_jira(A, jirapost.ledger_groups(D, led), info, D, {})
+
+    def test_a_worklog_is_the_post_by_its_id(self):
+        self.assertEqual(self.in_jira([("9", 10, 0, 30), ("501", 10, 0, 90)]), {"other": 30, "parts": {1: 90}})
+
+    def test_without_ids_the_start_and_time_must_both_match_first(self):
+        """Your own 30m listed first at the post's minute is yours, not the post."""
+        self.assertEqual(self.in_jira([("", 10, 0, 30), ("", 10, 0, 120)]), {"other": 30, "parts": {1: 120}})
+
+    def test_a_worklog_of_the_same_size_at_another_start_is_yours(self):
+        self.assertEqual(self.in_jira([("", 13, 0, 120), ("", 10, 0, 120)]), {"other": 120, "parts": {1: 120}})
+
+    def test_a_changed_time_is_matched_by_its_start_only_in_facts_read_after_the_post(self):
+        self.assertEqual(self.in_jira([("", 10, 0, 90)]), {"other": 0, "parts": {1: 90}})
+        self.assertEqual(self.in_jira([("", 10, 0, 90)], fetched=(17, 2)), {"other": 90, "parts": {1: None}})
+
+    def test_a_post_is_gone_only_from_a_complete_list_with_ids(self):
+        self.assertEqual(self.in_jira([("9", 13, 0, 30)]), {"other": 30, "parts": {1: 0}})
+        self.assertEqual(self.in_jira([("9", 13, 0, 30)], complete=False), {"other": 30, "parts": {1: None}})
+        self.assertEqual(self.in_jira([("", 13, 0, 30)]), {"other": 30, "parts": {1: None}})
+
+    def test_a_part_that_may_be_in_jira_is_never_read_from_the_facts(self):
+        led = {"h1": dict(self.rec("unknown", ""), worklog_id="")}
+        self.assertEqual(self.in_jira([("", 10, 0, 120)], led=led), {"other": 0, "parts": {1: None}})
 
 
 # =============================================================================== top-up entries (compose#1, post#3, e2e#5, attribution#4)
@@ -332,6 +786,18 @@ class UnresolvedLock(Pipeline):
         r = self.post(d3["hash"])
         self.assertEqual([x["status"] for x in r["results"]], ["skipped-duplicate"])
         self.assertEqual(len(fj.posts), 1)
+
+    def test_dropping_a_part_that_may_be_in_jira_still_offers_later_work(self):
+        """postcap#3: --drop leaves out that entry only; time measured after it is still a follow-up of its own."""
+        from chitragupta import jirapost
+        fj = self.fake_jira(lose=True)
+        self.post(self.draft()["hash"])
+        jirapost.edit(D, A, self.cfg(), drop=True)
+        self.turn("s1", 14, 0, 30, "feature/ABC-1001-validation", "Continue the validation.")
+        d = self.draft()
+        self.assertEqual(ids(d), [(A + "#2", 30)])  # the 90m sent stays out; only the new 30m is offered
+        self.assertTrue(self.post(d["hash"])["ok"])
+        self.assertEqual(sent(fj), [(A, "1h 30m", "10:00"), (A, "30m", "14:00")])
 
 
 # =============================================================================== "nothing sent" (post#4) and the budget (post#1)

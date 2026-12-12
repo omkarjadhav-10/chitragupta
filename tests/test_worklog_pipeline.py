@@ -289,7 +289,7 @@ class AC03TwoDevTickets(Pipeline):
         pend = [h for h in res["attribution"]["held"] if h["state"] == "pending"]
         self.assertEqual(sum(h["minutes"] for h in pend), 20)
         self.assertIn("active: 2026-11-04 10:30 ABC-1003 in %s" % REPO, pend[0]["reason"])  # ready to paste
-        self.pick("active: 2026-11-04 10:30 ABC-1003")
+        self.pick("active: 2026-11-04 10:30 ABC-1003 in %s" % REPO)  # as the hint gives it
         self.assertEqual(self.jira_minutes(self.build()), {A: 30, C: 20})
 
 

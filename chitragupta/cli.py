@@ -855,29 +855,47 @@ def cmd_log(a):
 
 
 def _active_report(d, cfg):
-    """What an `active:` pick reaches: the day's time waiting for a pick in its folder from its time on, or a note
-    when no work of that day was recorded there (a pick typed in another folder changes nothing). Cached records
-    only, nothing written; the line is added either way."""
+    """What an `active:` pick reaches: the day's time waiting for a pick in its working context from its time on
+    (counted as the note counts it: time shared with other work split between them), or a note when no work of that
+    day was recorded there (a pick typed in another folder changes nothing). A pick without `in` names every context
+    it reaches, and a ticket that wasn't yours and In Development then is named too. Cached records only, nothing
+    written; the line is added either way."""
     try:
         from . import agent as agentmod
-        from . import worklogattr
-        if worklogattr.mode(cfg)[0] == "off":
+        from . import worklogattr as W
+        if W.mode(cfg)[0] == "off":
             return
         day = d["days"][0]
         at = common.workday_instant(day, d["start"], cfg) if d.get("start") else common.day_bounds(day, cfg)[0]
-        ctx = common.norm_path(d["ctx"]) if d.get("ctx") else None
-        rows = [r for r in agentmod.Agent().jwl.attribution(day).get("intervals") or []
-                if r.get("kind") == "turn" and r["end"] > at]
-        here = [r for r in rows if ctx is None or r.get("ctx") == ctx]
+        ctx = W.ctx_key(d["ctx"]) if d.get("ctx") else None
+        every = [r for r in agentmod.Agent().jwl.attribution(day).get("intervals") or [] if r["end"] > at]
+        here = [r for r in every if r.get("kind") == "turn" and (ctx is None or W.ctx_key(r.get("ctx")) == ctx)]
         where = "in %s " % d["ctx"] if ctx else ""
         if not here:
             out("Note: no work of %s %swas recorded after %s, so this pick changes nothing yet." % (
                 day, where, common.hhmm(at)))
             return
-        wait = [r for r in here if r.get("state") == "pending" and r.get("code") in ("choose", "named")]
-        mins = sum((r["end"] - max(r["start"], at)).total_seconds() for r in wait) / 60
+        if ctx is None:
+            places = list(dict.fromkeys(str(W.pick_folder(r) or r.get("ctx")) for r in here))
+            out("Note: this line names no folder, so it applies to every worktree and session of %s (%s); in a "
+                "worktree on your own ticket's branch that branch still decides. For one worktree only, run /cg:log "
+                "there or add ` in <folder>`." % (day, common.truncate(", ".join(places), 200)))
+        kind, detail = W.Evidence(cfg).state(d["ticket"], at, at)
+        if kind == "completed":
+            out("Note: %s was %s at %s, so its time counts only with a PR of yours for it opened that day."
+                % (d["ticket"], detail, common.hhmm(at)))
+        elif kind == "other":
+            out("Note: %s was %s at %s, not In Development, so its time is kept out of the Jira entries."
+                % (d["ticket"], detail, common.hhmm(at)))
+        elif kind in ("not-mine", "outside"):
+            out("Note: %s at %s, so this pick doesn't count." % (detail, common.hhmm(at)))
+        wait = {id(r) for r in here if r.get("state") == "pending" and r.get("code") in ("choose", "named")}
+        share = T.union_minutes([(max(r["start"], at), r["end"], r["ticket"] if r.get("state") == "allocated"
+                                  else "~%d" % k) for k, r in enumerate(every)])
+        mins = sum(share.get("~%d" % k, 0) for k, r in enumerate(every) if id(r) in wait)
+        wait = [r for r in here if id(r) in wait]
         if mins >= 1:
-            out("%s %shas %s waiting for a pick from %s on." % (day, where, T.jira_dur(int(mins)),
+            out("%s %shas %s waiting for a pick from %s on." % (day, where, T.jira_dur(int(mins + 1e-6)),
                                                                common.hhmm(max(wait[0]["start"], at))))
     except Exception:  # noqa: the report is a hint; the line is in inbox.md
         import traceback
@@ -906,7 +924,7 @@ def cmd_worklog(a):
             sys.stderr.write("usage: worklog post <day> <hash> | worklog post --from <day> --to <day> <hash>\n")
             return 2
         # a post you typed: its jobs count with the runs you ask for, apart from the background budget and the 20:00
-        # reserve (jirapost.MAX_POSTS bounds it per command)
+        # reserve (jirapost.MAX_POSTS and POST_BUDGET_S bound it per command)
         os.environ["CHITRAGUPTA_MCP_MANUAL"] = os.environ["WORKLOG_MCP_MANUAL"] = "1"
         res = jirapost.post(args)
         print(json.dumps(res, indent=1)) if a.json else out(jirapost.report(res))
@@ -1060,7 +1078,7 @@ def parser():
     s.add_argument("--time", help="edit: time spent in Jira's form (1h 30m, 2h, 45m)")
     s.add_argument("--start", help="edit: start time HH:MM")
     s.add_argument("--comment", help="edit: the comment (plain sentences)")
-    s.add_argument("--drop", action="store_true", help="edit: leave this ticket out of the draft")
+    s.add_argument("--drop", action="store_true", help="edit: leave this entry out of the draft")
     s.add_argument("--restore", action="store_true", help="edit: undo your drop and edits of this entry")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_worklog)

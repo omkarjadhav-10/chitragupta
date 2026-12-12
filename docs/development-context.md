@@ -90,25 +90,47 @@ never `switch`), and seeds each session's day with the tail of its previous work
 `ticket_from_branch` prefers a configured prefix and never takes a `NOT_PREFIX` look-alike. `recompute_minutes` zeroes
 a group whose time moved to a ticket (`_zero_minutes`). Tests: `tests/test_turn_capture.py`.
 
-Unreleased (active ticket): a selection records the branch it was made on (`worklogattr._sel`); a pick, a switch or a
-named In Development ticket holds on that branch until the worktree checks out another (`Resolver._held`), and each
-`active:` pick applies once per context, at its time. `Resolver._active` decides the branch's ticket first: your In
-Development ticket's branch selects it (source `branch`), your Development Completed ticket's verified branch goes to
-`_completed`, another status of yours is held. `gittrack.branch_link` (cached records only) gives your manual link,
-then the name's key, then the record's ticket from a commit message or the session that made the branch; `JiraWorklog.branch_link` and `verified_branch` use it.
+Unreleased (active ticket): a selection records the context's branch it was made on (`worklogattr._sel`,
+`_ctx_branch`: None for a turn in another repository of the session, `_in_ctx`); a pick, a switch or a named In
+Development ticket holds on that branch until the worktree checks out another (`Resolver._held`; `_moved` runs at the
+top of `decide`, so every path ends the hold), also from an earlier work day (`hold` on a carried selection), and
+each `active:` pick applies once per context, at its time. A pick without `in` holds on no branch; `in session:<id>`
+or `in time:<file>` names a context that is not a folder (`ctx_key`, `pick_folder`, printed in the hints). A plain
+mention (`_intent` `named`, continuations included) of the selected ticket goes through `_active` like any other
+turn: only a switch (or a legacy row without an intent) re-pins a selection. `Resolver._active` decides the branch's
+ticket first: your In Development ticket's branch selects it (source `branch`), your Development Completed ticket's
+verified branch goes to `_completed`, another status of yours is held; a ticket your pick or words selected today
+that left development goes to `_left` (rule 3, or held on it), never to your only In Development ticket.
+`gittrack.branch_link` (cached records only) gives your manual link, then the name's key, then the record's ticket
+from a commit message or the session that made the branch, reading a linked worktree's repository's records too
+(`gittrack.repo_keys`, `main_worktree`: the `.git` file and `commondir`, bounded reads); `JiraWorklog.branch_link` and
+`verified_branch` use it, and the link hint names the repository (`link_repo_name`).
 `Evidence._status_at` keeps an earlier history up to `history_at` when a later changelog read fails, and `dev_tickets`
 names the ticket whose history is missing. `PRIndex._mine` compares the whole `profile.account_key`, and
-`completeness(repos)` needs complete reads only of the ticket's repositories. `summarize` groups kept-out rows by
+`completeness(repos)` needs complete reads only of the ticket's repositories; with none on a Git host the latest
+read of one without (`hostless`) is complete, and a Git host without your account (`unconfigured`) is fixable.
+`cli._active_report` counts waiting time as the note does and lists where a pick without `in` applies. `summarize` groups kept-out rows by
 cause (`code`, `params`) with a pasteable hint; `JiraWorklog._carried` counts work days within `CARRY_CAP_DAYS`. Tests:
 `tests/test_worklog_selection.py`.
 
 Unreleased (worklog posting): the posted ledger is read per (day, ticket, part) (`jirapost.ledger_groups`), so a
 comment edit never lifts the lock of an entry that may be in Jira, and a try refused before any call is recorded
-`sent: false` and stays editable. With attribution on, `jirapost.reconcile` adds a follow-up entry (`part` 2, 3 …,
-`KEY#2`) for a posted ticket's later time (its gross minutes from `measured_entries(gross=…)` via `preview_view`, less
-the ledger and your other Jira worklogs) and caps the day (`_cap`) so time already in Jira is never offered again on
-another ticket. Typed posts count as manual MCP runs, at most `MAX_POSTS` per command. Tests:
-`tests/test_worklog_post_topup.py`.
+`sent: false` and stays editable. With attribution on, each draft entry carries its `BASIS` (`measured`: the rules'
+minutes before your edits; `windows`: the allocated minutes; `kept_out`: pending/held windows, only when you raised
+it), unhashed, and `post` copies it into the ledger record. `jirapost._posted` reads a posted ticket per part as P (the
+ledger), M (`measured`, else P) and J (its minutes in Jira now, `_in_jira`: the evening read's worklogs matched to
+the posts by worklog id, then start and time, then start alone in facts read `FACTS_LAG` after the post; the rest are
+your other worklogs). `reconcile` adds a follow-up entry (`part` 2, 3 …, `KEY#2`, saved in the draft's `follow_ups`
+so an older reader of `entries` sees only first entries) for gross minutes (`measured_entries(gross=…)` via
+`preview_view`) beyond Σmax(P, M, J) and your other worklogs, starting at `_first_free` outside the posted windows;
+a dropped part suppresses only itself. `_cap` takes a posted ticket's surplus (Σmin(P, M, J) plus your other
+worklogs beyond what the rules give it now) off the entries that now hold its recorded windows, earliest first; what
+lands on a posted ticket moves on from there; what lands nowhere (held, pending, untimed) is only noted; records
+without windows and start-less time keep the largest-first rule. Typed posts count as manual MCP runs, at most
+`MAX_POSTS` per command. `jiraworklog._locked` hands the agent lock to the run (`agent.lock`) and saves no state once
+`_held` says another run took it over; `post` checks it and refreshes it before every job, starts none after
+`POST_BUDGET_S`, leaves the entries it didn't start without a ledger record, and reads `ledger_groups` again right
+before each `pending` record (`_tries`). Tests: `tests/test_worklog_post_topup.py`, `tests/test_worklog_post_long.py`.
 
 Unreleased (tick robustness and the evening message): `Agent.checkpoint` saves the store, then `state.json` and
 health (model spend drained), and refreshes the agent lock; it runs after the safety net and after each extracted
@@ -117,7 +139,11 @@ session. `extract_session` marks each finished day extracted and stops between d
 `save_state` keeps the on-disk session offsets while `store_failed`. `run_sources` applies each item through `_each`.
 `Lock.release` removes only its own token. `timesheet.parse_directive` reports impossible dates, clock times and
 durations (`MAX_MINUTES`) as `{"kind": "invalid", "reason"}`; `untime:` removes `time:` entries; `day_minutes` is the
-one day target (message, half day, leave entry, dashboard). `JiraWorklog.changed` marks a changed day for a
+one day target (message, half day, leave entry, dashboard). Legacy `compose` takes time already in Jira off `time:`
+entries too (`_less_already`: the ticket's tracked minutes first) and evens the day out on its largest entry only
+when that entry stays at least one step (else the closing note says the entries miss the target). `interval_blocks`
+gives each block its `shares` of the union (held and pending rows included), and `_window_cuts` cuts a block by
+exactly its share of a `time:` window. `JiraWorklog.changed` marks a changed day for a
 correction or a first message; `tick` guards each day (`_compose_failed`), retries a stuck `composed` day after
 `STUCK_S`, runs `KBJobs.pre_send_read` before a first message (`EVENING_RESERVE` 3), and `check_settled` corrects a
 sent day once a later read settles its `pending_minutes`. An early `resend:` for today leaves the day's status as it

@@ -1,8 +1,11 @@
-"""/cg:log lines and the evening message's day target (stdlib unittest, synthetic data only: ABC-…).
+"""/cg:log lines and the evening message's numbers (stdlib unittest, synthetic data only: ABC-…).
 
 An impossible date, clock time or duration is reported as an invalid line with its reason, never an exception that
-stops the tick; `untime:` removes a wrong `time:` entry; dateless lines get the day /cg:log checked them against;
-resend: takes only a day the sender still handles; hours_per_day like 7.5 is honoured exactly.
+stops the tick (the last possible date, 9999-12-31, is a date like any other); `untime:` removes a wrong `time:`
+entry; dateless lines get the day /cg:log checked them against; resend: takes only a day the sender still handles;
+hours_per_day like 7.5 is honoured exactly, and the largest entry evens the day out without dropping below one step.
+A `time:` window takes from each measured block exactly its share, counting held and pending work in the split; time
+already in Jira comes off a `time:` line with attribution off too, so a meeting logged in both is not posted twice.
 """
 import contextlib
 import datetime as dt
@@ -13,6 +16,8 @@ import unittest
 
 from tests.support import Isolated, write_config
 from tests.test_upgrade02 import TS, AgentCase, at, blk
+from tests.test_worklog_attribution import A as PA, B as PB, D as PD, DD as PDD, ME, iso
+from tests.test_worklog_pipeline import Pipeline
 from chitragupta import timesheet as T
 
 D = "2026-10-16"  # a Friday
@@ -53,6 +58,13 @@ class ParseDirective(unittest.TestCase):
         d = T.parse_directive("holiday: 2026-10-20..2026-10-21 Festival", D)
         self.assertEqual((d["days"], d["name"]), (["2026-10-20", "2026-10-21"], "Festival"))
         self.assertIn("ends before it starts", T.parse_directive("leave: 2026-10-22..2026-10-20", D)["reason"])
+
+    def test_the_last_possible_date_is_a_day_not_an_exception(self):
+        for kind in ("leave", "half-day", "holiday", "workday", "clear", "resend"):
+            d = T.parse_directive("%s: 9999-12-31" % kind, D)
+            self.assertEqual((d["kind"], d["days"]), (kind, ["9999-12-31"]), kind)
+        d = T.parse_directive("leave: 9999-12-30..9999-12-31 Long trip", D)
+        self.assertEqual((d["days"], d["name"]), (["9999-12-30", "9999-12-31"], "Long trip"))
 
     def test_untime_removes_only_the_matching_entries(self):
         cal = {}
@@ -98,6 +110,99 @@ class DayTarget(unittest.TestCase):
         r = T.compose(D, D, [], [], cal, self.ts(leave_ticket="ABC-9000"), measured=True)
         self.assertEqual([(e["ticket"], e["minutes"]) for e in r["entries"]], [("ABC-9000", 450)])
 
+    def test_a_45m_line_on_a_whole_step_day_is_evened_out(self):
+        """maths#3: the target is whole steps but the time: line isn't; the largest entry takes the difference."""
+        man = [{"ticket": "ABC-9", "minutes": 45, "text": "Planning call.", "start": None}]
+        r = T.compose(D, D, [blk("ABC-1001", at(D, 9, 0), 200, ["Updated the cache."]),
+                             blk("ABC-1002", at(D, 13, 0), 100, ["Checked the export."])],
+                      man, {"half_day": {D: True}}, TS)
+        self.assertEqual(sum(e["minutes"] for e in r["entries"]), 240)
+        self.assertIn(("ABC-9", 45), [(e["ticket"], e["minutes"]) for e in r["entries"]])
+        self.assertNotIn("These entries come to", r["note"])
+
+    def test_no_entry_is_cut_below_one_step_to_reach_the_target(self):
+        """maths#3: 2h 20m left to log (a half day less 1h 40m in Jira), two 1h time: lines and two short described
+        blocks kept at one step each: nothing can even it out, so no entry becomes a sliver and the note says so."""
+        man = [{"ticket": "ABC-9", "minutes": 60, "text": "Planning call.", "start": None},
+               {"ticket": "ABC-9", "minutes": 60, "text": "Design review.", "start": None}]
+        r = T.compose(D, D, [blk("ABC-1001", at(D, 9, 0), 10, ["Updated the cache."]),
+                             blk("ABC-1002", at(D, 10, 0), 10, ["Checked the export."])],
+                      man, {"half_day": {D: True}}, TS, already=[("ABC-1001", 100)])
+        self.assertTrue(all(e["minutes"] >= 30 for e in r["entries"]), r["entries"])
+        self.assertEqual(sum(e["minutes"] for e in r["entries"]), 180)
+        self.assertIn("These entries come to 3h, not the 2h 20m to log: your time: entries stay as written", r["note"])
+        self.assertIn("These entries come to 3h", r["text"])
+
+
+class LegacyAlreadyInJira(unittest.TestCase):
+    """maths#2: with attribution off, time already in Jira comes off a ticket's tracked minutes first, then off its
+    time: lines, so a meeting logged both with /cg:log and in Jira is not listed (and posted) again."""
+
+    def blocks(self):
+        return [blk("ABC-1", at(D, 9, 0), 360, ["Worked on the change."])]
+
+    def meeting(self, ticket="ABC-9", start="15:00"):
+        return [{"ticket": ticket, "start": start, "minutes": 60, "text": "Team meeting."}]
+
+    def entries(self, r):
+        return sorted((e["ticket"], e["minutes"], bool(e.get("manual"))) for e in r["entries"])
+
+    def test_a_meeting_in_jira_in_full_is_not_listed_again(self):
+        r = T.compose(D, D, self.blocks(), self.meeting(), {}, TS, already=[("ABC-9", 60)])
+        self.assertEqual(self.entries(r), [("ABC-1", 420, False)])
+        self.assertIn("Already in Jira: ABC-9 1h.", r["note"])
+
+    def test_a_meeting_partly_in_jira_is_shortened(self):
+        r = T.compose(D, D, self.blocks(), self.meeting(), {}, TS, already=[("ABC-9", 20)])
+        self.assertEqual(self.entries(r), [("ABC-1", 420, False), ("ABC-9", 40, True)])
+
+    def test_jira_time_counts_against_tracked_minutes_first(self):
+        r = T.compose(D, D, self.blocks(), self.meeting("ABC-1", "16:00"), {}, TS, already=[("ABC-1", 60)])
+        self.assertEqual(self.entries(r), [("ABC-1", 60, True), ("ABC-1", 360, False)])
+
+    def test_without_time_in_jira_the_line_stays_as_written(self):
+        r = T.compose(D, D, self.blocks(), self.meeting(), {}, TS)
+        self.assertEqual(self.entries(r), [("ABC-1", 420, False), ("ABC-9", 60, True)])
+
+
+class WindowShares(unittest.TestCase):
+    """maths#1: a time: line with a start takes from each measured block exactly its share of the window. Held and
+    pending work counts in the split, so minutes shared with it outside the window are never left on two tickets."""
+
+    def row(self, rid, ticket, state, h1, h2):
+        return {"id": rid, "ticket": ticket, "state": state, "start": at(D, h1, 0), "end": at(D, h2, 0),
+                "reason": "waiting", "code": None}
+
+    def line(self, hh, mm=0, minutes=60):
+        return {"ticket": "ABC-1004", "minutes": minutes, "text": "Team meeting.", "start_dt": at(D, hh, mm)}
+
+    def run_(self, rows, manual):
+        from chitragupta import worklogattr as W
+        blocks, held = W.summarize(rows, 15)
+        got = {}
+        for e in T.measured_entries(blocks, manual, []):
+            got[e["ticket"]] = got.get(e["ticket"], 0) + e["minutes"]
+        return got, sum(h["minutes"] for h in held)
+
+    def test_pending_time_outside_the_window_is_not_posted_twice(self):
+        got, held = self.run_([self.row("r1", "ABC-1001", "allocated", 9, 12), self.row("r2", None, "pending", 9, 10)],
+                              [self.line(11)])
+        self.assertEqual((got, held), ({"ABC-1001": 90, "ABC-1004": 60}, 30))  # 180 wall-clock minutes
+
+    def test_pending_time_inside_the_window(self):
+        got, held = self.run_([self.row("r1", "ABC-1001", "allocated", 9, 12), self.row("r2", None, "held", 11, 12)],
+                              [self.line(11)])
+        self.assertEqual((got, held), ({"ABC-1001": 120, "ABC-1004": 60}, 30))
+
+    def test_two_sessions_side_by_side_lose_their_share_each(self):
+        rows = [self.row("r1", "ABC-1001", "allocated", 10, 12), self.row("r2", "ABC-1003", "allocated", 10, 12)]
+        got, _ = self.run_(rows, [self.line(10, minutes=30)])
+        self.assertEqual(got, {"ABC-1001": 45, "ABC-1003": 45, "ABC-1004": 30})
+
+    def test_overlapping_lines_take_each_minute_once(self):
+        got, _ = self.run_([self.row("r1", "ABC-1001", "allocated", 9, 13)], [self.line(11), self.line(11, 30)])
+        self.assertEqual(got, {"ABC-1001": 150, "ABC-1004": 120})
+
 
 class StoredBadStart(unittest.TestCase):
     """compose#3: a time: entry with an impossible start, typed into calendar.json by hand, never breaks the day."""
@@ -139,6 +244,14 @@ class ValidateDirective(Isolated, unittest.TestCase):
             d, err = cli.validate_directive(line, D)
             self.assertIsNone(d, line)
             self.assertIn(why, err, line)
+
+    def test_the_last_possible_date_is_checked_not_raised(self):
+        from chitragupta import cli
+        d, err = cli.validate_directive("leave: 9999-12-31", D)
+        self.assertEqual((d["kind"], d["days"], err), ("leave", ["9999-12-31"], None))
+        d, err = cli.validate_directive("resend: 9999-12-31", D)
+        self.assertIsNone(d)
+        self.assertIn("resend: takes a day from", err)
 
     def test_resend_takes_today_or_the_late_days_only(self):
         from chitragupta import cli
@@ -229,6 +342,35 @@ class InboxLines(AgentCase):
         a = self.agent()
         a.jwl.handle_inbox({"text": "untime: 2026-10-16 ABC-2"})
         self.assertIn("matched no time: entry", a.health["jira_worklog"]["invalid_inbox"][-1])
+
+
+class TimeLinesThroughTheDraft(Pipeline):
+    """maths#1 and maths#2 from captured turns through the draft and the stubbed Jira post."""
+
+    def test_a_meeting_beside_pending_work_is_not_posted_twice(self):
+        self.jira({PA: ("In Development", True, []), PB: ("In Development", False, [])})  # PB: a colleague's ticket
+        self.my_branch(PA, "feature/ABC-1001-cache")
+        self.turn("s1", 9, 0, 180, "feature/ABC-1001-cache", "Continue the cache work on the order list.")
+        self.turn("s2", 9, 0, 60, "feature/ABC-1002-rules", "Review the ABC-1002 rules.", repo="C:/work/shop-web")
+        self.lines(PA, [(9, 0, 11, 55, "Updated the cache expiry for the order list.")])
+        self.pick("time: %s 11:00 1h %s Team meeting about the release." % (PD, PDD))
+        held = sum(h["minutes"] for h in self.build()["attribution"]["held"])
+        d = self.draft()
+        self.assertEqual(self.draft_minutes(d), {PA: 90, PDD: 60})
+        self.assertEqual(sum(self.draft_minutes(d).values()) + held, 180)  # 09:00-12:00, each minute once
+
+    def test_attribution_off_a_meeting_already_in_jira_is_not_posted_again(self):
+        self.set_cfg(lambda c: c["jira_worklog"]["attribution"].update(enabled=False))
+        self.turn("s1", 9, 0, 360, "feature/ABC-1001-cache", "Continue the cache work on the order list.")
+        self.pick("time: %s 15:00 1h %s Team meeting about the release." % (PD, PDD))
+        self.evening(worklogs=[(PDD, 15, 0, 60, ME)])  # the same meeting, logged by hand in Jira
+        fj = self.fake_jira(remote={PDD: [{"id": "40009", "started": iso(PD, 15, 0), "time_spent": "1h",
+                                           "author": {"account_id": ME}}]})
+        d = self.draft()
+        self.assertEqual(self.draft_minutes(d), {PA: 420})
+        r = self.post(d["hash"])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual([(p["issue_key"], p["time_spent"]) for p in fj.posts], [(PA, "7h")])
 
 
 if __name__ == "__main__":
