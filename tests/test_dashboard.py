@@ -410,6 +410,13 @@ class TestHttp(Base):
         r, body = self.get("/api/health")
         return r.status == 200 and json.loads(body)["app"] == "chitragupta"
 
+    def test_home_answers(self):
+        for query, field in (("", "next_actions"), ("?view=actions", "away"), ("?view=tickets", "current")):
+            response, body = self.get("/api/home" + query)
+            self.assertEqual(response.status, 200)
+            self.assertIn(field, json.loads(body))
+        self.assertEqual(self.get("/api/home?view=unknown")[0].status, 400)
+
     def test_health_identity(self):
         r, body = self.get("/api/health")
         self.assertEqual(r.status, 200)
