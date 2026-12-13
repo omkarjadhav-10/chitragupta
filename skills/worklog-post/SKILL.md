@@ -51,3 +51,16 @@ and only from this command typed by the user (the safety guard refuses the post 
 arguments, or from a chat "ok"). The post itself runs in Chitragupta's own pinned job; in this session the guard still
 allows only read tools and Chitragupta's own helper: no file edits, no git, no Jira or database write tools, nothing
 else. If a step needs one of those, tell the user instead of trying.
+
+### Confirming a Jira add
+
+A post is confirmed only by the exact pinned add call returning a positive numeric
+worklog ID: a nested `worklog.id`, or a direct worklog with matching start and
+duration. JSON and single text wrappers are accepted; generic success text,
+missing IDs, contradictory fields and error bodies do not confirm a post.
+An unknown or conservatively failed sent attempt may already be in Jira. Check
+Jira, then type the newly reviewed command again; a complete preflight is required
+before any new add. A matching worklog resolves the existing part instead.
+Legacy posted records without credible IDs are held for verification rather than
+reset. Pending attempts preserve the reviewed entry; a failed final ledger save
+does not report success. Never manually delete the ledger or repost blindly.
