@@ -435,6 +435,17 @@ _EDIT_FIELDS = {"time": "minutes", "start": "start", "comment": "comment"}
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 
 
+def _receipt_id(value):
+    if type(value) not in (int, str) or not re.fullmatch(r"[0-9]{1,32}", str(value)):
+        return ""
+    return str(int(value)) if int(value) > 0 else ""
+
+
+def _confirmed(rec):
+    return (rec.get("status") in POSTED and bool(_receipt_id(rec.get("worklog_id")))) or (
+        rec.get("status") == "skipped-duplicate" and rec.get("worklog_id") == "?")
+
+
 def _sent(rec):
     """False only for a post refused before any call could reach Jira (`sent: false`, written since that marker
     exists); an older "failed" record without it stays one that may be in Jira."""
@@ -462,23 +473,23 @@ def ledger_groups(day, led=None):
     out = {}
     for gk, recs in by.items():
         recs.sort(key=lambda r: str(r.get("at") or ""))
-        posted = [r for r in recs if r.get("status") in POSTED]
-        unres = [r for r in recs if r.get("status") in FROZEN and r.get("status") not in POSTED and _sent(r)]
+        posted = [r for r in recs if _confirmed(r)]
+        unres = [r for r in recs if r.get("status") in FROZEN and not _confirmed(r) and _sent(r)]
         if posted:
             ids_, mins = set(), 0
             for r in posted:
-                w = str(r.get("worklog_id") or "")
+                w = _receipt_id(r.get("worklog_id")) or "?"
                 if w and w in ids_:
                     continue
                 ids_.add(w)
                 mins += _rec_minutes(r)
             last = posted[-1]
             out[gk] = {"state": "posted", "status": last.get("status"), "minutes": mins, "started": last.get("started"),
-                       "last_minutes": _rec_minutes(last), "worklog_id": str(last.get("worklog_id") or ""),
+                       "last_minutes": _rec_minutes(last), "worklog_id": _receipt_id(last.get("worklog_id")) or "?",
                        "recs": posted + unres}
         elif unres:
             last = unres[-1]
-            out[gk] = {"state": "unresolved", "status": last.get("status"), "started": last.get("started"),
+            out[gk] = {"state": "unresolved", "status": "unknown" if last.get("status") == "posted" else last.get("status"), "started": last.get("started"),
                        "minutes": max(_rec_minutes(r) for r in unres), "last_minutes": _rec_minutes(last),
                        "worklog_id": "", "recs": unres}
         else:
@@ -622,7 +633,7 @@ def reconcile(old, fresh, info=None):
 def _from_ledger(key, part, g):
     """A draft entry for a ticket's part that is in Jira (or may be) but missing from the saved draft (dropped while
     its outcome was unknown and restored, or a draft file lost): its start and time exactly as they were sent. The
-    comment isn't in the ledger: one that may still be posted needs one again."""
+    original comment is retained in newer ledger attempts for audit; a restored draft requires review."""
     e = {"issue_key": key, "minutes": int(g["last_minutes"]),
          "start": common.hhmm(common.parse_ts(g["started"]).astimezone()), "comment": ""}
     if part > 1:
@@ -635,7 +646,7 @@ def _from_ledger(key, part, g):
 def _rec_basis(g, field):
     """`field` of a ledger group's latest record that has it (among its posted records when it has any), else None."""
     recs = g.get("recs") or []
-    for r in reversed([r for r in recs if r.get("status") in POSTED] or recs):
+    for r in reversed([r for r in recs if _confirmed(r)] or recs):
         if r.get(field) is not None:
             return r[field]
     return None
@@ -843,7 +854,7 @@ def _in_jira(key, groups, info, day, cfg):
         if k == key:
             recs += [{"p": p, "state": g["state"], "st": common.parse_ts(r.get("started")), "m": _rec_minutes(r),
                       "id": str(r.get("worklog_id") or ""), "at": common.parse_ts(r.get("at")),
-                      "posted": r.get("status") in POSTED, "row": None} for r in g.get("recs") or []]
+                      "posted": _confirmed(r), "row": None} for r in g.get("recs") or []]
     claimed = set()
 
     def fresh(rc):
@@ -1126,8 +1137,13 @@ def _ledger_put(entry_hash_, rec):
         led["entries"] = {}
     ents = led["entries"]
     old = ents.get(entry_hash_) or {}
-    if old.get("status") in ("posted", "skipped-duplicate") and rec.get("status") not in ("posted", "skipped-duplicate"):
+    if _confirmed(old) and not _confirmed(rec):
         return  # a known worklog id is never overwritten by a later failure
+    if old.get("status") == "posted" and not _confirmed(old):
+        # Preserve the historical false receipt without changing its part identity.
+        ents.setdefault(entry_hash_ + ":legacy", old)
+    if rec.get("status") == "pending" and old.get("status") in FROZEN and not _confirmed(old) and _sent(old):
+        ents[entry_hash_ + ":attempt:" + uuid.uuid4().hex] = old
     ents[entry_hash_] = dict(rec, at=common.now_iso())
     common.write_json(ledger_path(), led)
 
@@ -1150,7 +1166,7 @@ def table(drafts, cfg):
             g = groups.get((e["issue_key"], _part(e))) or {}
             st = "not-sent" if g.get("state") == "not-sent" else g.get("status")
             tag = {"posted": "in Jira", "skipped-duplicate": "already in Jira", "pending": "outcome unknown",
-                   "unknown": "outcome unknown", "failed": "not posted (failed)",
+                   "unknown": "outcome unknown", "failed": "outcome unknown (failed)",
                    "not-sent": "not posted (nothing sent)"}.get(st, "to post")
             if e.get("needs_comment") and g.get("state") != "posted":
                 tag = (tag + ", add a description first") if g.get("state") == "unresolved" else "add a description first"
@@ -1204,11 +1220,10 @@ MAX_REASON = 160  # a held entry's reason is a short fixed phrase: nothing from 
 # The installed jira_get_worklog contract takes issue_key and nothing else (no offset, limit or cursor), so a page
 # that is not provably whole cannot be followed up: there is no second call to make, and none is invented.
 PAGEABLE = False
-_TZ_OFFSET = re.compile(r"[+-]\d{2}:\d{2}$")  # after common.iso_text: an explicit offset, so no time is guessed
-_ERROR_KEYS = ("error", "errors", "errormessage", "errormessages", "iserror", "failure", "fault", "exception",
-               "statuscode")
+_ZONED_START = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?[+-]\d{2}:[0-5]\d")
+_ERROR_KEYS = ("error", "errors", "errormessage", "errormessages", "iserror", "failure", "fault", "exception")
 _NEXT_KEYS = ("nextpage", "nextpagetoken", "nextcursor", "nexturl", "next", "cursor", "continuationtoken",
-              "continuation", "pagetoken")
+              "continuation", "pagetoken", "hasmore", "hasnext", "hasnextpage")
 _LAST_KEYS = ("islast", "last")
 _CUT_KEYS = ("truncated", "istruncated", "partial", "incomplete")  # mcp-atlassian marks a cut-short list itself
 _OK_KEYS = ("success", "ok")
@@ -1224,30 +1239,26 @@ def _count(val):
 
 
 def _row(w, pol):
-    """One worklog row -> ({"id", "started" (aware datetime), "seconds", "mine"}, problem). The dict is exactly what
-    parse_existing has always returned; `problem` says why the row cannot be compared with a draft entry, else None.
-    `mine`: True / False / None (no author to compare with your confirmed Jira accounts)."""
-    raw_secs = w.get("time_spent_seconds", w.get("timeSpentSeconds"))
-    text = w.get("time_spent") if w.get("time_spent") is not None else w.get("timeSpent")
-    secs = raw_secs
-    if not isinstance(secs, int) or isinstance(secs, bool):
-        m = parse_minutes(text)
+    """Decode a row for evening facts or preflight. Only preflight requires strict validation."""
+    secs = w.get("time_spent_seconds", w.get("timeSpentSeconds"))
+    if _count(secs) is None:
+        m = parse_minutes(w.get("time_spent") or w.get("timeSpent"))
         secs = m * 60 if m is not None else None
     author = w.get("author") if isinstance(w.get("author"), dict) else None
-    row = {"id": str(w.get("id") or ""), "started": common.parse_ts(w.get("started")), "seconds": secs,
-           "mine": pol.person_mine(author) if author else None}
-    return row, _row_problem(w, row, raw_secs, text)
+    return {"id": str(w.get("id") or ""), "started": common.parse_ts(w.get("started")), "seconds": secs,
+            "mine": pol.person_mine(author) if author else None}
 
 
-def _row_problem(w, row, raw_secs, text):
-    """Why a decoded row cannot stand in a comparison: a time that is not a positive number, two times that
-    disagree, or a start Jira did not place on the clock (a time without an offset would be guessed as local)."""
-    if raw_secs is not None and _count(raw_secs) is None:
-        return "a worklog's time is not a number"
-    if _count(raw_secs) is not None and text is not None:
-        m = parse_minutes(text)
-        if m is not None and m * 60 != raw_secs:
-            return "a worklog's time in seconds and in words disagree"
+def _row_problem(w, row):
+    """Validate each supplied duration, including aliases the lenient decoder did not select."""
+    for key in ("time_spent_seconds", "timeSpentSeconds"):
+        if key in w and (_count(w[key]) is None or w[key] != row["seconds"]):
+            return "a worklog has invalid or conflicting seconds"
+    for key in ("time_spent", "timeSpent"):
+        if key in w:
+            minutes = parse_minutes(w[key])
+            if minutes is None or minutes * 60 != row["seconds"]:
+                return "a worklog has invalid or conflicting durations"
     if row["seconds"] is None:
         return "a worklog has no time that can be read"
     if row["seconds"] <= 0:
@@ -1257,7 +1268,7 @@ def _row_problem(w, row, raw_secs, text):
         return "a worklog has no start time"
     if row["started"] is None:
         return "a worklog's start time could not be read"
-    if not _TZ_OFFSET.search(common.iso_text(st)):
+    if not _ZONED_START.fullmatch(common.iso_text(st)):
         return "a worklog's start time has no time zone"
     return None
 
@@ -1271,25 +1282,39 @@ def parse_existing(val, cfg=None):
     pol = profile.Policy(cfg if cfg is not None else common.load_config())
     val = mcpjobs.unwrap(val)
     rows = val.get("worklogs") if isinstance(val, dict) else val
-    return [_row(w, pol)[0] for w in (rows if isinstance(rows, list) else []) if isinstance(w, dict)]
+    return [_row(w, pol) for w in (rows if isinstance(rows, list) else []) if isinstance(w, dict)]
 
 
-def _rows_outcome(raw_rows, pol):
+def _wrong_issue(val, expected):
+    return expected is not None and any(common.ticket_key(val[k]) != expected
+                                        for k in ("issue_key", "issueKey", "key") if k in val)
+
+
+def _rows_outcome(raw_rows, pol, expected):
     """A worklog list -> (the rows that can be compared, the first problem with the list as a whole or None)."""
-    rows, problem, by_id = [], None, {}
+    rows, problem, seen = [], None, set()
     for w in raw_rows:
         if not isinstance(w, dict):
             problem = problem or "a worklog is not a record"
             continue
-        row, bad = _row(w, pol)
+        if _wrong_issue(w, expected):
+            problem = problem or "a worklog names another issue"
+            continue
+        wid = w.get("id")
+        # Jira IDs may be integers or decimal strings. Never render arbitrary response fields as IDs.
+        if wid not in (None, "") and not _receipt_id(wid):
+            problem = problem or "a worklog has an invalid id"
+            continue
+        row = _row(w, pol)
+        row["id"] = _receipt_id(wid)
+        bad = _row_problem(w, row)
         if bad:
             problem = problem or bad
             continue
         if row["id"]:
-            sig = (row["started"], row["seconds"])
-            if by_id.get(row["id"], sig) != sig:
-                problem = problem or "two worklogs share an id with different times"
-            by_id[row["id"]] = sig
+            if row["id"] in seen:
+                problem = problem or "the answer repeats a worklog id"
+            seen.add(row["id"])
         rows.append(row)
     return rows, problem
 
@@ -1298,15 +1323,19 @@ def _envelope(val, n_rows):
     """The page information on a jira_get_worklog envelope -> (coverage, reason). `n_rows` counts the rows the
     answer carried, before any was dropped: completeness is proved by the envelope and never counted from the rows
     that happened to parse. The request names no offset, so a missing `startAt` is the first page and nothing else."""
-    start = val.get("startAt", val.get("start_at", val.get("startIndex")))
-    total, limit = val.get("total"), val.get("maxResults", val.get("max_results"))
-    for name, v in (("startAt", start), ("total", total), ("maxResults", limit)):
-        if v is None:
-            continue
-        if _count(v) is None:
-            return UNREADABLE, "the answer's %s is not a count" % name
-        if v < 0:
-            return UNREADABLE, "the answer's %s is negative" % name
+    counts = {}
+    for name, aliases in (("startAt", ("startAt", "start_at", "startIndex")),
+                          ("total", ("total",)), ("maxResults", ("maxResults", "max_results"))):
+        for key in aliases:
+            if key not in val:
+                continue
+            v = _count(val[key])
+            if v is None or v < 0 or counts.get(name, v) != v:
+                return UNREADABLE, "the answer has an invalid or conflicting %s" % name
+            counts[name] = v
+    start, total, limit = counts.get("startAt", 0), counts.get("total"), counts.get("maxResults")
+    if limit is not None and n_rows > limit:
+        return UNREADABLE, "the answer exceeds its page capacity"
     last = None
     for k, v in val.items():
         nk = _norm_key(k)
@@ -1321,21 +1350,20 @@ def _envelope(val, n_rows):
     links = val.get("_links") if isinstance(val.get("_links"), dict) else {}
     if any(_norm_key(k) in _NEXT_KEYS and v for k, v in links.items()):
         return PARTIAL, "the answer points at a further page"
-    if (_count(start) or 0) > 0:
+    if start > 0:
         return PARTIAL, "the answer starts after the issue's first worklog"
     if total is not None and total < n_rows:
         return UNREADABLE, "the answer carries more worklogs than its own total"
     if last is False:
         return PARTIAL, "the answer says it is not the last page"
-    whole = total is not None and total == n_rows  # a total that matches is the only proof the list is all of it
     if total is not None and total > n_rows:
         return PARTIAL, "the issue has more worklogs than the answer carries"
-    if limit is not None and n_rows >= limit and not whole and last is not True:
+    if n_rows == limit and total is None and last is not True:
         return PARTIAL, "the answer filled its page limit"
     return COMPLETE, ""
 
 
-def read_outcome(raw, cfg=None, pol=None):
+def read_outcome(raw, cfg=None, pol=None, *, expected=None):
     """One jira_get_worklog answer -> {"coverage": complete | partial | unreadable, "rows", "reason"}.
 
     complete    the issue's whole list came back and every row can be compared (a valid empty list too): only this
@@ -1348,24 +1376,36 @@ def read_outcome(raw, cfg=None, pol=None):
     whole still suppresses the post. `reason` is a short fixed phrase and repeats nothing from the answer."""
     from . import profile
     pol = pol if pol is not None else profile.Policy(cfg if cfg is not None else common.load_config())
-    val = mcpjobs.unwrap(raw)
-    if isinstance(val, str):
-        return {"coverage": UNREADABLE, "rows": [], "reason": "the answer was text, not a worklog list"}
-    if isinstance(val, list):  # a plain list: the answer is the worklogs themselves, with no page information
-        rows, problem = _rows_outcome(val, pol)
-        return {"coverage": PARTIAL if problem else COMPLETE, "rows": rows, "reason": problem or ""}
+    try:
+        val = mcpjobs.unwrap(raw, worklog_check=True)
+        return _validate_answer(val, pol, expected)
+    except (OverflowError, OSError, ValueError, RecursionError):
+        # E.g. a timestamp outside the local timezone's range. Other issues can still be checked.
+        return _unread("the answer could not be decoded")
+
+
+def _validate_answer(val, pol, expected):
+    if isinstance(val, list):
+        val = {"worklogs": val}
     if not isinstance(val, dict):
-        return {"coverage": UNREADABLE, "rows": [], "reason": "the answer was not a worklog list"}
+        return _unread("the answer was not a worklog list")
+    if _wrong_issue(val, expected):
+        return _unread("the answer names another issue")
     for k, v in val.items():
         nk = _norm_key(k)
-        if (nk in _ERROR_KEYS and v not in (None, "", [], {}, False, 0)) or (nk in _OK_KEYS and v is False):
-            return {"coverage": UNREADABLE, "rows": [], "reason": "the answer was an error, not a worklog list"}
+        if nk in ("statuscode", "status"):
+            if _count(v) != 200 and str(v).strip().lower() not in ("200", "ok", "success"):
+                return _unread("the answer has an unsuccessful status")
+        elif nk == "type" and str(v).strip().lower() in ("error", "failed", "failure"):
+            return _unread("the answer reports an error")
+        elif (nk in _ERROR_KEYS and v) or (nk in _OK_KEYS and v is not True):
+            return _unread("the answer was an error, not a worklog list")
     if "worklogs" not in val:
-        return {"coverage": UNREADABLE, "rows": [], "reason": "the answer carries no worklog list"}
+        return _unread("the answer carries no worklog list")
     wl = val.get("worklogs")
     if not isinstance(wl, list):
-        return {"coverage": UNREADABLE, "rows": [], "reason": "the answer's worklog list is not a list"}
-    rows, problem = _rows_outcome(wl, pol)
+        return _unread("the answer's worklog list is not a list")
+    rows, problem = _rows_outcome(wl, pol, expected)
     coverage, reason = _envelope(val, len(wl))
     if coverage == COMPLETE and problem:
         coverage, reason = PARTIAL, problem
@@ -1434,7 +1474,7 @@ def read_existing(keys, cfg, health):
         elif c.get("result") is None:
             got = _unread("the read's answer was lost")
         else:
-            got = read_outcome(c["result"], pol=pol)
+            got = read_outcome(c["result"], pol=pol, expected=k)
         if k not in answered:
             answered.add(k)
             out[k] = got
@@ -1442,6 +1482,65 @@ def read_existing(keys, cfg, health):
             out[k] = {"coverage": UNREADABLE, "rows": out[k]["rows"] or got["rows"],
                       "reason": "the issue was read twice and the two answers differ"}
     return out
+
+
+def receipt_outcome(raw, args):
+    """Validate only the configured add's body; never infer success from arbitrary IDs."""
+    val = mcpjobs.unwrap(raw, worklog_check=True)
+    unknown = ("unknown", "", "Jira did not return a verifiable worklog receipt; it may be in Jira")
+    if not isinstance(val, dict):
+        return unknown
+    nested = val.get("worklog")
+    wl = nested if isinstance(nested, dict) else val
+    for obj in (val, wl):
+        for k, v in obj.items():
+            nk = _norm_key(k)
+            if nk in ("status", "statuscode"):
+                if type(v) in (str, int) and str(v) in ("400", "401", "403", "404", "422"):
+                    return "failed", "", "Jira explicitly rejected the request"
+                if str(v).lower() not in ("200", "201", "ok", "success", "created"):
+                    return unknown
+            if nk == "type" and str(v).lower() in ("error", "failed", "failure"):
+                return unknown
+            if (nk in _ERROR_KEYS and v) or (nk in _OK_KEYS and v is not True):
+                return unknown
+        if _wrong_issue(obj, args["issue_key"]):
+            return unknown
+        if "issue" in obj:
+            issue = obj["issue"]
+            if not isinstance(issue, dict) or _wrong_issue(issue, args["issue_key"]):
+                return unknown
+        if "started" in obj:
+            try:
+                if not isinstance(obj["started"], str) or not _ZONED_START.fullmatch(common.iso_text(obj["started"])) or (
+                        common.parse_ts(obj["started"]) != common.parse_ts(args["started"])):
+                    return unknown
+            except (ValueError, OverflowError, TypeError):
+                return unknown
+        seconds = parse_minutes(args["time_spent"]) * 60
+        for key in ("timeSpentSeconds", "time_spent_seconds"):
+            if key in obj and (_count(obj[key]) != seconds):
+                return unknown
+        for key in ("timeSpent", "time_spent"):
+            if key in obj and parse_minutes(obj[key]) != seconds // 60:
+                return unknown
+    if not isinstance(nested, dict):
+        # A direct Jira worklog must identify itself by its matching start and duration.
+        if "worklog" in val or "started" not in wl or not any(k in wl for k in (
+                "timeSpentSeconds", "time_spent_seconds", "timeSpent", "time_spent")):
+            return unknown
+    if any(k in wl for k in ("attachment", "attachments", "accountId", "displayName", "fields")):
+        return unknown
+    if "type" in wl and str(wl["type"]).lower() != "worklog":
+        return unknown
+    wid = _receipt_id(wl.get("id"))
+    if not wid or (wl is not val and "id" in val and _receipt_id(val["id"]) != wid):
+        return unknown
+    if "self" in wl:
+        link = wl["self"]
+        if not isinstance(link, str) or not re.search(r"/worklog/" + re.escape(wid) + r"/?$", link):
+            return unknown
+    return "posted", wid, ""
 
 
 def post_one(e, cfg, health):
@@ -1465,26 +1564,24 @@ def post_one(e, cfg, health):
                           max_turns=3, post_pin=pin)
     except mcpjobs.JobError as ex:
         if getattr(ex, "skip", False) and not getattr(ex, "calls", 0):
-            return "not-sent", "", str(ex)[:200]  # offline, signed out or over budget: refused before any call
-        return "unknown", "", ("no answer from Jira (%s): it may have been added; the next post checks the issue's "
-                               "worklogs first" % str(ex)[:160])
-    calls = [c for c in res["calls"] if c.get("name") == tool]
-    ok = [c for c in calls if not c.get("is_error") and c.get("result") is not None]
-    if not ok:
-        if calls and all(c.get("result") is None and not c.get("is_error") for c in calls):
-            return "unknown", "", "the call was sent but its answer was lost: it may have been added"
-        why = str(calls[-1].get("result")) if calls else (res.get("result") or "no jira_add_worklog call")
-        adds = [c for c in res["calls"] if str(c.get("name") or "").split("__")[-1] == POST_TOOL]
-        if all(c.get("is_error") and "Chitragupta safety guard" in str(c.get("result")) for c in adds):
-            return "not-sent", "", why[:200]  # no jira_add_worklog call, or each one stopped by the guard before it left
-        return "failed", "", why[:200]
-    val = mcpjobs.unwrap(ok[0]["result"])
-    wl = val.get("worklog") if isinstance(val, dict) and isinstance(val.get("worklog"), dict) else val
-    wid = str(wl.get("id") or "") if isinstance(wl, dict) else ""
-    if not wid:
-        m = re.search(r'"id"\s*:\s*"?(\d+)', str(ok[0]["result"]))
-        wid = m.group(1) if m else ""
-    return "posted", wid, ""
+            return "not-sent", "", "the job was refused before dispatch"
+        return "unknown", "", "the job did not finish; the entry may be in Jira"
+    calls = res.get("calls") or []
+    if not calls:
+        return "not-sent", "", "no add call was dispatched"
+    if len(calls) != 1 or calls[0].get("name") != tool or calls[0].get("input") != args:
+        return "unknown", "", "captured calls conflict with the approved entry; it may be in Jira"
+    call = calls[0]
+    raw = call.get("result")
+    if call.get("is_error") and isinstance(raw, str) and raw.startswith("Chitragupta safety guard (read-only):"):
+        return "not-sent", "", "the safety guard refused the call; approved arguments or permissions differ (pin differs)"
+    if call.get("oversized") or call.get("is_error") is not False:
+        status, _, why = receipt_outcome(raw, args)
+        if status == "failed" and not call.get("oversized"):
+            return status, "", why
+        status = "failed" if call.get("is_error") and not call.get("oversized") else "unknown"
+        return status, "", "the add returned an error or lost its answer; it may be in Jira"
+    return receipt_outcome(raw, args)
 
 
 def _tries(g):
@@ -1590,8 +1687,8 @@ def post(args, gate=None, wait_s=60):
             got = existing.get(e["issue_key"]) or _unread(err or "the issue was not read")
             rows = got["rows"]
             if stop or got["coverage"] != COMPLETE:  # not started, or not checked for duplicates: never posted blind
-                why = stop or _held(got["reason"], duplicate_of(e, rows))  # no ledger record either way: an entry
-                if unresolved and g.get("status") in ("pending", "unknown"):  # never started is not frozen
+                why = stop or _held(got["reason"], duplicate_of(e, rows))
+                if unresolved:  # includes failed calls unless the ledger proves they were never sent
                     r.update(status="unknown", why=why)
                 else:
                     r.update(status="failed", why="not sent: %s; nothing reached Jira, type the command again later" % why)
@@ -1603,26 +1700,52 @@ def post(args, gate=None, wait_s=60):
             if _tries(now) != _tries(g):
                 r.update(status="unknown", why="another post of this entry ran meanwhile")
                 continue
+            if unresolved and g.get("started") and (common.parse_ts(g["started"]) != common.parse_ts(e["started"])
+                    or g["last_minutes"] != e["minutes"]):
+                r.update(status="unknown", why="reviewed timing differs from unresolved attempt; check Jira")
+                continue
             dup = duplicate_of(e, rows)
             base = {"day": day, "issue_key": e["issue_key"], "time_spent": e["time_spent"], "started": e["started"]}
             if _part(e) > 1:
                 base["part"] = _part(e)
             base.update((f, e[f]) for f in BASIS if e.get(f) is not None)  # what this post stands for (reconcile)
             if dup:
+                matches = [w for w in rows if duplicate_of(e, [w])]
+                if unresolved and (len(matches) != 1 or not _receipt_id(dup)):
+                    r.update(status="unknown", why="possible duplicate without an unambiguous worklog ID; check Jira")
+                    continue
+                try:
+                    _ledger_put(e["hash"], dict(base, status="skipped-duplicate", worklog_id=dup))
+                except OSError:
+                    r.update(status="unknown", why="could not save the reconciled receipt; check Jira")
+                    continue
                 r.update(status="skipped-duplicate", worklog_id=dup)
-                _ledger_put(e["hash"], dict(base, status="skipped-duplicate", worklog_id=dup))
                 continue
-            _ledger_put(e["hash"], dict(base, status="pending"))
+            try:
+                _ledger_put(e["hash"], dict(base, status="pending", comment=e["comment"]))
+            except OSError:
+                r.update(status="unknown" if unresolved else "failed", why="could not save pending attempt; no add started")
+                continue
             status, wid, why = post_one(e, cfg, a.health)
-            rec = dict(base, status=status, worklog_id=wid, why=why)
+            rec = dict(base, status=status, worklog_id=wid, why=why, comment=e["comment"])
             if status == "not-sent":
                 why = "not sent: %s; nothing reached Jira, type the command again later" % why
                 rec.update(status="failed", why=why)
                 status = "failed"
-                if not unresolved:  # an earlier try that may be in Jira keeps this entry locked
+                if not unresolved:
                     rec["sent"] = False
+                else:
+                    status = "unknown"
+                    why = "new call refused; an earlier attempt may still be in Jira"
+                    rec.update(status=status, why=why)
             r.update(status=status, worklog_id=wid, why=why)
-            _ledger_put(e["hash"], rec)
+            if a.lock is not None and not jiraworklog._held(a.lock):
+                r.update(status="unknown", worklog_id="", why="agent lock was lost; check Jira")
+                continue
+            try:
+                _ledger_put(e["hash"], rec)
+            except OSError:
+                r.update(status="unknown", worklog_id="", why="could not save the final receipt; check Jira and retype the reviewed command")
         a.health.setdefault("jira_worklog", {})["last_post"] = {
             "at": common.now_iso(), "days": days, "posted": sum(1 for r in results if r["status"] == "posted"),
             "failed": sum(1 for r in results if r["status"] in ("failed", "unknown"))}
@@ -1641,7 +1764,7 @@ def report(res):
     lines = []
     words = {"posted": "posted", "skipped-already-posted": "skipped (posted before)",
              "skipped-duplicate": "skipped (already in Jira)", "needs-description": "not posted (add a description)",
-             "unknown": "OUTCOME UNKNOWN (retype the command: Jira is checked first)", "failed": "FAILED"}
+             "unknown": "OUTCOME UNKNOWN (may be in Jira; check Jira and retype the reviewed command)", "failed": "FAILED"}
     for r in res.get("results") or []:
         lines.append("%s %s %s %s: %s%s%s" % (r["day"], r.get("entry") or r["issue_key"], r["started"][11:16],
                                              r["time_spent"],

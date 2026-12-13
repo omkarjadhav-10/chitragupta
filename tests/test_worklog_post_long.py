@@ -96,11 +96,11 @@ class LockKeptAndChecked(LongPost):
         self.addCleanup(lambda: other and other[0].release())
         self.assertFalse(res["ok"])
         st = {r["issue_key"]: r for r in res["results"]}
-        self.assertEqual(st["ABC-1001"]["status"], "posted")  # its outcome is still recorded
+        self.assertEqual(st["ABC-1001"]["status"], "unknown")  # cannot save a receipt after losing the lock
         self.assertEqual(st["ABC-1002"]["status"], "failed")
         self.assertIn("not sent", st["ABC-1002"]["why"])
         self.assertEqual(self.posts, ["ABC-1001"])  # no job after the takeover
-        self.assertEqual([r["status"] for r in self.ledger_of("ABC-1001")], ["posted"])
+        self.assertEqual([r["status"] for r in self.ledger_of("ABC-1001")], ["pending"])
         self.assertEqual(self.ledger_of("ABC-1002"), [])  # never started: nothing freezes it
         self.assertTrue(os.path.exists(self.lock_path()))  # the other run's lock stays
         self.assertEqual(common.read_json(common.wl("health.json")), {"by": "the other run"})  # not overwritten
