@@ -53,13 +53,21 @@ def ledger_key(path):
     repositories that share a folder name never read or overwrite each other's ledger. Two locations (clones,
     worktrees) of the same repository keep a ledger each; progress counts their events once by canonical id."""
     from . import gitcmd
-    loc = common.norm_path(os.path.realpath(path))
+    loc = location_id(path)
     return "%s-%s" % (gitcmd.repo_key(path), hashlib.sha1(loc.encode("utf-8")).hexdigest()[:8])
+
+
+def location_id(path):
+    """Comparable checkout path, preserving POSIX case and Windows drive semantics."""
+    import ntpath
+    if re.match(r"^[A-Za-z]:[/\\]", path) or os.name == "nt":
+        return ntpath.normcase(ntpath.normpath(path)).replace("\\", "/")
+    return os.path.realpath(path).replace("\\", "/")
 
 
 def _same_place(led, path):
     rp = ((led or {}).get("repo") or {}).get("path")
-    return bool(rp) and common.norm_path(rp) == common.norm_path(path)
+    return bool(rp) and location_id(rp) == location_id(path)
 
 
 def _legacy(path):
@@ -67,7 +75,14 @@ def _legacy(path):
     same-named repository elsewhere never answers for this one). Moved to the new name by the next refresh."""
     from . import gitcmd
     led = common.read_json(ledger_path(gitcmd.repo_key(path)), None)
-    return led if isinstance(led, dict) and led.get("v") == V and _same_place(led, path) else None
+    if isinstance(led, dict) and led.get("v") == V and _same_place(led, path):
+        return led
+    old_key = "%s-%s" % (gitcmd.repo_key(path), hashlib.sha1(
+        common.norm_path(os.path.realpath(path)).encode("utf-8")).hexdigest()[:8])
+    old = common.read_json(ledger_path(old_key), None)
+    if isinstance(old, dict) and old.get("v") == V and _same_place(old, path):
+        return dict(old, migrated_from=old_key + ".json")
+    return None
 
 
 def new_ledger(repo=None):
@@ -99,8 +114,8 @@ def canonical_id(info, path):
     if h == "azure" and info.get("org"):
         return "azure:dev.azure.com/%s/%s/%s" % (info["org"], info.get("project", ""), info.get("repo", ""))
     if h == "gitlab" and info.get("path"):
-        return "gitlab:%s/%s" % (info.get("instance") or "gitlab.com", info["path"].lower())
-    return "path:" + common.norm_path(os.path.realpath(path))
+        return "gitlab:%s/%s" % ((info.get("instance") or "gitlab.com").lower(), info["path"])
+    return "path:" + location_id(path)
 
 
 def repo_identity(cfg, path):
@@ -108,12 +123,14 @@ def repo_identity(cfg, path):
     remote = gitcmd.repo_conf(cfg, gitcmd.repo_key(path)).get("remote") or "origin"
     try:
         info = hosts.remote_info(cfg, path, remote)
-    except Exception:  # noqa: BLE001 - no remote: the folder identity
-        info = {"host": "other"}
+    except Exception:  # noqa: BLE001 - discovery failure, not a confirmed hostless repository
+        return None
+    if info.get("host") == "unknown":
+        return None
     prov, inst = profile.host_instance(info)
     return {"id": canonical_id(info, path), "path": path.replace("\\", "/"), "name": os.path.basename(path.rstrip("/\\")),
             "key": gitcmd.repo_key(path), "provider": prov or "", "instance": inst or "",
-            "remote": {k: v for k, v in info.items() if k in ("host", "org", "project", "repo", "path", "remote")}}
+            "remote": {k: v for k, v in info.items() if k in ("host", "org", "project", "repo", "path", "remote", "instance")}}
 
 
 # --------------------------------------------------------------------------- numstat
@@ -353,8 +370,11 @@ def collect_prs(cfg, pol, repo, prs, window, run=None, now=None):
                 rows += [dict(r, _by=list(profile.account_key(acct))) for r in got]
                 capped = capped or cap
         elif src.startswith("mcp:"):
-            from .gittrack import RepoData
-            rows = [p for p in RepoData(repo.get("key") or gitcmd.repo_key(repo["path"])).prs.values() if isinstance(p, dict)]
+            from .gittrack import RepoData, storage_key
+            data = RepoData(storage_key(cfg, repo["path"]))
+            meta = data.meta
+            rows = [p for p in data.prs.values() if isinstance(p, dict)] if (
+                not meta.get("identity_unknown") and meta.get("identity") == repo.get("id")) else []
             if not any(isinstance(p.get("author"), dict) for p in rows):
                 prs.update(status="unavailable", why="The %s MCP source gave no PR authors." % src[4:], error="")
                 return
@@ -399,23 +419,53 @@ def collect_prs(cfg, pol, repo, prs, window, run=None, now=None):
 def refresh_repo(cfg, pol, sig, window, path, now, run=None, force=False):
     """One repository's ledger. -> a short summary dict."""
     p = ledger_path(ledger_key(path))
+    stored = common.read_json(p, None)
+    if stored and not _same_place(stored, path):
+        raise ValueError("Activity ledger location collision")
     led = load(path)
     moved = led is not None and not os.path.exists(p)  # an older folder-name ledger of this very folder: carried over
     led = led if led is not None else new_ledger()
-    if moved:
+    if moved and not led.get("migrated_from"):
         led["migrated_from"] = os.path.basename(ledger_path(led["repo"].get("key") or ""))
+    original = led
     before = json.dumps(led, sort_keys=True)
     reset = led.get("profile_sig") != sig
     if reset:  # who or what counts changed: nothing collected under the old rules is kept
         led = new_ledger(led.get("repo"))
+        if original.get("migrated_from"):
+            led["migrated_from"] = original["migrated_from"]
         led["profile_sig"] = sig
     nowiso = now.isoformat(timespec="seconds")
     com, prs = led["commits"], led["prs"]
     full_due = force or reset or not com.get("full_at") or led.get("window_start") != window or \
         _age(com.get("full_at"), now) >= FULL_S
     inc_due = full_due or _age(com.get("scanned_at"), now) >= INCREMENTAL_S
-    if full_due or not led.get("repo"):
-        led["repo"] = repo_identity(cfg, path)
+    pr_due = reset or force or _age(prs.get("attempted_at") or prs.get("fetched_at"), now) >= PR_S
+    if inc_due or pr_due or not led.get("repo") or led.get("identity_unknown"):
+        identity = repo_identity(cfg, path)
+        if identity is None:
+            led = original
+            if not led["repo"]:
+                from . import gitcmd
+                led["repo"] = {"path": path, "key": gitcmd.repo_key(path), "name": gitcmd.repo_key(path)}
+                led["profile_sig"] = sig
+            led["identity_unknown"] = True
+            common.write_json(p, led)
+            return {"repo": led["repo"].get("name"), "commits": None, "prs": "unknown"}
+        old_id = led["repo"].get("id")
+        if old_id and old_id != identity["id"]:
+            # Backup before publishing the new association; archives are not active ledgers.
+            archive = hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest()
+            common.write_json(common.hp("data", "activity", "history", archive + ".json"), original)
+            led = new_ledger(identity)
+            if original.get("migrated_from"):
+                led["migrated_from"] = original["migrated_from"]
+            led["profile_sig"] = sig
+            common.write_json(p, led)
+            com, prs = led["commits"], led["prs"]
+            full_due = inc_due = pr_due = True
+        led.pop("identity_unknown", None)
+        led["repo"] = identity
     res = {"repo": led["repo"].get("name"), "commits": None, "prs": None}
     if not pol.emails:
         com.update(status="unconfigured", why="No commit email is confirmed in your profile.", items={}, error="")
@@ -437,7 +487,7 @@ def refresh_repo(cfg, pol, sig, window, path, now, run=None, force=False):
             res["commits"] = len(found)
         else:
             com.update(status="error", error=err, why="The last commit scan failed; earlier results are kept.")
-    if reset or force or _age(prs.get("attempted_at") or prs.get("fetched_at"), now) >= PR_S:
+    if pr_due:
         collect_prs(cfg, pol, led["repo"], prs, window, run=run, now=now)
         res["prs"] = prs["status"]
     items = com.get("items") or {}

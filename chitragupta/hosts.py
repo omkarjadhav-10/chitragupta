@@ -38,16 +38,25 @@ def detect(url):
     m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?/?$", u)
     if m:
         return {"host": "github", "path": "%s/%s" % (m.group(1), m.group(2))}
-    m = re.search(r"gitlab[^:/]*[:/](.+?)(?:\.git)?/?$", u)
+    m = re.search(r"(gitlab[^:/]*|[^/@:]*gitlab[^/@:]*)[:/](.+?)(?:\.git)?/?$", u)
     if m:
-        return {"host": "gitlab", "path": re.sub(r"^\d+/", "", m.group(1).split("gitlab.com/")[-1])}
+        instance = m.group(1).lower()
+        result = {"host": "gitlab", "path": re.sub(r"^\d+/", "", m.group(2))}
+        if instance != "gitlab.com":
+            result["instance"] = instance
+        return result
     if "bitbucket" in u:
         return {"host": "bitbucket"}
     return {"host": "other"}
 
 
 def remote_info(cfg, repo, remote):
-    url = gitro.ok(cfg, repo, ["remote", "get-url", remote]).strip()
+    rc, url, _ = gitro.run(cfg, repo, ["remote", "get-url", remote])
+    if rc:
+        # A missing configured remote is hostless only if Git confirms the config key is absent.
+        code, _, _ = gitro.run(cfg, repo, ["config", "--get", "remote." + remote + ".url"])
+        return {"host": "other" if code == 1 else "unknown", "remote": remote}
+    url = url.strip()
     info = detect(url)
     info["remote"] = remote
     return info

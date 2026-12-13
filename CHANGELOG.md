@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- Isolate activity evidence across remote changes and preserve namesake repository PR coverage; separate namesake branch-cache writes.
+
 ### Changed
 - Jira posting requires a verified worklog receipt; unknown or legacy blank-ID attempts remain frozen until a fresh approved complete preflight reconciles them.
 - Eligible plugin maintenance now refreshes the background runtime and its dashboard after same-version edits. Doctor and runtime status report build differences and conflicting checkouts. The Windows Startup fallback loads each tick through the stable launcher. An already-running pre-update fallback loop needs one sign-out and sign-in.

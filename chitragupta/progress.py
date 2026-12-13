@@ -98,7 +98,7 @@ class Ctx:
         if led is None:
             r["commits"] = {"status": "missing", "why": "not collected yet"}
             r["prs"] = {"status": "missing", "why": "not collected yet"}
-        elif led.get("profile_sig") != self.sig:
+        elif led.get("profile_sig") != self.sig or led.get("identity_unknown"):
             r["commits"] = r["prs"] = {"status": "updating", "why": "updating for your changed profile"}
         else:
             c, p = led.get("commits") or {}, led.get("prs") or {}

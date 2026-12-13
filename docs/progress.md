@@ -181,3 +181,9 @@ Identity, ledgers and reflections stay in the data home (`data/activity/`, `data
 - Two clones count once only when the repository's identity comes from its remote (GitHub, GitLab, Azure DevOps). Two folders without a known remote are different repositories as far as Chitragupta can tell.
 - Activity ledgers are kept per repository location (`data/activity/<folder>-<hash>.json`). An older ledger named after the folder alone is read only when it records the same folder, and is carried over by the next refresh; it isn't deleted. Branch tracking's own files (`data/git/<folder>/`) are still keyed by folder name, so two watched repositories with the same folder name share them: give them different folder names.
 - With many repositories and a long history, Today shows its page first and the action band a moment later (about a second for 12 repositories with 365 days each, on a synthetic home).
+
+Repository identity is checked on due activity refreshes, including incremental
+refreshes. A confirmed change archives the former activity ledger under
+`data/activity/history/` and starts the new identity with empty evidence. An
+unknown identity retains the last ledger but suppresses current Progress totals
+until discovery recovers. Archives are not active evidence.
