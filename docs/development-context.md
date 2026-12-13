@@ -142,22 +142,19 @@ without windows and start-less time keep the largest-first rule. Typed posts cou
 `POST_BUDGET_S`, leaves the entries it didn't start without a ledger record, and reads `ledger_groups` again right
 before each `pending` record (`_tries`). Tests: `tests/test_worklog_post_topup.py`, `tests/test_worklog_post_long.py`.
 
-Unreleased (the pre-flight read): decoding a worklog row and proving a list is whole are separate. `parse_existing`
-stays the lenient row decoder its other caller (`_jira_now`) needs; `jirapost.read_outcome` classifies one
-`jira_get_worklog` answer as `COMPLETE` / `PARTIAL` / `UNREADABLE` with the rows it could compare and a short fixed
-reason (`_envelope` checks `startAt`, `total`, `maxResults` as capacity, terminal flags, continuations and the
-server's own `truncated` marker; `_row_problem` requires a positive time and a start with an explicit offset, since
-`common.parse_ts` would stamp a naive one with the machine's zone). `read_existing` returns `{key: outcome}` for
-every requested key, starting every one unreadable and binding an answer to `mcpjobs.mcp_tool(srv, READ_TOOL)` and
-that call's own `issue_key`; errored, oversized, lost, foreign and inconsistently repeated answers stay unreadable
-(`_answer_sig`, so a second differing answer never wins). `post` sends an entry only when its issue is `COMPLETE`,
-per issue, day and part, and `_held` writes the payload-free reason; `PAGEABLE` records that the installed contract
-takes only `issue_key`, so no page is followed. `_jira_now` is deliberately left alone: the evening facts keep their
-own `complete` rule (Jira's `total`, and no more rows than it). The stricter pre-flight rules decide whether a *write*
-is safe, while `complete` there only decides whether reconciliation may conclude a posted worklog is *gone*; applying
-them would turn a row this file cannot compare (a zero length, say) into "the facts can't say" and silently stop
-reconciliation settling parts it settles today. Tests: `tests/test_jira_worklog_post.py` (`ReadOutcomeTests`,
-`PreflightTests`).
+Unreleased (the pre-flight read): `jirapost.read_existing` starts every requested issue as unreadable. It
+binds each result to the configured tool and the captured `issue_key`. Conflicting answers stay unreadable.
+Preflight uses `worklog_check=True` in `mcpjobs.parse_stream` and `unwrap` to validate a single inline text
+block before extracting JSON. It never follows a saved-result notice. The default parser for other jobs, including
+add receipts, is unchanged. Explicit response keys must agree with the captured request, and a repeated ID
+cannot count twice toward the total. A failed attempt remains uncertain unless its ledger record says `sent: false`.
+
+`read_outcome` returns `COMPLETE`, `PARTIAL` or `UNREADABLE` with comparable rows and a fixed reason. Only
+`COMPLETE` permits an add. The installed tool accepts only `issue_key`, so no further page is requested.
+`parse_existing` remains the lenient decoder for evening reconciliation. Its caller `_jira_now` uses the
+original row count and Jira total rule to decide whether a previously posted worklog is gone. The stricter
+write checks do not change that decision. Tests live in `tests/test_jira_worklog_post.py` (`ReadOutcomeTests`
+and `PreflightTests`).
 
 Known residual: an `mcp-atlassian` build old enough to have no truncation support returns a list its own internal
 paging cut short with no marker and no `total`. Nothing in that answer distinguishes it from a whole list, and

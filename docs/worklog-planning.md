@@ -287,23 +287,20 @@ A worklog is added only when Jira's answer for that issue proves the entry is no
 not that proof: the answer has to be a worklog list, and it has to be all of the issue's worklogs. Each requested
 issue starts as unread and only its own answer changes that.
 
-**What counts as a whole list.** The answer may be a plain list of worklogs or an object with a real `worklogs` list,
-an empty one included — that is what the `jira_get_worklog` tool returns when an issue has no worklogs. An answer
-that also carries page information has to agree with itself: it must start at the issue's first worklog, its `total`
-(when it gives one) must match the worklogs it carries, and it must not say it was cut short, that it is not the last
-page, or point at a further page. A `maxResults` is the page's capacity, not a count, so a list shorter than it is
-still whole; a list that filled it is only whole when a matching `total` says so. Every worklog in the list must also
-be comparable: a time that is a positive number, and a start Jira placed on the clock with its own time zone (a time
-without one would be guessed as local and silently compared against the wrong instant). The list is never judged
-whole by counting the worklogs that happened to parse, so one unreadable worklog among good ones holds the issue.
+**What counts as a whole list.** Jira can return a plain list or an object with a `worklogs` list, including
+an empty list. Any issue key in the answer or its rows must match the requested issue. A page must start at
+the first worklog, fit within its capacity and agree with its declared total. A full page needs a matching total
+or an explicit final-page flag. A continuation such as `hasMore: true`, a truncation flag or a repeated worklog
+ID means the check cannot prove that every record was seen.
 
-**Why an entry is held.** An answer that is not a worklog list at all — plain text, an error (even one that carries a
-list beside it), a missing or mistyped list, or counts that contradict each other — is *unreadable*. A readable list
-that may not be all of it is *partial*. Both hold that issue's entries: the report says *not sent* with a short
-reason, nothing reaches Jira, no post pin or ledger record is written, and the entry stays exactly as editable as it
-was. An entry whose earlier attempt may already be in Jira stays *unknown* instead, keeping its time and start, so an
-incomplete read never turns an uncertain entry into a fresh attempt or a misleading success. Reasons are fixed
-phrases: nothing Jira returned is repeated back.
+Every row needs a start time with a time zone and a positive duration. If several fields describe the duration,
+they must agree. A matching row without an ID still prevents a duplicate and is shown with `?`. An invalid ID
+holds the issue and stays out of the report and ledger.
+
+**Why an entry is held.** A malformed or incomplete answer holds the entry. The report gives a short reason
+without quoting Jira. No add job starts and no new ledger record is written. A new entry remains editable.
+If a previous attempt might have reached Jira, even if the call reported an error, its time and start remain
+locked and the report says *unknown*. A previous attempt marked `sent: false` remains eligible for a fresh check.
 
 **One issue does not hold another.** The decision is per issue, and it applies to every day of a range and every part
 of a follow-up entry. In a batch where one issue reads completely and another does not, the complete issue's eligible

@@ -268,7 +268,17 @@ def why_empty(res, tool_suffix):
         None) or next((c["result"] for c in calls if c.get("is_error")), None) or res.get("result") or "no result"
 
 
-def unwrap(x):
+def _worklog_text(blocks):
+    """One MCP text block. Never flatten an error, a mixed response or missing content into a valid list."""
+    if len(blocks) != 1 or not isinstance(blocks[0], dict):
+        return None
+    block = blocks[0]
+    if block.get("type") != "text" or set(block) - {"type", "text", "annotations", "_meta"}:
+        return None
+    return block.get("text") if isinstance(block.get("text"), str) else None
+
+
+def unwrap(x, *, worklog_check=False):
     """Tool result text -> JSON: handles {"result": "<json>"}, [{"type":"text","text": ...}] and nested strings."""
     for _ in range(4):
         if isinstance(x, str):
@@ -278,7 +288,7 @@ def unwrap(x):
             except ValueError:
                 return x
         if isinstance(x, list) and x and all(isinstance(i, dict) and "text" in i for i in x):
-            x = "\n".join(i["text"] for i in x)
+            x = _worklog_text(x) if worklog_check else "\n".join(i["text"] for i in x)
             continue
         if isinstance(x, dict) and set(x) == {"result"} and isinstance(x["result"], str):
             x = x["result"]
@@ -287,7 +297,7 @@ def unwrap(x):
     return x
 
 
-def parse_stream(text):
+def parse_stream(text, *, worklog_check=False):
     """stream-json lines -> {tools_loaded, calls:[{name,input,result,is_error}], out, usage, cost, result}"""
     calls, by_id = [], {}
     res = {"tools_loaded": [], "calls": calls, "out": None, "usage": {}, "cost": 0.0, "result": ""}
@@ -310,10 +320,12 @@ def parse_stream(text):
             for c in (d.get("message") or {}).get("content") or []:
                 if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id") in by_id:
                     content = c.get("content")
-                    if isinstance(content, list):
+                    if worklog_check and isinstance(content, list):
+                        content = _worklog_text(content)
+                    elif isinstance(content, list):
                         content = "\n".join(x.get("text", "") for x in content if isinstance(x, dict))
                     err = bool(c.get("is_error"))
-                    full = _persisted(content)
+                    full = None if worklog_check else _persisted(content)
                     lost = False
                     if full is not None:  # Claude Code saved a large result to a file: take it raw from there
                         content, err = full, False
@@ -411,7 +423,7 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
     common.ensure_dir(common.wl("sandbox"))
     rc, so, se = commands.run(args, "claude", cwd=common.wl("sandbox"), input_text=stdin_text or "", timeout=timeout,
                               env_extra=env_extra, cfg=cfg)
-    res = parse_stream(so)
+    res = parse_stream(so, worklog_check=job == "jira-worklog-check")
     # Budget: a unit only when the run made at least one MCP tool call; empty runs are counted apart (budget_left).
     ck = ("manual_calls" if manual else "calls") if res["calls"] else ("manual_empty" if manual else "empty")
     counts = m.setdefault(ck, {})
