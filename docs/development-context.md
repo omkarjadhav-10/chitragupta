@@ -142,6 +142,28 @@ without windows and start-less time keep the largest-first rule. Typed posts cou
 `POST_BUDGET_S`, leaves the entries it didn't start without a ledger record, and reads `ledger_groups` again right
 before each `pending` record (`_tries`). Tests: `tests/test_worklog_post_topup.py`, `tests/test_worklog_post_long.py`.
 
+Unreleased (the pre-flight read): decoding a worklog row and proving a list is whole are separate. `parse_existing`
+stays the lenient row decoder its other caller (`_jira_now`) needs; `jirapost.read_outcome` classifies one
+`jira_get_worklog` answer as `COMPLETE` / `PARTIAL` / `UNREADABLE` with the rows it could compare and a short fixed
+reason (`_envelope` checks `startAt`, `total`, `maxResults` as capacity, terminal flags, continuations and the
+server's own `truncated` marker; `_row_problem` requires a positive time and a start with an explicit offset, since
+`common.parse_ts` would stamp a naive one with the machine's zone). `read_existing` returns `{key: outcome}` for
+every requested key, starting every one unreadable and binding an answer to `mcpjobs.mcp_tool(srv, READ_TOOL)` and
+that call's own `issue_key`; errored, oversized, lost, foreign and inconsistently repeated answers stay unreadable
+(`_answer_sig`, so a second differing answer never wins). `post` sends an entry only when its issue is `COMPLETE`,
+per issue, day and part, and `_held` writes the payload-free reason; `PAGEABLE` records that the installed contract
+takes only `issue_key`, so no page is followed. `_jira_now` is deliberately left alone: the evening facts keep their
+own `complete` rule (Jira's `total`, and no more rows than it). The stricter pre-flight rules decide whether a *write*
+is safe, while `complete` there only decides whether reconciliation may conclude a posted worklog is *gone*; applying
+them would turn a row this file cannot compare (a zero length, say) into "the facts can't say" and silently stop
+reconciliation settling parts it settles today. Tests: `tests/test_jira_worklog_post.py` (`ReadOutcomeTests`,
+`PreflightTests`).
+
+Known residual: an `mcp-atlassian` build old enough to have no truncation support returns a list its own internal
+paging cut short with no marker and no `total`. Nothing in that answer distinguishes it from a whole list, and
+guessing the server's page size would permanently block an issue that genuinely has that many worklogs, with no page
+argument to recover with, so such an answer is still read as complete. Builds that mark it (`truncated`) are held.
+
 Unreleased (tick robustness and the evening message): `Agent.checkpoint` saves the store, then `state.json` and
 health (model spend drained), and refreshes the agent lock; it runs after the safety net, after each extraction
 chunk (with `files.<key>.resume` at the next chunk) and after each extracted session, and raises `LockLost` (as does

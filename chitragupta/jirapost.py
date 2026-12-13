@@ -246,6 +246,10 @@ def _jira_now(rec, cfg):
         got = parse_existing({"worklogs": wl["worklogs"]}, cfg)
         rows = [dict(w, minutes=int(round(w["seconds"] / 60))) for w in got if isinstance(w["seconds"], int)]
         total = wl.get("total")
+        # The evening facts keep their own rule, unchanged: a `total` Jira gave and no more rows than it. The
+        # pre-flight's stricter page check is deliberately not applied here - it decides whether a *write* is
+        # safe, while this only decides whether reconciliation may conclude a posted worklog is gone, and a row
+        # this file cannot compare (a zero length, say) must not turn that into "the facts can't say".
         issues[k] = {"rows": rows, "complete": len(rows) == len(wl["worklogs"]) and isinstance(total, int) and
                      not isinstance(total, bool) and total <= len(wl["worklogs"])}
     return {"fetched": common.parse_ts(rec.get("fetched_at")), "issues": issues}
@@ -1192,25 +1196,180 @@ def table(drafts, cfg):
 
 # --------------------------------------------------------------------------- Jira
 
+# What one jira_get_worklog answer proves about an issue's worklogs. Only COMPLETE can establish that an entry is
+# not in Jira yet; PARTIAL and UNREADABLE both hold the entry, because absence is never inferred from a page that
+# is not provably whole.
+COMPLETE, PARTIAL, UNREADABLE = "complete", "partial", "unreadable"
+MAX_REASON = 160  # a held entry's reason is a short fixed phrase: nothing from the answer is ever repeated
+# The installed jira_get_worklog contract takes issue_key and nothing else (no offset, limit or cursor), so a page
+# that is not provably whole cannot be followed up: there is no second call to make, and none is invented.
+PAGEABLE = False
+_TZ_OFFSET = re.compile(r"[+-]\d{2}:\d{2}$")  # after common.iso_text: an explicit offset, so no time is guessed
+_ERROR_KEYS = ("error", "errors", "errormessage", "errormessages", "iserror", "failure", "fault", "exception",
+               "statuscode")
+_NEXT_KEYS = ("nextpage", "nextpagetoken", "nextcursor", "nexturl", "next", "cursor", "continuationtoken",
+              "continuation", "pagetoken")
+_LAST_KEYS = ("islast", "last")
+_CUT_KEYS = ("truncated", "istruncated", "partial", "incomplete")  # mcp-atlassian marks a cut-short list itself
+_OK_KEYS = ("success", "ok")
+
+
+def _norm_key(k):
+    return re.sub(r"[^a-z]", "", str(k).lower())
+
+
+def _count(val):
+    """A real whole number (never a bool, never a digit string), else None."""
+    return val if isinstance(val, int) and not isinstance(val, bool) else None
+
+
+def _row(w, pol):
+    """One worklog row -> ({"id", "started" (aware datetime), "seconds", "mine"}, problem). The dict is exactly what
+    parse_existing has always returned; `problem` says why the row cannot be compared with a draft entry, else None.
+    `mine`: True / False / None (no author to compare with your confirmed Jira accounts)."""
+    raw_secs = w.get("time_spent_seconds", w.get("timeSpentSeconds"))
+    text = w.get("time_spent") if w.get("time_spent") is not None else w.get("timeSpent")
+    secs = raw_secs
+    if not isinstance(secs, int) or isinstance(secs, bool):
+        m = parse_minutes(text)
+        secs = m * 60 if m is not None else None
+    author = w.get("author") if isinstance(w.get("author"), dict) else None
+    row = {"id": str(w.get("id") or ""), "started": common.parse_ts(w.get("started")), "seconds": secs,
+           "mine": pol.person_mine(author) if author else None}
+    return row, _row_problem(w, row, raw_secs, text)
+
+
+def _row_problem(w, row, raw_secs, text):
+    """Why a decoded row cannot stand in a comparison: a time that is not a positive number, two times that
+    disagree, or a start Jira did not place on the clock (a time without an offset would be guessed as local)."""
+    if raw_secs is not None and _count(raw_secs) is None:
+        return "a worklog's time is not a number"
+    if _count(raw_secs) is not None and text is not None:
+        m = parse_minutes(text)
+        if m is not None and m * 60 != raw_secs:
+            return "a worklog's time in seconds and in words disagree"
+    if row["seconds"] is None:
+        return "a worklog has no time that can be read"
+    if row["seconds"] <= 0:
+        return "a worklog's time is not a positive length"
+    st = w.get("started")
+    if not isinstance(st, str) or not st.strip():
+        return "a worklog has no start time"
+    if row["started"] is None:
+        return "a worklog's start time could not be read"
+    if not _TZ_OFFSET.search(common.iso_text(st)):
+        return "a worklog's start time has no time zone"
+    return None
+
+
 def parse_existing(val, cfg=None):
     """jira_get_worklog's answer -> [{"id", "started" (aware datetime), "seconds", "mine"}]; mine: True / False /
-    None (no author to compare with your confirmed Jira accounts)."""
+    None (no author to compare with your confirmed Jira accounts). Lenient by design: it decodes the rows it is
+    handed and says nothing about whether they are all of them. Whether a read may authorize a post is
+    read_outcome()'s decision, never this one's."""
     from . import profile
     pol = profile.Policy(cfg if cfg is not None else common.load_config())
     val = mcpjobs.unwrap(val)
     rows = val.get("worklogs") if isinstance(val, dict) else val
-    out = []
-    for w in rows if isinstance(rows, list) else []:
+    return [_row(w, pol)[0] for w in (rows if isinstance(rows, list) else []) if isinstance(w, dict)]
+
+
+def _rows_outcome(raw_rows, pol):
+    """A worklog list -> (the rows that can be compared, the first problem with the list as a whole or None)."""
+    rows, problem, by_id = [], None, {}
+    for w in raw_rows:
         if not isinstance(w, dict):
+            problem = problem or "a worklog is not a record"
             continue
-        secs = w.get("time_spent_seconds", w.get("timeSpentSeconds"))
-        if not isinstance(secs, int) or isinstance(secs, bool):
-            m = parse_minutes(w.get("time_spent") or w.get("timeSpent"))
-            secs = m * 60 if m is not None else None
-        author = w.get("author") if isinstance(w.get("author"), dict) else None
-        out.append({"id": str(w.get("id") or ""), "started": common.parse_ts(w.get("started")), "seconds": secs,
-                    "mine": pol.person_mine(author) if author else None})
-    return out
+        row, bad = _row(w, pol)
+        if bad:
+            problem = problem or bad
+            continue
+        if row["id"]:
+            sig = (row["started"], row["seconds"])
+            if by_id.get(row["id"], sig) != sig:
+                problem = problem or "two worklogs share an id with different times"
+            by_id[row["id"]] = sig
+        rows.append(row)
+    return rows, problem
+
+
+def _envelope(val, n_rows):
+    """The page information on a jira_get_worklog envelope -> (coverage, reason). `n_rows` counts the rows the
+    answer carried, before any was dropped: completeness is proved by the envelope and never counted from the rows
+    that happened to parse. The request names no offset, so a missing `startAt` is the first page and nothing else."""
+    start = val.get("startAt", val.get("start_at", val.get("startIndex")))
+    total, limit = val.get("total"), val.get("maxResults", val.get("max_results"))
+    for name, v in (("startAt", start), ("total", total), ("maxResults", limit)):
+        if v is None:
+            continue
+        if _count(v) is None:
+            return UNREADABLE, "the answer's %s is not a count" % name
+        if v < 0:
+            return UNREADABLE, "the answer's %s is negative" % name
+    last = None
+    for k, v in val.items():
+        nk = _norm_key(k)
+        if nk in _CUT_KEYS and v:
+            return PARTIAL, "the answer says the issue's worklogs were cut short"
+        if nk in _LAST_KEYS and v is not None:
+            if not isinstance(v, bool):
+                return UNREADABLE, "the answer does not say plainly whether it is the last page"
+            last = v if last is None else (last and v)
+        elif nk in _NEXT_KEYS and v:
+            return PARTIAL, "the answer points at a further page"
+    links = val.get("_links") if isinstance(val.get("_links"), dict) else {}
+    if any(_norm_key(k) in _NEXT_KEYS and v for k, v in links.items()):
+        return PARTIAL, "the answer points at a further page"
+    if (_count(start) or 0) > 0:
+        return PARTIAL, "the answer starts after the issue's first worklog"
+    if total is not None and total < n_rows:
+        return UNREADABLE, "the answer carries more worklogs than its own total"
+    if last is False:
+        return PARTIAL, "the answer says it is not the last page"
+    whole = total is not None and total == n_rows  # a total that matches is the only proof the list is all of it
+    if total is not None and total > n_rows:
+        return PARTIAL, "the issue has more worklogs than the answer carries"
+    if limit is not None and n_rows >= limit and not whole and last is not True:
+        return PARTIAL, "the answer filled its page limit"
+    return COMPLETE, ""
+
+
+def read_outcome(raw, cfg=None, pol=None):
+    """One jira_get_worklog answer -> {"coverage": complete | partial | unreadable, "rows", "reason"}.
+
+    complete    the issue's whole list came back and every row can be compared (a valid empty list too): only this
+                can establish that an entry is not in Jira yet.
+    partial     a readable list that is, or may be, not all of it: an offset, a larger total, a filled page limit,
+                a continuation, a flag saying it is not the last page, or a row that cannot be compared.
+    unreadable  not a worklog list at all: text, an error envelope (even one that also carries a list), a missing
+                or mistyped list, or counts that contradict each other.
+    `rows` holds the rows that can be compared whatever the coverage, so a duplicate visible on a page that is not
+    whole still suppresses the post. `reason` is a short fixed phrase and repeats nothing from the answer."""
+    from . import profile
+    pol = pol if pol is not None else profile.Policy(cfg if cfg is not None else common.load_config())
+    val = mcpjobs.unwrap(raw)
+    if isinstance(val, str):
+        return {"coverage": UNREADABLE, "rows": [], "reason": "the answer was text, not a worklog list"}
+    if isinstance(val, list):  # a plain list: the answer is the worklogs themselves, with no page information
+        rows, problem = _rows_outcome(val, pol)
+        return {"coverage": PARTIAL if problem else COMPLETE, "rows": rows, "reason": problem or ""}
+    if not isinstance(val, dict):
+        return {"coverage": UNREADABLE, "rows": [], "reason": "the answer was not a worklog list"}
+    for k, v in val.items():
+        nk = _norm_key(k)
+        if (nk in _ERROR_KEYS and v not in (None, "", [], {}, False, 0)) or (nk in _OK_KEYS and v is False):
+            return {"coverage": UNREADABLE, "rows": [], "reason": "the answer was an error, not a worklog list"}
+    if "worklogs" not in val:
+        return {"coverage": UNREADABLE, "rows": [], "reason": "the answer carries no worklog list"}
+    wl = val.get("worklogs")
+    if not isinstance(wl, list):
+        return {"coverage": UNREADABLE, "rows": [], "reason": "the answer's worklog list is not a list"}
+    rows, problem = _rows_outcome(wl, pol)
+    coverage, reason = _envelope(val, len(wl))
+    if coverage == COMPLETE and problem:
+        coverage, reason = PARTIAL, problem
+    return {"coverage": coverage, "rows": rows, "reason": reason}
 
 
 def duplicate_of(e, existing):
@@ -1225,20 +1384,63 @@ def duplicate_of(e, existing):
     return None
 
 
+def _unread(reason):
+    return {"coverage": UNREADABLE, "rows": [], "reason": reason}
+
+
+def _held(reason, dup=None):
+    """Why an entry was not sent, in short fixed words: nothing from the answer, and no Jira identifier. `dup`: a
+    worklog on an incomplete page already matches the entry, so the entry is held rather than risked."""
+    if dup:
+        why = "a worklog on this issue already looks like this entry and the check is incomplete"
+    else:
+        why = "could not check this issue's existing worklogs" + (": %s" % reason if reason else "")
+    return (why + "; review the issue in Jira")[:MAX_REASON]
+
+
+def _answer_sig(got):
+    """What makes two answers for the same issue the same answer: a second, different one is never allowed to win."""
+    return (got["coverage"], got["reason"],
+            sorted(repr((r["id"], r["started"], r["seconds"], r["mine"])) for r in got["rows"]))
+
+
 def read_existing(keys, cfg, health):
-    """One read-only job: jira_get_worklog for each issue. -> {issue_key: [worklogs]}; an issue missing from the
-    answer could not be read."""
+    """One read-only job: jira_get_worklog for each issue. -> {issue_key: read_outcome()}, one entry for every key
+    asked for. Every issue starts unreadable and only its own answer lifts that: a result counts only when it came
+    from the configured read tool with that issue_key (normalized by the repository's ticket parser), a call that
+    errored, was dropped for its size or lost its answer stays unreadable, an answer for another key is ignored, and
+    an issue answered twice with answers that differ goes back to unreadable instead of letting the last one win."""
+    from . import profile
+    pol = profile.Policy(cfg)
     srv = mcpjobs.server_name(cfg, "jira")
     task = ("Call jira_get_worklog once for each of these issue keys, each time with only the issue_key argument: %s. "
             "Results may be saved to files: that is expected, do not retry or read them. Then return {\"done\": true}."
             % ", ".join(keys))
     res = mcpjobs.run("jira-worklog-check", {srv: [READ_TOOL]}, [mcpjobs.mcp_tool(srv, READ_TOOL)],
                       mcpjobs._writes(srv, cfg), task, DONE_SCHEMA, cfg, health, max_turns=len(keys) + 2)
-    out = {}
-    for inp, val in mcpjobs.tool_results(res, READ_TOOL):
-        k = common.ticket_key((inp or {}).get("issue_key"))
-        if k in keys:
-            out[k] = parse_existing(val, cfg)
+    out = {k: _unread("the issue was not read") for k in keys}
+    tool, answered = mcpjobs.mcp_tool(srv, READ_TOOL), set()
+    for c in res.get("calls") or []:
+        if str(c.get("name") or "") != tool:
+            continue  # another tool, or the same name on another server: it says nothing about these worklogs
+        inp = c.get("input")
+        k = common.ticket_key(inp.get("issue_key")) if isinstance(inp, dict) else None
+        if k not in out:
+            continue  # no key, or one this command is not posting: it never stands in for one it is
+        if c.get("is_error"):
+            got = _unread("the read of this issue came back as an error")
+        elif c.get("oversized"):
+            got = _unread("the answer was too large to be read back")
+        elif c.get("result") is None:
+            got = _unread("the read's answer was lost")
+        else:
+            got = read_outcome(c["result"], pol=pol)
+        if k not in answered:
+            answered.add(k)
+            out[k] = got
+        elif _answer_sig(out[k]) != _answer_sig(got):
+            out[k] = {"coverage": UNREADABLE, "rows": out[k]["rows"] or got["rows"],
+                      "reason": "the issue was read twice and the two answers differ"}
     return out
 
 
@@ -1375,17 +1577,21 @@ def post(args, gate=None, wait_s=60):
             try:
                 existing = read_existing(keys, cfg, a.health)
             except mcpjobs.JobError as ex:
-                err = "could not read the existing worklogs: %s" % str(ex)[:160]
-            else:
-                err = "could not read the existing worklogs of this issue"
+                # Never repeat the job's own message: it carries the tail of the MCP subprocess's output,
+                # which can hold a token or an internal address. The detail is on the Health page and in the log.
+                err = "the read job did not finish"
         for r, e, day in todo:
             gk = (e["issue_key"], _part(e))
             g = groups[day].get(gk) or {}
             unresolved = g.get("state") == "unresolved"
             stop = stop or halt()
-            if stop or e["issue_key"] not in existing:  # not started, or unchecked for duplicates: never posted blind
-                why = stop or err  # either way no ledger record: an entry never started is not frozen
-                if unresolved and g.get("status") in ("pending", "unknown"):
+            # Only this issue's own complete read can show that its entry is not in Jira yet. A read that is
+            # unreadable or not provably whole holds this entry alone; another issue read completely still posts.
+            got = existing.get(e["issue_key"]) or _unread(err or "the issue was not read")
+            rows = got["rows"]
+            if stop or got["coverage"] != COMPLETE:  # not started, or not checked for duplicates: never posted blind
+                why = stop or _held(got["reason"], duplicate_of(e, rows))  # no ledger record either way: an entry
+                if unresolved and g.get("status") in ("pending", "unknown"):  # never started is not frozen
                     r.update(status="unknown", why=why)
                 else:
                     r.update(status="failed", why="not sent: %s; nothing reached Jira, type the command again later" % why)
@@ -1397,7 +1603,7 @@ def post(args, gate=None, wait_s=60):
             if _tries(now) != _tries(g):
                 r.update(status="unknown", why="another post of this entry ran meanwhile")
                 continue
-            dup = duplicate_of(e, existing[e["issue_key"]])
+            dup = duplicate_of(e, rows)
             base = {"day": day, "issue_key": e["issue_key"], "time_spent": e["time_spent"], "started": e["started"]}
             if _part(e) > 1:
                 base["part"] = _part(e)
