@@ -644,6 +644,94 @@ class PreflightTests(PostFlowTests):
             self.assertIn("review the issue in Jira", r["why"])
         return r
 
+    def test_ambiguous_pages_and_mismatched_answers_never_authorize_an_add(self):
+        from chitragupta import jirapost
+        d = self.one()
+        cases = {
+            "continuation": {"hasMore": True, "worklogs": []},
+            "capacity": {"maxResults": 1, "total": 2, "worklogs": [ROW, dict(ROW, id="401")]},
+            "overlap": {"total": 2, "worklogs": [ROW, dict(ROW, id=400)]},
+            "conflicting offsets": {"startAt": 0, "start_at": 1, "worklogs": []},
+            "wrong key": {"issue_key": "ABC-9999", "worklogs": []},
+            "wrong row key": {"worklogs": [dict(ROW, issueKey="ABC-9999")]},
+            "status": {"status": "error", "worklogs": []},
+            "error block": [{"type": "error", "text": "[]"}],
+            "nested flag": {"result": json.dumps([{"type": "text", "isError": True, "text": "[]"}])},
+        }
+        for name, value in cases.items():
+            with self.subTest(name=name):
+                self.clear_ledger()
+                self.raw_jobs({"ABC-1001": value})
+                self.held(self.post(d["hash"]))
+                self.assertEqual(jirapost.load_ledger(), {})
+
+    def test_conflicting_durations_invalid_start_and_invalid_ids_are_held(self):
+        from chitragupta import jirapost
+        d = self.one()
+        e = d["entries"][0]
+        match = {"started": e["started"], "timeSpentSeconds": e["minutes"] * 60}
+        for extra in ({"time_spent_seconds": 60}, {"time_spent_seconds": True},
+                      {"time_spent": "2h 30m", "timeSpent": "1m"}, {"started": "2026-11-02+05:30"},
+                      {"id": {"details": "private-payload"}}, {"id": "private-payload"}, {"id": True}):
+            with self.subTest(extra=extra):
+                self.clear_ledger()
+                self.raw_jobs({"ABC-1001": [dict(match, **extra)]})
+                res = self.post(d["hash"])
+                self.held(res)
+                self.assertNotIn("private-payload", jirapost.report(res) + json.dumps(res))
+                self.assertEqual(jirapost.load_ledger(), {})
+        self.clear_ledger()
+        self.raw_jobs({"ABC-1001": {"issueKey": "abc-01001", "statusCode": 200, "worklogs": [
+            dict(match, id=400, time_spent_seconds=match["timeSpentSeconds"], timeSpent="2h 30m")]}})
+        r = self.only(self.post(d["hash"]))
+        self.assertEqual((r["status"], r["worklog_id"]), ("skipped-duplicate", "400"))
+        self.assertEqual(self.posts, [])
+
+    def test_check_stream_keeps_only_valid_inline_text(self):
+        from unittest.mock import patch
+        from chitragupta import mcpjobs
+        use = {"type": "tool_use", "id": "read", "name": GET, "input": {"issue_key": "ABC-1001"}}
+        good = {"type": "text", "text": "[]"}
+        for blocks, expected in (([good], "[]"), ([], None), ([dict(good, type="error")], None),
+                                 ([dict(good, text=None)], None), ([good, dict(good, text="")], None)):
+            with self.subTest(blocks=blocks):
+                answer = {"type": "tool_result", "tool_use_id": "read", "content": blocks}
+                stream = "\n".join(json.dumps({"type": role, "message": {"content": [item]}})
+                                   for role, item in (("assistant", use), ("user", answer)))
+                with patch.object(mcpjobs, "_persisted") as saved:
+                    call = mcpjobs.parse_stream(stream, worklog_check=True)["calls"][0]
+                saved.assert_not_called()
+                self.assertEqual(call["result"], expected)
+
+    def test_broken_block_is_local_to_its_issue(self):
+        from chitragupta import jirapost
+        d = self.draft()
+        for bad in ([{"type": "text", "text": None}], [dict(ROW, started="0001-01-01T00:00:00+23:59")]):
+            with self.subTest(bad=bad):
+                self.clear_ledger()
+                self.raw_jobs({"ABC-1001": bad, "ABC-1002": []})
+                res = self.post(d["hash"])
+                self.assertFalse(res["ok"])
+                self.assertEqual([r["status"] for r in res["results"]], ["failed", "posted"])
+                self.assertEqual([p["issue_key"] for p in self.posts], ["ABC-1002"])
+                self.assertEqual([r["issue_key"] for r in jirapost.load_ledger().values()], ["ABC-1002"])
+
+    def test_failed_attempt_is_unknown_unless_definitely_unsent(self):
+        from chitragupta import jirapost
+        d = self.one()
+        self.raw_jobs({"ABC-1001": []}, post_error="server failed")
+        self.assertEqual(self.only(self.post(d["hash"]))["status"], "failed")
+        before = jirapost.load_ledger()
+        self.raw_jobs({"ABC-1001": {"message": "unavailable"}})
+        r = self.only(self.post(d["hash"]))
+        self.assertEqual(r["status"], "unknown")
+        self.assertNotIn("nothing reached Jira", r["why"])
+        self.assertEqual(jirapost.load_ledger(), before)
+        self.assertEqual(self.posts, [])
+        h = d["entries"][0]["hash"]
+        jirapost._ledger_put(h, dict(before[h], sent=False))
+        self.held(self.post(d["hash"]))
+
     # ------------------------------------------------------------------ AC-01, AC-04: the two verified failures
     def test_ac01_a_successful_read_without_a_list_adds_nothing(self):
         """AC-01: transport succeeded, the answer carries no worklog list: zero adds, no pin, no ledger record."""
