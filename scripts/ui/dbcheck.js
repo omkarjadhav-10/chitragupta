@@ -11,7 +11,7 @@ const path = require('path');
 const AXE = fs.readFileSync(path.join(__dirname, 'vendor', 'axe.min.js'), 'utf8');
 const WIDTHS = [1440, 1280, 900, 768, 390];
 const KEY = { tenant_id: '7', id: '1001' };
-const LIGHT_BG = 'rgb(250, 250, 248)', DARK_BG = 'rgb(15, 18, 22)';
+const LIGHT_BG = 'rgb(248, 246, 242)', DARK_BG = 'rgb(23, 22, 28)';
 
 function readJson(p) { return JSON.parse(fs.readFileSync(p, 'utf8')); }
 function snip(text) { return process.env.CG_UI_DB_VERBOSE ? ' [' + String(text).replace(/\s+/g, ' ').slice(0, 700) + ']' : ''; }

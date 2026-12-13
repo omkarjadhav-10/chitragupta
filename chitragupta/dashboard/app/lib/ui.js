@@ -6,8 +6,10 @@ import { copyText, toast, toasts, useStore, EXPORT, store } from './core.js';
 
 // ------------------------------------------------------------------ icons (hand-drawn, 24×24, stroke = currentColor)
 const P = {
+  filter: '<path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>',
+  arrow: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
   today: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
-  tickets: '<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8M8 13h5"/>',
+  tickets: '<path d="M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4zM15 8v1m0 3v1m0 3v.2"/>',
   timesheet: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 5v15"/>',
   knowledge: '<path d="M5 5h6v14H5zM13 5h6v14h-6z"/>',
   search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4-4"/>',
@@ -107,7 +109,7 @@ export function Empty({ title, children, icon }) {
   return html`<div class="empty"><${Icon} name=${icon || 'info'} size=${22} /><div><p class="empty-t">${title}</p>${children ? html`<p class="muted">${children}</p>` : null}</div></div>`;
 }
 export function Skeleton({ lines }) {
-  return html`<div class="skeleton" aria-busy="true" aria-label="Loading">${Array.from({ length: lines || 4 }, (_, i) => html`<span key=${i} style=${{ width: (92 - i * 13) + '%' }}></span>`)}</div>`;
+  return html`<div class="skeleton" role="status" aria-busy="true" aria-label="Loading">${Array.from({ length: lines || 4 }, (_, i) => html`<span key=${i} style=${{ width: (92 - i * 13) + '%' }}></span>`)}</div>`;
 }
 export function ErrorBox({ error }) {
   return html`<div class="errorbox" role="alert"><${Icon} name="bad" size=${20} /><div><p><strong>${error.status === 404 ? 'Not found' : "This page couldn't load"}</strong></p><p>${error.message || String(error)}</p></div></div>`;
@@ -173,7 +175,7 @@ export function Dialog({ open, title, onClose, children, wide, className }) {
 export function Menu({ id, label, title, children }) {
   const [open, setOpen] = useState(false);
   const btn = useRef(null), panel = useRef(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return undefined;
     const first = panel.current && panel.current.querySelector('a[href], button:not([disabled])');
     if (first) first.focus();

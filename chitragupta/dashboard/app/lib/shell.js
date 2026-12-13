@@ -42,7 +42,7 @@ export function setTheme(t) {
   prefs.set('theme', t);
   themeMode.set(t === 'light' || t === 'dark' ? t : 'system');
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', effectiveDark() ? '#0F1216' : '#FAFAF8');
+  if (meta) meta.setAttribute('content', effectiveDark() ? '#17161C' : '#F8F6F2');
 }
 export const appearance = {
   setTheme,

@@ -1,7 +1,7 @@
 // Today answers one question: what needs my attention first? One Continue card (the first of the ranked next actions
-// from /api/progress: setup, then source recovery, then your PRs and tickets), "Also needs you" (the other next actions
-// and the delivery alerts of tickets that aren't someone else's), one Worklog line linking to #/worklog, and the
-// sources, the day's numbers, the milestone and your active tickets under "Sources and activity". A quiet day says
+// from /api/progress: setup, then source recovery, then your PRs and tickets), "Needs attention" (the other next actions
+// and the delivery alerts of tickets that aren't someone else's), a worklog comparison linking to #/worklog, and the
+// sources, the day's numbers, and the milestone under "Sources and activity". Active tickets stay visible. A quiet day says
 // "All caught up" only when every source is current; while the first collection runs it says "Collecting activity";
 // a new profile gets "Set up tracking". It reads /api/today?view=summary (no lanes, commits or timeline), and once the
 // next steps are shown, one page of the Companion's attention items (task attempts that need a decision). The day's
@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, fmtMin, fmtDay, fmtTs, addDays, copyText, toast, plural, go, isoDay, href, notYours } from '../lib/core.js';
-import { Icon, Status } from '../lib/ui.js';
+import { Icon, Status, CopyButton } from '../lib/ui.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 import { CodeText } from '../lib/release.js';
 import { SourceLine, MetricRow, ActiveTickets, KIND_WORD, actionTarget } from '../lib/focus.js';
@@ -79,20 +79,25 @@ function GoLink({ t, label, cls }) {
     : html`<a class=${cls} href=${t.href}>${label}</a>`;
 }
 
-// The one decision: a lightly tinted panel with the kind, ticket key and title, the step as the heading, why in one
+// The one decision: an illustrated panel with the kind, ticket key and title, the step as the heading, why in one
 // sentence (with a stale qualifier beside it when the recorded state may be out of date) and one filled button.
 function Panel({ c, title, onLeave }) {
   const t = c.target;
+  const step = c.ticket && c.text && c.text.startsWith(c.ticket + ': ') ? cap(c.text.slice(c.ticket.length + 2)) : c.text;
+  // Long release and delivery messages may contain commands. Keep those in the body.
+  const detailed = title && step && (step.length > 84 || step.includes('`'));
   return html`<section class=${'cont ' + (c.kind || '')} aria-labelledby="cont-h" onFocusOut=${onLeave}>
-    <p class="cont-k"><span class="cont-kind">${c.label}</span>${c.ticket ? html` · <span class="tkey">${c.ticket}</span>${title ? ' · ' + title : ''}` : null}</p>
-    <h2 id="cont-h" class="cont-h"><${CodeText} text=${c.text} /></h2>
-    ${c.why || c.stale ? html`<p class="cont-why">${c.why}${c.stale ? html` <${Status} kind="warn" quiet>Recorded state may be out of date</${Status}>` : null}</p>` : null}
-    ${t ? html`<p class="cont-go"><${GoLink} t=${t} cls="btn primary" label=${c.verb || t.verb} /></p>` : null}</section>`;
+    <img class="horizon" src="/app/horizon.svg" alt="" />
+    <p class="cont-k"><span class="cont-kind">${c.label}</span>${c.ticket ? html` · <span class="tkey">${c.ticket}</span>${title && !detailed ? ' · ' + title : ''}` : null}</p>
+    <h2 id="cont-h" class="cont-h"><${CodeText} text=${detailed ? title : step} /></h2>
+    ${detailed ? html`<p class="cont-detail"><${CodeText} text=${step} /></p>` : null}
+    ${c.why || c.stale ? html`<p class="cont-why">${cap(c.why)}${c.stale ? html` <${Status} kind="warn" quiet>Recorded state may be out of date</${Status}>` : null}</p>` : null}
+    ${t ? html`<p class="cont-go"><${GoLink} t=${t} cls="btn primary" label=${html`${c.verb || t.verb}<${Icon} name="arrow" />`} /></p>` : null}</section>`;
 }
 
 // A state with nothing to decide: all caught up, collecting, a day off, or nothing ranked while a source is incomplete.
 function QuietPanel({ icon, heading, text, children }) {
-  return html`<section class="cont quiet" aria-labelledby="cont-h"><h2 id="cont-h" class="cont-h">${icon ? html`<${Icon} name=${icon} size=${20} />` : null}${heading}</h2>
+  return html`<section class="cont quiet" aria-labelledby="cont-h"><img class="horizon" src="/app/horizon.svg" alt="" /><h2 id="cont-h" class="cont-h">${icon ? html`<${Icon} name=${icon} size=${20} />` : null}${heading}</h2>
     ${text ? html`<p class="cont-why">${text}</p>` : null}${children}</section>`;
 }
 
@@ -100,30 +105,63 @@ function AlsoNeedsYou({ rows, more, away }) {
   if (!rows.length && !away.length) return null;
   const shown = rows.slice(0, ALERTS_SHOWN);
   const rest = rows.length - shown.length + (more || 0);
-  return html`<section class="sec today-also" aria-labelledby="sec-also"><h2 id="sec-also">Also needs you</h2>
+  return html`<section class="sec today-also" aria-labelledby="sec-also"><h2 id="sec-also">Needs attention</h2>
     ${shown.length ? html`<ul class="also-list">${shown.map((r, i) => html`<li key=${i}>
-      <span class="also-k">${r.ticket ? html`<span class="tkey">${r.ticket}</span>` : html`<span class="muted">${r.label}</span>`}</span>
+      <span class="also-k"><${Icon} name="warn" size=${17} />${r.ticket ? html`<span class="tkey">${r.ticket}</span>` : html`<span class="muted">${r.label}</span>`}</span>
       <span class="also-t"><${CodeText} text=${r.text} /></span>
-      <${GoLink} t=${r.target} cls="also-go" label=${html`${r.target && r.target.external ? 'Open' : 'Review'}<span class="sr"> ${r.ticket || r.label}</span> <span aria-hidden="true">›</span>`} /></li>`)}</ul>` : null}
+      <${GoLink} t=${r.target} cls="also-go" label=${html`${r.target && r.target.external ? 'Open' : 'Review'}<span class="sr"> ${r.ticket || r.label}</span> <${Icon} name="right" size=${16} />`} /></li>`)}</ul>` : null}
     ${rest > 0 ? html`<p class="small also-more"><a href="#/tickets?alerts=1">View all<span class="muted"> · ${rest} more</span></a></p>` : null}
     <${LeftOut} away=${away} /></section>`;
 }
 
-// The quiet worklog row: tracked time and the draft's (or the saved message's) state; zero and unknown said apart.
+// Both bars use one scale, including days when manual entries exceed tracked time.
+// Missing data never draws an empty meter that could be mistaken for a zero.
 function WorklogLine({ res }) {
   const d = res.data;
-  let line;
-  if (!d) {
-    line = res.error ? html`<span class="muted">Worklog not available: ${res.error.message}</span>` : html`<span class="muted">Reading today's worklog…</span>`;
-  } else {
-    const { useSaved, saved, entries } = worklogOf(d);
-    const n = entries.length;
-    const state = useSaved ? (SAVED_WORD[saved.status] || saved.status) + (saved.sent_at ? ' at ' + fmtTs(saved.sent_at) : '')
-      : n ? plural(n, 'draft entry', 'draft entries') : 'no draft entries yet';
-    line = html`<strong>${d.total_minutes ? fmtMin(d.total_minutes) + ' tracked' : 'Nothing tracked yet'}</strong> · ${state}`;
-  }
-  return html`<section class="sec today-wl" aria-labelledby="sec-wl"><h2 id="sec-wl">Worklog</h2>
-    <p class="wl-line"><span aria-live="polite">${line}</span><a class="wl-open" href="#/worklog">Open worklog <span aria-hidden="true">›</span></a></p></section>`;
+  const { useSaved, saved, entries, text, total } = worklogOf(d);
+  const scale = Math.max(1, (d && d.total_minutes) || 0, total);
+  const bar = (minutes) => html`<div class="duration-bar" aria-hidden="true"><span style=${{ width: (100 * minutes / scale) + '%' }}></span></div>`;
+  const state = useSaved ? (SAVED_WORD[saved.status] || saved.status) + (saved.sent_at ? ' at ' + fmtTs(saved.sent_at) : '')
+    : entries.length ? plural(entries.length, 'draft entry', 'draft entries') : 'No draft entries yet';
+  return html`<section class="today-wl" aria-labelledby="sec-wl">
+    <div class="daily-heading"><h2 id="sec-wl">Worklog</h2><a class="wl-open" href="#/worklog">Open worklog <${Icon} name="arrow" size=${16} /></a></div>
+    <div aria-live="polite">${d ? html`
+      <div class="duration-label"><strong>${fmtMin(d.total_minutes)}</strong> tracked</div>
+      ${bar(d.total_minutes)}
+      <div class="duration-label"><strong>${fmtMin(total)}</strong> ${useSaved ? 'in saved entries' : 'in the Jira draft'}</div>
+      ${bar(total)}
+      <p class="muted small">${state}</p>`
+      : html`<p class="muted">${res.error ? 'Worklog not available: ' + res.error.message : 'Reading today’s worklog…'}</p>`}</div>
+    ${text ? html`<${CopyButton} text=${text} what="Jira entries" label="Copy Jira entries" kbd="c" />` : null}
+  </section>`;
+}
+
+// Keep the dates tied to the dashboard day even when the browser is in another zone.
+function RecentDays({ day }) {
+  return html`<nav class="recent-days" aria-label="Recent worklogs">
+    ${Array.from({ length: 7 }, (_, i) => {
+      const date = addDays(day, i - 6);
+      return html`<a key=${date} href=${date === day ? '#/worklog' : href('worklog', '', { date })} aria-current=${date === day ? 'date' : null}
+        aria-label=${'Worklog for ' + fmtDay(date)} title=${fmtDay(date)}>
+        <span>${fmtDay(date, true).slice(0, 3)}</span>${Number(date.slice(-2))}</a>`;
+    })}
+  </nav>`;
+}
+
+function MyTickets({ tickets, loading }) {
+  const current = (tickets && tickets.current) || [];
+  return html`<section class="daily-tickets" aria-labelledby="daily-active">
+    <div class="daily-heading"><h2 id="daily-active">Active tickets</h2>
+      <span class="today-browse"><a href="#/tickets">Browse tickets <${Icon} name="arrow" size=${16} /></a></span></div>
+    ${current.length ? html`<ul>${current.slice(0, 5).map(t => html`<li key=${t.key}>
+      <a href=${'#/tickets/' + encodeURIComponent(t.key)}>
+        <span class="daily-key"><${Icon} name="tickets" size=${17} />${t.key}</span>
+        <span class="daily-title">${t.title || t.key}</span>
+        <span class="daily-stage">${t.status || (t.blocked ? 'Blocked' : t.last ? fmtDay(t.last, true) : '')}</span>
+        <${Icon} name="right" size=${17} /></a></li>`)}</ul>`
+      : html`<p class="small muted">${tickets ? 'No active tickets confirmed yet.' : loading ? "Reading tickets…" : "Active tickets unavailable."}</p>`}
+    ${current.length > 5 ? html`<a class="small more-active" href="#/tickets?mine=1">All ${current.length} active tickets</a>` : null}
+  </section>`;
 }
 
 function keyOf(c) { return c ? [c.kind, c.ticket || '', c.text].join('|') : ''; }
@@ -145,7 +183,7 @@ export function taskRows(att) {
   return out;
 }
 
-function Focus({ p, tickets, att }) {
+function Focus({ p, tickets, att, res }) {
   const na = p.next_actions || {}, st = p.status || {};
   const acts = na.actions || [];
   const firstUse = st.state === 'setup';
@@ -191,7 +229,7 @@ function Focus({ p, tickets, att }) {
   (tickets || []).forEach((t) => { titles[t.key] = t.title; });
   let lead;
   if (primary) lead = html`<${Panel} c=${primary} title=${primary.ticket ? titles[primary.ticket] : ''} onLeave=${() => setTimeout(() => setTick((n) => n + 1), 0)} />`;
-  else if (na.day_off) lead = html`<${QuietPanel} heading="A day off" text=${na.note} />`;
+  else if (na.day_off) lead = html`<${QuietPanel} heading="A day off" text=${na.kind === 'weekend' ? 'Weekend · No suggested tasks today.' : na.note} />`;
   else if (st.state === 'collecting') lead = html`<${QuietPanel} icon="wait" heading="Collecting activity" text=${st.text} />`;
   else if (st.state === 'ok') lead = html`<${QuietPanel} icon="ok" heading="All caught up" text=${na.note} />`;
   else {
@@ -203,11 +241,15 @@ function Focus({ p, tickets, att }) {
   return html`<div class="today-focus">
     ${sourceFirst ? html`<${SourceLine} s=${st} />` : null}
     ${lead}
-    <${AlsoNeedsYou} rows=${rows} more=${na.more} away=${away} /></div>`;
+    <div class="daily-grid">
+      <div><${AlsoNeedsYou} rows=${rows} more=${na.more} away=${away} />
+        <${MyTickets} tickets=${p.tickets} /></div>
+      <${WorklogLine} res=${res} />
+    </div></div>`;
 }
 
 // The band's supporting detail, folded: the routine source line, the day's five numbers, the counting note, the first
-// milestone and your active tickets (My progress shows them all open).
+// milestone (My progress shows the full list).
 function SourcesFold({ p }) {
   return html`<details class="more today-sources"><summary>Sources and activity</summary>
     ${p.status && p.status.state !== 'attention' && p.status.state !== 'setup' ? html`<${SourceLine} s=${p.status} />` : null}
@@ -234,12 +276,11 @@ export function TodayPage() {
     return () => pageKeys.set({});
   }, [d, day]);
   return html`<${Desk} className="today-desk">
-    <div class="pagehead today-head"><h1 id="page-title" tabindex="-1">Today</h1><p class="today-date">${fmtDay(day)}</p></div>
-    ${p ? html`<${Focus} p=${p} tickets=${tks.data && tks.data.tickets} att=${att.data} />`
-      : html`<div class="today-focus"><section class="cont quiet loading" aria-labelledby="cont-h"><h2 id="cont-h" class="cont-h">${prog.error ? 'Next steps are not available' : 'Reading today’s next steps…'}</h2>
+    <div class="today-head"><div><h1 id="page-title" tabindex="-1">Today</h1><p class="today-date">${fmtDay(day)}</p></div><${RecentDays} day=${day} /></div>
+    ${p ? html`<${Focus} p=${p} tickets=${tks.data && tks.data.tickets} att=${att.data} res=${res} />`
+      : html`<div class="today-focus"><section class="cont quiet loading" aria-labelledby="cont-h"><img class="horizon" src="/app/horizon.svg" alt="" /><h2 id="cont-h" class="cont-h">${prog.error ? 'Next steps are not available' : 'Reading today’s next steps…'}</h2>
         ${prog.error ? html`<p class="cont-why">${prog.error.message}</p>` : null}</section></div>`}
-    <${WorklogLine} res=${res} />
-    <p class="today-browse"><a href="#/tickets">Browse tickets <span aria-hidden="true">›</span></a></p>
+    ${!p ? html`<div class="daily-grid"><${MyTickets} loading=${!prog.error} /><${WorklogLine} res=${res} /></div>` : null}
     ${p ? html`<${SourcesFold} p=${p} />` : null}
   </${Desk}>`;
 }

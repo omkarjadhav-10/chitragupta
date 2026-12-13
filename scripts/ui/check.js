@@ -82,17 +82,17 @@ async function launch() {
   await ap.goto(base);
   const mode = () => ap.evaluate(() => document.documentElement.getAttribute('data-theme'));
   const canvas = () => ap.evaluate(() => getComputedStyle(document.body).backgroundColor);
-  check(await mode() === 'dark' && await canvas() === 'rgb(15, 18, 22)', 'fresh browser defaults to Night ink on a light system');
+  check(await mode() === 'dark' && await canvas() === 'rgb(23, 22, 28)', 'fresh browser defaults to Dusk on a light system');
   await ap.evaluate(() => localStorage.setItem('cg-theme', 'light'));
   await ap.reload();
-  check(await mode() === 'light' && await canvas() === 'rgb(250, 250, 248)', 'saved Light is preserved');
+  check(await mode() === 'light' && await canvas() === 'rgb(248, 246, 242)', 'saved Light is preserved');
   await ap.goto(base + '?theme=dark#/today');
   check(await mode() === 'dark' && await ap.evaluate(() => localStorage.getItem('cg-theme')) === 'light', 'URL override is temporary');
   await ap.evaluate(() => localStorage.setItem('cg-theme', 'system'));
   await ap.goto(base);
-  check(await mode() === 'system' && await canvas() === 'rgb(250, 250, 248)', 'saved System follows a light system');
+  check(await mode() === 'system' && await canvas() === 'rgb(248, 246, 242)', 'saved System follows a light system');
   await ap.emulateMedia({ colorScheme: 'dark' });
-  check(await canvas() === 'rgb(15, 18, 22)', 'System follows a live system theme change');
+  check(await canvas() === 'rgb(23, 22, 28)', 'System follows a live system theme change');
   await ap.waitForSelector('#page-title');
   await ap.getByRole('button', { name: 'Theme: system. Switch to light', exact: true }).click();
   await ap.reload();
@@ -476,8 +476,9 @@ async function launch() {
   check(await page.locator('.cont').count() === 1 && await page.locator('.cont .btn.primary').count() === 1
     && await page.locator('.cont a.btn.primary[href="#/tickets/ABC-1001?tab=branches"]').count() === 1, 'Today shows one Continue card with one primary action, the first ranked next action');
   check(await page.locator('.also-list li').count() === 3 && (await page.locator('.also-more').innerText()).includes('View all')
-    && await page.locator('.also-more a[href="#/tickets?alerts=1"]').count() === 1, 'Also needs you shows three rows, then the rest on Tickets');
-  check((await page.locator('.today-wl').innerText()).includes('tracked') && await page.locator('.today-wl a[href="#/worklog"]').count() === 1, 'Today has one Worklog line linking to the Worklog');
+    && await page.locator('.also-more a[href="#/tickets?alerts=1"]').count() === 1, 'Needs attention shows three rows, then the rest on Tickets');
+  await page.locator('.today-wl .duration-label').first().waitFor();
+  check((await page.locator('.today-wl').innerText()).includes('tracked') && await page.locator('.today-wl a[href="#/worklog"]').count() === 1, 'Today compares durations and links to the Worklog');
   check(await page.locator('.worklog-ledger').count() === 0 && await page.locator('.day-records').count() === 0, 'the entries and the Day Line are on the Worklog, not Today');
   progVariant = { ...progress, status: { state: 'ok', text: 'All sources current.', href: '' },
     next_actions: { day_off: false, kind: 'workday', actions: [], more: 0, verified: true, note: 'Nothing from your PRs or tickets needs a next step right now.' } };

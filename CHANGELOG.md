@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Isolate activity evidence across remote changes and preserve namesake repository PR coverage; separate namesake branch-cache writes.
 
 ### Changed
+- The dashboard has new light and dark colors, grouped navigation and a local sunset illustration. Today links to seven days of worklogs, shows active tickets and compares tracked time with the Jira draft or saved entries. Tickets keeps advanced filters and extra columns out of the way, with stacked rows on phones. Worklog shows progress toward the daily target when one applies.
 - Jira posting requires a verified worklog receipt; unknown or legacy blank-ID attempts remain frozen until a fresh approved complete preflight reconciles them.
 - Eligible plugin maintenance now refreshes the background runtime and its dashboard after same-version edits. Doctor and runtime status report build differences and conflicting checkouts. The Windows Startup fallback loads each tick through the stable launcher. An already-running pre-update fallback loop needs one sign-out and sign-in.
 - Sessions in the same worktree now share the latest ticket selection. A pick survives consecutive workdays within `carry_days` until a checkout ends its hold. If the ticket moves to Development Completed, its time waits for your PR for that ticket on the same workday.

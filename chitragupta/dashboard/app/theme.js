@@ -1,4 +1,4 @@
-// Appearance before first paint: URL override (not stored) > saved choice > Night ink.
+// Appearance before first paint: URL override (not stored) > saved choice > Dusk.
 // Density and reduced motion are per-browser choices too.
 (function () {
   var root = document.documentElement;
@@ -12,7 +12,7 @@
     var mode = root.getAttribute('data-theme');
     var dark = mode === 'dark' || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', dark ? '#0F1216' : '#FAFAF8');
+    if (meta) meta.setAttribute('content', dark ? '#17161C' : '#F8F6F2');
   }
   tint();
   if (window.matchMedia) {

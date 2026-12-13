@@ -11,12 +11,12 @@ then documents it here. Everything here also renders inside a ticket export (the
 | Surfaces | `--canvas` (page), `--surface` (panes, cards), `--sunk` (wells, chips, code) | |
 | Ink | `--ink`, `--ink-2` (secondary), `--ink-3` (muted, still AA on every surface) | |
 | Rules | `--rule`, `--rule-strong` | 1 px lines and hover borders |
-| Accent | `--accent`, `--accent-ink` (links, the selected item), `--accent-soft` (highlights), `--on-accent` | neutral paper and ink blue; Night ink in dark mode |
+| Accent | `--accent`, `--accent-ink` (links, the selected item), `--accent-soft` (highlights), `--on-accent` | terracotta on warm paper and apricot on charcoal in Dusk |
 | Status | `--ok`, `--warn`, `--bad`, `--info`, each with a `-soft` background | never the only signal (see below) |
 | Ticket hues | `--t1` … `--t6`, `--to` (other) | timelines and lanes |
 | Heat | `--heat-0` … `--heat-4` | the timesheet calendar |
 | Focus | `--focus` | the 2 px focus ring |
-| Type | `--serif` (headings), `--sans` (text), `--mono` (code, keys, paths); scale `--fs-xs` 12 · `--fs-s` 14 · `--fs-m` 16 · `--fs-l` 21 · `--fs-xl` 28 · `--fs-2xl` 40 · `--fs-3xl` 56 | numbers are tabular |
+| Type | `--serif` (daily focus, editorial text), `--sans` (interface, headings), `--mono` (code, keys, paths); scale `--fs-xs` 12 · `--fs-s` 14 · `--fs-m` 16 · `--fs-l` 21 · `--fs-xl` 28 · `--fs-2xl` 40 · `--fs-3xl` 56 | numbers are tabular |
 | Space | `--s1` 4 · `--s2` 8 · `--s3` 12 · `--s4` 16 · `--s5` 20 · `--s6` 28 · `--s7` 40 | |
 | Radius | `--r-row` < `--r-control` < `--r-card` < `--r-pane` < `--r-dialog` | by hierarchy |
 | Motion | `--dur-1`, `--dur-2`, `--ease` | 0 under reduced motion |
@@ -25,6 +25,14 @@ then documents it here. Everything here also renders inside a ticket export (the
 dark and system preferences remain respected; system uses `prefers-color-scheme`. The local Source Serif 4 and
 IBM Plex Sans files supply headings and text, including standalone exports with their license notices. Pages use
 tokens for both themes. `data-density="compact"` tightens spacing and `data-motion="reduce"` stops transitions.
+
+## Today
+
+See [Using the Horizon dashboard](dashboard-navigation.md) for the controls and phone layout.
+
+The seven date links use the server day. The current date opens the live Worklog. Earlier dates open their own snapshots. The decorative landscape in `horizon.svg` stays to the right of the action on desktop and moves below the text on small screens. The illustration has empty alternative text and no interaction.
+
+The two worklog bars use the larger of the tracked and entry totals as their common scale. They compare durations and do not indicate completion. Each duration has a visible label. Only the Worklog day view uses a target dial, and it omits the dial when no target applies.
 
 ## Components
 
@@ -105,7 +113,7 @@ Brief text wraps long method names and owner corrections inside its reading widt
 
 Ticket delivery alerts render once in the shared header (or once inside the Branches tab), including when the Overview is open. The browser regression supplies a ticket with delivery alerts.
 
-Printing forces the light palette and light color scheme for both dashboard pages and standalone exports, including when Night ink or System dark is selected.
+Printing forces the light palette and light color scheme for both dashboard pages and standalone exports, including when Dusk or System dark is selected.
 
 Evidence margins use plain elements rather than a complementary landmark per finding. The More trigger only references a rendered menu; j/k opens the ticket switcher and moves among visible links.
 
