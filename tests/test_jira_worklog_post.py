@@ -398,6 +398,650 @@ class PostFlowTests(Base):
         self.assertIn("Not posted", buf.getvalue())
 
 
+# --------------------------------------------------------------------------- the pre-flight read
+
+ME = "jira-me"  # a confirmed Jira account of yours (profile.accounts)
+MATE = "jira-colleague"
+ROW = {"id": "400", "started": "2026-10-29T10:00:00.000+0000", "timeSpentSeconds": 600}
+
+
+class ReadOutcomeTests(Base):
+    """jirapost.read_outcome: what one jira_get_worklog answer proves. Only `complete` may authorize an add."""
+
+    def check(self, cases):
+        from chitragupta import jirapost
+        for name, (raw, want) in cases.items():
+            with self.subTest(case=name):
+                got = jirapost.read_outcome(raw if isinstance(raw, str) else json.dumps(raw), self.cfg())
+                self.assertEqual(got["coverage"], want, "%s -> %s (%s)" % (name, got["coverage"], got["reason"]))
+                self.assertTrue(got["reason"] or want == jirapost.COMPLETE, name)
+                self.assertLessEqual(len(got["reason"]), jirapost.MAX_REASON, name)
+
+    def test_a_whole_list_is_complete(self):
+        """AC-03: the shapes the installed tool contract returns for a complete, unpaged answer."""
+        from chitragupta import jirapost
+        self.check({
+            "the server's own empty answer": ({"worklogs": []}, jirapost.COMPLETE),
+            "the server's own answer": ({"worklogs": [ROW]}, jirapost.COMPLETE),
+            "a plain list": ([ROW], jirapost.COMPLETE),
+            "a plain empty list": ([], jirapost.COMPLETE),
+            "page counts that agree": ({"startAt": 0, "maxResults": 20, "total": 1, "worklogs": [ROW]},
+                                       jirapost.COMPLETE),
+            "a valid zero total": ({"startAt": 0, "maxResults": 50, "total": 0, "worklogs": []}, jirapost.COMPLETE),
+            "capacity above the count": ({"maxResults": 1048576, "total": 1, "worklogs": [ROW]}, jirapost.COMPLETE),
+            "the last page, said plainly": ({"isLast": True, "worklogs": [ROW]}, jirapost.COMPLETE),
+            "a falsy continuation": ({"nextPageToken": "", "worklogs": [ROW]}, jirapost.COMPLETE),
+            "a wrapped answer": ({"result": json.dumps({"worklogs": []})}, jirapost.COMPLETE),
+            "a text block of JSON": ([{"type": "text", "text": json.dumps({"worklogs": []})}], jirapost.COMPLETE),
+            "the server's space-separated start": ({"worklogs": [{"id": "1", "time_spent_seconds": 600,
+                                                                 "started": "2026-10-29 10:00:00+05:30",
+                                                                 "author": "Some Person"}]}, jirapost.COMPLETE),
+        })
+
+    def test_an_answer_that_is_not_a_worklog_list_is_unreadable(self):
+        """AC-02 / AC-10: a successful transport proves nothing about the content."""
+        from chitragupta import jirapost
+        self.check({
+            "a message, no list": ({"message": "unavailable"}, jirapost.UNREADABLE),
+            "page counts, no list": ({"startAt": 0, "maxResults": 50, "total": 0}, jirapost.UNREADABLE),
+            "a null list": ({"worklogs": None}, jirapost.UNREADABLE),
+            "a list that is an object": ({"worklogs": {}}, jirapost.UNREADABLE),
+            "a list that is a string": ({"worklogs": "none"}, jirapost.UNREADABLE),
+            "a list that is a number": ({"worklogs": 0}, jirapost.UNREADABLE),
+            "an error beside a list": ({"error": "no permission", "worklogs": []}, jirapost.UNREADABLE),
+            "an error flag beside a list": ({"isError": True, "worklogs": []}, jirapost.UNREADABLE),
+            "errorMessages beside a list": ({"errorMessages": ["gone"], "worklogs": []}, jirapost.UNREADABLE),
+            "success said to be false": ({"success": False, "worklogs": []}, jirapost.UNREADABLE),
+            "an HTTP status code": ({"statusCode": 503, "worklogs": []}, jirapost.UNREADABLE),
+            "an empty answer": ("", jirapost.UNREADABLE),
+            "text, not JSON": ("Error calling tool 'jira_get_worklog': ABC-1001 not found.", jirapost.UNREADABLE),
+            "a text block that is not JSON": ([{"type": "text", "text": "Error: not found."}], jirapost.UNREADABLE),
+            "two text blocks": ([{"type": "text", "text": json.dumps({"worklogs": [ROW]})},
+                                 {"type": "text", "text": json.dumps({"worklogs": []})}], jirapost.UNREADABLE),
+            "an unsupported wrapper": ({"content": [{"type": "text", "text": json.dumps({"worklogs": []})}],
+                                        "isError": False}, jirapost.UNREADABLE),
+            "nesting past unwrapping": (json.dumps(json.dumps(json.dumps(json.dumps(json.dumps(
+                {"worklogs": []}))))), jirapost.UNREADABLE),
+            "a number": ("7", jirapost.UNREADABLE),
+            "a boolean total": ({"total": True, "worklogs": []}, jirapost.UNREADABLE),
+            "a negative total": ({"total": -1, "worklogs": []}, jirapost.UNREADABLE),
+            "a total in words": ({"total": "2", "worklogs": [ROW]}, jirapost.UNREADABLE),
+            "a negative offset": ({"startAt": -5, "worklogs": []}, jirapost.UNREADABLE),
+            "a boolean offset": ({"startAt": False, "worklogs": []}, jirapost.UNREADABLE),
+            "more rows than the total": ({"total": 0, "worklogs": [ROW]}, jirapost.UNREADABLE),
+            "a terminal flag in words": ({"isLast": "yes", "worklogs": []}, jirapost.UNREADABLE),
+        })
+
+    def test_an_answer_that_may_not_be_all_of_it_is_partial(self):
+        """AC-04 / AC-05: nothing that leaves room for an unseen worklog can prove absence."""
+        from chitragupta import jirapost
+        self.check({
+            "the ticket's first page": ({"startAt": 0, "maxResults": 1, "total": 2, "worklogs": [ROW]},
+                                        jirapost.PARTIAL),
+            "a later page": ({"startAt": 50, "maxResults": 50, "total": 60, "worklogs": []}, jirapost.PARTIAL),
+            "a later page, offset only": ({"startAt": 1, "worklogs": []}, jirapost.PARTIAL),
+            "a bigger total": ({"total": 3, "worklogs": [ROW]}, jirapost.PARTIAL),
+            "a filled page limit": ({"maxResults": 1, "worklogs": [ROW]}, jirapost.PARTIAL),
+            "a page limit of none": ({"maxResults": 0, "worklogs": []}, jirapost.PARTIAL),
+            "not the last page": ({"isLast": False, "worklogs": [ROW]}, jirapost.PARTIAL),
+            "a next page token": ({"nextPageToken": "CAESB", "worklogs": [ROW]}, jirapost.PARTIAL),
+            "a next page link": ({"nextPage": "https://acme.test/worklog?startAt=50", "worklogs": []},
+                                 jirapost.PARTIAL),
+            "a next link in _links": ({"_links": {"next": "/worklog?startAt=50"}, "worklogs": []}, jirapost.PARTIAL),
+            "a cursor": ({"cursor": "abc", "worklogs": []}, jirapost.PARTIAL),
+            # the installed mcp-atlassian server marks a cut-short list itself
+            "the server says it cut the list": ({"worklogs": [ROW], "truncated": True,
+                                                 "hint": "the issue has more worklogs"}, jirapost.PARTIAL),
+        })
+
+    def test_a_row_that_cannot_be_compared_blocks_the_whole_list(self):
+        """AC-07: completeness is never counted from the rows that happened to parse."""
+        from chitragupta import jirapost
+        good = dict(ROW)
+        self.check({
+            "a row that is not a record": ({"worklogs": ["x"]}, jirapost.PARTIAL),
+            "a boolean duration": ({"worklogs": [dict(good, timeSpentSeconds=True)]}, jirapost.PARTIAL),
+            "a negative duration": ({"worklogs": [dict(good, timeSpentSeconds=-600)]}, jirapost.PARTIAL),
+            "no duration at all": ({"worklogs": [{"id": "400", "started": ROW["started"]}]}, jirapost.PARTIAL),
+            "a zero duration": ({"worklogs": [dict(good, timeSpentSeconds=0)]}, jirapost.PARTIAL),
+            "a duration in prose": ({"worklogs": [{"id": "400", "started": ROW["started"],
+                                                   "time_spent": "about an hour"}]}, jirapost.PARTIAL),
+            "two durations that disagree": ({"worklogs": [dict(good, time_spent="2h")]}, jirapost.PARTIAL),
+            "no start": ({"worklogs": [{"id": "400", "timeSpentSeconds": 600}]}, jirapost.PARTIAL),
+            "a null start": ({"worklogs": [dict(good, started=None)]}, jirapost.PARTIAL),
+            "the server's literal None": ({"worklogs": [dict(good, started="None")]}, jirapost.PARTIAL),
+            "a start in words": ({"worklogs": [dict(good, started="yesterday")]}, jirapost.PARTIAL),
+            "a start with no time zone": ({"worklogs": [dict(good, started="2026-10-29T04:30:00")]},
+                                          jirapost.PARTIAL),
+            "a date with no time": ({"worklogs": [dict(good, started="2026-10-29")]}, jirapost.PARTIAL),
+            "one id, two different worklogs": ({"worklogs": [good, dict(good, timeSpentSeconds=1800)]},
+                                               jirapost.PARTIAL),
+            "a bad row beside a good one": ({"worklogs": [good, "x"], "total": 2}, jirapost.PARTIAL),
+        })
+
+    def test_a_row_without_an_id_is_still_a_row(self):
+        """AC-08: an absent id never hides a valid worklog; it only has no receipt to show."""
+        from chitragupta import jirapost
+        got = jirapost.read_outcome(json.dumps({"worklogs": [{"started": ROW["started"], "timeSpentSeconds": 600}]}),
+                                    self.cfg())
+        self.assertEqual(got["coverage"], jirapost.COMPLETE)
+        self.assertEqual([r["id"] for r in got["rows"]], [""])
+
+    def test_the_rows_that_can_be_compared_survive_a_partial_answer(self):
+        """A duplicate visible on a page that is not whole is still visible to duplicate_of()."""
+        from chitragupta import jirapost
+        got = jirapost.read_outcome(json.dumps({"total": 9, "worklogs": [ROW]}), self.cfg())
+        self.assertEqual(got["coverage"], jirapost.PARTIAL)
+        self.assertEqual([r["id"] for r in got["rows"]], ["400"])
+
+    def test_parse_existing_still_decodes_rows_for_its_other_callers(self):
+        """The lenient row parser the evening facts use keeps its shape: decoding a row and proving a list is
+        whole are now separate jobs, and only the second one gates a post."""
+        from chitragupta import jirapost
+        rows = jirapost.parse_existing({"worklogs": [ROW, {"id": "9", "time_spent": "1h"}, "x"]}, self.cfg())
+        self.assertEqual([r["id"] for r in rows], ["400", "9"])
+        self.assertEqual([r["seconds"] for r in rows], [600, 3600])
+        self.assertEqual(jirapost.parse_existing({"message": "unavailable"}, self.cfg()), [])
+        self.assertEqual(jirapost.parse_existing([ROW], self.cfg())[0]["seconds"], 600)
+
+
+class PreflightTests(PostFlowTests):
+    """A worklog reaches Jira only after a validated, complete read of that issue's worklogs (AC-01 ... AC-14).
+
+    `raw_jobs` hands the check job the exact raw envelopes a Jira MCP server can return, and every post job is
+    counted with its real pin arguments, so a test asserts on add counts and not only on the final status."""
+
+    def setUp(self):
+        super().setUp()
+        from chitragupta import common
+        t = common.parse_ts("2026-11-05T12:00:00+0000")
+        self.addCleanup(setattr, common, "now", common.now)
+        common.now = lambda: t
+
+    # ------------------------------------------------------------------ fixtures
+    def one(self):
+        """The day's draft reduced to its single ABC-1001 entry (ABC-1002 dropped); its hash is the one to type."""
+        from chitragupta import jirapost
+        self.draft()
+        d = jirapost.load(DAY)
+        if any(e["issue_key"] == "ABC-1002" for e in d["entries"]):  # idempotent: a loop reuses the same draft
+            d = jirapost.edit(DAY, "ABC-1002", self.cfg(), drop=True)
+        return d
+
+    def raw_jobs(self, answers=None, calls=None, fail_read=False, post_error=None, during=None):
+        """mcpjobs.run for both Jira jobs. `answers` {issue_key: raw result}: one jira_get_worklog call per key with
+        that exact result (a string is passed through character for character). `calls` [(issue_key, raw, extra)]:
+        the call list verbatim, for repeated, missing-input, mismatched, errored or oversized calls. `fail_read`
+        True, or a message, makes the check job raise JobError with it. `during` runs once the check job has
+        answered, the way another run writing meanwhile would. Every post job appends its pinned arguments to
+        self.posts and answers with a valid synthetic receipt."""
+        from chitragupta import common, mcpjobs
+        self.jobs, self.posts = [], []
+        ids = iter(range(50001, 50100))
+        spec = list(calls) if calls is not None else [(k, v, {}) for k, v in (answers or {}).items()]
+
+        def fake(job, servers, reads, writes, task, schema, cfg, health, day=None, max_turns=5, **kw):
+            pin = kw.get("post_pin")
+            self.jobs.append({"job": job, "servers": servers, "reads": reads, "writes": writes, "pin": pin,
+                              "max_turns": max_turns, "task": task})
+            if job == "jira-worklog-check":
+                if fail_read:
+                    raise mcpjobs.JobError(
+                        fail_read if isinstance(fail_read, str) else "server mcp-atlassian unreachable", skip=True)
+                out = []
+                for item in spec:
+                    key, raw = item[0], item[1]
+                    c = {"name": GET, "input": None if key is None else {"issue_key": key}, "is_error": False,
+                         "result": raw if isinstance(raw, str) or raw is None else json.dumps(raw)}
+                    c.update(item[2] if len(item) > 2 else {})
+                    out.append(c)
+                if during:
+                    during()
+                return {"calls": out, "result": '{"done": true}'}
+            args = common.read_json(pin)["args"]
+            self.posts.append(dict(args))
+            if post_error:
+                return {"calls": [{"name": ADD, "input": args, "is_error": True, "result": post_error}], "result": ""}
+            wid = str(next(ids))
+            return {"calls": [{"name": ADD, "input": args, "is_error": False,
+                               "result": json.dumps({"message": "Worklog added successfully",
+                                                     "worklog": {"id": wid, "timeSpent": args["time_spent"]}})}],
+                    "result": '{"done": true}'}
+        mcpjobs.run = fake
+
+    def only(self, res):
+        self.assertEqual(len(res["results"]), 1, res)
+        return res["results"][0]
+
+    def shifted(self, started, seconds=0, offset_hours=None):
+        """`started` moved by `seconds`, written the way Jira writes it, optionally at another UTC offset (the same
+        instant, a different wall clock: Asia/Kolkata is +5:30, UTC is 0)."""
+        import datetime as dt
+        from chitragupta import common
+        t = common.parse_ts(started) + dt.timedelta(seconds=seconds)
+        if offset_hours is not None:
+            t = t.astimezone(dt.timezone(dt.timedelta(hours=offset_hours)))
+        return t.strftime("%Y-%m-%dT%H:%M:%S.000%z")
+
+    def clear_ledger(self):
+        from chitragupta import common, jirapost
+        common.write_json(jirapost.ledger_path(), {})
+
+    def held(self, res):
+        """The entry was held: nothing sent, no post job, and the report names the issue."""
+        from chitragupta import jirapost
+        self.assertEqual(self.posts, [], self.posts)
+        self.assertEqual([j for j in self.jobs if j["pin"]], [])
+        r = self.only(res)
+        self.assertEqual(r["status"], "failed", r)
+        self.assertIn("not sent", r["why"])
+        self.assertIn("ABC-1001", jirapost.report(res))
+        self.assertFalse(res["ok"])
+        # Every reason the read check produces is short enough that the MAX_REASON cap never eats the advice that
+        # closes it. This runs for each case the whole class drives, so a phrase too long to fit is caught where it
+        # is added. A run-level stop (the time budget) is not one of these: it has its own wording and no advice.
+        if "could not check" in r["why"] or "already looks like this entry" in r["why"]:
+            self.assertIn("review the issue in Jira", r["why"])
+        return r
+
+    # ------------------------------------------------------------------ AC-01, AC-04: the two verified failures
+    def test_ac01_a_successful_read_without_a_list_adds_nothing(self):
+        """AC-01: transport succeeded, the answer carries no worklog list: zero adds, no pin, no ledger record."""
+        from chitragupta import jirapost
+        d = self.one()
+        self.raw_jobs({"ABC-1001": '{"message":"unavailable"}'})
+        res = self.post(d["hash"])
+        self.held(res)
+        self.assertEqual(jirapost.load_ledger(), {})
+
+    def test_ac04_a_partial_first_page_adds_nothing(self):
+        """AC-04: one of two records on the page; the second is unseen, so absence cannot be proved."""
+        from chitragupta import jirapost
+        d = self.one()
+        self.raw_jobs({"ABC-1001": '{"startAt":0,"maxResults":1,"total":2,"worklogs":[{"id":"400",'
+                                   '"started":"2026-10-29T10:00:00Z","timeSpentSeconds":600}]}'})
+        res = self.post(d["hash"])
+        self.held(res)
+        self.assertEqual(jirapost.load_ledger(), {})
+
+    # ------------------------------------------------------------------ AC-02
+    def test_ac02_broken_answers_never_crash_and_never_write_blind(self):
+        """AC-02: a null list, a wrong type, unexpected text, an error envelope and a broken MCP wrapper are each
+        handled, and none of them authorizes an add."""
+        from chitragupta import jirapost
+        d = self.one()
+        for name, raw in (("a null list", '{"worklogs":null}'),
+                          ("a wrong type", '{"worklogs":"none"}'),
+                          ("a list that is an object", '{"worklogs":{}}'),
+                          ("unexpected text", "Error calling tool: ABC-1001 not found."),
+                          ("an empty answer", ""),
+                          ("an error envelope with a list", '{"error":"no permission","worklogs":[]}'),
+                          ("an error flag with a list", '{"isError":true,"worklogs":[]}'),
+                          ("a broken MCP wrapper",
+                           json.dumps({"content": [{"type": "text", "text": '{"worklogs": []}'}], "isError": False})),
+                          ("two text blocks",
+                           json.dumps([{"type": "text", "text": '{"worklogs": []}'},
+                                       {"type": "text", "text": '{"worklogs": []}'}]))):
+            with self.subTest(case=name):
+                self.raw_jobs({"ABC-1001": raw})
+                res = self.post(d["hash"])
+                self.held(res)
+                self.assertEqual(jirapost.load_ledger(), {}, name)
+                self.assertEqual(jirapost.load(DAY)["hash"], d["hash"], name)  # the draft is untouched
+
+    # ------------------------------------------------------------------ AC-03
+    def test_ac03_a_complete_answer_posts_once_and_a_confirmed_retry_is_skipped(self):
+        """AC-03: a complete plain list and a supported empty envelope each add the entry exactly once; the next
+        typed command, with the posted worklog now in the answer, skips it."""
+        from chitragupta import jirapost
+        for name, raw in (("an empty envelope", '{"worklogs":[]}'),
+                          ("a plain empty list", "[]"),
+                          ("counts that agree", '{"startAt":0,"maxResults":20,"total":0,"worklogs":[]}')):
+            with self.subTest(case=name):
+                self.clear_ledger()
+                d = self.one()
+                e = d["entries"][0]
+                self.raw_jobs({"ABC-1001": raw})
+                res = self.post(d["hash"])
+                self.assertEqual(len(self.posts), 1, name)
+                r = self.only(res)
+                self.assertEqual(r["status"], "posted", r)
+                self.assertTrue(res["ok"], res)
+                self.assertEqual(jirapost.load_ledger()[e["hash"]]["worklog_id"], r["worklog_id"])
+                # A fresh approval, the posted worklog now in Jira: nothing is added again. The ledger settles this
+                # before any read, so the guard holds even if the answer is useless - assert that no job ran at all,
+                # which is the real invariant here; the read-driven duplicate skip is AC-06's and AC-08's.
+                self.raw_jobs({"ABC-1001": "a torn answer that proves nothing"})
+                again = self.post(d["hash"])
+                self.assertEqual(self.posts, [], name)
+                self.assertEqual(self.jobs, [], name)  # short-circuited on the ledger: no read, no add
+                self.assertEqual(self.only(again)["status"], "skipped-already-posted")
+
+    # ------------------------------------------------------------------ AC-05
+    def test_ac05_anything_that_contradicts_completion_holds_the_issue(self):
+        """AC-05: an offset, a total, a limit, a repeated cursor, a next link or a terminal flag each hold the
+        entry, and no follow-up call is made: the installed tool contract has no page argument to make one with."""
+        from chitragupta import jirapost
+        d = self.one()
+        row = {"id": "400", "started": "2026-10-29T10:00:00.000+0000", "timeSpentSeconds": 600}
+        for name, raw in (("an offset", {"startAt": 5, "maxResults": 50, "total": 60, "worklogs": []}),
+                          ("a bigger total", {"total": 3, "worklogs": [row]}),
+                          ("a filled limit", {"maxResults": 1, "worklogs": [row]}),
+                          ("a repeated cursor", {"cursor": "CAESB", "nextPageToken": "CAESB", "worklogs": [row]}),
+                          ("a next link", {"_links": {"next": "/worklog?startAt=50"}, "worklogs": []}),
+                          ("a terminal flag", {"isLast": False, "worklogs": [row]}),
+                          ("the server's own cut-short marker",
+                           {"worklogs": [row], "truncated": True, "hint": "the issue has more worklogs"})):
+            with self.subTest(case=name):
+                self.raw_jobs({"ABC-1001": raw})
+                res = self.post(d["hash"])
+                self.held(res)
+                self.assertEqual([j["job"] for j in self.jobs], ["jira-worklog-check"], name)  # one read, no more
+                self.assertEqual(jirapost.load_ledger(), {}, name)
+                # "No unbounded follow-up calls" as something the answer could actually break: a partial page
+                # must not buy the agent extra turns to go chasing it, and the task must not ask it to page.
+                job = self.jobs[0]
+                self.assertLessEqual(job["max_turns"], 2 * len(["ABC-1001"]) + 3, name)
+                self.assertNotIn("startAt", job["task"], name)
+                for word in ("next page", "paginate", "until there are no more", "all pages"):
+                    self.assertNotIn(word, job["task"].lower(), name)
+        self.assertFalse(jirapost.PAGEABLE)  # the contract takes issue_key and nothing else
+
+    # ------------------------------------------------------------------ AC-06
+    def test_ac06_a_duplicate_beyond_the_page_blocks_until_the_read_is_complete(self):
+        """AC-06: paging is not supported, so the first partial page blocks the post whether or not the duplicate
+        is on it; a later complete answer skips the entry instead."""
+        from chitragupta import jirapost
+        d = self.one()
+        e = d["entries"][0]
+        mine = {"id": "40007", "started": e["started"], "timeSpentSeconds": e["minutes"] * 60}
+        other = {"id": "400", "started": "2026-10-29T10:00:00.000+0000", "timeSpentSeconds": 600}
+        # the duplicate is on a page we never see
+        self.raw_jobs({"ABC-1001": {"startAt": 0, "maxResults": 1, "total": 2, "worklogs": [other]}})
+        self.held(self.post(d["hash"]))
+        self.assertEqual(jirapost.load_ledger(), {})
+        # the duplicate is visible but the page is still not whole: held, and the reason says a match was seen
+        self.raw_jobs({"ABC-1001": {"total": 5, "worklogs": [mine]}})
+        r = self.held(self.post(d["hash"]))
+        self.assertIn("already looks like this entry", r["why"])
+        self.assertEqual(jirapost.load_ledger(), {})
+        # the complete answer arrives: the entry is skipped, with the Jira id
+        self.raw_jobs({"ABC-1001": {"total": 1, "worklogs": [mine]}})
+        res = self.post(d["hash"])
+        self.assertEqual(self.posts, [])
+        r = self.only(res)
+        self.assertEqual((r["status"], r["worklog_id"]), ("skipped-duplicate", "40007"))
+        self.assertTrue(res["ok"], res)
+
+    # ------------------------------------------------------------------ AC-07
+    def test_ac07_an_unusable_row_means_the_list_is_neither_empty_nor_complete(self):
+        """AC-07: an invalid start, a boolean duration, unusable seconds or an id that repeats inconsistently each
+        stop the answer from standing as a valid empty or complete list."""
+        from chitragupta import jirapost
+        d = self.one()
+        good = {"id": "400", "started": "2026-10-29T10:00:00.000+0000", "timeSpentSeconds": 600}
+        for name, rows in (("an invalid start", [dict(good, started="yesterday")]),
+                           ("a start with no time zone", [dict(good, started="2026-10-29T04:30:00")]),
+                           ("a boolean duration", [dict(good, timeSpentSeconds=True)]),
+                           ("unusable seconds", [dict(good, timeSpentSeconds=-600)]),
+                           ("no duration at all", [{"id": "400", "started": good["started"]}]),
+                           ("an id that repeats inconsistently", [good, dict(good, timeSpentSeconds=1800)]),
+                           ("a row that is not a record", [good, "x"])):
+            with self.subTest(case=name):
+                self.raw_jobs({"ABC-1001": {"worklogs": rows}})
+                self.held(self.post(d["hash"]))
+                self.assertEqual(jirapost.load_ledger(), {}, name)
+
+    # ------------------------------------------------------------------ AC-08
+    def test_ac08_who_the_matching_worklog_belongs_to_decides(self):
+        """AC-08: yours and an unknown author both block the add; a confirmed colleague's worklog is not your
+        duplicate. A matching worklog without an id still blocks, with the existing placeholder."""
+        from chitragupta import jirapost
+        from tests.support import write_config
+        write_config(self.home, {"ticket_prefixes": ["ABC"],
+                                 "jira_worklog": {"attribution": {"enabled": False}},
+                                 "profile": {"accounts": [{"provider": "jira", "instance": "acme.test", "id": ME}],
+                                             "jira_projects": ["ABC"]},
+                                 "mcp": {"jira": {"enabled": True, "worklog_post": True}}})
+        # The last case is the shape the installed mcp-atlassian build really sends: `author` as a display name,
+        # not an object. That never confirms anyone, so it counts as unknown and blocks - the safe way round.
+        for name, author, want in (("mine", {"accountId": ME}, "skipped-duplicate"),
+                                   ("an unknown author", None, "skipped-duplicate"),
+                                   ("a confirmed colleague", {"accountId": MATE}, "posted"),
+                                   ("an author sent as a plain name", "A Colleague", "skipped-duplicate")):
+            with self.subTest(case=name):
+                self.clear_ledger()
+                d = self.one()
+                e = d["entries"][0]
+                row = {"id": "40007", "started": e["started"], "timeSpentSeconds": e["minutes"] * 60}
+                if author:
+                    row["author"] = author
+                self.raw_jobs({"ABC-1001": {"worklogs": [row], "total": 1}})
+                r = self.only(self.post(d["hash"]))
+                self.assertEqual(r["status"], want, "%s -> %s" % (name, r))
+                self.assertEqual(len(self.posts), 1 if want == "posted" else 0, name)
+        # a duplicate with no id keeps the existing placeholder rather than becoming a post
+        self.clear_ledger()
+        d = self.one()
+        e = d["entries"][0]
+        self.raw_jobs({"ABC-1001": {"worklogs": [{"started": e["started"], "timeSpentSeconds": e["minutes"] * 60}],
+                                    "total": 1}})
+        r = self.only(self.post(d["hash"]))
+        self.assertEqual((r["status"], r["worklog_id"]), ("skipped-duplicate", "?"))
+        self.assertEqual(self.posts, [])
+        self.assertEqual(jirapost.load_ledger()[e["hash"]]["worklog_id"], "?")
+
+    # ------------------------------------------------------------------ AC-09
+    def test_ac09_the_minute_boundary_and_equivalent_time_zones_are_unchanged(self):
+        """AC-09: 59 seconds apart is the same worklog and 60 is not; the same instant written at another UTC
+        offset still matches, and a length that differs never does."""
+        for name, secs, offset, dur, want in (
+                ("59 seconds earlier", -59, None, 0, "skipped-duplicate"),
+                ("59 seconds later", 59, None, 0, "skipped-duplicate"),
+                ("60 seconds later", 60, None, 0, "posted"),
+                ("60 seconds earlier", -60, None, 0, "posted"),
+                ("the same instant in UTC", 0, 0, 0, "skipped-duplicate"),
+                ("the same instant at +05:30", 0, 5.5, 0, "skipped-duplicate"),
+                ("the same instant at -04:00", 0, -4, 0, "skipped-duplicate"),
+                ("one second longer", 0, None, 1, "posted")):
+            with self.subTest(case=name):
+                self.clear_ledger()
+                d = self.one()
+                e = d["entries"][0]
+                self.raw_jobs({"ABC-1001": {"total": 1, "worklogs": [
+                    {"id": "40007", "started": self.shifted(e["started"], secs, offset),
+                     "timeSpentSeconds": e["minutes"] * 60 + dur}]}})
+                r = self.only(self.post(d["hash"]))
+                self.assertEqual(r["status"], want, "%s -> %s" % (name, r))
+                self.assertEqual(len(self.posts), 1 if want == "posted" else 0, name)
+
+    # ------------------------------------------------------------------ AC-10
+    def test_ac10_no_unrelated_or_unreliable_answer_can_authorize_a_write(self):
+        """AC-10: a missing answer, an oversized one, one for another issue, one repeated inconsistently and one
+        the tool marked as an error are each unable to show that the entry is not in Jira."""
+        from chitragupta import jirapost
+        d = self.one()
+        empty = '{"worklogs":[]}'
+        one = json.dumps({"worklogs": [{"id": "9", "started": "2026-10-29T10:00:00.000+0000",
+                                        "timeSpentSeconds": 600}]})
+        for name, calls in (
+                ("no answer at all", []),
+                ("an answer with no input", [(None, empty, {})]),
+                ("an input that is not a record", [("ABC-1001", empty, {"input": "ABC-1001"})]),
+                ("an oversized answer", [("ABC-1001", empty, {"oversized": True})]),
+                ("a lost answer", [("ABC-1001", None, {})]),
+                ("an answer for another issue", [("ABC-9999", empty, {})]),
+                ("another tool's answer", [("ABC-1001", empty, {"name": "mcp__%s__jira_get_issue" % SERVER})]),
+                ("another server's answer", [("ABC-1001", empty, {"name": "mcp__other__jira_get_worklog"})]),
+                ("read twice, answers differ", [("ABC-1001", one, {}), ("ABC-1001", empty, {})]),
+                ("read twice, the other way round", [("ABC-1001", empty, {}), ("ABC-1001", one, {})]),
+                ("marked as a tool error", [("ABC-1001", empty, {"is_error": True})])):
+            with self.subTest(case=name):
+                self.raw_jobs(calls=calls)
+                self.held(self.post(d["hash"]))
+                self.assertEqual(jirapost.load_ledger(), {}, name)
+        # the same answer twice proves no less than once: a repeat alone must not hold a good read
+        self.raw_jobs(calls=[("ABC-1001", empty, {}), ("ABC-1001", empty, {})])
+        self.assertEqual(self.only(self.post(d["hash"]))["status"], "posted")
+        self.assertEqual(len(self.posts), 1)
+
+    # ------------------------------------------------------------------ AC-11
+    def test_ac11_one_unreadable_issue_does_not_hold_a_verified_one(self):
+        """AC-11: a batch of two issues over two days, with a follow-up part on the first. Only the eligible
+        entries of the issue that read completely are sent; the run's result reflects the held ones."""
+        from chitragupta import common, jirapost
+        day2 = "2026-11-03"
+        common.write_json(common.hp("data", "timesheets", day2 + ".json"),
+                          {"day": day2, "status": "sent", "entries": [
+                              {"ticket": "ABC-1001", "minutes": 45, "start_hhmm": "09:30",
+                               "desc": "Finished the retry change."},
+                              {"ticket": "ABC-1002", "minutes": 30, "start_hhmm": "14:00",
+                               "desc": "Reviewed the fix with the team."}]})
+        self.draft()
+        jirapost.ensure(day2, self.cfg())
+        # a second part of ABC-1001 on the first day, shaped the way a follow-up entry is
+        raw = common.read_json(jirapost.draft_path(DAY))
+        first = dict(raw["entries"][0])
+        raw["entries"].append(dict(first, part=2, start="16:00", time_spent="30m", minutes=30,
+                                   started=jirapost.started(DAY, "16:00", self.cfg()),
+                                   comment="Added the follow-up note."))
+        common.write_json(jirapost.draft_path(DAY), raw)
+        drafts = [jirapost.load(DAY), jirapost.load(day2)]
+        self.assertEqual([jirapost.entry_id(e) for e in drafts[0]["entries"]],
+                         ["ABC-1001", "ABC-1002", "ABC-1001#2"])
+        h = jirapost.range_hash(drafts)
+        self.raw_jobs({"ABC-1001": '{"worklogs":[]}', "ABC-1002": '{"message":"unavailable"}'})
+        res = jirapost.post({"from": DAY, "to": day2, "hash": h}, gate=lambda a: (None, {}))
+        got = {(r["day"], r["entry"]): r["status"] for r in res["results"]}
+        self.assertEqual(got, {(DAY, "ABC-1001"): "posted", (DAY, "ABC-1001#2"): "posted",
+                               (DAY, "ABC-1002"): "failed", (day2, "ABC-1001"): "posted",
+                               (day2, "ABC-1002"): "failed"})
+        self.assertEqual([p["issue_key"] for p in self.posts], ["ABC-1001"] * 3)
+        self.assertFalse(res["ok"])  # the held entries are not a success
+        self.assertEqual({v["status"] for v in jirapost.load_ledger().values()}, {"posted"})
+
+    # ------------------------------------------------------------------ AC-12
+    def test_ac12_an_unresolved_entry_stays_frozen_and_is_not_tried_again(self):
+        """AC-12: an entry whose earlier attempt may be in Jira keeps its time and start, is reported unknown
+        rather than as a failure or a success, and no new attempt is made."""
+        from chitragupta import jirapost
+        d = self.one()
+        e = d["entries"][0]
+        for status in ("pending", "unknown"):
+            with self.subTest(status=status):
+                self.clear_ledger()
+                jirapost._ledger_put(e["hash"], {"day": DAY, "issue_key": e["issue_key"], "status": status,
+                                                 "time_spent": e["time_spent"], "started": e["started"]})
+                before = jirapost.load_ledger()
+                self.raw_jobs({"ABC-1001": '{"message":"unavailable"}'})
+                res = self.post(d["hash"])
+                r = self.only(res)
+                self.assertEqual(r["status"], "unknown", r)
+                self.assertNotIn("not sent", r["why"])  # it may already be in Jira: never reported as nothing sent
+                self.assertEqual(self.posts, [])
+                self.assertEqual(jirapost.load_ledger(), before)  # no new record, no overwrite
+                self.assertFalse(res["ok"])
+                with self.assertRaises(jirapost.DraftError):  # its time and start stay locked
+                    jirapost.edit(DAY, e["issue_key"], self.cfg(), time_spent="1h")
+                with self.assertRaises(jirapost.DraftError):
+                    jirapost.edit(DAY, e["issue_key"], self.cfg(), start="09:00")
+
+    # ------------------------------------------------------------------ AC-13
+    def test_ac13_the_budget_and_ledger_guards_still_prevent_a_second_write(self):
+        """AC-13: the eight-minute start budget stops the run before any read, and a ledger record another run
+        wrote between the read and the call leaves the entry to that run."""
+        from chitragupta import jirapost
+        d = self.one()
+        e = d["entries"][0]
+        real = jirapost._clock
+        self.addCleanup(setattr, jirapost, "_clock", real)
+        ticks = iter([0.0] + [jirapost.POST_BUDGET_S + 1.0] * 50)
+        jirapost._clock = lambda: next(ticks)
+        self.raw_jobs({"ABC-1001": '{"worklogs":[]}'})
+        r = self.held(self.post(d["hash"]))
+        self.assertIn("time ran out", r["why"])
+        self.assertEqual(self.jobs, [])  # not even the read job started
+        self.assertEqual(jirapost.load_ledger(), {})
+        jirapost._clock = real
+
+        def meanwhile():  # another run writes a try for this entry while the read job is running
+            jirapost._ledger_put(e["hash"], {"day": DAY, "issue_key": e["issue_key"], "status": "pending"})
+        self.raw_jobs({"ABC-1001": '{"worklogs":[]}'}, during=meanwhile)
+        r = self.only(self.post(d["hash"]))
+        self.assertEqual(r["status"], "unknown", r)
+        self.assertIn("another post of this entry ran meanwhile", r["why"])
+        self.assertEqual(self.posts, [])
+
+    def test_ac13_a_changed_hash_and_the_typed_command_still_refuse(self):
+        """AC-13: the reviewed-hash check and the typed-command gate are untouched by the stricter read."""
+        from chitragupta import jirapost
+        d = self.one()
+        self.raw_jobs({"ABC-1001": '{"worklogs":[]}'})
+        res = jirapost.post({"from": DAY, "to": DAY, "hash": "0123456789ab"}, gate=lambda a: (None, {}))
+        self.assertFalse(res["ok"])
+        self.assertIn("changed since you reviewed it", res["error"])
+        self.assertEqual(self.jobs, [])
+        # the real gate: without the typed command nothing runs, whatever the read would have said
+        self.assertIn("/cg:worklog-post command you type",
+                      jirapost.post({"from": DAY, "to": DAY, "hash": d["hash"]})["error"])
+        self.assertEqual(self.posts, [])
+
+    # ------------------------------------------------------------------ AC-14
+    def test_ac14_a_held_entry_never_repeats_what_jira_said(self):
+        """AC-14: the reason a post was held is a short fixed phrase; no part of the answer reaches the report,
+        the result or the ledger."""
+        from chitragupta import jirapost
+        d = self.one()
+        secret = "s3cr3t-token-ABCDEF ticket XYZ-42 https://internal.example/boom"
+        for raw in ('{"message":"%s"}' % secret, '{"error":"%s","worklogs":[]}' % secret, secret,
+                    json.dumps({"worklogs": [{"id": secret, "started": "nope", "timeSpentSeconds": 1}]})):
+            with self.subTest(raw=raw[:40]):
+                self.raw_jobs({"ABC-1001": raw})
+                res = self.post(d["hash"])
+                r = self.held(res)
+                blob = json.dumps(res) + jirapost.report(res) + json.dumps(jirapost.load_ledger())
+                for piece in ("s3cr3t", "XYZ-42", "internal.example", "boom"):
+                    self.assertNotIn(piece, blob)
+                self.assertIn("review the issue in Jira", r["why"])
+        # The job's own failure message is the other way foreign text can reach the report: mcpjobs raises
+        # JobError carrying the tail of the MCP subprocess's output, which can hold a token or an address.
+        with self.subTest(raw="the read job's own error"):
+            self.raw_jobs({}, fail_read="claude rc=1: %s" % secret)
+            res = self.post(d["hash"])
+            r = self.held(res)
+            blob = json.dumps(res) + jirapost.report(res) + json.dumps(jirapost.load_ledger())
+            for piece in ("s3cr3t", "XYZ-42", "internal.example", "boom", "rc=1"):
+                self.assertNotIn(piece, blob)
+            self.assertIn("review the issue in Jira", r["why"])  # and the advice survives the length cap
+
+    def test_ac14_the_evening_facts_keep_their_own_completeness_rule(self):
+        """AC-14: the shared row parser is used by the evening facts too. Their own rule - Jira's `total`, and no
+        more rows than it - is unchanged by this fix: the pre-flight's stricter page and row checks decide whether
+        an *add* is safe, and must not leak into what reconciliation may conclude about a worklog being gone."""
+        from chitragupta import jirapost
+
+        def facts(worklogs, total):
+            rec = {"fetched_at": "2026-11-05T20:00:00+0000",
+                   "raw": {"issues": [{"key": "ABC-1001", "worklog": {"worklogs": worklogs, "total": total}}]}}
+            return jirapost._jira_now(rec, self.cfg())["issues"].get("ABC-1001")
+
+        good = {"id": "1", "started": "2026-11-02T10:00:00.000+0530", "timeSpentSeconds": 1800}
+        short = {"id": "2", "started": "2026-11-02T11:00:00.000+0530", "timeSpentSeconds": 0}
+        whole = facts([good], 1)
+        self.assertTrue(whole["complete"])
+        self.assertEqual([r["minutes"] for r in whole["rows"]], [30])
+        self.assertEqual([r["id"] for r in whole["rows"]], ["1"])
+        # A row the pre-flight would refuse to compare is still a row Jira sent: it keeps the list whole here, so
+        # reconciliation can still say a posted worklog is gone. Tightening this would silently stop it saying so.
+        self.assertTrue(facts([good, short], 2)["complete"])
+        self.assertEqual(len(facts([good, short], 2)["rows"]), 2)
+        for name, worklogs, total in (("a bigger total", [good], 2), ("no total", [good], None),
+                                      ("a total that is a flag", [good], True)):
+            with self.subTest(case=name):
+                self.assertFalse(facts(worklogs, total)["complete"], name)
+        self.assertIsNotNone(whole["rows"][0]["started"].tzinfo, "a row's start stays an aware datetime")
+
+
 # --------------------------------------------------------------------------- the pinned guard profile
 
 class PinnedProfileTests(Base):

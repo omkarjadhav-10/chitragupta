@@ -263,7 +263,9 @@ in Jira, and `worklog edit` shows the draft as the post will see it.
 For each entry the post first reads the issue's existing worklogs: an entry already posted by Chitragupta
 (`data/jira/worklog-posted.json`, looked up by day, ticket and part, so neither a new comment nor a rebuild posts it
 again) or already in Jira with the same start and time is skipped (a colleague's worklog is never your duplicate).
-Every other entry is one Jira call that can add exactly that entry and nothing else. An entry without a comment is not
+Every other entry is one Jira call that can add exactly that entry and nothing else. Only a read that is both
+readable and provably whole lets an entry through, and it decides that issue alone ([When the read is
+incomplete](#when-the-read-is-incomplete)). An entry without a comment is not
 sent (*needs a description*). When the call may have reached Jira but its answer was lost (a timeout), the entry is
 *unknown*, and when Jira answered with an error it is *failed*: either way it stays unresolved for that day, ticket
 and part, its time and start can't be changed, and the next post reads the issue's worklogs first and finds it instead
@@ -278,5 +280,39 @@ when a range has more, it is refused before anything is sent, and you post fewer
 entry after 8 minutes: the entries it didn't reach are *not sent*, and typing the command again posts them.
 Chitragupta never edits or deletes a Jira worklog: change a posted one in Jira. See
 [safety](safety.md#the-one-jira-write) for how the gate works.
+
+### When the read is incomplete
+
+A worklog is added only when Jira's answer for that issue proves the entry is not there yet. The call succeeding is
+not that proof: the answer has to be a worklog list, and it has to be all of the issue's worklogs. Each requested
+issue starts as unread and only its own answer changes that.
+
+**What counts as a whole list.** The answer may be a plain list of worklogs or an object with a real `worklogs` list,
+an empty one included — that is what the `jira_get_worklog` tool returns when an issue has no worklogs. An answer
+that also carries page information has to agree with itself: it must start at the issue's first worklog, its `total`
+(when it gives one) must match the worklogs it carries, and it must not say it was cut short, that it is not the last
+page, or point at a further page. A `maxResults` is the page's capacity, not a count, so a list shorter than it is
+still whole; a list that filled it is only whole when a matching `total` says so. Every worklog in the list must also
+be comparable: a time that is a positive number, and a start Jira placed on the clock with its own time zone (a time
+without one would be guessed as local and silently compared against the wrong instant). The list is never judged
+whole by counting the worklogs that happened to parse, so one unreadable worklog among good ones holds the issue.
+
+**Why an entry is held.** An answer that is not a worklog list at all — plain text, an error (even one that carries a
+list beside it), a missing or mistyped list, or counts that contradict each other — is *unreadable*. A readable list
+that may not be all of it is *partial*. Both hold that issue's entries: the report says *not sent* with a short
+reason, nothing reaches Jira, no post pin or ledger record is written, and the entry stays exactly as editable as it
+was. An entry whose earlier attempt may already be in Jira stays *unknown* instead, keeping its time and start, so an
+incomplete read never turns an uncertain entry into a fresh attempt or a misleading success. Reasons are fixed
+phrases: nothing Jira returned is repeated back.
+
+**One issue does not hold another.** The decision is per issue, and it applies to every day of a range and every part
+of a follow-up entry. In a batch where one issue reads completely and another does not, the complete issue's eligible
+entries are posted and only the other issue's are held; the command's overall result still reports the held ones, so
+*not sent* entries are never counted as a success.
+
+**No pages are followed.** The installed `jira_get_worklog` takes an issue key and nothing else — there is no offset,
+limit or cursor to ask with — so a page that is not provably whole is held rather than followed, and no extra Jira
+call is ever made to try. Review the issue in Jira and type a fresh `/cg:worklog-post` once the worklogs can be read;
+a complete answer then skips an entry that is already there and posts the one that is not.
 
 See [configuration](configuration.md) for evening-worklog settings and [safety](safety.md) for integration limits.

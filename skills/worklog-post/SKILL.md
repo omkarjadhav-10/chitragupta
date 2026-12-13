@@ -35,7 +35,9 @@ Report what it printed, one line per entry (a follow-up entry is named like `ABC
 posted as its own worklog): posted (with the Jira worklog id), skipped because it was posted before or is already in
 Jira, not posted because it needs a description, outcome unknown (Jira may have added it; the next typed command reads
 Jira first and finds it), failed with "not sent" (nothing reached Jira, for example because one command starts
-entries for at most 8 minutes; they can type the command shown by `/cg:worklog` again later), or failed and why. If the
+entries for at most 8 minutes, or because that issue's existing worklogs could not be read completely, so adding
+could have duplicated one; they can review the issue in Jira and type the command shown by `/cg:worklog` again
+later), or failed and why. A "not sent" entry for one issue does not stop the others: report each line as printed. If the
 command has not finished when the timeout ends, do not run it again: say the post may still be running and that
 `/cg:worklog` shows which entries are in Jira. If it says "Not posted", show the reason: when the draft changed, tell
 them to review it again with `/cg:worklog` and type the new command; when the command would post more entries than
