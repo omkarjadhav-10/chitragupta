@@ -236,6 +236,81 @@ class PRs(Case):
                 "reviewDecision": "", "url": "https://github.com/acme-test/service-api/pull/%d" % n, "createdAt": created,
                 "author": {"id": node, "login": login, "is_bot": False}}
 
+    def test_remote_change_drops_old_branch_proof(self):
+        from unittest.mock import patch
+        from chitragupta import worklogattr, hosts
+        self.tick(run=self.stub([self.pr(7)]))
+        old = self.ledger()["repo"]["id"]
+        with patch.object(hosts, "remote_info", return_value={"host": "github", "path": "example/another-repo", "remote": "origin"}):
+            self.tick(run=self.stub([]))
+        self.assertNotEqual(self.ledger()["repo"]["id"], old)
+        self.assertFalse(worklogattr.PRIndex(self.cfg, [self.ledger()]).verifies_branch(
+            self.repo, "feature/ABC-1001", "ABC-1001", []))
+
+    def test_same_pr_number_is_independent_after_remote_change(self):
+        from unittest.mock import patch
+        from chitragupta import hosts, common, worklogattr
+        self.tick(run=self.stub([self.pr(7)]))
+        with patch.object(hosts, "remote_info", return_value={"host": "github", "path": "example/another-repo", "remote": "origin"}):
+            self.tick(run=self.stub([self.pr(7, state="CLOSED")]))
+        self.assertEqual(self.ledger()["prs"]["items"]["7"]["state"], "closed")
+        history = os.listdir(common.hp("data", "activity", "history"))
+        self.assertEqual(len(history), 1)
+        old = common.read_json(common.hp("data", "activity", "history", history[0]))
+        self.assertEqual(old["prs"]["items"]["7"]["state"], "open")
+        self.assertEqual(len(worklogattr.ledgers()), 1)
+
+    def test_unknown_identity_recovers_without_losing_history(self):
+        from unittest.mock import patch
+        from chitragupta import worklogattr, hosts
+        self.tick(run=self.stub([self.pr(7)]))
+        with patch.object(hosts, "remote_info", side_effect=OSError):
+            self.tick(run=self.stub([]))
+        self.assertTrue(self.ledger()["identity_unknown"])
+        self.assertIn("7", self.ledger()["prs"]["items"])
+        self.assertFalse(worklogattr.PRIndex(self.cfg, [self.ledger()]).verifies_branch(
+            self.repo, "feature/ABC-1001", "ABC-1001", []))
+        self.tick(run=self.stub([self.pr(7)]))
+        self.assertNotIn("identity_unknown", self.ledger())
+        self.assertIn("7", self.ledger()["prs"]["items"])
+
+    def test_incremental_identity_change(self):
+        from unittest.mock import patch
+        from chitragupta import hosts, common
+        self.tick(run=self.stub([self.pr(7)]))
+        with patch.object(hosts, "remote_info", return_value={"host": "github", "path": "example/another-repo", "remote": "origin"}):
+            self.tick(force=False, now=NOW + dt.timedelta(minutes=16), run=self.stub([]))
+        self.assertEqual(self.ledger()["prs"]["items"], {})
+        history = os.listdir(common.hp("data", "activity", "history"))
+        self.assertEqual(len(history), 1)
+        self.assertIn("7", common.read_json(common.hp("data", "activity", "history", history[0]))["prs"]["items"])
+
+    def test_namesake_manual_storage_and_restart(self):
+        from chitragupta import gittrack
+        from chitragupta.store import Store
+        other = os.path.join(self.home, "other", "service-api")
+        os.makedirs(other)
+        g(other, "init", "-q", "-b", "main")
+        cfg = self.config(watched_repos=[self.repo, other])
+        st = Store()
+        for path, ticket in ((self.repo, "ABC-1001"), (other, "ABC-1002")):
+            ok, _ = gittrack.apply_directive({"kind": "branch-link", "repo": path,
+                                             "branch": "feature/work", "ticket": ticket}, st, cfg)
+            self.assertTrue(ok)
+        self.assertNotEqual(gittrack.storage_key(cfg, self.repo), gittrack.storage_key(cfg, other))
+        self.assertFalse(gittrack.apply_directive({"kind": "branch-unlink", "repo": "service-api",
+                         "branch": "feature/work", "ticket": "ABC-1001"}, st, cfg)[0])
+        self.assertEqual(gittrack.branch_link(self.repo, "feature/work", cfg), ("ABC-1001", "manual", True))
+        self.assertEqual(gittrack.branch_link(other, "feature/work", cfg), ("ABC-1002", "manual", True))
+
+    def test_protocol_change_keeps_identity(self):
+        self.tick(run=self.stub([self.pr(7)]))
+        old = self.ledger()["repo"]["id"]
+        g(self.repo, "remote", "set-url", "origin", "git@github.com:acme-test/service-api.git")
+        self.tick(run=self.stub([]))
+        self.assertEqual(self.ledger()["repo"]["id"], old)
+        self.assertIn("7", self.ledger()["prs"]["items"])
+
     def test_author_filtered_request_and_recheck(self):
         theirs = self.pr(9, base="qa", head="integration/qa", login="colleague", node="MDQ6VXNlcjIwMDI=")
         same_login_other_node = self.pr(8, node="MDQ6VXNlcjMwMDM=")

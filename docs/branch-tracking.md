@@ -282,3 +282,12 @@ The v0.2.0 migration (`branch-tracking`, `schema_version` 4) backs up first, the
 - adds `"branching"` to the config
 
 `branch_fetch` is retired: fetching now never prunes.
+
+### Repository namesakes and remote transitions
+
+When watched folders have the same sanitized name, new branch-cache writes and
+session events use path-specific keys. Use the full checkout path to disambiguate
+manual branch directives. The ordinary unique folder alias still works. Existing
+ambiguous folder caches are preserved; they are not automatically assigned to a
+namesake. A detected remote change archives the former branch and PR snapshot
+under `data/git-history/` and clears derived branch and PR records.

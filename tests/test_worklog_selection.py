@@ -314,6 +314,25 @@ class AccountKeysAndScopedReads(Selection):
                         "items": {str(p["number"]): dict({"state": "open", "title": "", "by": list(by)}, **p)
                                   for p in items}}}
 
+    def test_namesake_read_order(self):
+        from chitragupta import common, profile, worklogattr as W
+        cfg = common.load_config()
+        cfg["watched_repos"] = ["C:/team-a/shop", "C:/team-b/shop"]
+        a, b = self.ledger("shop", status="partial"), self.ledger("shop")
+        for led, team in [(a, "team-a"), (b, "team-b")]:
+            led["repo"].update(path="C:/" + team + "/shop", id="github:github.com/" + team + "/shop")
+            led["profile_sig"] = profile.signature(cfg)
+        reasons = []
+        for order in ([a, b], [b, a]):
+            state, reason, _ = W.pr_proof(cfg, DD, D, leds=order, repos={"shop"})
+            self.assertEqual(state, "waiting")
+            reasons.append(str(reason))
+            self.assertEqual(W.pr_proof(cfg, DD, D, leds=order, repos={b["repo"]["id"]})[0], "missing")
+            self.assertEqual(W.pr_proof(cfg, DD, D, leds=order)[0], "waiting")
+        self.assertEqual(*reasons)
+        a["prs"]["status"] = "ok"
+        self.assertEqual(W.pr_proof(cfg, DD, D, leds=[a, b])[0], "missing")
+
     def test_a_login_only_account_owns_its_prs(self):
         from chitragupta import common, profile, worklogattr as W
         cfg = common.read_json(common.wl("config.json"))

@@ -326,3 +326,9 @@ before any new add. A matching worklog resolves the existing part instead.
 Legacy posted records without credible IDs are held for verification rather than
 reset. Pending attempts preserve the reviewed entry; a failed final ledger save
 does not report success. Never manually delete the ledger or repost blindly.
+
+PR coverage retains separate reads for distinct checkout locations. A shared
+folder alias includes all matching reads, while an exact canonical repository ID
+or checkout path selects its own coverage. An unknown remote identity cannot
+verify a PR; a partial read cannot establish absence. The positive authored-PR
+rule and configured workday boundary are unchanged.

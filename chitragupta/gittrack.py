@@ -35,6 +35,15 @@ ALGO = 3
 
 # --------------------------------------------------------------------------- storage
 
+def storage_key(cfg, path):
+    """Keep unique legacy aliases; namesakes get distinct checkout storage."""
+    from . import activity
+    name = repo_key(path)
+    matches = {activity.location_id(p) for p in cfg.get("watched_repos") or []
+               if repo_key(p).lower() == name.lower()}
+    return activity.ledger_key(path) if len(matches) > 1 else name
+
+
 def gdir(name, *parts):
     return common.hp("data", "git", name, *parts)
 
@@ -113,7 +122,11 @@ def _ev_key(e):
 def all_repo_names():
     root = common.hp("data", "git")
     try:
-        return sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
+        names = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
+        cfg = common.load_config()
+        paths = cfg.get("watched_repos") or []
+        ambiguous = {repo_key(p) for p in paths if storage_key(cfg, p) != repo_key(p)}
+        return [n for n in names if n not in ambiguous]
     except OSError:
         return []
 
@@ -183,8 +196,8 @@ class Repo:
 
     def __init__(self, cfg, path, data=None, now=None):
         self.cfg, self.path = cfg, path
-        self.name = repo_key(path)
-        self.conf = repo_conf(cfg, self.name)
+        self.name = storage_key(cfg, path)
+        self.conf = repo_conf(cfg, repo_key(path))
         self.remote = self.conf["remote"]
         self.data = data or RepoData(self.name)
         self.now = now or common.now()
@@ -380,7 +393,7 @@ class Tracker:
         t = ev.get("ticket") or self.active_ticket(ev.get("ts"))
         evs = session_events(ev, t)
         if evs:
-            self.pending.setdefault(repo_key(repo), []).extend(evs)
+            self.pending.setdefault(storage_key(self.cfg, repo), []).extend(evs)
 
     def flush_session_events(self):
         for name, evs in self.pending.items():
@@ -396,7 +409,7 @@ class Tracker:
         # neither fetched nor asked for PRs
         paths = list(repos if repos is not None else profile.Policy(self.cfg).p["repos"])
         cursor = self.state.get("fetch_cursor")
-        names = [repo_key(p) for p in paths]
+        names = [storage_key(self.cfg, p) for p in paths]
         if not self.force_fetch and cursor in names:
             start = names.index(cursor) + 1
             paths = paths[start:] + paths[:start]
@@ -404,7 +417,7 @@ class Tracker:
             if not os.path.exists(os.path.join(path, ".git")):
                 continue
             try:
-                out[repo_key(path)] = self.refresh_repo(path, fetch=fetch, force_pr=force_pr)
+                out[storage_key(self.cfg, path)] = self.refresh_repo(path, fetch=fetch, force_pr=force_pr)
             except gitro.NotAllowed:
                 raise
             except Exception:
@@ -413,12 +426,59 @@ class Tracker:
         return out
 
     def refresh_repo(self, path, fetch=True, force_pr=False):
-        data = RepoData(repo_key(path))
+        key = storage_key(self.cfg, path)
+        data = RepoData(key)
         meta = data.meta
+        if key != repo_key(path) and not meta:
+            from . import activity
+            old = RepoData(repo_key(path))
+            if old.meta.get("path") and activity.location_id(old.meta["path"]) == activity.location_id(path):
+                # Copy only records with established checkout provenance; leave the source intact.
+                data.meta.update(old.meta)
+                data.branches.update(old.branches)
+                data.prs.update(old.prs)
+                data.patch_ids.update(old.patch_ids)
+                data.append_events(old.events())
+                for part in ("branches", "prs", "patch_ids", "meta"):
+                    data.touch(part)
+                data.save()
+        from . import activity
+        if meta.get("path") and activity.location_id(meta["path"]) != activity.location_id(path):
+            raise ValueError("Branch cache location collision")
+        r = Repo(self.cfg, path, data, self.now)
+        try:
+            info = hosts.remote_info(self.cfg, path, r.remote)
+        except Exception:
+            info = {"host": "unknown"}
+        if info.get("host") == "unknown":
+            meta["identity_unknown"] = True
+            data.touch("meta")
+            data.save()
+            return r
+        identity = activity.canonical_id(info, path)
+        previous = meta.get("identity")
+        if not previous and meta.get("host"):
+            previous = activity.canonical_id(dict(meta, path=meta.get("remote_path")), path)
+        if previous and previous != identity:
+            import hashlib
+            snapshot = {"meta": dict(meta), "branches": dict(data.branches), "prs": dict(data.prs)}
+            digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+            common.write_json(common.hp("data", "git-history", digest + ".json"), snapshot)
+            # Mark the old association uncertain before clearing its separate derived files.
+            meta["identity_unknown"] = True
+            data.touch("meta")
+            data.save()
+            data.branches.clear()
+            data.prs.clear()
+            data.touch("branches")
+            data.touch("prs")
+            data.save()
+            meta.clear()
+        meta.pop("identity_unknown", None)
+        meta["identity"] = identity
+        data.touch("meta")
         if fetch:
             self.maybe_fetch(path, data)
-        r = Repo(self.cfg, path, data, self.now)
-        info = hosts.remote_info(self.cfg, path, r.remote)  # every refresh: the remote may change
         # meta["path"] is the local folder; a GitHub / GitLab "owner/repo" path is kept apart as remote_path
         host = {k: v for k, v in info.items() if k != "path"}
         if info.get("path"):
@@ -483,7 +543,7 @@ class Tracker:
             data.touch("meta")
             return
         self._fetch_attempts += 1
-        self.state["fetch_cursor"] = repo_key(path)  # advance even after an offline attempt
+        self.state["fetch_cursor"] = storage_key(self.cfg, path)  # advance even after an offline attempt
         rc, so, se = gitro.run(self.cfg, path, ["ls-remote", "--heads", remote], timeout=60)
         if rc != 0:
             data.meta["fetch_error"] = common.now_iso() + " " + (se or so).strip()[:200]
@@ -775,7 +835,7 @@ class Tracker:
     # ---- PRs
     def refresh_prs(self, r, force=False):
         data, meta = r.data, r.data.meta
-        info = {k: meta.get(k) for k in ("host", "org", "project", "repo")}
+        info = {k: meta.get(k) for k in ("host", "org", "project", "repo", "instance")}
         info["path"] = meta.get("remote_path")  # gh / glab --repo and the GitHub MCP take "owner/repo", not the folder
         src = "test" if self.pr_fetch else hosts.source_for(self.cfg, info, r.conf.get("pr_source"))
         meta["pr_source"] = src
@@ -1005,10 +1065,16 @@ def repo_keys(repo, cfg):
     link or unlink covers every worktree of the repository."""
     if not repo:
         return []
-    keys = [repo_key(repo)]
+    if "/" in repo or "\\" in repo:
+        keys = [storage_key(cfg, repo)]
+    else:
+        match = _match_repo(cfg, repo)
+        if match is None:
+            return []
+        keys = [match]
     main = main_worktree(repo)
     if main:
-        mk = _match_repo(cfg, repo_key(main))
+        mk = storage_key(cfg, main)
         if mk.lower() != keys[0].lower():
             keys.append(mk)
     return keys
@@ -1033,6 +1099,8 @@ def branch_link(repo, branch, cfg, data=None):
     if not b or b.startswith("detached@") or b.split("/")[0].lower() == "release":
         return None, None, False
     keys = repo_keys(repo, cfg) if repo else []
+    if repo and not keys:
+        return None, None, False
     br = cfg.get("branching") if isinstance(cfg.get("branching"), dict) else {}
     conf = next((k for k in keys if isinstance((br.get("repos") or {}).get(k), dict)), keys[0] if keys else "")
     if role_of(b, repo_conf(cfg, conf)["bases"]):
@@ -1044,6 +1112,7 @@ def branch_link(repo, branch, cfg, data=None):
         if any(d.meta.get("path") and common.norm_path(d.meta["path"]) != here for d in datas):
             locations = {here, common.norm_path(main_worktree(repo))}
             datas = [d for d in datas if not d.meta.get("path") or common.norm_path(d.meta["path"]) in locations]
+    datas = [d for d in datas if not d.meta.get("identity_unknown")]
     manuals = [(d.meta.get("manual") or {}) for d in datas]
     unl = {t for m in manuals for t in (m.get("unlinks") or {}).get(b) or []}
     rec = next((d.branches.get(b) for d in datas if d.branches.get(b)), None) or {}
@@ -1100,7 +1169,17 @@ def apply_directive(d, store, cfg, now_iso=None):
         store.ticket(d["ticket"]).setdefault("git_override", {})["strategy"] = d["strategy"]
         store.touch_ticket(d["ticket"])
         return True, "%s uses %s" % (d["ticket"], d["strategy"])
-    data = RepoData(_match_repo(cfg, d["repo"]))
+    key = _match_repo(cfg, d["repo"])
+    if key is None:
+        return False, "ambiguous repository; use a full checkout path"
+    data = RepoData(key)
+    from . import activity
+    paths = [p for p in cfg.get("watched_repos") or [] if storage_key(cfg, p) == key]
+    if len(paths) == 1:
+        stored = data.meta.get("path")
+        if stored and activity.location_id(stored) != activity.location_id(paths[0]):
+            return False, "repository cache belongs to another checkout"
+        data.meta["path"] = paths[0].replace("\\", "/")
     man = data.meta.setdefault("manual", {})
     if d["kind"] == "strategy":
         if d["strategy"] not in settings(cfg)["strategies"]:
@@ -1133,7 +1212,15 @@ def apply_directive(d, store, cfg, now_iso=None):
 
 
 def _match_repo(cfg, name):
-    for p in cfg.get("watched_repos") or []:
-        if repo_key(p).lower() == name.lower():
-            return repo_key(p)
+    from . import activity
+    paths = cfg.get("watched_repos") or []
+    exact = [p for p in paths if storage_key(cfg, p) == name or
+             (("/" in name or "\\" in name) and activity.location_id(p) == activity.location_id(name))]
+    if len(exact) == 1:
+        return storage_key(cfg, exact[0])
+    matches = [p for p in paths if repo_key(p).lower() == name.lower()]
+    if len(matches) > 1:
+        return None
+    if matches:
+        return storage_key(cfg, matches[0])
     return re.sub(r"[^A-Za-z0-9._-]", "_", name)

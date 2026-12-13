@@ -317,8 +317,10 @@ def ledgers():
         if fn.endswith(".json"):
             led = common.read_json(os.path.join(d, fn), None)
             if isinstance(led, dict) and led.get("v") == 1:
-                out.append(led)
-    return out
+                out.append((fn, led))
+    # A migrated path-specific ledger supersedes the old folder-only copy.
+    migrated = {led.get("migrated_from") for _, led in out}
+    return [led for fn, led in out if fn not in migrated]
 
 
 def _norm_branch(b):
@@ -341,7 +343,7 @@ class PRIndex:
     host (no PR can be opened there), which proves no PR when no repository has a Git host at all."""
 
     def __init__(self, cfg, leds=None):
-        from . import gitcmd, profile
+        from . import activity, gitcmd, profile
         pol = profile.Policy(cfg or {})
         sig = profile.signature(cfg or {})
         prefixes = (cfg or {}).get("ticket_prefixes") or []
@@ -351,22 +353,34 @@ class PRIndex:
             self._location(path)
         self.reads = {}  # repository key -> (status, read time when complete else None, name)
         self.hostless = None
+        self.aliases = {}
+        self.uncertain = set()
+        covered = set()
         for led in leds if leds is not None else ledgers():
             if led.get("profile_sig") != sig:
                 continue
             repo = led.get("repo") if isinstance(led.get("repo"), dict) else {}
             location = self._location(repo.get("path"))
+            if repo.get("path"):
+                covered.add(activity.location_id(repo["path"]))
             prs = led.get("prs") if isinstance(led.get("prs"), dict) else {}
             status = prs.get("status")
-            if not repo.get("provider"):  # no Git host: no PR of yours can be there, so it never holds the proof up
+            if not repo.get("provider") and not led.get("identity_unknown"):  # no Git host: no PR of yours can be there, so it never holds the proof up
                 t = _at(prs.get("fetched_at"))
                 if t and (self.hostless is None or t > self.hostless):
                     self.hostless = t
                 continue
             read = _at(prs.get("last_ok_at") or prs.get("fetched_at")) if status == "ok" else None
             rk = repo.get("key") or gitcmd.repo_key(repo.get("path") or repo.get("name") or "")
-            self.reads[rk] = (status or "not read", read, repo.get("name") or rk or "a repository")
-            if not repo.get("id") or status == "unconfigured":
+            ident = (repo.get("id") or "", activity.location_id(repo["path"]) if repo.get("path") else rk)
+            for alias in (rk, repo.get("id"), repo.get("path"), ident[1]):
+                if alias:
+                    self.aliases.setdefault(alias, set()).add(ident)
+            if led.get("identity_unknown"):
+                self.uncertain.add(location)
+                status, read = "identity unknown", None
+            self.reads[ident] = (status or "not read", read, repo.get("name") or rk or "a repository")
+            if not repo.get("id") or status in ("unconfigured", "identity unknown"):
                 continue
             for it in (prs.get("items") or {}).values():
                 if not isinstance(it, dict) or not self._mine(pol, it.get("by")):
@@ -386,28 +400,39 @@ class PRIndex:
                     self.by_ticket.setdefault(key, []).append(row)
                     if br and location:
                         self.branches.add((location, br, key))
+        if leds is None:
+            for path in pol.p["repos"]:
+                loc = activity.location_id(path)
+                if loc not in covered:
+                    name = gitcmd.repo_key(path)
+                    identity = ("", loc)
+                    self.reads[identity] = ("not read", None, name)
+                    for alias in (name, path, loc):
+                        self.aliases.setdefault(alias, set()).add(identity)
         self.complete_at, self.incomplete, self.fixable = self.completeness()
 
     def _location(self, path):
         """Remember the full location behind a folder name. Linked worktrees share their main repository."""
-        from . import gittrack
+        from . import activity, gittrack
         if not isinstance(path, str) or not path:
             return None
-        folder = common.norm_path(path)
-        root = common.norm_path(gittrack.main_worktree(path) or path)
+        folder = activity.location_id(path)
+        root = activity.location_id(gittrack.main_worktree(path) or path)
         self.locations.setdefault(os.path.basename(folder), set()).add(root)
         return root
 
     def verifies_branch(self, repo, branch, ticket, commits):
         """A PR from this branch in this repository, or a recorded commit on it for this ticket. Ticket commit
         records have just a folder name. Never use a name shared by distinct known repositories as proof."""
-        from . import gittrack
+        from . import activity, gittrack
         if not repo:
             return False
-        root = common.norm_path(gittrack.main_worktree(repo) or repo)
+        root = activity.location_id(gittrack.main_worktree(repo) or repo)
+        if root in self.uncertain:
+            return False
         if (root, branch, ticket) in self.branches:
             return True
-        names = {os.path.basename(common.norm_path(repo)), os.path.basename(root)}
+        names = {os.path.basename(activity.location_id(repo)), os.path.basename(root)}
         usable = {name for name in names if name and self.locations.get(name, {root}) == {root}}
         return any(isinstance(c, dict) and _norm_branch(c.get("ref")) == branch and
                    str(c.get("repo_name") or "").lower() in usable for c in commits)
@@ -417,10 +442,19 @@ class PRIndex:
         repositories `repos` (keys: where a ticket has branches or recorded commits) when any of them was read, else
         over every repository with a Git host. complete_at is the oldest complete read among them. With no repository
         with a Git host but one without (`hostless`), its latest read is complete: no PR can exist anywhere."""
-        keys = [k for k in self.reads if k in set(repos or ())] or list(self.reads)
+        from . import activity
+        keys = set()
+        for alias in repos or ():
+            keys.update(self.aliases.get(alias, ()))
+            if "/" in alias or "\\" in alias:
+                keys.update(self.aliases.get(activity.location_id(alias), ()))
+        keys = keys or set(self.reads)
         at, bad, fix = None, [], []
         for k in sorted(keys):
             status, read, name = self.reads[k]
+            if sum(1 for x in keys if self.reads[x][2] == name) > 1:
+                import hashlib
+                name += " [" + hashlib.sha256(k[1].encode()).hexdigest()[:8] + "]"
             if read is None:
                 bad.append("%s (%s)" % (name, status))
                 if status in FIXABLE_READS:
