@@ -1,6 +1,6 @@
 // The Tickets list: each row is the title with its smaller key, the checkpoint or blocker, and the next action. Its own
 // module, so a standalone ticket export (which shows one ticket) leaves it out.
-import { useEffect, useMemo, useRef } from '/vendor/hooks.module.js';
+import { useEffect, useMemo, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, fmtMin, fmtDay, setParams, plural, isoDay, notYours } from '../lib/core.js';
 import { Icon, Status, Empty, Load, PageHead, Chip, DataTable } from '../lib/ui.js';
@@ -49,16 +49,22 @@ function counts(list, f) {
   list.forEach((t) => [].concat(f(t)).forEach((v) => { m[v] = (m[v] || 0) + 1; }));
   return Object.keys(m).sort((a, b) => m[b] - m[a] || a.localeCompare(b)).map((k) => [k, m[k]]);
 }
+const EXTRA_COLUMNS = ['requests', 'findings', 'key'];
 const CLEAR = { q: '', status: '', repo: '', alerts: '', since: '', mine: '', stage: '' };
 function TicketFilters({ list, p, groups }) {
   const statuses = counts(list, (t) => t.status || 'No status');
   const repos = counts(list, (t) => t.repos || []);
-  const active = p.q || p.status || p.repo || p.alerts || p.since || p.mine || p.stage;
+  const filters = [p.status, p.repo, p.alerts, p.since, p.mine, p.stage].filter(Boolean).length;
+  const [expanded, setExpanded] = useState(!!filters);
   const stages = (groups || []).filter((g) => g.count || g.id === p.stage);
   return html`<div class="ticket-filters">
       <label class="sr" for="tk-q">Filter tickets</label>
-      <input id="tk-q" type="search" placeholder="Filter by key, title or summary" value=${p.q || ''} autocomplete="off"
+      <input id="tk-q" type="search" placeholder="Find a ticket…" value=${p.q || ''} autocomplete="off"
         onInput=${(e) => setParams({ q: e.currentTarget.value })} />
+      <button type="button" class="btn" aria-expanded=${String(expanded)} aria-controls="ticket-options" onClick=${() => setExpanded(!expanded)}>
+        <${Icon} name="filter" />Filters${filters ? ' (' + filters + ')' : ''}<${Icon} name=${expanded ? 'up' : 'down'} size=${15} /></button>
+      ${filters || p.q ? html`<button type="button" class="btn quiet" onClick=${() => setParams(CLEAR)}><${Icon} name="close" size=${15} />Clear filters</button>` : null}
+      <div id="ticket-options" hidden=${!expanded}>
       <label>Ownership<select value=${p.mine || ''} onChange=${(e) => setParams({ mine: e.currentTarget.value })}>${OWNERSHIP.map(([v, l]) => html`<option key=${v} value=${v}>${l}</option>`)}</select></label>
       <label>Task stage<select value=${p.stage || ''} onChange=${(e) => setParams({ stage: e.currentTarget.value })}><option value="">Any stage</option>
         ${stages.map((g) => html`<option key=${g.id} value=${g.id}>${g.label} (${g.count})</option>`)}</select></label>
@@ -66,7 +72,7 @@ function TicketFilters({ list, p, groups }) {
       <label>Status<select value=${p.status || ''} onChange=${(e) => setParams({ status: e.currentTarget.value })}><option value="">Any status</option>${statuses.map(([v, n]) => html`<option key=${v} value=${v}>${v} (${n})</option>`)}</select></label>
       <label>Repo<select value=${p.repo || ''} onChange=${(e) => setParams({ repo: e.currentTarget.value })}><option value="">Any repo</option>${repos.map(([v, n]) => html`<option key=${v} value=${v}>${v} (${n})</option>`)}</select></label>
       <label class="check"><input type="checkbox" checked=${!!p.alerts} onChange=${(e) => setParams({ alerts: e.currentTarget.checked ? '1' : '' })} />Only those that need you</label>
-      ${active ? html`<button type="button" class="btn quiet" onClick=${() => setParams(CLEAR)}><${Icon} name="close" size=${15} />Clear filters</button>` : null}
+      </div>
     </div>`;
 }
 function readList() { try { return JSON.parse(sessionStorage.getItem(LIST_STORE) || 'null'); } catch (e) { return null; } }
@@ -91,7 +97,7 @@ function Checkpoint({ t, c }) {
 function NextStep({ t, c }) {
   const k = encodeURIComponent(t.key);
   if (c && c.action) {
-    return html`<a href=${'#/tickets/' + k + '?tab=plan'} onClick=${() => rememberList(t.key)}>${c.action}</a>${c.why ? html`<div class="muted small">${c.why.length > 90 ? c.why.slice(0, 87) + '…' : c.why}</div>` : null}`;
+    return html`<a href=${'#/tickets/' + k + '?tab=plan'} onClick=${() => rememberList(t.key)}>${c.action}</a>${c.why ? html`<details class="tk-why"><summary>Why?</summary>${c.why}</details>` : null}`;
   }
   if ((t.alerts || []).length && !notYours(t.ownership)) return html`<a href=${'#/tickets/' + k + '?tab=overview&open=delivery'} onClick=${() => rememberList(t.key)}>Review delivery</a>`;
   return html`<span class="muted">—</span>`;
@@ -134,32 +140,38 @@ export function TicketsPage({ route }) {
   const cols = [
     { id: 'title', label: 'Title', cls: 'wide', value: (t) => (t.title || t.title_hint || t.key).toLowerCase(), render: (t) => html`<div class="tk-row-h">
         <a class="tk-row-t" data-key=${t.key} href=${'#/tickets/' + encodeURIComponent(t.key)} onClick=${() => rememberList(t.key)}>${t.title || (t.title_hint ? 'hint: ' + t.title_hint : t.key)}</a>
-        <span class="tk-row-k">${t.key}</span>${(t.alerts || []).length ? html` <${Icon} name="warn" size=${15} label=${plural(t.alerts.length, 'delivery alert')} />` : null}</div>
+        ${t.title || t.title_hint ? html`<span class="tk-row-k">${t.key}</span>` : null}${(t.alerts || []).length ? html` <${Icon} name="warn" size=${15} label=${plural(t.alerts.length, 'delivery alert')} />` : null}</div>
       ${t.tldr ? html`<div class="muted small tk-row-sum">${t.tldr.length > 120 ? t.tldr.slice(0, 117) + '…' : t.tldr}</div>` : null}
       <${Ownership} o=${t.ownership} scope=${t.scope} />` },
-    { id: 'checkpoint', label: 'Checkpoint or blocker', value: (t) => { const c = cards[t.key]; return c && c.blockers.length ? '0' + c.blockers[0] : c ? '1' + c.group_label : '2' + (t.status || ''); },
+    { id: 'checkpoint', label: 'Checkpoint', value: (t) => { const c = cards[t.key]; return c && c.blockers.length ? '0' + c.blockers[0] : c ? '1' + c.group_label : '2' + (t.status || ''); },
       render: (t) => html`<${Checkpoint} t=${t} c=${cards[t.key]} />` },
-    { id: 'next', label: 'Next action', value: (t) => (cards[t.key] || {}).action || '', render: (t) => html`<${NextStep} t=${t} c=${cards[t.key]} />` },
-    { id: 'status', label: 'Jira status and repos', hideSm: true, value: (t) => t.status || '', render: (t) => html`${t.status ? html`<${StatusChips} t=${t} />` : html`<span class="muted">No status</span>`}
+    { id: 'next', cls: 'tk-next', label: 'Next action', value: (t) => (cards[t.key] || {}).action || '', render: (t) => html`<${NextStep} t=${t} c=${cards[t.key]} />` },
+    { id: 'status', label: 'Jira / repos', hideSm: true, value: (t) => t.status || '', render: (t) => html`${t.status ? html`<${StatusChips} t=${t} />` : html`<span class="muted">No status</span>`}
       ${(t.repos || []).length ? html`<div class="muted small" style="margin-top:4px;overflow-wrap:anywhere">${t.repos.join(', ')}</div>` : null}` },
     { id: 'last', label: 'Last active', hideSm: true, value: (t) => t.last || '', render: (t) => html`<span class="nowrap">${t.last ? fmtDay(t.last, true) : '—'}</span>` },
-    { id: 'minutes', label: 'Time', num: true, value: (t) => t.minutes, render: (t) => fmtMin(t.minutes) },
+    { id: 'minutes', cls: 'tk-time', label: 'Time', num: true, value: (t) => t.minutes, render: (t) => fmtMin(t.minutes) },
     { id: 'findings', label: 'Findings', num: true, hideSm: true, value: (t) => (t.counts || {}).findings || 0, render: (t) => (t.counts || {}).findings || 0 },
     { id: 'requests', label: 'Requests', num: true, hideSm: true, value: (t) => (t.counts || {}).requests || 0, render: (t) => (t.counts || {}).requests || 0 },
     { id: 'key', label: 'Key', hideSm: true, value: (t) => t.key, render: (t) => html`<span class="mono small">${t.key}</span>` },
   ];
+  const [extra, setExtra] = useState(EXTRA_COLUMNS.includes(sort.id));
   const groups = plan.data && plan.data.groups;
   const filtered = p.q || p.status || p.repo || p.alerts || p.since || p.mine || p.stage;
   return html`<${Desk} className="tickets-desk">
     <${PageHead} title="Tickets" sub=${res.data ? (shown.length === all.length ? plural(all.length, 'ticket') : shown.length + ' of ' + plural(all.length, 'ticket')) + ' in your scope' : ''}>
-      ${res.data && res.data.releases ? html`<a class="btn quiet" href="#/releases">Release overview</a>` : null}
-      <a class="btn quiet" href="#/companion" title="Every task by stage, paused and completed ones included">Daily Planner</a></${PageHead}>
-    <${TicketFilters} list=${all} p=${p} groups=${groups} />
+      <a class="btn" href="#/ticket-map"><${Icon} name="branch" />Ticket map</a>
+      ${res.data && res.data.releases ? html`<a class="btn quiet" href="#/releases"><${Icon} name="release" />Release overview</a>` : null}
+      <a class="btn quiet" href="#/companion" title="Every task by stage, paused and completed ones included"><${Icon} name="day" />Daily Planner</a></${PageHead}>
+    <div class="ticket-tools"><${TicketFilters} list=${all} p=${p} groups=${groups} />
+      <button type="button" class="btn quiet extra-cols" aria-pressed=${String(extra)} onClick=${() => {
+        if (extra && EXTRA_COLUMNS.includes(sort.id)) setParams({ sort: '' });
+        setExtra(!extra);
+      }}><${Icon} name="rail" />Extra columns</button></div>
     ${p.stage && plan.data && plan.data.more ? html`<p class="small muted">Showing the first ${plan.data.items.length} tasks at this stage. <a href="#/companion">The Daily Planner lists all of them.</a></p>` : null}
     ${p.stage && plan.error ? html`<p class="small muted">Task stages are not available: ${plan.error.message}</p>` : null}
     <${Load} res=${res} lines=${10}>${() => (all.length
       ? html`<p class="sr" aria-live="polite">${shown.length} tickets shown</p>
-        <${DataTable} columns=${cols} rows=${shown} rowKey=${(t) => t.key} caption="Tickets" virtual sort=${sort} onSort=${(x) => setParams({ sort: x.id + ':' + x.dir })}
+        <${DataTable} columns=${extra ? cols : cols.filter(c => !EXTRA_COLUMNS.includes(c.id))} rows=${shown} rowKey=${(t) => t.key} caption="Tickets" virtual sort=${sort} onSort=${(x) => setParams({ sort: x.id + ':' + x.dir })}
           empty=${html`<div class="tk-none"><${Empty} title="No ticket matches these filters">Clear them to see every ticket in your scope, or search everything with Ctrl K.</${Empty}>
             ${filtered ? html`<p><button type="button" class="btn" onClick=${() => setParams(CLEAR)}>Clear filters</button></p>` : null}</div>`} />`
       : html`<${Empty} title="No tickets recorded yet" icon="tickets">Work on a branch or mention a ticket key in Claude Code, and the ticket appears here.</${Empty}>`)}</${Load}>

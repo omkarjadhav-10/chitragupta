@@ -62,7 +62,11 @@ function TopBar() {
   const all = NAV.concat(NAV_END);
   const primary = ['today', 'tickets', 'worklog'].map((id) => all.find((n) => n.id === id));
   const side = ['search', 'settings'].map((id) => all.find((n) => n.id === id));
-  const secondary = all.filter((n) => !primary.includes(n) && !side.includes(n));
+  const groups = [
+    ['Work', ['companion', 'releases', 'progress', 'history', 'timesheet']],
+    ['Explore', ['ticket-map', 'graph', 'knowledge', 'db', 'team']],
+    ['Account', ['profile', 'health', 'setup']],
+  ];
   const closeMore = (focusTrigger) => {
     morePagesOpen.set(false);
     if (focusTrigger) { const b = document.querySelector('.more-pages'); if (b) b.focus(); }
@@ -77,9 +81,9 @@ function TopBar() {
     ? html`<span class="health-count">${problems.length}<span class="cnt-word"> ${problems.length === 1 ? 'problem' : 'problems'}</span></span>` : null;
   const item = (n, cls = '') => html`<a key=${n.id} class=${cls} href=${'#/' + n.id}
     onClick=${() => morePagesOpen.set(false)} aria-current=${r.name === n.id ? 'page' : null}>
-    ${n.label}${count(n)}</a>`;
+    <${Icon} name=${n.icon} size=${18} /><span class="nav-label">${n.label}</span>${count(n)}</a>`;
   return html`<header class="top" onKeyDown=${(e) => { if (more && e.key === 'Escape') { e.stopPropagation(); closeMore(true); } }}>
-    <a class="brand" href="#/today">Chitragupta</a>
+    <a class="brand" href="#/today"><img src="/app/icon.svg" alt="" width="30" height="30" />Chitragupta</a>
     <nav class="primary-nav" aria-label="Pages">${primary.map((n) => item(n))}</nav>
     <div class="top-right">
       ${conn === 'offline' ? html`<a class="offline-status" href="#/health">Offline</a>` : null}
@@ -87,12 +91,13 @@ function TopBar() {
       <button type="button" class="btn quiet more-pages" aria-expanded=${more ? 'true' : 'false'} aria-controls=${more ? 'more-pages' : null}
         onClick=${() => morePagesOpen.set(!more)}><span class="desktop-more">More</span><span class="mobile-more">Pages</span><${Icon} name=${more ? 'up' : 'down'} size=${14} /></button>
       <button type="button" class="cmd" onClick=${() => paletteOpen.set(true)} aria-haspopup="dialog" aria-label="Go to a page, ticket, or command" aria-keyshortcuts="Control+K Meta+K">
-        <span>Go to</span><kbd>${MAC ? '⌘ K' : 'Ctrl K'}</kbd></button>
+        <${Icon} name="search" size=${18} /><span>Quick find</span><kbd>${MAC ? '⌘ K' : 'Ctrl K'}</kbd></button>
       <button type="button" class="btn quiet icon" title=${'Theme: ' + theme} onClick=${() => setTheme(next)} aria-label=${'Theme: ' + theme + '. Switch to ' + next}>
         <${Icon} name=${theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'system'} size=${16} /></button>
     </div>
     ${more ? html`<nav id="more-pages" class="more-nav" aria-label="More pages">
-      <div class="mobile-primary">${primary.concat(side).map((n) => item(n))}</div>${secondary.map((n) => item(n))}</nav>` : null}
+      <div class="mobile-primary">${primary.concat(side).map((n) => item(n))}</div>${groups.map(([label, ids]) => html`<div key=${label}>
+        <h2>${label}</h2>${ids.map(id => item(all.find(n => n.id === id)))}</div>`)}</nav>` : null}
   </header>`;
 }
 

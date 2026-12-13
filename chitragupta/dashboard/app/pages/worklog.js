@@ -284,7 +284,14 @@ function DayView({ date, compare }) {
     <${WorklogHead} view="day" anchor=${shown} today=${today} />
     <${ViewTabs} view="day" anchor=${shown} today=${today} />
     <${Load} res=${res} lines=${8}>${(d) => html`
-      <div class="day-total"><div><span class="total-label">Tracked time</span><span class="tracked-total">${fmtMin(d.total_minutes)}</span><span class="total-target">${target ? 'of ' + fmtMin(target) : 'tracked'}</span></div>
+      <div class="day-total">
+        ${target > 0 ? html`<svg class="target-dial" width="64" height="64" viewBox="0 0 64 64" aria-hidden="true">
+          <circle cx="32" cy="32" r="27" fill="none" stroke="var(--sunk)" stroke-width="6" />
+          <circle cx="32" cy="32" r="27" fill="none" stroke="var(--accent)" stroke-width="6" transform="rotate(-90 32 32)" pathLength="100"
+            stroke-dasharray=${Math.min(100, 100 * (d.total_minutes || 0) / target) + ' 100'} />
+          <path d="M32 19v13l9 6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />
+        </svg>` : null}
+        <div><span class="total-label">Tracked time</span><span class="tracked-total">${fmtMin(d.total_minutes)}</span><span class="total-target">${target ? 'of ' + fmtMin(target) : 'tracked'}</span></div>
         <p>${target ? d.total_minutes >= target ? 'Daily target reached.' : fmtMin(Math.max(0, target - d.total_minutes)) + ' to your daily target.' : ({ weekend: 'A weekend. No daily target.', holiday: 'A holiday. No daily target.', leave: 'On leave. No daily target.' }[dayKind] || 'No daily target.')}${d.closed ? ' Day closed.' : ''}${d.updated_at ? html`<span class="updated-at">Updated ${fmtTs(d.updated_at)}</span>` : null}</p></div>
       ${d.summary ? html`<details class="more day-summary"><summary>Day summary</summary><p class="lede">${d.summary}</p></details>` : null}
       <${Entries} d=${Object.assign({ is_today: isToday }, d)} isToday=${isToday} timelineGone=${timelineGone} onReload=${res.reload} onCompare=${openCompare} />

@@ -1,5 +1,42 @@
 // Focused browser regressions; also included in the full browser check.
 const cases = {
+  async horizon(browser, base, check) {
+    const ctx = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+    const page = await ctx.newPage();
+    try {
+      const day = await (await page.request.get(base + 'api/today?view=summary')).json();
+      await page.goto(base + '#/today');
+      await page.locator('.today-wl .copy').waitFor();
+      const days = page.locator('.recent-days a');
+      check(await days.count() === 7 && await days.last().getAttribute('aria-current') === 'date'
+        && await days.last().getAttribute('href') === '#/worklog', 'the seven-day strip ends at the live worklog');
+      const entries = day.worklog_preview.entries.reduce((sum, e) => sum + e.minutes, 0);
+      const bars = await page.locator('.duration-bar span').evaluateAll(nodes => nodes.map(el => parseFloat(el.style.width)));
+      const scale = Math.max(1, day.total_minutes, entries);
+      check(bars.length === 2 && bars.every((width, i) => Math.abs(width - 100 * [day.total_minutes, entries][i] / scale) < .01),
+        'tracked and draft durations use the same scale');
+      await page.locator('.today-wl .copy').click();
+      await page.locator('.today-wl .copy.done').waitFor();
+      check(await page.evaluate(() => navigator.clipboard.readText()) === day.worklog_preview.text, 'Today copies the exact draft');
+      await days.nth(5).click();
+      const yesterday = new Date(day.day + 'T00:00:00Z');
+      yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+      await page.locator('.day-total').waitFor();
+      check(page.url().endsWith('#/worklog?date=' + yesterday.toISOString().slice(0, 10)), 'a date opens its own worklog');
+      await page.goto(base + '#/tickets');
+      await page.locator('.tk-row-t').first().waitFor();
+      await page.getByRole('button', { name: 'Extra columns' }).click();
+      check(await page.getByRole('button', { name: 'Findings', exact: true }).isVisible(), 'extra columns are still sortable');
+      await page.setViewportSize({ width: 320, height: 780 });
+      await page.getByRole('button', { name: 'Filters', exact: true }).click();
+      await page.getByLabel('Ownership').selectOption('1');
+      await page.waitForURL(/mine=1/);
+      await page.locator('button[aria-controls="ticket-options"]').click();
+      check(await page.locator('#ticket-options').isHidden() && page.url().includes('mine=1'), 'closing the filters retains ownership');
+      check(await page.locator('.tickets-desk .tablewrap').evaluate(el => el.scrollWidth <= el.clientWidth + 1),
+        'the ticket and its action fit together at 320 px');
+    } finally { await ctx.close(); }
+  },
   async startup(browser, base, check) {
     const page = await browser.newPage();
     const loaded = [];
