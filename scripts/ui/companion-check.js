@@ -154,11 +154,16 @@ async function routes(browser) {
   check(await selected('Overview'), tag + ': an old task URL opens the Overview tab');
   check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'cmp-task-h'), tag + ': and focuses the task, not the planner');
   check(await page.locator('#cmp-side').isHidden(), tag + ': the planner is collapsed behind Change task');
+  check(await page.locator('#cmp-side .skeleton, #cmp-side .cmp-pick').count() === 0,
+    tag + ': a task link leaves no hidden planner loading state or rows');
   check((await page.getByRole('tab').allInnerTexts()).join('|') === 'Overview|Plan|Review|Evidence|Handoff', tag + ': visible tab labels Overview, Plan, Review, Evidence, Handoff');
   check(await page.getByRole('button', { name: 'Refresh saved data', exact: true }).count() === 1 && await page.getByRole('button', { name: 'Reload cached view' }).count() === 0, tag + ': Refresh saved data replaces Reload cached view');
   await page.getByRole('button', { name: 'Change task', exact: true }).click();
   await page.locator('#cmp-planner-h').waitFor();
   check(await page.locator('#cmp-planner-h').isVisible() && (await page.getByRole('button', { name: 'Hide task list' }).getAttribute('aria-expanded')) === 'true', tag + ': Change task reveals the planner');
+  await page.getByRole('button', { name: 'Hide task list' }).click();
+  check(await page.locator('#cmp-side .skeleton, #cmp-side .cmp-pick').count() === 0,
+    tag + ': closing the planner removes its rows and loading indicators');
   // every view and section lands focused, without reselecting the task
   const lands = [
     ['ABC-1001', 'resume', 'changes', 'Overview'], ['ABC-1001', 'resume', 'context', 'Overview'], ['ABC-1004', 'resume', 'actions', 'Overview'],

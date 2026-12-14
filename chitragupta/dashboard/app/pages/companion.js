@@ -266,8 +266,10 @@ function Updates({ params, get, act, busy, revoke, refreshSeq, onBack }) {
 }
 
 // ------------------------------------------------------------------ Daily Planner
-function Planner({ data, sel, onSelect, onMore, onGroup, group, filter, setFilter, busy }) {
+function Planner({ visible, data, sel, onSelect, onMore, onGroup, group, filter, setFilter, busy }) {
   const [limit, setLimit] = useState(8);
+  // Keep the expanded page size when switching tasks, without rendering a hidden list or loader.
+  if (!visible) return null;
   if (!data) return html`<${Skeleton} lines=${6} />`;
   const f = filter.trim().toLowerCase();
   const items = data.items.filter((c) => !f || [c.ticket, c.title || '', ...c.attempts.map(a => a.repository)].join(' ').toLowerCase().includes(f));
@@ -1302,8 +1304,8 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
       <button type="button" class="btn quiet" aria-expanded=${showPlanner ? 'true' : 'false'} aria-controls="cmp-side" onClick=${() => setShowPlanner(!showPlanner)}>${showPlanner ? 'Hide task list' : 'Change task'}</button></div>` : null}
     <div class=${'cmp-layout' + (sideShown && (taskOpen || sel.ticket) ? '' : ' solo')}>
       <div class="cmp-side" id="cmp-side" hidden=${!sideShown}>
-        <${Focus} snap=${snap} onPick=${pick} selected=${wid} act=${act} busy=${busy} />
-        <${Planner} data=${plan} sel=${sel} onSelect=${select} onMore=${more} busy=${busy}
+        ${sideShown ? html`<${Focus} snap=${snap} onPick=${pick} selected=${wid} act=${act} busy=${busy} />` : null}
+        <${Planner} visible=${sideShown} data=${plan} sel=${sel} onSelect=${select} onMore=${more} busy=${busy}
           onGroup=${(g) => { setPlan(null); setGroup(g); }} group=${group} filter=${filter} setFilter=${setFilter} />
       </div>
       <div class="cmp-main" hidden=${!updates && !wid && !sel.ticket}>
