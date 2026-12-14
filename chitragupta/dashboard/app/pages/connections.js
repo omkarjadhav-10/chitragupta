@@ -181,7 +181,7 @@ export function Connections({ catalog, id }) {
   const nodes = useMemo(() => catalogGraph(catalog), [catalog]);
   const items = useMemo(() => [...nodes.values()].sort(byName), [nodes]);
   const [query, setQuery] = useState('');
-  const [limit, setLimit] = useState(20);
+  const [limit, setLimit] = useState(8);
   const [unlinked, setUnlinked] = useState(false);
   if (!items.length) return html`<${Empty} title="No knowledge recorded yet">Tables, APIs and integrations will appear here as the catalog grows.</${Empty}>`;
   const tickets = items.filter((n) => n.kind === 'Ticket');
@@ -194,13 +194,13 @@ export function Connections({ catalog, id }) {
     <section class="kn-index" aria-label="Catalog items">
       <label for="kn-find">Find an item</label>
       <input id="kn-find" type="search" placeholder="Ticket, table, API…" value=${query}
-        onInput=${(e) => { setQuery(e.currentTarget.value); setLimit(20); }} />
+        onInput=${(e) => { setQuery(e.currentTarget.value); setLimit(8); }} />
       <label class="kn-unlinked"><input type="checkbox" checked=${unlinked}
-        onChange=${(e) => { setUnlinked(e.currentTarget.checked); setLimit(20); }} />Only unlinked items</label>
+        onChange=${(e) => { setUnlinked(e.currentTarget.checked); setLimit(8); }} />Only unlinked items</label>
       <ul>${found.slice(0, limit).map((n) => html`<li key=${n.id}><a href=${address(n.id)} aria-current=${selected === n ? 'true' : null}>
         <${TypeLabel} item=${n} /><span>${n.label}</span>${n.qualifier ? html`<small class="muted">${n.qualifier}</small>` : null}</a></li>`)}</ul>
       ${!found.length ? html`<p class="small muted">No matching items.</p>` : null}
-      ${found.length > limit ? html`<button type="button" class="btn" onClick=${() => setLimit(limit + 20)}>Show more items</button>` : null}
+      ${found.length > limit ? html`<button type="button" class="btn" onClick=${() => setLimit(limit + 8)}>Show more items</button>` : null}
     </section>
     ${selected ? html`<${Neighborhood} key=${selected.id} item=${selected} />` :
       html`<${Empty} title="Item unavailable">Choose another item from the catalog.</${Empty}>`}

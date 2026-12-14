@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, fmtMin, fmtTs, fmtDay, setParams, href, plural, isHttp, EXPORT, parseDay, isoDay, notYours, route as routeStore, parseRoute } from '../lib/core.js';
 import { Icon, Status, CopyButton, CodeBlock, Empty, Load, PageHead, TicketLink, Chip, Tabs, TabPanel, DataTable, Markdown, Diagram, Scroll, Skeleton, Menu } from '../lib/ui.js';
-import { Desk, pageKeys } from '../lib/shell.js';
+import { Desk, pageKeys, railStep, loadStyle } from '../lib/shell.js';
 import { ShareButton } from '../lib/share.js';
 import { Brief, BriefMeta } from './brief.js';
 import { ReleasePlan, ReleaseLine } from '../lib/release.js';
@@ -93,14 +93,6 @@ function GitTab({ g }) {
 function Hint({ t }) {
   return t.title_hint ? html`<span class="muted small" title="A guess from the work or the branch name, not the Jira title">hint: ${t.title_hint}</span>` : '—';
 }
-// The Jira status and the status inferred from the work, each labelled; never one passed off as the other.
-export function StatusChips({ t }) {
-  const js = t.jira_status, inf = t.status_inferred;
-  if (!js && !inf) return t.status ? html`<${Chip} title="Status">${t.status}</${Chip}>` : null;
-  return html`${js ? html`<${Chip} title="Jira status">Jira: ${js}</${Chip}>` : null}
-    ${inf ? html`<${Chip} title="Inferred from the recorded work at day close">Inferred: ${inf}</${Chip}>` : null}`;
-}
-
 // ------------------------------------------------------------------ ticket tabs
 const KIND = { root_cause: 'Root cause', finding: 'Findings', how_it_works: 'How it works', fix: 'Fix', decision: 'Decisions', config: 'Config',
   repro_test: 'Repro and tests', reference: 'References', blocker: 'Blockers', question: 'Open questions', todo: 'To do' };
@@ -182,7 +174,9 @@ function Overview({ t, jump, tabHref, task, fold }) {
   const g = t.git || {};
   const nb = Object.values(g.repos || {}).reduce((a, e) => a + (e.branches || []).length, 0);
   return html`<${Resume} t=${t} task=${task} jump=${jump} />
-    <${Brief} t=${t} jump=${jump} tabHref=${tabHref} />
+    <details class="more ticket-brief" open=${EXPORT || !!(t.brief && t.brief.stale)}><summary>Ticket brief</summary>
+      <${Brief} t=${t} jump=${jump} tabHref=${tabHref} />
+    </details>
     ${fold('notes', 'Your notes', null, () => html`<${Notes} t=${t} />`)}
     ${fold('delivery', 'Delivery: branches, PRs and release', (t.lazy && !EXPORT && !t.git_loaded ? (t.record_counts || {}).branches : nb) || null,
       () => html`<${ReleasePlan} plan=${t.release_plan} brief=${t.release_brief} k=${t.key} /><${GitTab} g=${t.git} />`,
@@ -326,9 +320,9 @@ function Resume({ t, task, jump }) {
           ${EXPORT ? null : html` <a href=${href('tickets', k, { open: 'delivery', item: 'release-plan' })} onClick=${(e) => { e.preventDefault(); jump('branches', 'release-plan'); }}>Review the release plan</a>`}</p>` : null}
         ${wc ? html`<span>Task · ${wc.stage_label}${wc.summary ? ': ' + wc.summary : ''}</span> <span class="muted small">· ${wc.repository} · saved ${fmtTs(wc.checkpoint && wc.checkpoint.at)}</span>`
           : last ? html`<span>Last worked ${fmtDay(last.day, true)}${last.line ? ': ' + last.line : ''}</span>` : html`<span class="muted">No checkpoint recorded yet</span>`}</dd>
-      <dt>Changes since review</dt><dd>${wc ? (wc.unread ? (EXPORT ? plural(wc.unread, 'change') : html`<a href=${href('tickets', k, { tab: 'plan', w: task.w, view: 'resume', section: 'changes' })}>${plural(wc.unread, 'change')} since your last review</a>`)
+      ${EXPORT || (wc ? wc.unread : stale) ? html`<dt>Changes since review</dt><dd>${wc ? (wc.unread ? (EXPORT ? plural(wc.unread, 'change') : html`<a href=${href('tickets', k, { tab: 'plan', w: task.w, view: 'resume', section: 'changes' })}>${plural(wc.unread, 'change')} since your last review</a>`)
           : 'Nothing new since your last review')
-        : stale ? 'New findings since ' + fmtTs(stale.since) + (stale.new ? ' (' + plural(stale.new, 'item') + ')' : '') : html`<span class="muted">No task review recorded</span>`}</dd>
+        : stale ? 'New findings since ' + fmtTs(stale.since) + (stale.new ? ' (' + plural(stale.new, 'item') + ')' : '') : html`<span class="muted">No task review recorded</span>`}</dd>` : null}
       <dt>Next action</dt><dd>${next}</dd>
     </dl>
     ${EXPORT ? null : html`<p class="tk-resume-go">${na && na.target && wc ? html`<a class="btn primary" href=${taskHref(k, na.target)}>${na.label}</a>`
@@ -348,13 +342,16 @@ function ReqClaims({ k, graph, task }) {
   const rows = graph.data.rows || [];
   if (!rows.length) return html`<p class="small muted">${graph.data.next_action || 'No requirement traced for this ticket yet.'} ${link}</p>`;
   const verify = task && task.w ? href('tickets', k, { tab: 'plan', w: task.w, view: 'verify', section: 'ledger' }) : '';
-  return html`<ul class="ev-list">${rows.map((r) => html`<li key=${r.id} class="ev-claim" id=${'ev-req-' + r.id} tabindex="-1">
+  const claims = list => html`<ul class="ev-list">${list.map((r) => html`<li key=${r.id} class="ev-claim" id=${'ev-req-' + r.id} tabindex="-1">
       <p class="ev-what"><strong>${r.alias || r.id}</strong> ${r.text || ''}</p>
-      <p class="ev-says"><span><span class="ev-l">Plan coverage</span> <${Status} kind=${PLAN_KIND[stateOf(r, 'plan_coverage')] || 'info'} quiet>${stateOf(r, 'plan_coverage')}</${Status}></span>
-        <span><span class="ev-l">Implementation evidence</span> <${Status} kind=${IMPL_KIND[stateOf(r, 'implementation')] || 'info'} quiet>${stateOf(r, 'implementation')}</${Status}></span>
+      <p class="ev-says"><span><span class="ev-l">Plan</span> <${Status} kind=${PLAN_KIND[stateOf(r, 'plan_coverage')] || 'info'} quiet>${stateOf(r, 'plan_coverage')}</${Status}></span>
+        <span><span class="ev-l">Implementation</span> <${Status} kind=${IMPL_KIND[stateOf(r, 'implementation')] || 'info'} quiet>${stateOf(r, 'implementation')}</${Status}></span>
         <span><span class="ev-l">Verification</span> <${Status} kind=${VER_KIND[stateOf(r, 'verification')] || 'info'} quiet>${stateOf(r, 'verification')}</${Status}></span></p>
       <p class="ev-src small"><a href=${'#/graph?ticket=' + encodeURIComponent(k) + '&req=' + encodeURIComponent(r.id)}>${(r.alias || r.id) + ' · requirement trace'}</a>
         ${verify ? html` · <a href=${verify}>${(r.alias || r.id) + ' · verification ledger'}</a>` : null}</p></li>`)}</ul>
+    `;
+  return html`${claims(rows.slice(0, 3))}
+    ${rows.length > 3 ? html`<details class="more"><summary>${rows.length - 3} more requirements</summary>${claims(rows.slice(3))}</details>` : null}
     ${graph.data.more_available || graph.data.next_cursor ? html`<p class="small muted">More requirements in the graph. ${link}</p>` : null}`;
 }
 const CLAIM_KINDS = ['root_cause', 'finding', 'fix', 'decision', 'blocker', 'repro_test'];
@@ -373,9 +370,7 @@ function FindingClaims({ t, jump }) {
   })}</ul>
   ${cur.length > shown.length ? html`<p class="small"><a href=${href('tickets', t.key, { item: 'all-findings' })} onClick=${(e) => { e.preventDefault(); jump('overview', 'all-findings'); }}>All findings (${cur.length})</a></p>` : null}`;
 }
-const QUESTIONS = [['How was it reproduced?', [['requests', 'Requests'], ['dbflow', 'DB flow']]],
-  ['What does the data show?', [['queries', 'Queries']]], ['What was produced?', [['artifacts', 'Artifacts']]],
-  ['When did the work happen?', [['timeline', 'Timeline']]]];
+const RECORDS = [['requests', 'Requests'], ['dbflow', 'DB flow'], ['queries', 'Queries'], ['artifacts', 'Artifacts'], ['timeline', 'Timeline']];
 function EvidenceTab({ t, fold, jump, graph, task }) {
   const c = t.counts || {}, pend = (id) => t.lazy && !EXPORT && !t['_' + id];
   const count = { requests: pend('requests') ? c.requests : t.requests.steps.length, dbflow: null,
@@ -391,10 +386,10 @@ function EvidenceTab({ t, fold, jump, graph, task }) {
   const verify = task && task.w ? href('tickets', t.key, { tab: 'plan', w: task.w, view: 'verify', section: 'ledger' }) : href('tickets', t.key, { tab: 'plan' });
   return html`<div class="ev">
     <section class="ev-q" aria-labelledby="ev-req-h"><h2 id="ev-req-h">Which requirements hold?</h2><${ReqClaims} k=${t.key} graph=${graph} task=${task} /></section>
-    <section class="ev-q" aria-labelledby="ev-find-h"><h2 id="ev-find-h">What did the work find?</h2><${FindingClaims} t=${t} jump=${jump} /></section>
-    ${QUESTIONS.map(([q, parts], n) => html`<section class="ev-q" key=${q} aria-labelledby=${'ev-q' + n}><h2 id=${'ev-q' + n}>${q}</h2>
-      ${parts.map(([id, label]) => html`<div key=${id}>${fold(id, label, count[id], body[id])}</div>`)}</section>`)}
-    <section class="ev-q" aria-labelledby="ev-dv-h"><h2 id="ev-dv-h">Is it delivered and verified?</h2>
+    <section class="ev-q" aria-labelledby="ev-find-h"><h2 id="ev-find-h">Findings</h2><${FindingClaims} t=${t} jump=${jump} /></section>
+    <section class="ev-q" aria-labelledby="ev-records"><h2 id="ev-records">Supporting records</h2>
+      ${RECORDS.map(([id, label]) => html`<div key=${id}>${fold(id, label, count[id], body[id])}</div>`)}</section>
+    <section class="ev-q" aria-labelledby="ev-dv-h"><h2 id="ev-dv-h">Delivery and verification</h2>
       <ul class="ev-links small"><li><a href=${href('tickets', t.key, { open: 'delivery' })} onClick=${(e) => { e.preventDefault(); jump('branches', null); }}>Delivery details · branches, PRs and release</a></li>
         ${EXPORT ? null : html`<li><a href=${verify}>Verification · Plan & verify</a></li>`}</ul></section>
     ${EXPORT ? null : html`<p class="ev-graph"><a class="btn" href=${'#/graph?ticket=' + encodeURIComponent(t.key)} title="Each requirement traced to plan, code, tests, pull requests and release">Open the evidence graph</a></p>`}
@@ -408,7 +403,7 @@ function PlanVerify({ k, params }) {
   useEffect(() => {
     if (EXPORT) return undefined;
     let live = true;
-    import('./companion.js').then((m) => { if (live) setMod(m); }, () => { if (live) setErr(true); });
+    Promise.all([import('./companion.js'), loadStyle('companion')]).then(([m]) => { if (live) setMod(m); }, () => { if (live) setErr(true); });
     return () => { live = false; };
   }, [n]);
   if (EXPORT) return html`<${Empty} title="Plan & verify is not part of this export" icon="info">Open ${k} in the dashboard for its task, plan versions, handoff and verification.</${Empty}>`;
@@ -452,7 +447,15 @@ function TicketBar({ t, tabs, tab, setTab }) {
 export function TicketPage({ route }) {
   const key = route.arg;
   const res = useApi('/api/tickets/' + encodeURIComponent(key));
-  const list = useApi(EXPORT ? null : '/api/tickets');
+  const [switchOpen, setSwitchOpen] = useState(false);
+  const list = useApi(switchOpen && !EXPORT ? '/api/tickets' : null);
+  useEffect(() => {
+    const el = document.querySelector('.ticket-switcher[data-step]');
+    if (!el || !switchOpen || !(list.data || list.error)) return;
+    const dir = Number(el.dataset.step);
+    delete el.dataset.step;
+    if (list.data && el.open && document.activeElement === el.querySelector('summary')) railStep(dir);
+  }, [list.data, list.error, switchOpen]);
   const [railQ, setRailQ] = useState('');
   const [exp, setExp] = useState({ tab: 'overview', open: '' });  // an export file has no router: its place lives in component state
   const place = EXPORT ? exp : placeOf(route.params);
@@ -599,11 +602,13 @@ export function TicketPage({ route }) {
   return html`<${Wrap} className="ticket-desk">
     <${Load} res=${res} lines=${10}>${() => html`
       <div class="tkhead"><div class="tkhead-row"><div>
-        ${EXPORT ? null : html`<details class="ticket-switcher"><summary>Tickets / switch ticket</summary>${rail}</details>`}
+        ${EXPORT ? null : html`<details class="ticket-switcher" onToggle=${(e) => setSwitchOpen(e.currentTarget.open)}><summary>Switch ticket</summary>
+          ${switchOpen ? html`<${Load} res=${list} lines=${3}>${() => rail}</${Load}>` : null}</details>`}
         <h1 id="page-title" tabindex="-1">${t.title ? html`<span class="title">${t.title}</span> ` : null}<span class="tk-key">${t.key}</span></h1>
         ${!t.title && t.title_hint ? html`<p class="muted small" style="margin:0 0 6px"><${Hint} t=${t} /> · no Jira card yet</p>` : null}
         <p class="tk-states"><${Status} kind="info">Jira · ${((t.brief || {}).header || {}).jira_status || t.jira_status || 'status unknown'}</${Status}>
           ${task ? html` <${Status} kind=${task.wc.blocking ? 'warn' : 'off'}>Task · ${task.wc.stage_label}</${Status}> <span class="muted small">${task.wc.repository}</span>` : null}</p>
+        <details class="ticket-context" open=${EXPORT}><summary>Ticket details and release</summary>
         <${BriefMeta} t=${t} noJira=${true} />
         <${ReleaseLine} plan=${t.release_plan} href=${tabHref('branches')} onOpen=${() => jump('branches', 'release-plan')} />
         <div class="chips">
@@ -612,7 +617,7 @@ export function TicketPage({ route }) {
           <${Chip} icon="today" title="Time recorded">${fmtMin(t.minutes)}</${Chip}>
           <${Chip} title="Active">${(t.first || '—') + ' to ' + (t.last || '—')}</${Chip}>
           ${(g.alerts || []).length ? html`<${Status} kind="warn">${plural(g.alerts.length, 'delivery alert')}</${Status}>` : null}
-        </div>
+        </div></details>
         ${amb ? html`<${Attempts} list=${ctxT.candidates} w=${wSel} />` : null}</div>
         ${EXPORT ? html`<p class="exportline">Exported ${String((t.export || {}).at || '').replace('T', ' ').slice(0, 16)} · ${(t.export || {}).mode || 'full'}</p>`
           : html`<div class="pagehead-act"><${Menu} id="tk-actions" label="Actions" title=${'Actions for ' + t.key}>
@@ -622,7 +627,7 @@ export function TicketPage({ route }) {
             <a class="btn quiet" href=${'#/graph?ticket=' + encodeURIComponent(t.key)} title="Each requirement traced to plan, code, tests, pull requests and release">Evidence graph</a>
             <a class="btn quiet" href=${task ? '#/companion?w=' + encodeURIComponent(task.w) : '#/companion?ticket=' + encodeURIComponent(t.key)}>Open in Companion</a></${Menu}></div>`}
         </div></div>
-      ${!(t.brief && (t.brief.has_brief || t.brief.summary)) && t.tldr ? html`<p class="ticket-summary">${t.tldr}</p>` : null}
+      ${tab !== 'overview' && !(t.brief && (t.brief.has_brief || t.brief.summary)) && t.tldr ? html`<p class="ticket-summary">${t.tldr}</p>` : null}
       ${deliveryOpen ? null : html`<${GitAlerts} g=${t.git} />`}
       <${TicketBar} t=${t} tabs=${tabs} tab=${tab} setTab=${setTab} />
       <${TabPanel} idBase="tk" active=${tab}>

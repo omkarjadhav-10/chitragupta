@@ -108,8 +108,8 @@ function Basis({ b, label }) {
 function States({ states }) {
   if (!states || !states.length) return null;
   return html`<ul class="dbx-states" aria-label="What needs attention">${states.map((s) => html`<li key=${s.id + s.text}>
-    <${Status} kind=${s.id === 'permission_denied' || s.id === 'disconnected_source' ? 'bad' : 'warn'}>${s.title}</${Status}>
-    <span>${s.text !== s.title ? String(s.text).replace(/[.]$/, '') + '. ' : ''}<strong>Next:</strong> ${s.next}</span></li>`)}</ul>`;
+    <details open=${s.id === 'permission_denied' || s.id === 'disconnected_source'}><summary><${Status} kind=${s.id === 'permission_denied' || s.id === 'disconnected_source' ? 'bad' : 'warn'}>${s.title}</${Status}></summary>
+    <span>${s.text !== s.title ? String(s.text).replace(/[.]$/, '') + '. ' : ''}<strong>Next:</strong> ${s.next}</span></details></li>`)}</ul>`;
 }
 
 function ScopeDialog({ open, onClose, ws }) {
@@ -133,7 +133,7 @@ function StartForm({ p }) {
   const res = useApi(p.q ? '/api/db/resolve?q=' + encodeURIComponent(p.q) + (p.kind ? '&kind=' + p.kind : '') : null, { live: false });
   const pick = (c) => setParams(c.kind === 'ticket' ? { start: 'ticket:' + c.key, flow: '', q: '', tab: '' } : { start: 'node:' + c.id, flow: '', q: '', tab: '' });
   return html`<form class="dbx-start" role="search" onSubmit=${(e) => { e.preventDefault(); setParams({ q: text.trim(), kind }); }}>
-      <label for="dbx-q">Start from a ticket, operation, code symbol or file, table, or words</label>
+      <label for="dbx-q">Find a ticket, API, symbol, file or table</label>
       <div class="dbx-row"><input id="dbx-q" type="search" value=${text} onInput=${(e) => setText(e.currentTarget.value)} placeholder="ABC-1001, POST /orders, shop.orders" autocomplete="off" />
       <label class="sr" for="dbx-kind">Kind</label>
       <select id="dbx-kind" value=${kind} onChange=${(e) => setKind(e.currentTarget.value)}>
@@ -613,7 +613,7 @@ function FlowPanel({ p, conns }) {
     if (t === 'journey') setFormFocus((n) => n + 1);
     else setTimeout(() => { const el = document.getElementById('dbx-tab-' + t); if (el) el.focus(); }, 0);
   };
-  if (!path) return html`<${Empty} title="Pick a start or a saved flow" icon="db">Find a ticket, operation, symbol, file or table above, or open a saved flow. Nothing is queried until you review and run a trace plan.</${Empty}>`;
+  if (!path) return html`<p class="small muted">Nothing is queried until you review and run a trace plan.</p>`;
   return html`<${Load} res=${res} lines=${8}>${(f) => html`<div class="dbx-flowpanel">
     <div class="sec-head"><h2 class="wrapname" title=${f.data.title}>${f.data.title}</h2><span class="grow"></span>
       <span class="muted small">${f.data.saved ? 'Saved flow v' + f.data.version : 'Not saved (computed from cached records)'} · ${f.environment || 'environment unknown'}</span></div>

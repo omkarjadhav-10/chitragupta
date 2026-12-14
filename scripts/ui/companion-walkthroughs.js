@@ -81,11 +81,32 @@ async function showSide(page) {
   const b = page.getByRole('button', { name: 'Change task', exact: true });
   if (await b.count() && await b.isVisible()) { await b.click(); await page.waitForTimeout(150); }
 }
-async function pickTask(page, key) {
+async function revealTask(page, key) {
   await showSide(page);
-  await page.locator('.cmp-pick', { hasText: key }).first().click();
+  await page.locator('#cmp-planner-h').waitFor();
+  const target = page.locator('.cmp-pick', { hasText: key }).first();
+  const more = page.getByRole('button', { name: /^Show more tasks/ });
+  while (!await target.isVisible() && await more.isVisible()) await more.click();
+  return target;
+}
+async function pickTask(page, key) {
+  const target = await revealTask(page, key);
+  await target.click();
   await page.locator('#cmp-task-h, #cmp-new-h, #cmp-choose-h').first().waitFor({ timeout: 15000 });
   await page.waitForTimeout(200);
+}
+async function openCheckpoint(page) {
+  const summary = page.locator('.cmp-checkpoint > summary');
+  await summary.waitFor();
+  if (await page.locator('.cmp-checkpoint:not([open])').count()) await summary.click();
+}
+async function restartFixture(page) {
+  // Close the previous session before taking its event stream offline.
+  // The walkthrough still checks that page's console and network records.
+  await page.close();
+  const r = await ctl('restart', { wipe: true });
+  base = r.base;
+  return r;
 }
 async function openTask(page, wid, tab) {
   await open(page, '#/companion?w=' + wid);
@@ -193,6 +214,7 @@ async function ux04_1(w) {
   await settle(page);
   w.go('Open profile setup → #/profile?section=identity');
   w.check(/Identity/.test(await body(page)), 'Profile opens at Identity');
+  await page.locator('#pfs-emails > summary').click();
   await page.locator('#pf-add-email').fill(info.email);
   await page.locator('#pf-add-email').press('Enter');
   w.key('Enter submits "Review adding it"');
@@ -294,6 +316,7 @@ async function ux04_3(w) {
   w.before = { w1: (await ctl('inspect', { workflow: info.w1 })).stage, w2: (await ctl('inspect', { workflow: info.w2 })).stage };
   await open(page, '#/companion');
   const card = page.locator('.cmp-card', { hasText: 'ABC-1001' });
+  await card.locator('.cmp-task-details > summary').click();
   const attempts = await card.locator('.cmp-attempts button').allInnerTexts();
   w.check(attempts.length === 2 && attempts.some((a) => /service-api/.test(a)) && attempts.some((a) => /service-ui/.test(a)), 'the card lists both repository attempts: ' + attempts.join(' | '));
   await card.locator('.cmp-pick').click();
@@ -301,6 +324,7 @@ async function ux04_3(w) {
   w.go('Daily Planner → ABC-1001 card');
   const mainText = await text(page, '.cmp-main');
   w.check(!/confirm the requirement baseline/.test(mainText) && /choose an attempt/.test(mainText), 'selecting a ticket with two attempts offers its attempts, not the new-task form');
+  if (!await card.locator('.cmp-task-details[open]').count()) await card.locator('.cmp-task-details > summary').click();
   await card.locator('.cmp-attempts button', { hasText: 'service-api' }).click();
   await page.locator('#cmp-task-h').waitFor();
   w.go('Attempt in service-api → Resume');
@@ -315,7 +339,7 @@ async function ux04_3(w) {
   await page.waitForTimeout(1200);
   w.go('Open delivery details → ' + page.url().replace(base, '/'));
   const t = await body(page);
-  w.check(/tab=branches/.test(page.url()), 'delivery details open the Branches & PRs tab (' + page.url().split('#')[1] + ')');
+  w.check(/open=delivery/.test(page.url()) && await page.locator('#f-delivery[open]').isVisible(), 'delivery details open the branches and PRs on Overview (' + page.url().split('#')[1] + ')');
   w.check(/service-api/.test(t) && /service-ui/.test(t), 'both repositories are shown');
   w.check(/created from release\/ABC-9000/.test(t) || /base/i.test(t), 'development base shown');
   w.check(/#40|PR 40|targets release\/ABC-9001\/hotfix/.test(t), 'PR target problem shown (PR #40 targets the hotfix branch)');
@@ -352,7 +376,8 @@ async function ux04_4(w) {
   const detail = await apiGet(page, 'operation=detail&workflow=' + info.w1);
   w.before = { companion_rollup: detail.body.rollup && detail.body.rollup.label };
   w.check(detail.body.rollup && detail.body.rollup.total === 2 && detail.body.rollup.completed === 0, 'the Companion roll-up counts 2 repositories, none completed: ' + (detail.body.rollup || {}).label);
-  const nav = page.locator('nav.primary-nav a[href="#/releases"]').first();
+  await page.locator('.more-pages').click();
+  const nav = page.locator('#more-pages a[href="#/releases"]').first();
   await nav.focus();
   await page.keyboard.press('Enter');
   w.key('Enter on the Releases navigation link');
@@ -546,6 +571,11 @@ async function ux06_1(w) {
   for (const g of ['New', 'Planned', 'Review incomplete', 'In development', 'Paused', 'Testing', 'PR review']) w.check(new RegExp('\\b' + g + '\\b').test(pl), 'planner group ' + g);
   w.check(/Show completed \(1\)/.test(pl), 'completed tasks collapsed (Show completed (1))');
   const plan = await apiGet(page, 'operation=planner');
+  w.check(await page.locator('.cmp-pick').count() === Math.min(8, plan.body.items.length), 'the planner previews eight loaded tasks at most');
+  if (plan.body.items.length > 8) {
+    await page.getByRole('button', { name: /^Show more tasks/ }).click();
+    w.check(await page.locator('.cmp-pick').count() === Math.min(16, plan.body.items.length), 'Show more reveals the next tasks');
+  }
   for (const c of plan.body.items) {
     const want = c.stage === 'new' ? /Generate Plan/ : /Resume Task|Choose attempt/;
     const why = c.stage === 'new' ? true : new RegExp(c.stage.replace(/_/g, ' ')).test(c.why);
@@ -684,8 +714,7 @@ async function ux06_3(w) {
   w.check(mid.plans === w.before.plans + 1 && mid.evaluations === w.before.evaluations, 'the plan was saved, the evaluation never completed (' + mid.plans + ' plans, ' + mid.evaluations + ' evaluations)');
   w.check(mid.jobs.some((j) => j.state === 'running' && j.phase === 'evaluating'), 'the job is left running in its evaluating phase');
   const c0 = await ctl('counters');
-  const r = await ctl('restart', { wipe: true });
-  base = r.base;
+  const r = await restartFixture(page);
   w.did('restart: new server instance; deleted ' + r.wiped.join(', '));
   w.go('restart');
   const page2 = await newPage(w, 1440, 'light');
@@ -724,11 +753,11 @@ async function ux06_4(w) {
   let page = await newPage(w, 1440, 'light');
   w.before = await ctl('inspect', { workflow: wid });
   await openTask(page, wid);
+  await openCheckpoint(page);
   const st = await text(page, '.cmp-resume');
   w.check(/2 completed · 1 pending/.test(st), 'two steps evidenced, one pending (no checklist marks)');
   w.check(/Carry forward\s*one, two/.test(st) && /Remaining\s*three/.test(st), 'continuation: carry forward one, two; remaining three');
-  const r = await ctl('restart', { wipe: true });
-  base = r.base;
+  const r = await restartFixture(page);
   w.go('restart (' + r.wiped.join(', ') + ')');
   w.did('another relevant change lands: ' + JSON.stringify(await ctl('mutate', { kind: 'land_change' })));
   page = await newPage(w, 1440, 'light');
@@ -822,11 +851,11 @@ async function ux06_6(w) {
   await pickTask(page, 'ABC-1011');
   w.go('A paused → Daily Planner → B (ABC-1011)');
   w.did('work on B: ' + JSON.stringify(await ctl('mutate', { kind: 'work_on_b' })));
-  const r = await ctl('restart', { wipe: true });
-  base = r.base;
+  await restartFixture(page);
   w.go('restart');
   page = await newPage(w, 1440, 'light');
   await open(page, '#/companion');
+  await revealTask(page, 'ABC-1004');
   const paused = page.locator('.cmp-group', { hasText: 'Paused' });
   w.check(/ABC-1004/.test(await paused.innerText()), 'A waits in the Paused group');
   await showSide(page);
@@ -835,6 +864,7 @@ async function ux06_6(w) {
   w.go('new server: Paused → ABC-1004');
   const sub = await text(page, '.cmp-task > .sec-head .sub');
   w.check(/repo-c/.test(sub) && /Paused/.test(sub), 'A shows its real location and stage: ' + sub);
+  await openCheckpoint(page);
   const res = await text(page, '.cmp-resume');
   w.check(/sess-4/.test(res), 'A keeps its own last session (sess-4)');
   w.check(!/Export the tax lines/.test(res), 'B\'s work is not in A\'s delta');
@@ -932,7 +962,8 @@ async function ux06_7(w) {
 
 // ================================================================== run
 async function start() {
-  for (const channel of ['chrome', 'msedge']) {
+  if (process.env.CG_UI_BROWSER) browser = await chromium.launch({ executablePath: process.env.CG_UI_BROWSER });
+  if (!browser) for (const channel of ['chrome', 'msedge']) {
     try { browser = await chromium.launch({ channel }); break; } catch (_) { /* the next installed browser */ }
   }
   if (!browser) throw new Error('No installed Chrome or Edge');

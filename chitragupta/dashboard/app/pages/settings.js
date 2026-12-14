@@ -373,7 +373,7 @@ function IdentitySummary({ g }) {
   const v = {};
   (g.items || []).forEach((it) => { v[it.key] = it.value; });
   const n = (x) => (Array.isArray(x) ? x.length : 0);
-  return html`<p>Your identity, confirmed emails and accounts, scope, time zone and progress preferences are edited on the <a href="#/profile">Profile page</a>, which shows the effect of a change before saving it and keeps emails and account ids hidden unless you show them.</p>
+  return html`<p>Review changes to your identity and tracking on the <a href="#/profile">Profile page</a>.</p>
     <dl class="kv identity-kv">
       <dt>Display name</dt><dd>${v['profile.display_name'] || '(not set)'}</dd>
       <dt>Commit emails</dt><dd>${n(v.git_author_emails) ? plural(n(v.git_author_emails), 'confirmed email') : 'None confirmed yet'}</dd>
@@ -420,6 +420,7 @@ export function SettingsPage({ route, status: st }) {
   const sectionOf = (id) => (sections.find((x) => x.id === id) || sections.find((x) => x.groups.indexOf(id) >= 0) || {}).id;
   const cur = want === 'all' ? 'all' : sectionOf(want) || 'identity';
   const section = sections.find((x) => x.id === cur);
+  const topic = section && (section.groups.includes(want) ? want : section.groups[0]);
   const focusGroup = (id) => setTimeout(() => {
     const el = document.getElementById(id === 'all' || sections.some((x) => x.id === id) ? 'page-title' : 'g-' + id);
     if (!el) return;
@@ -457,7 +458,7 @@ export function SettingsPage({ route, status: st }) {
   const rail = d ? html`<h2>Sections</h2><ul class="rlist">${sections.concat([{ id: 'all', label: 'All settings', groups: [] }]).map((x) => html`<li key=${x.id}>
     <a href=${'#/settings' + (x.id === 'identity' ? '' : '?group=' + x.id)} aria-current=${cur === x.id ? 'true' : null} onClick=${(e) => { e.preventDefault(); pick(x.id); }}>
       <span class="sw" style=${{ background: unsaved(x) ? 'var(--accent)' : x.id === 'connections' && problems.length ? 'var(--bad)' : 'var(--rule)' }}></span>
-      <span><span class="k" style="font-weight:500">${x.label}</span>${x.groups.length ? html`<span class="t">${x.groups.map((id) => groups[id].label).join(', ')}</span>` : null}</span>
+      <span><span class="k" style="font-weight:500">${x.label}</span></span>
       <span class="m">${x.id === 'connections' && problems.length ? html`<span class="sr">, </span>${problems.length}<span class="sr"> ${problems.length === 1 ? 'problem' : 'problems'}</span>`
         : unsaved(x) ? html`<span class="sr">, unsaved changes</span>` : ''}</span></a></li>`)}</ul>` : null;
   const settingGroup = (g) => html`<section class="sec setgroup" key=${g.id} id=${'g-' + g.id} aria-labelledby=${'h-' + g.id}>
@@ -484,15 +485,23 @@ export function SettingsPage({ route, status: st }) {
     if (id === 'history') return html`<${History} key=${id} rows=${d.history || []} onUndo=${undo} busy=${busy} />`;
     return g.items ? settingGroup(g) : null;
   };
-  return html`<${Desk} rail=${rail} railLabel="Setting sections">
-    <${PageHead} title="Settings" sub=${cur === 'all' ? 'Every section on one page' : section ? section.label + ' · ' + section.about : ''} />
+  return html`<${Desk} rail=${rail} railLabel="Setting sections" className="settings-desk">
+    <${PageHead} title="Settings" sub=${cur === 'all' ? 'Every section on one page' : section ? section.label : ''} />
     <p class="sr" aria-live="polite">${keys.length ? keys.length + ' unsaved changes' : ''}</p>
     ${problems.length && cur !== 'connections' ? html`<p class="note settings-alert"><${Icon} name="warn" size=${15} />
       <span>${problems.length === 1 ? 'One thing needs' : problems.length + ' things need'} a look: ${problems.map((p) => p.title).join('; ')}.
       <a href="#/settings?group=connections" onClick=${(e) => { e.preventDefault(); pick('connections'); }}>Repair in Connections and capture</a></span></p>` : null}
-    <${Load} res=${res} lines=${12}>${(d) => (cur === 'all' ? sections : [section]).filter(Boolean).map((x) => x.groups.map((id) => render(d, id)))}</${Load}>
+    ${section && section.groups.length > 1 ? html`<label class="topic-select">Topic
+      <select value=${topic} onChange=${e => pick(e.currentTarget.value)}>
+        ${section.groups.map(id => html`<option key=${id} value=${id}>
+          ${groups[id].label}${(groups[id].items || []).some(it => errors[it.key]) ? ' · Check value'
+            : (groups[id].items || []).some(it => keys.includes(it.key)) ? ' · Unsaved' : ''}</option>`)}
+      </select></label>` : null}
+    <${Load} res=${res} lines=${5}>${data => cur === 'all'
+      ? sections.map(x => x.groups.map(id => render(data, id))) : topic ? render(data, topic) : null}</${Load}>
     ${keys.length ? html`<div class="settings-save" role="region" aria-label="Unsaved changes"><div><strong>${keys.length} unsaved change${keys.length === 1 ? '' : 's'}</strong>
-      <p class="muted small">Review your changes before saving.</p></div><span class="grow"></span>
+      ${local.length ? html`<button class="btn quiet" type="button" onClick=${() => pick(d.groups.find(g => g.items.some(it => it.key === local[0][0])).id)}>Check invalid value</button>`
+        : html`<p class="muted small">Review before saving.</p>`}</div><span class="grow"></span>
       <button type="button" class="btn quiet" onClick=${() => { setPending({}); setErrors({}); }}>Discard</button>
       <button type="button" class="btn primary" disabled=${!!local.length} onClick=${() => setReview(true)}>Review ${keys.length} change${keys.length === 1 ? '' : 's'}</button></div>` : null}
     <${Dialog} open=${review} title="Review changes" onClose=${() => setReview(false)} wide>

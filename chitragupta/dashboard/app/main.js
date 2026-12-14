@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useState, useRef, useMemo } from '/vendor/h
 import { html } from './lib/html.js';
 import { route, useStore, useApi, go, href, startLive, connection, api, EXPORT, toast } from './lib/core.js';
 import { Icon, Toasts, Dialog, themeMode } from './lib/ui.js';
-import { NAV, NAV_END, paletteOpen, keysOpen, morePagesOpen, pageKeys, setTheme, Desk } from './lib/shell.js';
+import { NAV, NAV_END, paletteOpen, keysOpen, morePagesOpen, pageKeys, railStep, loadStyle, setTheme, Desk } from './lib/shell.js';
 import { TodayPage, copyToday } from './pages/today.js';
 import { healthIssues } from './lib/health.js';
 
@@ -16,18 +16,18 @@ const TicketPage = lazyPage(() => import('./pages/tickets.js'), 'TicketPage');
 const TicketsPage = lazyPage(() => import('./pages/ticketlist.js'), 'TicketsPage');
 const ReleasesPage = lazyPage(() => import('./pages/releases.js'), 'ReleasesPage');
 const WorklogPage = lazyPage(() => import('./pages/worklog.js'), 'WorklogPage');
-const KnowledgePage = lazyPage(() => import('./pages/knowledge.js'), 'KnowledgePage');
-const DbPage = lazyPage(() => import('./pages/db.js'), 'DbPage');
-const CompanionPage = lazyPage(() => import('./pages/companion.js'), 'CompanionPage');
-const TicketMapPage = lazyPage(() => import('./pages/ticket-map.js'), 'TicketMapPage');
-const GraphPage = lazyPage(() => import('./pages/graph.js'), 'GraphPage');
+const KnowledgePage = lazyPage(() => import('./pages/knowledge.js'), 'KnowledgePage', ['knowledge']);
+const DbPage = lazyPage(() => import('./pages/db.js'), 'DbPage', ['db']);
+const CompanionPage = lazyPage(() => import('./pages/companion.js'), 'CompanionPage', ['companion']);
+const TicketMapPage = lazyPage(() => import('./pages/ticket-map.js'), 'TicketMapPage', ['ticket-map']);
+const GraphPage = lazyPage(() => import('./pages/graph.js'), 'GraphPage', ['graph', 'knowledge']);
 const TeamPage = lazyPage(() => import('./pages/team.js'), 'TeamPage');
 const SearchPage = lazyPage(() => import('./pages/search.js'), 'SearchPage');
 const HealthPage = lazyPage(() => import('./pages/health.js'), 'HealthPage');
 const SetupPage = lazyPage(() => import('./pages/setup.js'), 'SetupPage');
 const SettingsPage = lazyPage(() => import('./pages/settings.js'), 'SettingsPage');
 
-function lazyPage(load, name) {
+function lazyPage(load, name, styles = []) {
   let cached;
 
   return function DeferredPage(props) {
@@ -40,7 +40,7 @@ function lazyPage(load, name) {
       }
       let active = true;
       setState({ Page: null, error: false });
-      load().then(module => { cached = module[name]; if (active) setState({ Page: cached, error: false }); },
+      Promise.all([load(), ...styles.map(loadStyle)]).then(([module]) => { cached = module[name]; if (active) setState({ Page: cached, error: false }); },
         () => { if (active) setState({ Page: null, error: true }); });
       return () => { active = false; };
     }, [attempt]);
@@ -200,16 +200,6 @@ function KeysDialog() {
     <p class="muted small" style="margin-top:12px">Shortcuts are off while you type in a field. Ctrl K (⌘ K on a Mac) always works.</p></${Dialog}>`;
 }
 function typing(t) { return t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)); }
-function railStep(dir) {
-  const switcher = document.querySelector('details.ticket-switcher');
-  if (switcher) switcher.open = true;
-  const links = Array.from(document.querySelectorAll('.rlist a')).filter((a) => a.getClientRects().length > 0);
-  if (!links.length) return;
-  let i = links.indexOf(document.activeElement);
-  if (i < 0) i = links.findIndex((a) => a.getAttribute('aria-current'));
-  i = Math.max(0, Math.min(links.length - 1, i + dir));
-  links[i].focus();
-}
 function useShortcuts() {
   useEffect(() => {
     let pendingG = 0;
@@ -292,11 +282,11 @@ function Page({ r, status }) {
 }
 
 // A lazily loaded page can mount after the header's request has finished. Share the result and
-// its refresh subscription with Settings and Health. Today needs diagnostics only inside More.
+// its refresh subscription with Settings and Health. Other routes read diagnostics only inside More.
 function Dashboard() {
   const r = useStore(route);
   const more = useStore(morePagesOpen);
-  const showStatus = r.name !== 'today' || more;
+  const showStatus = more || r.name === 'settings' || r.name === 'health';
   const status = useApi(showStatus ? '/api/status' : null);
   return html`<${TopBar} r=${r} more=${more} problems=${healthIssues(showStatus ? status.data : null)} />
     <${Page} r=${r} status=${status} /><${Palette} /><${KeysDialog} /><${Toasts} />`;

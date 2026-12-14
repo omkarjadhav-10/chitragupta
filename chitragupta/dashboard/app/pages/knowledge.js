@@ -53,7 +53,7 @@ function DbTab({ k, table }) {
   if (!k.tables.length) return html`<${Empty} title="No tables recorded yet" icon="db">Tables, columns and links appear as you investigate with the database MCP or read schema code.</${Empty}>`;
   const matched = k.relations.filter((r) => r.sample_matched).length;
   if (!t) {
-    return html`<p class="lede">${plural(k.tables.length, 'table')} and ${plural(k.relations.length, 'link')} from your investigations; ${matched} matched in a QA sample${k.linkmap ? ' (link map from ' + (k.linkmap.env || 'QA') + (k.linkmap.fetched_at ? ', ' + fmtDay(String(k.linkmap.fetched_at).slice(0, 10), true) : '') + ')' : ''}. Pick a table in the side list to see its neighbourhood, or open the <a href="#/db">DB map</a> for databases, schemas, columns and saved queries.</p>
+    return html`<p class="small muted">${plural(k.relations.length, 'link')} · ${matched} matched in a QA sample${k.linkmap ? ' (' + (k.linkmap.env || 'QA') + (k.linkmap.fetched_at ? ', ' + fmtDay(String(k.linkmap.fetched_at).slice(0, 10), true) : '') + ')' : ''}. <a href="#/db">Open database investigation</a></p>
       <${Diagram} code=${mapSource(k.tables, k.relations, null)} label="Map of all tables" alt=${html`<${RelTable} rels=${k.relations} />`} />`;
   }
   const resolve = tableResolver(k.tables);
@@ -82,7 +82,7 @@ function ApisTab({ k, p }) {
     { id: 'm', label: 'Method', value: (a) => a.method || '', render: (a) => html`<span class="method">${a.method}</span>` },
     { id: 'p', label: 'Path', value: (a) => a.path || '', render: (a) => html`<span class="url">${a.path}</span><div class="muted small">${a.host || ''}</div>` },
     { id: 'd', label: 'Direction', hideSm: true, value: (a) => a.direction || '', render: (a) => a.direction || '—' },
-    { id: 'u', label: 'Purpose', render: (a) => html`${a.purpose || ''}${(a.request_fields || []).length ? html`<div class="muted small">Request: ${a.request_fields.join(', ')}</div>` : null}` },
+    { id: 'u', label: 'Purpose', render: (a) => html`${a.purpose || ''}${(a.request_fields || []).length ? html`<details class="more"><summary>Request fields (${a.request_fields.length})</summary><span class="small">${a.request_fields.join(', ')}</span></details>` : null}` },
     { id: 't', label: 'Tickets', render: (a) => (a.tickets || []).map((x) => html`<${TicketLink} key=${x} k=${x} /> `) },
     { id: 'l', label: 'Last seen', hideSm: true, value: (a) => a.last_seen || '', render: (a) => html`<span class="nowrap">${a.last_seen ? fmtDay(a.last_seen, true) : ''}</span>` },
   ];
@@ -92,15 +92,16 @@ function ApisTab({ k, p }) {
       <label class="sr" for="api-m">Method</label><select id="api-m" value=${method} onChange=${(e) => setMethod(e.currentTarget.value)}><option value="">Any method</option>${methods.map((m) => html`<option key=${m} value=${m}>${m}</option>`)}</select>
       <label class="sr" for="api-d">Direction</label><select id="api-d" value=${dir} onChange=${(e) => setDir(e.currentTarget.value)}><option value="">Any direction</option>${dirs.map((m) => html`<option key=${m} value=${m}>${m}</option>`)}</select>
       <span class="muted small" aria-live="polite">${rows.length} of ${k.apis.length}</span></div>
-    <${DataTable} columns=${cols} rows=${rows} rowKey=${(a) => (a.method || '') + ' ' + a.path + ' ' + (a.host || '')} caption="API catalog" virtual sort=${{ id: 'l', dir: 'desc' }}
-      empty=${html`<${Empty} title="No API matches these filters" />`} />`;
+    <div class="api-catalog"><${DataTable} columns=${cols} rows=${rows} rowKey=${(a) => (a.method || '') + ' ' + a.path + ' ' + (a.host || '')} caption="API catalog" virtual sort=${{ id: 'l', dir: 'desc' }}
+      empty=${html`<${Empty} title="No API matches these filters" />`} /></div>`;
 }
 
 function IntegrationsTab({ k }) {
   if (!k.integrations.length) return html`<${Empty} title="No integrations recorded yet" icon="plug" />`;
-  return html`<div class="grid">${k.integrations.map((x, i) => html`<div class="card" key=${i}><h3>${x.system || 'Integration'}</h3>
+  return html`<div>${k.integrations.map((x, i) => html`<details class="reveal" key=${i}>
+    <summary><span>${x.system || 'Integration'}</span>${x.last_seen ? html`<span class="muted small">Last seen ${fmtDay(x.last_seen, true)}</span>` : null}</summary>
     ${x.artifact ? html`<p>${x.artifact}</p>` : null}${x.notes ? html`<p>${x.notes}</p>` : null}
-    <p>${(x.tickets || []).map((t) => html`<${TicketLink} key=${t} k=${t} /> `)}${x.last_seen ? html`<span class="muted"> · last seen ${fmtDay(x.last_seen, true)}</span>` : null}</p></div>`)}</div>`;
+    <p>${(x.tickets || []).map((t) => html`<${TicketLink} key=${t} k=${t} /> `)}</p></details>`)}</div>`;
 }
 
 export function KnowledgePage({ route }) {
@@ -124,7 +125,7 @@ export function KnowledgePage({ route }) {
         <span><span class="k" style="font-weight:500">${t.name}</span><span class="t">${t.db || ''}</span></span><span class="m" title=${v + ' of ' + n.length + ' links matched in a QA sample'}>${n.length ? v + '/' + n.length : ''}</span></a></li>`;
     })}</ul>` : null;
   return html`<${Desk} rail=${rail} railLabel="Tables">
-    <${PageHead} title="Knowledge" sub=${k ? plural(k.tables.length, 'table') + ' · ' + plural(k.apis.length, 'API') + ' · ' + plural(k.integrations.length, 'integration') : ''}><a class="btn" href="#/ticket-map">My ticket map</a></${PageHead}>
+    <${PageHead} title="Knowledge"><a class="btn" href="#/ticket-map">My ticket map</a></${PageHead}>
     <${Load} res=${res} lines=${8}>${(k) => html`
       <${Tabs} tabs=${TABS.map((t) => Object.assign({}, t, { count: t.id === 'db' ? k.tables.length : t.id === 'apis' ? k.apis.length : t.id === 'integrations' ? k.integrations.length : null }))} active=${tab}
         onChange=${(id) => setParams({ tab: id, q: '', table: '', node: '' })} label="Knowledge sections" idBase="kn" />

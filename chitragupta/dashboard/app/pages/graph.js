@@ -8,7 +8,7 @@
 import { useEffect, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { api, useApi, setParams, plural } from '../lib/core.js';
-import { Status, Empty, Load, PageHead, DataTable, TicketLink } from '../lib/ui.js';
+import { Reveal, Status, Empty, Load, PageHead, DataTable, TicketLink } from '../lib/ui.js';
 import { TicketConnections } from './connections.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
@@ -101,9 +101,9 @@ function columns(sel, pick) {
         ${r.critical ? html`<span class="egx-critical" title="Needs attention first"><${Status} kind="bad">Critical</${Status}></span>` : null}
         <strong>${r.alias || r.id}</strong></button>` },
     { id: 'text', label: 'Wording', render: (r) => html`<span class="egx-text">${r.text}</span>` },
-    { id: 'plan', label: 'Plan', render: (r) => html`<${StatusChip} dim="plan_coverage" st=${r.statuses.combined.plan_coverage} />` },
-    { id: 'impl', label: 'Implementation', render: (r) => html`<${StatusChip} dim="implementation" st=${r.statuses.combined.implementation} />` },
-    { id: 'ver', label: 'Verification', render: (r) => html`<${StatusChip} dim="verification" st=${r.statuses.combined.verification} />` },
+    { id: 'plan', label: 'Plan', render: (r) => html`<span class="egx-compact-label" aria-hidden="true">Plan</span><${StatusChip} dim="plan_coverage" st=${r.statuses.combined.plan_coverage} />` },
+    { id: 'impl', label: 'Implementation', render: (r) => html`<span class="egx-compact-label" aria-hidden="true">Implementation</span><${StatusChip} dim="implementation" st=${r.statuses.combined.implementation} />` },
+    { id: 'ver', label: 'Verification', render: (r) => html`<span class="egx-compact-label" aria-hidden="true">Verification</span><${StatusChip} dim="verification" st=${r.statuses.combined.verification} />` },
   ];
 }
 
@@ -118,7 +118,7 @@ function Group({ title, rows, sel, pick, open }) {
 // Up / Down move between the requirement buttons (Enter selects: they are buttons).
 function listKeys(e) {
   if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || !e.target.classList || !e.target.classList.contains('egx-req')) return;
-  const all = Array.from(document.querySelectorAll('.egx-list .egx-req'));
+  const all = Array.from(document.querySelectorAll('.egx-list .egx-req')).filter(el => el.getClientRects().length);
   const next = all[all.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1)];
   if (next) { e.preventDefault(); next.focus(); }
 }
@@ -272,7 +272,7 @@ function Changes({ ticket }) {
   };
   const rows = (d) => d.items.concat(more.items);
   const next = (d) => (more.items.length ? more.next : d.next_cursor);
-  return html`<details class="more egx-changes"><summary>What changed</summary>
+  return html`<div class="egx-changes">
     <form class="egx-since" onSubmit=${(e) => { e.preventDefault(); setAsked(/^\d+$/.test(since) ? since : ''); }}>
       <label for="egx-since">Since journal position</label>
       <input id="egx-since" inputmode="numeric" value=${since} placeholder="latest change" onInput=${(e) => setSince(e.currentTarget.value)} />
@@ -285,14 +285,15 @@ function Changes({ ticket }) {
         : html`<p class="muted small">Nothing changed in this window.</p>`}
         ${next(d) ? html`<p><button type="button" class="btn" disabled=${more.busy} onClick=${() => loadMore(next(d))}>${more.busy ? 'Loading…' : 'Load more changes'}</button>
           <span class="muted small">${rows(d).length} of ${d.total} shown</span></p>` : null}`}</${Load}>
-  </details>`;
+  </div>`;
 }
 
 function Summary({ env, ticket, sel, pick, f, setF }) {
   const r = env.requirements || {};
   const ver = (env.counts || {}).verification || {};
   const initial = (env.rows || []).find(row => row.status === 'current') || (env.rows || [])[0];
-  const selected = sel || (initial && initial.id);
+  // A saved filter also identifies a trace view in older bookmarks.
+  const selected = sel || ((f.basis || f.hist || f.gaps) && initial && initial.id);
   const counted = r.total - r.removed - r.excluded;
   const allVerified = counted > 0 && (ver['Verified within recorded scope'] || 0) === counted;
   return html`
@@ -303,17 +304,20 @@ function Summary({ env, ticket, sel, pick, f, setF }) {
         + ' (' + ((env.snapshot || {}).reason || (env.snapshot || {}).state || 'unknown') + '). The next action above says what would change that.'}</${Empty}>`
       : html`
         ${allVerified ? html`<${Status} kind="ok">Every requirement is verified within its recorded scope</${Status}>` : null}
-        <p class="muted small">${plural(r.total, 'requirement')}: ${r.current} confirmed in a task, ${r.unconfirmed} not confirmed, ${r.removed} removed, ${r.excluded} excluded.
-          Plan coverage, implementation and verification are separate measures.</p>
+        <p class="muted small">${plural(r.total, 'requirement')}: ${r.current} confirmed in a task, ${r.unconfirmed} unconfirmed${r.removed ? ', ' + r.removed + ' removed' : ''}${r.excluded ? ', ' + r.excluded + ' excluded' : ''}.</p>
         <${Requirements} env=${env} ticket=${ticket} sel=${selected} pick=${pick} />`}
     ${!r.total ? html`<${TicketConnections} ticket=${ticket} />` : null}
-    <section class="sec egx-trace" aria-labelledby="egx-trace-h">
-      <h2 id="egx-trace-h">${r.total ? 'Trace' : 'Evidence on this ticket'}</h2>
+    ${!r.total || selected ? html`<section class="sec egx-trace" aria-labelledby="egx-trace-h">
+      <div class="sec-head"><h2 id="egx-trace-h">${r.total ? 'Trace' : 'Evidence on this ticket'}</h2>
+        ${r.total ? html`<button type="button" class="btn quiet" onClick=${() => {
+          const button = document.querySelector('.egx-req[aria-pressed=true]') || document.querySelector('.egx-req');
+          setF({ req: '', hist: '', gaps: '', basis: '' });
+          button?.focus();
+        }}>Back to requirements</button>` : null}</div>
       ${!r.total ? html`<${TicketEvidence} ev=${env.evidence} />`
-        : selected ? html`<${Trace} key=${ticket + selected} ticket=${ticket} req=${selected} f=${f} setF=${setF} />`
-          : html`<p class="muted">Select a requirement to see what supports it, layer by layer.</p>`}
-    </section>
-    <${Changes} ticket=${ticket} />`;
+        : html`<${Trace} key=${ticket + selected} ticket=${ticket} req=${selected} f=${f} setF=${setF} />`}
+    </section>` : html`<p class="small muted">Select a requirement to trace its evidence.</p>`}
+    <${Reveal} key=${ticket} className="egx-history" keep label="What changed"><${Changes} ticket=${ticket} /></${Reveal}>`;
 }
 
 function Picker({ ticket }) {
@@ -334,7 +338,13 @@ export function GraphPage({ route }) {
   const res = response.path === path ? response : { loading: true };
   useEffect(() => { document.title = 'Evidence graph · Chitragupta'; }, []);
   useEffect(() => () => pageKeys.set({}), []);
-  const pick = (id) => setParams({ req: id });
+  const pick = (id) => {
+    setParams({ req: id });
+    requestAnimationFrame(() => {
+      const trace = document.querySelector('.egx-trace');
+      if (trace && trace.getBoundingClientRect().top > innerHeight - 180) trace.scrollIntoView({ block: 'start' });
+    });
+  };
   const f = { basis: ['observed', 'declared', 'inferred'].indexOf(route.params.basis) >= 0 ? route.params.basis : '',
     hist: route.params.hist === '1', gaps: route.params.gaps === '1' };
   const setF = (patch) => setParams(patch);   // in the URL: a filter never loses the selection or reloads the page

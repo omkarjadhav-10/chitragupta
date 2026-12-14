@@ -58,10 +58,9 @@ function TicketRow({ r, showRelease }) {
       ${req && req !== 'not_required' ? html`<span>UAT <${UatFacts} uat=${r.uat} compact /></span>` : null}
       ${flagged ? html`<span><${Status} kind="warn" quiet>${plural(flagged, 'flag')}</${Status}></span>` : null}
       ${r.scope_stale ? html`<span class="muted">not seen in the latest Jira search yet</span>` : null}</p>
-    ${!r.ready && next ? html`<p class="relnext"><span class="lab">Next:</span> <${CodeText} text=${next} /></p>`
-      : !r.ready && !started ? html`<p class="relnext muted small">Not started: no branches or worklog yet.</p>` : null}
-    ${(r.repos || []).length || (r.reminders || []).length || (r.missing || []).length ? html`<details class="more reldetail">
-      <summary>Repositories, reminders and evidence</summary>
+    ${next || (r.repos || []).length || (r.reminders || []).length || (r.missing || []).length ? html`<details class="more reldetail">
+      <summary>${next && !r.ready ? 'Next step and evidence' : 'Release details'}<span class="sr"> for ${r.key}</span></summary>
+      ${!r.ready && next ? html`<p class="relnext"><${CodeText} text=${next} /></p>` : null}
       <div class="relrepos">${(r.repos || []).map((x) => html`<${RepoBlock} key=${x.repo} x=${x} uatReq=${req} />`)}</div>
       <${Reminders} list=${(r.reminders || []).filter((m) => !(r.repos || []).some((x) => (x.flags || []).some((f) => m.text.indexOf(f.text) >= 0)))} />
       ${!r.ready && (r.missing || []).length ? html`<div class="relmiss"><p class="lab">Not ready because</p><ul>${r.missing.map((m, i) => html`<li key=${i}>${m}</li>`)}</ul></div>` : null}
@@ -104,7 +103,7 @@ export function ReleasesPage({ route }) {
   }, [ym]);
   const prev = shiftMonth(ym, -1), next = shiftMonth(ym, 1);
   return html`<${Desk} className="releases-desk">
-    <${PageHead} title="Releases" sub=${monthName(ym) + ' · your tickets by planned release date'}>
+    <${PageHead} title="Releases" sub=${monthName(ym)}>
       <div class="month-actions">
         <button type="button" class="btn quiet" onClick=${() => to(prev)} aria-label=${'Previous month: ' + monthName(prev)}><${Icon} name="left" /><span class="mlabel">${monthName(prev)}</span></button>
         <label class="field"><span class="sr">Show a month</span>
@@ -123,8 +122,8 @@ export function ReleasesPage({ route }) {
           until then nothing new is computed and this page shows only records kept from earlier.</div></div>` : null}
         <p class="relscope">${total ? plural(total, 'ticket') + ' planned in ' + monthName(ov.month) + (ready ? ' · ' + ready + ' ready' : '') : 'Nothing planned in ' + monthName(ov.month)}${overdue.length ? ' · ' + overdue.length + ' overdue' : ''}${unresolved.length ? ' · ' + unresolved.length + ' without a release date' : ''}
           <br /><${ScopeLine} sc=${ov.scope} /></p>
-        ${overdue.length ? html`<${Group} id="rg-overdue" tone="attn" title="Overdue" sub=${'Planned before ' + fmtDay(ov.today, true) + ' and not complete · ' + plural(overdue.length, 'ticket')} rows=${overdue} showRelease />` : null}
-        ${unresolved.length ? html`<${Group} id="rg-unresolved" tone="attn" title="Release date unresolved" sub=${'No single release or no planned date yet · ' + plural(unresolved.length, 'ticket')} rows=${unresolved} showRelease />` : null}
+        ${overdue.length ? html`<${Group} id="rg-overdue" tone="attn" title="Overdue" sub=${'Planned before ' + fmtDay(ov.today, true) + ' · ' + plural(overdue.length, 'ticket')} rows=${overdue} showRelease />` : null}
+        ${unresolved.length ? html`<${Group} id="rg-unresolved" tone="attn" title="Release date unresolved" sub=${plural(unresolved.length, 'ticket')} rows=${unresolved} showRelease />` : null}
         ${groups.map((g, i) => html`<${Group} key=${g.release} id=${'rg-' + i} title=${g.release || 'Release'} sub=${'Planned ' + fmtDay(g.planned_date) + ' · ' + plural(g.tickets.length, 'ticket') + (g.tickets.some((r) => r.ready) ? ', ' + g.tickets.filter((r) => r.ready).length + ' ready' : '')} rows=${g.tickets} />`)}
         ${!(groups.length || overdue.length || unresolved.length) ? html`<${Empty} title=${'No tickets of yours are planned for ' + monthName(ov.month)} icon="release">
           Tickets appear here once Jira gives them a fix version with a release date and they are yours: assigned to your confirmed

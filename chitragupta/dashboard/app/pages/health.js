@@ -3,7 +3,7 @@
 import { useEffect, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, fmtTs, fmtDay, ago, plural, runAction, toast } from '../lib/core.js';
-import { Icon, Status, CopyButton, Empty, Load, PageHead, Scroll } from '../lib/ui.js';
+import { Reveal, Icon, Status, CopyButton, Empty, Load, PageHead, Scroll } from '../lib/ui.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 import { McpStatusPanel } from '../lib/mcpstatus.js';
 import { SchedulerPanel } from '../lib/scheduler.js';
@@ -91,7 +91,7 @@ function SearchCard({ st, onDone }) {
 export function HealthPage({ status: res }) {
   const setup = useApi('/api/setup');
   useEffect(() => { document.title = 'Health · Chitragupta'; pageKeys.set({}); }, []);
-  return html`<${Desk}>
+  return html`<${Desk} className="health-desk">
     <${Load} res=${res} lines=${10}>${(s) => {
       const hk = s.hooks.minutes_ago, tk = s.tick.minutes_ago, pu = s.push, sl = s.slack, mc = s.mcp || {};
       const last = (sl.recent || [])[0];
@@ -106,12 +106,12 @@ export function HealthPage({ status: res }) {
       <${PageHead} title="Health" sub=${fmtDay(s.day) + ' · checked ' + fmtTs(s.now)}>
         <${CopyButton} text=${diagnostics(s, setup.data)} label="Copy diagnostics" what="the diagnostics" /></${PageHead}>
       <section class="health-summary" aria-labelledby="health-summary-title">
-        <h2 id="health-summary-title">${problems.length ? problems.length === 1 ? 'One thing needs a look.' : problems.length + ' things need a look.' : 'No current problems reported.'}</h2>
-        <p class="muted">${problems.length ? 'Your worklog stays on this machine. Review the affected components below.' : 'Capture, background runs and enabled integrations are monitored here. Optional integrations may be switched off.'}</p>
+        <h2 id="health-summary-title">${problems.length ? problems.length === 1 ? 'One issue to review.' : problems.length + ' issues to review.' : 'No current problems reported.'}</h2>
+        <p class="muted">${problems.length ? 'Your worklog stays on this machine.' : 'Capture, background runs and enabled integrations are monitored here. Optional integrations may be switched off.'}</p>
         ${problems.map((p, i) => html`<article class="health-problem" key=${i}><h3>${p.title}</h3><p>${p.detail}</p>
           <p class="health-links">${p.href !== '#/health' ? html`<a href=${p.href}>Review setup</a> · ` : null}<a href="#/settings?group=connections">Repair in Settings<span class="sr">: ${p.title}</span></a></p></article>`)}
       </section>
-      <details class="health-details"><summary>All components and diagnostics</summary>
+      <${Reveal} className="health-details" label="All components and diagnostics">
       <div class="grid" style="margin-bottom:28px">
         <${Card} id="h-cap" title="Capture" status=${s.paused ? html`<${Status} kind="warn">Paused</${Status}>` : hk == null ? html`<${Status} kind="bad">No events</${Status}>` : hk <= 24 * 60 ? html`<${Status} kind="ok">Recording</${Status}>` : html`<${Status} kind="warn">Quiet</${Status}>`}
           big=${hk == null ? '—' : ago(hk)} lines=${[s.hooks.last_event ? 'Last captured event ' + fmtTs(s.hooks.last_event) : 'No hook event captured yet. Start a Claude Code session in a repo.',
@@ -168,6 +168,6 @@ export function HealthPage({ status: res }) {
       <section class="sec" aria-labelledby="h-err"><div class="sec-head"><h2 id="h-err">Recent errors</h2><p class="sub">${plural(s.errors_total || 0, 'error')} all time</p></div>
         ${(s.errors || []).length ? html`<ul class="findings">${s.errors.slice().reverse().map((e, i) => html`<li key=${i}><span class="chip">${e.source}</span> <span class="mono small" style="overflow-wrap:anywhere">${e.text}</span></li>`)}</ul>`
           : html`<${Empty} title="No recent errors" icon="ok" />`}</section>
-      <p class="muted small">Dashboard ${(s.dashboard || {}).version || ''} · port ${(s.dashboard || {}).port || ''} · started ${fmtTs((s.dashboard || {}).started_at)} · data home <span class="mono">${s.home}</span></p></details>`;
+      <p class="muted small">Dashboard ${(s.dashboard || {}).version || ''} · port ${(s.dashboard || {}).port || ''} · started ${fmtTs((s.dashboard || {}).started_at)} · data home <span class="mono">${s.home}</span></p></${Reveal}>`;
     }}</${Load}></${Desk}>`;
 }

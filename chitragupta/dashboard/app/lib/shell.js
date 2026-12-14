@@ -5,6 +5,26 @@ import { html } from './html.js';
 import { store, prefs } from './core.js';
 import { Icon, themeMode, effectiveDark } from './ui.js';
 
+// Feature styles load alongside their modules. Share an in-flight request across routes and allow a retry on failure.
+const styles = new Map();
+export function loadStyle(name) {
+  if (!styles.has(name)) {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '/app/' + name + '.css';
+    styles.set(name, new Promise((resolve, reject) => {
+      link.onload = () => resolve();
+      link.onerror = () => {
+        link.remove();
+        styles.delete(name);
+        reject(new Error('Could not load ' + name + ' styles'));
+      };
+      document.head.appendChild(link);
+    }));
+  }
+  return styles.get(name);
+}
+
 export const NAV = [
   { id: 'today', label: 'Today', icon: 'today', key: 't' },
   { id: 'tickets', label: 'Tickets', icon: 'tickets', key: 'k' },
@@ -57,9 +77,29 @@ export function Desk({ rail, railLabel, children, className = '' }) {
     ${rail ? html`<aside class=${'rail' + (railOpen ? '' : ' collapsed')} aria-label=${railLabel || 'Page list'}>
       <button type="button" class="btn rail-toggle" aria-expanded=${railOpen ? 'true' : 'false'} onClick=${() => setRailOpen(!railOpen)}>
         <${Icon} name=${railOpen ? 'up' : 'down'} size=${16} />${railOpen ? 'Hide ' : 'Show '}${(railLabel || 'list').toLowerCase()}</button>
-      ${rail}</aside>` : null}
+      <div class="rail-content" onClick=${e => {
+        if (railOpen && e.target.closest('a[href]')) setRailOpen(false);
+      }}>${rail}</div></aside>` : null}
     <main class="pane" id="main" tabindex="-1">${children}
-      <p class="foot">Local and private: this page reads your worklog on this machine and sends nothing anywhere.</p></main>
+</main>
   </div>`;
 }
 
+export function railStep(dir) {
+  const switcher = document.querySelector('details.ticket-switcher');
+  if (switcher) {
+    switcher.open = true;
+    if (!switcher.querySelector('.rlist')) {
+      // Finish this keystroke after the on-demand list arrives, unless focus has moved on.
+      switcher.dataset.step = String(dir);
+      switcher.querySelector('summary').focus();
+      return;
+    }
+  }
+  const links = Array.from((switcher || document).querySelectorAll('.rlist a')).filter((a) => a.getClientRects().length > 0);
+  if (!links.length) return;
+  let i = links.indexOf(document.activeElement);
+  if (i < 0) i = links.findIndex((a) => a.getAttribute('aria-current'));
+  i = Math.max(0, Math.min(links.length - 1, i + dir));
+  links[i].focus();
+}

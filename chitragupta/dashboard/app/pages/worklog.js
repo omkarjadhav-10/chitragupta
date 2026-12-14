@@ -111,7 +111,7 @@ function DeliveryState({ w, isToday }) {
 function jiraRead(w, d, isToday) {
   const pv = w.pv;
   if (w.useSaved || pv.kind !== 'message' || !w.entries.length) return null;
-  if (!d.jira_on) return { text: "Jira isn't read for the worklog, so time already logged in Jira isn't subtracted", stale: false, at: null };
+  if (!d.jira_on) return { text: "Jira isn't read. Time already logged isn't subtracted", stale: false, at: null };
   const at = parseTs(pv.facts_at);
   if (!at) return { text: "No Jira data yet, so time already logged in Jira isn't subtracted", stale: false, at: null };
   const stale = isoDay(at) < d.day || (isToday && Date.now() - at.getTime() > 2 * 3600 * 1000);
@@ -154,7 +154,7 @@ function Entries({ d, isToday, timelineGone, onReload, onCompare }) {
   const read = jiraRead(w, d, isToday);
   const tracked = d.total_minutes || 0, diff = total - tracked;
   const quals = [];
-  if (!useSaved && pv.kind === 'message' && entries.length && isToday) quals.push(html`Built from the activity recorded ${d.last_activity ? 'up to ' + d.last_activity : 'so far'}; the day isn't over, so the entries can still change.`);
+  if (!useSaved && pv.kind === 'message' && entries.length && isToday) quals.push(html`Draft through ${d.last_activity || "now"}. Entries may change.`);
   if (read && !read.at) quals.push(read.text + '.');
   if (read && read.stale) quals.push(html`<${Status} kind="warn" quiet>${read.text}: it may be out of date.</${Status}> Time logged in Jira since then isn't subtracted. ${d.preview_buttons && d.jira_on ? 'Refresh from Jira below before you copy.' : ''}`);
   const pending = !useSaved ? entries.filter((e) => e.pending_condense).length : 0;
@@ -171,13 +171,15 @@ function Entries({ d, isToday, timelineGone, onReload, onCompare }) {
     const reasons = diff ? gapReasons(w, d) : [];
     body = html`
       ${diff ? html`<div class="wl-why"><p><strong>${fmtMin(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'} in the entries than the tracked time.</strong>
-        ${reasons.length ? reasons.map((r, k) => html`<span key=${k}> ${r}</span>`) : html`<span> The reason for this difference isn't recorded.</span>`}</p>
-        <button type="button" class="btn quiet" onClick=${onCompare}><${Icon} name="day" size=${15} />Compare activity and entries</button></div>` : null}
+        </p>
+        ${reasons.length ? html`<details class="wl-explain"><summary>Why the totals differ</summary>
+          ${reasons.map((r, k) => html`<p key=${k}>${r}</p>`)}</details>` : html`<p>The reason for this difference isn't recorded.</p>`}
+        <button type="button" class="btn quiet" onClick=${onCompare}><${Icon} name="day" size=${15} />Compare</button></div>` : null}
       ${quals.length ? html`<ul class="wl-qual">${quals.map((q, k) => html`<li key=${k}>${q}</li>`)}</ul>` : null}
+      <div class="entry-foot"><span class="muted small">Copy only. Nothing is sent to Jira.</span>
+        ${text ? html`<${CopyButton} text=${text} label="Copy Jira entries" what=${'the Jira entries for ' + fmtDay(d.day)} primary kbd="c" />` : null}</div>
       <div class="wl-cols" aria-hidden="true"><span>Start</span><span>Ticket and description</span><span>Duration</span></div>
       <ol class="wl-list" aria-label=${(useSaved ? 'Jira entries' : 'Draft Jira entries') + ' for ' + fmtDay(d.day)}>${entries.map((e, i) => html`<${EntryRow} key=${i} e=${e} i=${i} title=${titles[e.ticket] || ''} pending=${!useSaved} sendAt=${sendAt} />`)}</ol>
-      <div class="entry-foot"><span class="muted small">Copy each value into Jira; nothing is sent to Jira from this page.</span>
-        ${text ? html`<${CopyButton} text=${text} label="Copy Jira entries" what=${'the Jira entries for ' + fmtDay(d.day)} primary kbd="c" />` : null}</div>
       ${text ? html`<details class="more"><summary>Show the full message</summary><pre tabindex="0">${text}</pre></details>` : null}`;
   }
   if (!useSaved) body = html`${body}<${PreviewButtons} d=${d} pv=${pv} onDone=${onReload} />`;
@@ -233,7 +235,7 @@ function SendHistory({ saved, day }) {
 function DayView({ date, compare }) {
   const res = useApi(date ? '/api/day/' + encodeURIComponent(date) : '/api/today');
   const d = res.data;
-  const tks = useApi(d && (d.alerts || []).length ? '/api/tickets' : null);  // ownership for the day's delivery alerts, read only when there are some
+  const tks = useApi(compare && d && (d.alerts || []).length ? '/api/tickets' : null);  // ownership for the day's delivery alerts, read only when there are some
   // Stretches come from activity blocks; minutes come from the day file, like the summary, the
   // Timesheet and the ticket totals, so every number on the page agrees.
   const lanes = useMemo(() => {
@@ -297,7 +299,7 @@ function DayView({ date, compare }) {
       <${Entries} d=${Object.assign({ is_today: isToday }, d)} isToday=${isToday} timelineGone=${timelineGone} onReload=${res.reload} onCompare=${openCompare} />
       <details id="wl-compare" class="more day-records wl-compare" open=${!!compare} onToggle=${(e) => { const o = e.currentTarget.open; if (o !== !!compare) setParams({ compare: o ? '1' : '' }); }}>
       <summary>Compare activity and entries<span class="muted"> · ${plural(d.sessions || 0, 'session')} · ${plural(d.commits || 0, 'commit')}</span></summary>
-      ${!(d.tickets || []).length && !(d.other || []).length && !d.worklog_saved ? html`<${Empty} title=${'Nothing was recorded on ' + fmtDay(d.day)} icon="day">
+      ${compare ? html`${!(d.tickets || []).length && !(d.other || []).length && !d.worklog_saved ? html`<${Empty} title=${'Nothing was recorded on ' + fmtDay(d.day)} icon="day">
         No Claude Code sessions, commits or Jira entries for this day. Use the date picker or previous and next to move; <a href="#/worklog">go to today</a>.</${Empty}>` : html`
       <section class="sec dayline-section" aria-labelledby="sec-day"><div class="sec-head"><h2 id="sec-day">The day line</h2>
         <p class="sub">${fmtMin(d.total_minutes)} tracked${d.other && d.other.length ? ', ' + fmtMin(d.other.reduce((a, o) => a + o.minutes, 0)) + ' without a ticket' : ''}</p></div>
@@ -309,7 +311,7 @@ function DayView({ date, compare }) {
         <ul class="other-list">${d.other.map((o) => html`<li key=${o.group}><span>${o.group}</span><span>${fmtMin(o.minutes)}</span></li>`)}</ul></section>` : null}
       ${(d.alerts || []).length ? html`<section class="sec day-alerts" aria-labelledby="sec-dalerts"><h2 id="sec-dalerts">Delivery alerts of ${isToday ? "today's" : "that day's"} tickets</h2>
         <${Alerts} tickets=${dayAlerts(d.alerts)} owners=${ownersOf(tks.data && tks.data.tickets)} /></section>` : null}
-      </details>
+      ` : null}</details>
       <${MarkThisDay} day=${d.day} />
     `}</${Load}>`;
 }
