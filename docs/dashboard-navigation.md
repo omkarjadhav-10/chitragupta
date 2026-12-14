@@ -1,14 +1,20 @@
 # Using the Horizon dashboard
 
-![Today with sample tickets in Dusk](images/dashboard-today.png)
+![Today with a sample release decision in Dusk](images/dashboard-today.png)
 
 [See the phone layout in light mode](images/dashboard-mobile.png)
 
 ## Start with Today
 
-The illustrated panel shows the first recommended action. Long instructions appear below the ticket title. **Needs attention** lists other actions and delivery alerts. **Active tickets** takes you straight to up to five current tickets. Expand **Sources and activity** for the evidence behind the numbers and the next step for each ticket.
+Today starts with one next step. Use the main button to open the relevant ticket, pull request or setup page. Select **Details** for the full instructions and why the step came first. If a source is out of date, the warning stays visible.
 
-Select a date in the seven-day strip to open that day's worklog. The highlighted date opens the live worklog. The two bars compare tracked time with the draft or saved entries using the same scale. A full bar marks the larger total. **Copy Jira entries** copies the whole message to the clipboard. It does not post to Jira.
+Open a preview when you need it. Only one opens at a time. Select it again or press **Escape** inside the preview to close it.
+
+- **Active tickets** shows up to five of your current tickets. **Browse tickets** opens the full list.
+- **Worklog** compares tracked time with your draft or saved Jira entries. The longer bar marks the larger total. Choose a date to review a recent worklog. The highlighted date opens the live view.
+- **Other actions** shows additional steps and delivery alerts. **View progress and sources** opens the activity breakdown.
+
+Press **c** on Today to copy the current Jira message even with the preview closed. Copying leaves Jira unchanged. Press **p** to open the previous day's worklog.
 
 ## Find a ticket
 

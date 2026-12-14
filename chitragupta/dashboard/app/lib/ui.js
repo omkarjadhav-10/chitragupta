@@ -158,7 +158,12 @@ export function Dialog({ open, title, onClose, children, wide, className }) {
   }, [open]);
   useEffect(() => {
     const d = ref.current;
-    const onclose = () => { onClose && onClose(); const o = opener.current; if (o && o.focus) setTimeout(() => o.focus(), 0); };
+    const onclose = () => {
+      if (d.open) return;  // a queued close from before the dialog was reopened
+      onClose && onClose();
+      const o = opener.current;
+      if (o && o.focus) setTimeout(() => { if (!d.open) o.focus(); }, 0);
+    };
     d.addEventListener('close', onclose);
     return () => d.removeEventListener('close', onclose);
   }, [onClose]);

@@ -209,6 +209,22 @@ def outside_view(key, s):
     return {"key": key, "outside": True, "scope": {k: s.get(k) for k in ("basis", "reason", "state")}}
 
 
+def focus_tickets(cfg):
+    """Same personal scope and order as Tickets, without counting findings or walking linked branches."""
+    from .. import profile
+    records = _ticket_records()
+    scope = scope_index(cfg, records)
+    policy = profile.Policy(cfg)
+    rows = []
+    for key, tk in records.items():
+        if not (scope.get(key) or {}).get("visible"):
+            continue
+        rows.append({"key": key, "last": tk.get("last") or "", "title": store.display_title(tk),
+                     "title_hint": tk.get("title_hint") or "", "status": store.status_of(tk) or tk.get("status") or "",
+                     "ownership": policy.ticket_ownership(key, tk), "alerts": _alerts(tk), "reminders": _reminders(tk)})
+    return sorted(rows, key=lambda t: (t["last"], t["key"]), reverse=True)
+
+
 def tickets(q=None, cfg=None):
     """Your tickets, newest activity first; `q` filters by key / title / TL;DR (case-insensitive). Only records the
     personal projection makes visible are listed: current ones, ones with your own earlier or collaborative work, and
@@ -1687,6 +1703,50 @@ def _progress_day(s, name):
         raise ValueError("%s must be YYYY-MM-DD" % name)
     _dt.date.fromisoformat(s)
     return s
+
+
+def home(view="", cfg=None, now=None):
+    """One suggestion on first paint. Only explicit requests return the queue or active tickets."""
+    from .. import progress as P
+    cfg = cfg if cfg is not None else common.load_config()
+    now = now or common.now()
+    if view == "tickets":
+        current = [t for t in focus_tickets(cfg) if t["ownership"].get("current")]
+        rows = [{"key": t["key"], "title": t["title"] or t["title_hint"], "status": t["status"],
+                 "last": t["last"], "blocked": bool(t["alerts"] or any(
+                     r["severity"] == "alert" for r in t["reminders"]))} for t in current[:5]]
+        return _scrub({"current": rows, "count": len(current)}, _ident_needles(cfg))
+
+    ctx = P.Ctx(cfg, now, with_history=False)
+    na = P.next_actions(ctx)
+    status = P.status_line(ctx, ctx.today)
+    status.pop("items", None)
+    actions = na["actions"]
+    alerts, away = [], []
+    if view == "actions":
+        # Tell the user which alerts were excluded without sending someone else's alert text.
+        for t in ctx.tickets():
+            if not t["alerts"]:
+                continue
+            state = t["ownership"].get("state")
+            if state in ("other", "reassigned"):
+                away.append(t["key"])
+            else:
+                alerts.append({"key": t["key"], "alerts": t["alerts"]})
+    else:
+        actions = actions[:1]
+        if not actions and not na["day_off"] and status["state"] != "setup":
+            # As on the Tickets page, unassigned delivery alerts are eligible, reassigned ones are not.
+            for t in ctx.tickets():
+                if t["alerts"] and t["ownership"].get("state") not in ("other", "reassigned"):
+                    actions = [{"kind": "delivery", "ticket": t["key"], "text": t["alerts"][0]["text"],
+                                "why": "A delivery alert on this ticket", "url": ""}]
+                    break
+    key = actions[0].get("ticket") if actions else None
+    title = next((t["title"] for t in ctx.tickets() if t["key"] == key), "") if key else ""
+    out = {"day": _today(cfg, now), "status": status, "title": title,
+           "next_actions": {**na, "actions": actions}, "tickets": alerts, "away": away}
+    return _scrub(out, _ident_needles(cfg))
 
 
 def progress(kind, arg=None, cfg=None, now=None):

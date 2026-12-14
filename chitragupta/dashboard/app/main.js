@@ -3,37 +3,44 @@
 import { render } from '/vendor/preact.module.js';
 import { useEffect, useLayoutEffect, useState, useRef, useMemo } from '/vendor/hooks.module.js';
 import { html } from './lib/html.js';
-import { route, useStore, useApi, go, href, startLive, connection, api, EXPORT, toast, copyText } from './lib/core.js';
+import { route, useStore, useApi, go, href, startLive, connection, api, EXPORT, toast } from './lib/core.js';
 import { Icon, Toasts, Dialog, themeMode } from './lib/ui.js';
 import { NAV, NAV_END, paletteOpen, keysOpen, morePagesOpen, pageKeys, setTheme, Desk } from './lib/shell.js';
-import { TodayPage, worklogOf } from './pages/today.js';
-import { ProgressPage } from './pages/progress.js';
-import { HistoryPage } from './pages/history.js';
-import { ProfilePage } from './pages/profile.js';
-import { TicketPage } from './pages/tickets.js';
-import { TicketsPage } from './pages/ticketlist.js';
-import { ReleasesPage } from './pages/releases.js';
-import { WorklogPage } from './pages/worklog.js';
-import { KnowledgePage } from './pages/knowledge.js';
+import { TodayPage, copyToday } from './pages/today.js';
+import { healthIssues } from './lib/health.js';
+
+const ProgressPage = lazyPage(() => import('./pages/progress.js'), 'ProgressPage');
+const HistoryPage = lazyPage(() => import('./pages/history.js'), 'HistoryPage');
+const ProfilePage = lazyPage(() => import('./pages/profile.js'), 'ProfilePage');
+const TicketPage = lazyPage(() => import('./pages/tickets.js'), 'TicketPage');
+const TicketsPage = lazyPage(() => import('./pages/ticketlist.js'), 'TicketsPage');
+const ReleasesPage = lazyPage(() => import('./pages/releases.js'), 'ReleasesPage');
+const WorklogPage = lazyPage(() => import('./pages/worklog.js'), 'WorklogPage');
+const KnowledgePage = lazyPage(() => import('./pages/knowledge.js'), 'KnowledgePage');
 const DbPage = lazyPage(() => import('./pages/db.js'), 'DbPage');
 const CompanionPage = lazyPage(() => import('./pages/companion.js'), 'CompanionPage');
 const TicketMapPage = lazyPage(() => import('./pages/ticket-map.js'), 'TicketMapPage');
 const GraphPage = lazyPage(() => import('./pages/graph.js'), 'GraphPage');
-import { TeamPage } from './pages/team.js';
-import { SearchPage } from './pages/search.js';
-import { HealthPage } from './pages/health.js';
-import { SetupPage } from './pages/setup.js';
-import { SettingsPage } from './pages/settings.js';
-import { healthIssues } from './lib/health.js';
+const TeamPage = lazyPage(() => import('./pages/team.js'), 'TeamPage');
+const SearchPage = lazyPage(() => import('./pages/search.js'), 'SearchPage');
+const HealthPage = lazyPage(() => import('./pages/health.js'), 'HealthPage');
+const SetupPage = lazyPage(() => import('./pages/setup.js'), 'SetupPage');
+const SettingsPage = lazyPage(() => import('./pages/settings.js'), 'SettingsPage');
 
 function lazyPage(load, name) {
+  let cached;
+
   return function DeferredPage(props) {
-    const [state, setState] = useState({ Page: null, error: false });
+    const [state, setState] = useState({ Page: cached, error: false });
     const [attempt, setAttempt] = useState(0);
     useEffect(() => {
+      if (cached) {
+        if (!state.Page) setState({ Page: cached, error: false });
+        return;
+      }
       let active = true;
       setState({ Page: null, error: false });
-      load().then(module => { if (active) setState({ Page: module[name], error: false }); },
+      load().then(module => { cached = module[name]; if (active) setState({ Page: cached, error: false }); },
         () => { if (active) setState({ Page: null, error: true }); });
       return () => { active = false; };
     }, [attempt]);
@@ -48,14 +55,10 @@ function lazyPage(load, name) {
 // ------------------------------------------------------------------ top bar
 // Ctrl K everywhere; on a Mac the label says Command K (both work on every system).
 const MAC = /Mac|iPhone|iPad/.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '');
-function TopBar() {
-  const st = useApi(EXPORT ? null : '/api/status');
+function TopBar({ r, more, problems }) {
   const conn = useStore(connection);
   const theme = useStore(themeMode);
   const next = { system: 'light', light: 'dark', dark: 'system' }[theme] || 'light';
-  const r = useStore(route);
-  const more = useStore(morePagesOpen);
-  const problems = healthIssues(st.data);
   // Three destinations for daily work (Today, Tickets, Worklog); Search and Settings on the right, Settings carrying
   // the count of current problems (the details are on Health); every other page under More (and the palette, and the
   // g shortcuts), so nothing that existed before is out of reach. Below 860 px, Pages holds every destination.
@@ -109,11 +112,7 @@ const ACTIONS = [
   { id: 'theme-light', title: 'Use the light theme', sub: 'Appearance', run: () => setTheme('light') },
   { id: 'theme-dark', title: 'Use the dark theme', sub: 'Appearance', run: () => setTheme('dark') },
   { id: 'labels', title: 'Show or hide more pages', sub: 'Shortcut [', run: () => morePagesOpen.set(!morePagesOpen.get()) },
-  { id: 'copy-worklog', title: "Copy tonight's Jira message", sub: "Today's Jira entries, as the Worklog shows them", run: () => api('/api/today?view=summary').then((d) => {
-    const text = worklogOf(d).text;  // the same reading as the Worklog's Day view and its Copy Jira entries
-    if (!text) { toast('There is no Jira message for today yet.', 'info'); return; }
-    return copyText(text).then(() => toast("Copied tonight's Jira message", 'ok'), () => toast("Couldn't copy. Open the Worklog and select the text there.", 'bad'));
-  }) },
+  { id: 'copy-worklog', title: "Copy tonight's Jira message", sub: "Today's Jira entries, as the Worklog shows them", run: copyToday },
   { id: 'csv', title: 'Download the timesheet as CSV', sub: 'Hours per ticket per week', run: () => { location.href = '/api/timesheet.csv?period=week'; } },
   { id: 'keys', title: 'Show keyboard shortcuts', sub: 'Shortcut ?', run: () => keysOpen.set(true) },
 ];
@@ -215,6 +214,8 @@ function useShortcuts() {
   useEffect(() => {
     let pendingG = 0;
     const onKey = (e) => {
+      // Native dialog close events arrive later. A quick reopen must see the current state.
+      if (e.key === 'Escape' && paletteOpen.get()) { e.preventDefault(); paletteOpen.set(false); return; }
       if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); paletteOpen.set(!paletteOpen.get()); return; }
       if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target) || document.querySelector('dialog[open]')) return;
       if (pendingG && Date.now() - pendingG < 1200) {
@@ -241,16 +242,32 @@ function useShortcuts() {
 function Missing() {
   return html`<${Desk}><h1 id="page-title" tabindex="-1">Page not found</h1><p>There's no page at this address. <a href="#/today">Go to Today</a> or press <kbd>Ctrl K</kbd> to find something.</p></${Desk}>`;
 }
-function Page() {
-  const r = useStore(route);
+function Page({ r, status }) {
   const last = useRef(null);
-  useEffect(() => {  // move focus to the new page's heading so screen readers announce it; not for filter/tab changes
+  useLayoutEffect(() => {
     const k = r.name + '/' + r.arg;
-    if (last.current !== null && last.current !== k) {
-      window.scrollTo({ top: 0, behavior: 'instant' });
-      setTimeout(() => { const h = document.getElementById('page-title') || document.getElementById('main'); if (h) h.focus({ preventScroll: true }); }, 60);
-    }
+    const changed = last.current !== null && last.current !== k;
     last.current = k;
+    if (!changed) return;
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    // Announce route changes without a delayed focus jump after someone has opened a menu
+    // or started typing. Deferred pages may render their heading after the route changes.
+    const focusHeading = () => {
+      const h = document.getElementById('page-title');
+      if (h) h.focus({ preventScroll: true });
+      return !!h;
+    };
+    if (focusHeading()) return;
+    const stop = () => {
+      observer.disconnect();
+      document.removeEventListener('pointerdown', stop, true);
+      document.removeEventListener('keydown', stop, true);
+    };
+    const observer = new MutationObserver(() => { if (focusHeading()) stop(); });
+    observer.observe(document.getElementById('app'), { childList: true, subtree: true });
+    document.addEventListener('pointerdown', stop, true);
+    document.addEventListener('keydown', stop, true);
+    return stop;
   }, [r.name, r.arg]);
   switch (r.name) {
     case 'today': return html`<${TodayPage} route=${r} />`;
@@ -267,11 +284,22 @@ function Page() {
     case 'graph': return html`<${GraphPage} route=${r} />`;
     case 'team': return html`<${TeamPage} route=${r} />`;
     case 'search': return html`<${SearchPage} route=${r} />`;
-    case 'health': return html`<${HealthPage} route=${r} />`;
+    case 'health': return html`<${HealthPage} route=${r} status=${status} />`;
     case 'setup': return html`<${SetupPage} route=${r} />`;
-    case 'settings': return html`<${SettingsPage} route=${r} />`;
+    case 'settings': return html`<${SettingsPage} route=${r} status=${status} />`;
     default: return html`<${Missing} />`;
   }
+}
+
+// A lazily loaded page can mount after the header's request has finished. Share the result and
+// its refresh subscription with Settings and Health. Today needs diagnostics only inside More.
+function Dashboard() {
+  const r = useStore(route);
+  const more = useStore(morePagesOpen);
+  const showStatus = r.name !== 'today' || more;
+  const status = useApi(showStatus ? '/api/status' : null);
+  return html`<${TopBar} r=${r} more=${more} problems=${healthIssues(showStatus ? status.data : null)} />
+    <${Page} r=${r} status=${status} /><${Palette} /><${KeysDialog} /><${Toasts} />`;
 }
 
 function App() {
@@ -281,7 +309,7 @@ function App() {
       <${TicketPage} route=${{ name: 'tickets', arg: EXPORT.key, params: {} }} />
       <p class="foot">Exported ${String((EXPORT.export || {}).at || '').replace('T', ' ').slice(0, 16)} · ${(EXPORT.export || {}).mode || 'full'} · a snapshot of the local worklog; this file makes no requests.</p></main></div><${Toasts} />`;
   }
-  return html`<${TopBar} /><${Page} /><${Palette} /><${KeysDialog} /><${Toasts} />`;
+  return html`<${Dashboard} />`;
 }
 
 if (!EXPORT && !location.hash) { try { history.replaceState(null, '', '#/today'); } catch (e) { /* ignore */ } }

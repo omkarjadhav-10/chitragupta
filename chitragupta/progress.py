@@ -57,7 +57,8 @@ def _days(a, b):
 class Ctx:
     """Everything one answer needs, read once: profile, ledgers of the in-scope repositories, buckets per day."""
 
-    def __init__(self, cfg=None, now=None, tz=profile.LOCAL):
+    def __init__(self, cfg=None, now=None, tz=profile.LOCAL, *, with_history=True):
+        self.with_history = with_history
         self.cfg = cfg if cfg is not None else common.load_config()
         self.now = now or common.now()
         self._days, self._cov = {}, {}
@@ -108,6 +109,10 @@ class Ctx:
                         "error": p.get("error") or "", "at": p.get("fetched_at") or "", "source": p.get("source") or "",
                         "capped": bool(p.get("capped"))}
         self.repos.append(r)
+        if not self.with_history:
+            # Next actions read source freshness and open PRs directly from the ledger.
+            # Skip bucketing every historical commit and PR by day on the landing page.
+            return
         if r["commits"]["status"] in ("ok", "error") and led:  # an error keeps its last good items
             for sha, it in ((led.get("commits") or {}).get("items") or {}).items():
                 if (r["id"], sha) in self._seen_commits:
@@ -206,7 +211,7 @@ class Ctx:
     def tickets(self):
         if self._tickets is None:
             from .dashboard import api
-            self._tickets = api.tickets()["tickets"]
+            self._tickets = api.tickets()["tickets"] if self.with_history else api.focus_tickets(self.cfg)
         return self._tickets
 
     def ticket_record(self, key):
@@ -759,14 +764,14 @@ def today(cfg=None, now=None, day=None):
         note = "This day's commits and PRs aren't known: %s." % (m["commits"]["why"] or m["prs_raised"]["why"] or "no source")
     na = next_actions(ctx, day)
     return {"date": day, "today": day == ctx.today, "metrics": m, "celebrations": celebrations(ctx, day, recs),
-            "note": note, "next_actions": na, "status": status_line(ctx, day, m, na), "reflection": read_reflection(day),
+            "note": note, "next_actions": na, "status": status_line(ctx, day), "reflection": read_reflection(day),
             "reflection_on": bool(ctx.settings.get("reflection", True)), "tickets": my_tickets(ctx),
             "profile": {"display_name": ctx.pol.p["display_name"], "timezone": ctx.settings["timezone"] or "",
                         "animations": bool(ctx.settings.get("animations", True)), "coverage": ctx.cov},
             "sources": sources(ctx)}
 
 
-def status_line(ctx, day, m, na):
+def status_line(ctx, day):
     """One concise line about the sources behind the page: setup (nothing configured yet), attention (a source failed,
     partly collected or not current, naming it), or ok (every source current, with the oldest read time). Routine
     healthy sources are summed up here once instead of a "Recorded" label on every number."""
@@ -784,8 +789,8 @@ def status_line(ctx, day, m, na):
                 bad.append("%s %s: %s" % (r["name"], what, "failed" if st == "error" else st.replace("unconfigured", "not set up")))
             elif st == "partial":
                 bad.append("%s %s: partly collected" % (r["name"], what))
-    for k in ("commits", "prs_raised"):
-        if m[k]["status"] == "stale" and day == ctx.today:
+    for k in ("commits", "prs"):
+        if day == ctx.today and ctx.coverage(k, day)[0] == "stale":
             bad.append("%s: not read in the last %d hours" % ("commits" if k == "commits" else "pull requests", STALE_S // 3600))
     if not ctx.repos:
         bad.append("no repository is in your scope")

@@ -464,10 +464,10 @@ async function launch() {
   await page.unroute('**/api/tickets/ABC-1002');
 
   // Today: one Continue action, a quiet day, first use
-  const progress = await (await page.request.get(base + 'api/progress')).json();
+  const progress = await (await page.request.get(base + 'api/home')).json();
   let progVariant;
-  await page.route('**/api/progress', (r) => r.fulfill({ json: progVariant }));
-  await page.route('**/api/tickets', (r) => r.fulfill({ json: { tickets: [] } }));
+  await page.route('**/api/home*', (r) => r.fulfill({ json: progVariant }));
+  await page.route('**/api/companion?operation=attention*', r => r.fulfill({ json: { items: [] } }));
   const act = (n) => ({ kind: 'delivery', text: 'ABC-100' + n + ': synthetic change ' + n + ' has not reached QA.', url: '', ticket: 'ABC-100' + n, why: 'assigned to you in Jira' });
   progVariant = { ...progress, status: { state: 'ok', text: 'All sources current.', href: '' },
     next_actions: { day_off: false, kind: 'workday', actions: [1, 2, 3, 4, 5].map(act), more: 2, verified: true, note: '' } };
@@ -475,29 +475,40 @@ async function launch() {
   await page.locator('.cont .btn.primary').waitFor();
   check(await page.locator('.cont').count() === 1 && await page.locator('.cont .btn.primary').count() === 1
     && await page.locator('.cont a.btn.primary[href="#/tickets/ABC-1001?tab=branches"]').count() === 1, 'Today shows one Continue card with one primary action, the first ranked next action');
-  check(await page.locator('.also-list li').count() === 3 && (await page.locator('.also-more').innerText()).includes('View all')
+  check(!await page.locator('.also-list, .today-wl, .daily-tickets').count() && await page.locator('#focus-reason').isHidden(),
+    'Today leaves context and secondary actions closed until asked');
+  await page.locator('.cont .explain').click();
+  check((await page.locator('#focus-reason').innerText()).includes('assigned to you'), 'Details explains the suggestion');
+  await page.locator('.cont .explain').click();
+  await page.locator('#quick-actions').click();
+  await page.locator('.also-list li').first().waitFor();
+  check(await page.locator('.also-list li').count() === 3 && (await page.locator('button.also-more').innerText()).includes('Show 1 more')
     && await page.locator('.also-more a[href="#/tickets?alerts=1"]').count() === 1, 'Needs attention shows three rows, then the rest on Tickets');
+  await page.locator('button.also-more').click();
+  check(await page.locator('.also-list li').count() === 4, 'additional actions open in place');
+  await page.locator('#quick-worklog').click();
   await page.locator('.today-wl .duration-label').first().waitFor();
-  check((await page.locator('.today-wl').innerText()).includes('tracked') && await page.locator('.today-wl a[href="#/worklog"]').count() === 1, 'Today compares durations and links to the Worklog');
+  check((await page.locator('.today-wl').innerText()).includes('tracked') && await page.locator('.today-wl .wl-open[href="#/worklog"]').count() === 1, 'Today compares durations and links to the Worklog');
   check(await page.locator('.worklog-ledger').count() === 0 && await page.locator('.day-records').count() === 0, 'the entries and the Day Line are on the Worklog, not Today');
   progVariant = { ...progress, status: { state: 'ok', text: 'All sources current.', href: '' },
     next_actions: { day_off: false, kind: 'workday', actions: [], more: 0, verified: true, note: 'Nothing from your PRs or tickets needs a next step right now.' } };
   await page.reload();
   await page.getByText('All caught up', { exact: true }).waitFor();
+  await page.locator('#quick-tickets').click();
   check(await page.locator('.today-browse a[href="#/tickets"]').count() === 1 && await page.locator('.today-also').count() === 0
     && await page.locator('.cont .btn.primary').count() === 0, 'a quiet day says All caught up, keeps Browse tickets and omits empty sections');
   progVariant = { ...progVariant, status: { state: 'collecting', href: '', items: ['service-api commits'], text: 'Collecting: service-api commits (the background run reads them within about 5 minutes).' } };
   await page.reload();
   await page.getByText('Collecting activity', { exact: true }).waitFor();
-  check(await page.getByText('All caught up', { exact: true }).count() === 0 && await page.locator('.today-browse a').count() === 1,
+  check(await page.getByText('All caught up', { exact: true }).count() === 0 && await page.locator('#quick-tickets').count() === 1,
     'incomplete first collection says Collecting activity, never All caught up');
   progVariant = { ...progress, status: { state: 'setup', text: 'Tracking is not set up yet: confirm your identities and pick your repositories.', href: '#/profile' },
     next_actions: { day_off: false, kind: 'workday', more: 0, verified: false, note: '', actions: [{ kind: 'setup', text: 'Set up tracking: confirm the email you commit with, so your commits count.', url: '#/profile?section=identity', ticket: null, why: 'no commit email is confirmed' }] } };
   await page.reload();
   await page.locator('.cont.setup').waitFor();
   check((await page.locator('.cont').innerText()).includes('Set up tracking') && await page.locator('.cont a.btn.primary[href="#/profile?section=identity"]').count() === 1, 'first use offers Set up tracking with the setup route');
-  await page.unroute('**/api/progress');
-  await page.unroute('**/api/tickets');
+  await page.unroute('**/api/home*');
+  await page.unroute('**/api/companion?operation=attention*');
 
   let dayVariant;
   await page.route('**/api/today', (r) => r.fulfill({ json: dayVariant }));

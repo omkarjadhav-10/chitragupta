@@ -30,7 +30,9 @@ tokens for both themes. `data-density="compact"` tightens spacing and `data-moti
 
 See [Using the Horizon dashboard](dashboard-navigation.md) for the controls and phone layout.
 
-The seven date links use the server day. The current date opens the live Worklog. Earlier dates open their own snapshots. The decorative landscape in `horizon.svg` stays to the right of the action on desktop and moves below the text on small screens. The illustration has empty alternative text and no interaction.
+Today shows one suggested step, setup guidance or a quiet state. A **Details** disclosure holds long messages and commands. Stale data stays labelled. Each of the three preview buttons controls its own region. Selecting one closes the previous region. On small screens the selected preview follows its button directly. Escape inside the preview returns focus to the button.
+
+In the Worklog preview, the seven date links use the server day. The current date opens the live Worklog. Earlier dates open their own snapshots. The decorative landscape in `horizon.svg` stays to the right of the action on desktop and moves below the text on small screens. The illustration has empty alternative text and no interaction.
 
 The two worklog bars use the larger of the tracked and entry totals as their common scale. They compare durations and do not indicate completion. Each duration has a visible label. Only the Worklog day view uses a target dial, and it omits the dial when no target applies.
 

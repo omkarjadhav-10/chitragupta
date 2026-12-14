@@ -191,6 +191,65 @@ class ProfileView(ProgressBase):
         self.assertEqual(r.status, 400)
 
 
+class HomeAnswers(ProgressBase):
+    def test_one_priority_without_history_drafts_or_full_ticket_summaries(self):
+        from chitragupta import progress
+        from chitragupta.dashboard import api
+        before = td.snapshot(self.home)
+        with mock.patch.object(progress.Ctx, "day_kind", return_value="workday"):
+            full = api.progress("day")
+            with mock.patch.object(progress, "day_metrics", side_effect=AssertionError), \
+                    mock.patch.object(progress, "records", side_effect=AssertionError), \
+                    mock.patch.object(api, "ticket_summary", side_effect=AssertionError), \
+                    mock.patch.object(api, "_day_view", side_effect=AssertionError):
+                first = api.home()
+                queue = api.home("actions")
+                tickets = api.home("tickets")
+        self.assertEqual(first["day"], self.days["day"])
+        self.assertEqual(len(first["next_actions"]["actions"]), 1)
+        self.assertEqual(first["next_actions"]["actions"], full["next_actions"]["actions"][:1])
+        self.assertEqual(first["status"]["state"], full["status"]["state"])
+        self.assertEqual(queue["next_actions"], full["next_actions"])
+        self.assertFalse(first["tickets"] or first["away"])
+        self.assertTrue(set(first).isdisjoint({"metrics", "reflection", "worklog_preview", "sources", "celebrations"}))
+        current = full["tickets"]["current"]
+        self.assertEqual(tickets["count"], len(current))
+        self.assertEqual([t["key"] for t in tickets["current"]], [t["key"] for t in current[:5]])
+        self.assertNotIn("ABC-1004", self.blob(tickets))
+        for ident in (EMAIL, GH_ID, JIRA_ID):
+            self.assertNotIn(ident, self.blob([first, queue, tickets]))
+        self.assertEqual(before, td.snapshot(self.home))
+
+    def test_alert_fallback_respects_ownership_and_days_off(self):
+        from chitragupta import progress
+        from chitragupta.dashboard import api
+        rows = [{"key": key, "ownership": {"state": state}, "title": key, "alerts": [{"text": text}]}
+                for key, state, text in [("ABC-1004", "reassigned", "Old assignment"),
+                                         ("ABC-1003", "other", "Someone else"),
+                                         ("ABC-1002", "unknown", "Check delivery")]]
+        na = {"actions": [], "more": 0, "day_off": False}
+        with mock.patch.object(api, "focus_tickets", return_value=rows), \
+                mock.patch.object(progress, "next_actions", return_value=na):
+            first = api.home()
+            queue = api.home("actions")
+            self.assertEqual(first["next_actions"]["actions"][0]["ticket"], "ABC-1002")
+            self.assertEqual(queue["away"], ["ABC-1004", "ABC-1003"])
+            self.assertNotIn("Someone else", self.blob(queue))
+            self.assertNotIn("Old assignment", self.blob(queue))
+            na["day_off"] = True
+            self.assertEqual(api.home()["next_actions"]["actions"], [])
+
+    def test_first_run_and_stale_sources(self):
+        from chitragupta import progress
+        from chitragupta.dashboard import api
+        with mock.patch.object(progress.Ctx, "day_kind", return_value="workday"):
+            first = api.home(cfg={})
+            self.assertEqual(first["status"]["state"], "setup")
+            self.assertEqual(first["next_actions"]["actions"][0]["kind"], "setup")
+            later = common.now() + _dt.timedelta(hours=progress.STALE_S / 3600 + 1)
+            self.assertEqual(api.home(now=later)["status"]["state"], "attention")
+
+
 class ProgressAnswers(ProgressBase):
     def test_today_counts_and_evidence(self):
         from chitragupta.dashboard import api

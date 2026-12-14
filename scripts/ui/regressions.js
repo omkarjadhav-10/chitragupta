@@ -5,7 +5,33 @@ const cases = {
     const page = await ctx.newPage();
     try {
       const day = await (await page.request.get(base + 'api/today?view=summary')).json();
+      const requests = [];
+      page.on('request', r => { const u = new URL(r.url()); requests.push(u.pathname + u.search); });
       await page.goto(base + '#/today');
+      await page.locator('.today-focus').waitFor();
+      check(!await page.locator('.today-wl, .daily-tickets, .today-also, .recent-days, .mrow').count()
+        && !await page.locator('.quick-controls > [aria-expanded="true"]').count(), 'Today starts with only the focus panel');
+      check(requests.includes('/api/home') && !requests.some(u => /^\/api\/(today|tickets|progress|status|home\?)/.test(u)),
+        'the cold view skips worklog, tickets, diagnostics and progress history');
+      check(!requests.some(u => (u.includes('/pages/') && !u.endsWith('/today.js')) || /lib\/(focus|release)\.js/.test(u)),
+        'only the Today route and its lightweight action helpers load');
+      await page.locator('#quick-tickets').click();
+      await page.locator('.daily-tickets li').first().waitFor();
+      check(requests.includes('/api/home?view=tickets') && !requests.some(u => u.startsWith('/api/today')),
+        'opening tickets requests the preview without generating a worklog');
+      await page.locator('#quick-worklog').click();
+      await page.locator('.today-wl .copy').waitFor();
+      check(!await page.locator('.daily-tickets').count() && await page.locator('#quick-tickets').getAttribute('aria-expanded') === 'false',
+        'opening a preview closes the previous one');
+      await page.locator('.today-wl .copy').focus();
+      await page.keyboard.press('Escape');
+      check(await page.locator('#quick-worklog').evaluate(el => el === document.activeElement)
+        && !await page.locator('.today-wl').count(), 'Escape closes the preview and restores focus');
+      await page.keyboard.press('c');
+      await page.waitForFunction(async text => (await navigator.clipboard.readText()) === text, day.worklog_preview.text);
+      check(!await page.locator('.today-wl').count(), 'the copy shortcut works without opening the worklog');
+      await page.evaluate(() => navigator.clipboard.writeText(''));
+      await page.locator('#quick-worklog').click();
       await page.locator('.today-wl .copy').waitFor();
       const days = page.locator('.recent-days a');
       check(await days.count() === 7 && await days.last().getAttribute('aria-current') === 'date'
@@ -37,6 +63,36 @@ const cases = {
         'the ticket and its action fit together at 320 px');
     } finally { await ctx.close(); }
   },
+  async homeRecovery(browser, base, check) {
+    const page = await browser.newPage({ viewport: { width: 320, height: 740 } });
+    try {
+      const title = 'Long synthetic title ' + 'x'.repeat(140);
+      const step = 'Check the last recorded review ' + 'y'.repeat(120);
+      let reads = 0;
+      await page.route('**/api/home', route => ++reads === 1
+        ? route.fulfill({ status: 503, json: { error: 'Unavailable' } })
+        : route.fulfill({ json: { status: { state: 'attention' }, title, next_actions: { day_off: false,
+          actions: [{ ticket: 'ABC-1001', kind: 'check', stale: true, text: step, url: '' }] } } }));
+      await page.goto(base + '#/today');
+      await page.getByText('Next step unavailable').waitFor();
+      check(await page.locator('#quick-tickets').isEnabled(), 'a failed suggestion leaves the previews available');
+      await page.getByRole('button', { name: 'Retry' }).click();
+      await page.locator('.today-focus').waitFor();
+      check(await page.locator('#cont-h').innerText() === 'Check the latest review'
+        && await page.getByText('Recorded state may be out of date').isVisible()
+        && await page.locator('#focus-reason').isHidden(), 'retry keeps stale warnings visible and verbose details folded');
+      await page.locator('.explain').click();
+      const detail = await page.locator('#focus-reason').innerText();
+      check(detail.includes(title) && detail.includes(step)
+        && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        'Details keeps the complete title and action on narrow screens');
+      await page.route('**/api/home?view=tickets', r => r.fulfill({ status: 503, json: { error: 'Unavailable' } }), { times: 1 });
+      await page.locator('#quick-tickets').click();
+      await page.locator('#preview-tickets').getByRole('button', { name: 'Retry' }).click();
+      await page.locator('.daily-tickets li').first().waitFor();
+      check(reads === 2 && await page.locator('#focus-reason').isVisible(), 'retrying a preview preserves the current action and focus details');
+    } finally { await page.close(); }
+  },
   async startup(browser, base, check) {
     const page = await browser.newPage();
     const loaded = [];
@@ -54,13 +110,13 @@ const cases = {
       check(await page.locator('.ledger-turn').evaluate(el => getComputedStyle(el).animationName) === 'none', 'reduced motion uses a still ledger');
       await page.screenshot({ path: require('path').join(require('os').tmpdir(), 'chitragupta-ledger-loading.png') });
       release();
-      await page.locator('.today-wl').waitFor();
+      await page.locator('.today-focus').waitFor();
       check(!loaded.some(url => /pages\/(db|companion|graph)\.js/.test(url)), 'Today skips the three large feature modules');
       await page.goto(base + '#/graph?ticket=ABC-1001');
       await page.locator('.egx-columns .egx-col').first().waitFor();
       check(loaded.some(url => url.endsWith('/pages/graph.js')), 'graph module loads when its route opens');
       await page.goto(base + '#/today');
-      await page.locator('.today-wl').waitFor();
+      await page.locator('.today-focus').waitFor();
       check(await page.locator('.startup-book').count() === 0, 'loading animation clears after navigation');
     } finally { release(); await page.close(); }
   },
@@ -70,10 +126,20 @@ const cases = {
       for (const width of [320, 390, 768, 1280, 1440]) {
         await page.setViewportSize({ width, height: 900 });
         await page.goto(base + '#/today');
-        await page.locator('.cont, .today-focus .nact').first().waitFor();
+        await page.locator('.today-focus').waitFor();
         check(await page.locator('.cont .btn.primary').count() <= 1, 'Today offers at most one primary action');
-        check(await page.locator('.today-wl a[href="#/worklog"]').isVisible() && await page.locator('.today-browse a[href="#/tickets"]').isVisible(),
-          'Today links to the worklog and to Browse tickets at ' + width + ' px');
+        check(await page.locator('.quick-content:visible').count() === 0, 'previews start closed at ' + width + ' px');
+        await page.locator('#quick-worklog').click();
+        await page.locator('.duration-label').first().waitFor();
+        check(await page.locator('.today-wl .wl-open[href="#/worklog"]').isVisible()
+          && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'worklog preview fits at ' + width + ' px');
+        await page.locator('#quick-tickets').click();
+        await page.locator('.daily-tickets li').first().waitFor();
+        check(await page.locator('.today-browse a[href="#/tickets"]').isVisible() && await page.locator('.quick-content:visible').count() === 1,
+          'only the ticket preview is open at ' + width + ' px');
+        if (width < 600) check(await page.locator('#preview-tickets').evaluate(el =>
+          el.getBoundingClientRect().bottom <= document.querySelector('#quick-worklog').getBoundingClientRect().top + 1),
+          'on phones the preview opens directly below its button');
         check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Today fits viewport at ' + width + ' px');
         await page.goto(base + '#/worklog');
         await page.locator('.day-records').waitFor();
@@ -675,18 +741,19 @@ const cases = {
             : t);
         await route.fulfill({ json: data });
       });
-      // no ranked next actions, so the delivery alerts are what Today shows
-      await page.route('**/api/progress', async route => {
-        const data = await (await route.fetch()).json();
-        await route.fulfill({ json: { ...data, next_actions: { ...data.next_actions, actions: [], more: 0 } } });
-      });
+      // The home service omits other assignees' alert text and supplies only their keys.
+      await page.route('**/api/home?view=actions', route => route.fulfill({ json: {
+        next_actions: { actions: [], day_off: true, more: 0 }, status: { state: 'ok' },
+        tickets: [{ key: 'ABC-1001', alerts: [{ text: 'Synthetic change has not reached QA.' }] }], away: ['ABC-1002'],
+      } }));
       await page.goto(base + '#/today');
-      const focus = page.locator('.today-focus');
+      await page.locator('#quick-actions').click();
+      const focus = page.locator('#preview-actions');
       await focus.getByText('Synthetic change has not reached QA.').waitFor();
       const text = await focus.innerText();
       check(!text.includes('Someone else\'s change') && /assigned to someone else in Jira left out \(ABC-1002\)/.test(text),
         'Needs you leaves out an alert of a ticket assigned to someone else, and says so');
-      await page.unroute('**/api/progress');
+      await page.unroute('**/api/home?view=actions');
       await page.goto(base + '#/tickets?mine=1');
       await page.locator('#page-title').waitFor();
       await page.getByText('Yours: assigned to you in Jira').first().waitFor();
@@ -771,11 +838,11 @@ const cases = {
     const page = await ctx.newPage();
     try {
       const link = '#/tickets/ABC-1001?tab=plan&w=w_0123456789abcdef&view=handoff&section=outcome';
-      await page.route('**/api/progress', async (route) => {
+      await page.route('**/api/home', async (route) => {
         // a refetch can still be in flight when the case ends; its route.fetch then fails with the page, harmlessly
         const data = await route.fetch().then((r) => r.json()).catch(() => null);
         if (!data) return route.abort().catch(() => null);
-        await route.fulfill({ json: { ...data, status: { ...data.status, state: 'ok' }, next_actions: { ...data.next_actions, day_off: false, actions: [], more: 0 } } }).catch(() => null);
+        await route.fulfill({ json: { ...data, title: '', status: { ...data.status, state: 'ok' }, next_actions: { ...data.next_actions, day_off: false, actions: [], more: 0 } } }).catch(() => null);
       });
       await page.route('**/api/tickets', (r) => r.fulfill({ json: { tickets: [] } }));
       await page.route('**/api/companion?operation=attention*', (r) => r.fulfill({ json: { items: [
@@ -921,7 +988,7 @@ const cases = {
     } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => null); await ctx.close(); }
 
     // cold first view: each address once, and no more requests than the page needs
-    for (const [hash, most] of [['#/today', 7], ['#/search', 3], ['#/settings', 4]]) {
+    for (const [hash, most] of [['#/today', 3], ['#/search', 3], ['#/settings', 4]]) {
       const cold = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const p = await cold.newPage();
       const reqs = [];

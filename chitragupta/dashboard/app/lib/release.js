@@ -2,6 +2,8 @@
 // freshness and the per-ticket release plan. A state is always a symbol plus words, never colour alone, and "Ready"
 // is shown only when the record's readiness says so. Everything here only reads (release.view / month_overview).
 import { html } from './html.js';
+import { CodeText } from './action.js';
+export { CodeText };
 import { isHttp, EXPORT, parseTs, fmtTs, fmtDay, ago, plural } from './core.js';
 import { Icon, Status, Chip, Scroll, CopyButton } from './ui.js';
 
@@ -25,13 +27,6 @@ export function since(ts) {
   return m < 0 ? '' : ago(m);
 }
 function when(ts) { const s = since(ts); return fmtTs(ts) + (s ? ' (' + s + ')' : ''); }
-
-// Text from the engine marks commands with backticks: they become <code>; unbalanced backticks stay as text.
-export function CodeText({ text }) {
-  const parts = String(text || '').split('`');
-  if (parts.length % 2 === 0) return html`<span>${text}</span>`;
-  return html`<span>${parts.map((p, i) => (i % 2 ? html`<code key=${i}>${p}</code>` : p))}</span>`;
-}
 
 export function StageMark({ s }) {
   const st = (s && s.state) || 'unknown';

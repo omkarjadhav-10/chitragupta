@@ -384,9 +384,8 @@ function IdentitySummary({ g }) {
     <p class="small identity-links"><a href="#/profile?section=identity">Edit identity</a> · <a href="#/profile?section=scope">Edit scope</a> · <a href="#/setup">Setup checklist</a></p>`;
 }
 
-export function SettingsPage({ route }) {
+export function SettingsPage({ route, status: st }) {
   const res = useApi('/api/settings');
-  const st = useApi('/api/status');
   const [pending, setPending] = useState({});
   const [errors, setErrors] = useState({});
   const [review, setReview] = useState(false);

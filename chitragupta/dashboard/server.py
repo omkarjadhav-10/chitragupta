@@ -8,8 +8,9 @@ Routes
   /vendor/mermaid.min.js the vendored Mermaid build (third_party/mermaid)
   /vendor/preact.module.js, /vendor/hooks.module.js   the vendored Preact build (third_party/preact)
   /api/health            identity: {"app", "version", "pid", "home", "build_id"} — the port is the lock, this says who holds it
+  /api/home              ranked suggestion for Today, optional ?view=tickets or ?view=actions
   /api/today             time per ticket today + tonight's Jira-worklog preview (read-only, no model call);
-                         ?view=summary: only the totals and the worklog (Today's first screen: no lanes, commits,
+                         ?view=summary: only the totals and the worklog (Today’s Worklog preview excludes lanes, commits,
                          branch events or alerts)
   /api/day/<YYYY-MM-DD>  the same for any day (a past day's preview is composed whole)
   /api/calendar?from=&to=   minutes per day with leave / holidays / targets (default: the last 365 days)
@@ -478,6 +479,11 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=self.server.shutdown, daemon=True).start()
             return None
         cfg = common.load_config()
+        if path == "/api/home":
+            view = q("view")
+            if view not in ("", "tickets", "actions"):
+                return self.send_json({"error": "unknown home view"}, 400)
+            return self.send_json(api.home(view, cfg))
         if path == "/api/today":
             data = api.today(cfg)
             return self.send_json(api.day_summary(data) if q("view") == "summary" else data)

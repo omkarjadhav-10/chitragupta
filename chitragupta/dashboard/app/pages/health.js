@@ -88,8 +88,7 @@ function SearchCard({ st, onDone }) {
     <p><button type="button" class="btn" disabled=${busy} onClick=${rebuild}><${Icon} name="reset" size=${15} />${busy ? 'Rebuilding…' : 'Rebuild index'}</button></p></section>`;
 }
 
-export function HealthPage() {
-  const res = useApi('/api/status');
+export function HealthPage({ status: res }) {
   const setup = useApi('/api/setup');
   useEffect(() => { document.title = 'Health · Chitragupta'; pageKeys.set({}); }, []);
   return html`<${Desk}>
