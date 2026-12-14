@@ -84,10 +84,11 @@ async function main() {
       check(await page.locator('.cmp-pick').count() === 1, tag + ': ticket search narrows tasks');
       await page.locator('#cmp-filter').press('Escape');
       check(await page.locator('#cmp-filter').inputValue() === '', tag + ': Escape resets search');
-      await waitText(page, '.cmp-att', /active alerts? across your tasks|No active recorded alerts/);
-      check(/\d+ active alerts? across your tasks/.test(await page.locator('.cmp-att').innerText()) && await page.locator('.cmp-att').getByRole('link', { name: 'Open Updates' }).count() === 1,
-        tag + ': Focus summarizes Updates with a link instead of listing alerts');
-      const sum = await page.locator('.cmp-focus summary').innerText();
+      const updates = page.getByRole('link', { name: /^Updates \(\d+\)$/ });
+      check(await updates.count() === 1 && await updates.getAttribute('href') === '#/companion?view=updates'
+        && !await page.locator('.cmp-att-item').count(), tag + ': one Updates link carries the active alert count');
+      await page.locator('.cmp-focus details.more > summary').click();
+      const sum = await page.locator('.cmp-focus details.more p').first().innerText();
       const conn = await page.locator('.cmp-focus .cmp-sources li').evaluateAll((els) => els.filter((e) => /: Connected/.test(e.textContent)).length);
       check(/unavailable/.test(sum) && +((/(\d+) current/.exec(sum) || [0, 0])[1]) === conn, tag + ': the sources summary counts Unavailable as such; only Connected is current');
       await pickTask(page, 'ABC-1001');
@@ -138,16 +139,25 @@ async function routes(browser) {
   });
   check(['ABC-1001', 'ABC-1002', 'ABC-1004', 'ABC-1005', 'ABC-1006'].every((k) => W[k]), tag + ': fixture workflows found');
   const selected = async (name) => (await page.getByRole('tab', { name, exact: true }).getAttribute('aria-selected')) === 'true';
+  const opened = [];
+  page.on('request', req => {
+    const url = new URL(req.url());
+    if (url.pathname === '/api/companion') opened.push(url.searchParams.get('operation'));
+  });
   // an old URL without `view` still opens Overview, focused on the task
   await open(page, '#/companion?w=' + W['ABC-1001']);
   await page.locator('#cmp-task-h').waitFor({ timeout: 15000 });
   await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'cmp-task-h', null, { timeout: 15000 }).catch(() => {});
+  check(opened.includes('detail') && opened.includes('changes')
+    && !opened.some(op => ['planner', 'review', 'jobs', 'verification', 'handoff', 'drafts'].includes(op)),
+    tag + ': opening Overview skips the planner and unrelated tab reads');
   check(await selected('Overview'), tag + ': an old task URL opens the Overview tab');
   check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'cmp-task-h'), tag + ': and focuses the task, not the planner');
   check(await page.locator('#cmp-side').isHidden(), tag + ': the planner is collapsed behind Change task');
   check((await page.getByRole('tab').allInnerTexts()).join('|') === 'Overview|Plan|Review|Evidence|Handoff', tag + ': visible tab labels Overview, Plan, Review, Evidence, Handoff');
   check(await page.getByRole('button', { name: 'Refresh saved data', exact: true }).count() === 1 && await page.getByRole('button', { name: 'Reload cached view' }).count() === 0, tag + ': Refresh saved data replaces Reload cached view');
   await page.getByRole('button', { name: 'Change task', exact: true }).click();
+  await page.locator('#cmp-planner-h').waitFor();
   check(await page.locator('#cmp-planner-h').isVisible() && (await page.getByRole('button', { name: 'Hide task list' }).getAttribute('aria-expanded')) === 'true', tag + ': Change task reveals the planner');
   // every view and section lands focused, without reselecting the task
   const lands = [

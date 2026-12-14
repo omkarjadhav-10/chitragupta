@@ -94,3 +94,18 @@
 .cmp-conflict { margin: var(--s2) 0; }
 .cmp-norun { margin: 0; }
 @media (max-width: 640px) { .cmp-guide { padding: var(--s4); } }
+
+/* The planner is the landing view. It becomes a sidebar only when changing an open task. */
+.companion-desk:has(.cmp-main[hidden]) { max-width: 960px; }
+.cmp-layout.solo .cmp-side .cmp-next { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.cmp-layout.solo .cmp-next p { margin: 0; }
+.cmp-layout.solo .cmp-next .cmp-why[open] { flex-basis: 100%; }
+.cmp-why summary { cursor: pointer; }
+.cmp-planner .cmp-card p:empty { display: none; }
+@media (min-width: 680px) {
+  .cmp-layout.solo .cmp-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 16px; align-items: center; }
+  .cmp-layout.solo .cmp-card > .cmp-pick { justify-self: start; }
+  .cmp-layout.solo .cmp-card > p { grid-column: 1; }
+  .cmp-layout.solo .cmp-card > .cmp-task-details:not([open]) { grid-area: 1 / 2 / 3 / 3; margin-top: 0; }
+  .cmp-layout.solo .cmp-card > .cmp-task-details[open] { grid-column: 1 / -1; }
+}

@@ -191,7 +191,8 @@ function Network({ data, params }) {
       <div class="seg map-stages" role="group" aria-label="Show stage">${[['', 'All', all.length], ...STAGES.map(([id, label]) => [id, label, counts[id]])].map(([id, label, n]) => html`<button key=${id || 'all'} type="button"
         aria-pressed=${stage === id ? 'true' : 'false'} onClick=${() => setParams({ stage: id })}>${label} <span class="muted">${n}</span></button>`)}</div>
     </div>
-    <${Legend} />
+    <details class="more map-key"><summary>Stages and connections</summary>
+      <${Legend} /><p class="small">Solid lines are Jira links. Dashed lines share technical evidence.</p></details>
     <div class="map-tools"><label>Find a ticket <input type="search" placeholder="Key, status, symptom or fix" value=${query}
       onInput=${e => setQuery(e.currentTarget.value)} /></label>
       <button class="btn" aria-label="Zoom out" disabled=${zoom <= .8} onClick=${() => setZoom(z => Math.max(.8, z - .25))}>−</button>
@@ -222,14 +223,14 @@ function Network({ data, params }) {
         </div>
       </div>
     </div>`}
-    <p class="muted small">Select a dot to recall the work or a line to compare tickets. Solid lines are Jira links. Dashed lines share technical evidence.</p>
+    <p class="muted small">Choose a ticket to see its work or a line to compare tickets.</p>
     ${selected ? html`<${Investigation} selected=${selected} peer=${peer} edge=${peer ? edge : null} incident=${incident} stage=${stage} />` : null}`;
 }
 
 export function TicketMapPage({ route }) {
   const res = useApi('/api/ticket-map');
   useEffect(() => { document.title = 'My ticket map · Chitragupta'; pageKeys.set({}); }, []);
-  return html`<${Desk}><link rel="stylesheet" href="/app/ticket-map.css" /><${PageHead} title="My ticket map" /><${Load} res=${res.error ? { ...res, data: null } : res}>
+  return html`<${Desk}><${PageHead} title="My ticket map" /><${Load} res=${res.error ? { ...res, data: null } : res}>
     ${data => html`<${Network} data=${data} params=${route.params} />`}
   </${Load}></${Desk}>`;
 }

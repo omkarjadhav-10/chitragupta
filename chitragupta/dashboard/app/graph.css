@@ -51,3 +51,23 @@
 .egx-ev-card { display: flex; flex-direction: column; gap: 2px; padding: var(--s2); border: 1px dashed var(--rule-strong);
   border-radius: var(--r-control); background: var(--surface); overflow-wrap: anywhere; }
 .egx-behind { font-size: var(--fs-s); }
+
+/* Make the requirement the tap target, with its evidence lined up below it on narrow screens. */
+.egx-list .egx-req { text-decoration: underline; text-underline-offset: 3px; color: var(--accent-ink); min-height: 32px; justify-content: center; }
+.egx-list .egx-req:hover, .egx-list .egx-req[aria-pressed=true] { background: var(--accent-soft); }
+.egx-trace { scroll-margin-top: calc(var(--top-h) + 12px); }
+.egx-compact-label { display: none; }
+@media (max-width: 800px) {
+  .egx-list .dt, .egx-list thead, .egx-list tbody { display: block; }
+  .egx-list .dt thead tr { display: flex; flex-wrap: wrap; background: var(--sunk); }
+  .egx-list .dt th:not(:first-child) { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; padding: 0; }
+  .egx-list .dt tbody tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 10px; align-items: start; padding: 12px; border-top: 1px solid var(--rule); }
+  .egx-list .dt tbody td { padding: 0; border: none; min-width: 0; background: transparent; }
+  .egx-list .dt tbody tr.egx-selected { background: var(--sunk); }
+  .egx-list .dt tbody td:nth-child(2) { padding-block: 5px; }
+  .egx-list .dt tbody td:nth-child(n+3) { grid-column: 1 / -1; display: grid; grid-template-columns: 7rem minmax(0, 1fr); align-items: baseline; gap: 4px; }
+  .egx-compact-label { display: block; color: var(--ink-3); font-size: var(--fs-s); }
+  .egx-text { min-width: 0; }
+  .egx-list .egx-status, .egx-list .status { white-space: normal; }
+  .egx-list .egx-req { min-width: 40px; min-height: 40px; align-items: center; }
+}

@@ -7,9 +7,9 @@
 import { useEffect, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, setParams, runAction, toast, fmtDay, fmtTs, plural, addDays } from '../lib/core.js';
-import { Icon, Load, PageHead, Scroll } from '../lib/ui.js';
+import { Icon, Load, PageHead, Scroll, Reveal } from '../lib/ui.js';
 import { Desk, pageKeys } from '../lib/shell.js';
-import { FocusBand, ActiveTickets } from '../lib/focus.js';
+import { SourceLine, NextAction, MetricRow, ActiveTickets } from '../lib/focus.js';
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const KIND = { workday: 'Workday', half_day: 'Half day', leave: 'Leave', holiday: 'Holiday', weekend: 'Weekend', extra_workday: 'Extra workday' };
@@ -35,7 +35,7 @@ function Reflection({ day, rec, on }) {
     runAction('reflection-save', { date: day, text }).then(() => { setDirty(false); toast('Saved your note for ' + fmtDay(day, true), 'ok'); },
       (err) => toast(err.message, 'bad')).finally(() => setBusy(false));
   };
-  return html`<details class="more preflect-box" open=${!!(rec && rec.text) || dirty}><summary>Reflection${rec && rec.text ? ' (saved)' : ': what moved forward?'}</summary>
+  return html`<details class="reveal preflect-box"><summary>Reflection${rec && rec.text ? ' (saved)' : ': what moved forward?'}</summary>
     <form class="preflect" onSubmit=${save}><label for="refl-text">What moved forward ${day ? 'on ' + fmtDay(day, true) : 'today'}? <span class="muted small">Self-reported, kept on this machine</span></label>
       <p class="muted small" id="refl-help">Design, debugging, reviews, learning and helping teammates often leave no commit. A line or two is enough.</p>
       <textarea id="refl-text" aria-describedby="refl-help" rows="3" maxlength="1000" value=${text} onInput=${(e) => { setText(e.currentTarget.value); setDirty(true); }}></textarea>
@@ -43,10 +43,11 @@ function Reflection({ day, rec, on }) {
         ${dirty ? html`<span class="muted small">Not saved yet</span>` : rec && rec.updated_at ? html`<span class="muted small">Saved ${fmtTs(rec.updated_at)}</span>` : null}</div></form></details>`;
 }
 
-function Sources({ s }) {
+function Sources({ s, status }) {
   if (!s) return null;
   const rows = s.repos || [];
-  return html`<details class="more psources"><summary>Where these numbers come from</summary>
+  return html`<details class="reveal psources"><summary>Sources and coverage${status && status.state === 'collecting' ? ' · Collecting' : ''}</summary>
+    <${SourceLine} s=${status} />
     <p class="small">History: ${s.coverage.label}. Your identity and scope are on the <a href="#/profile">Profile</a> page, where you can correct them.</p>
     ${rows.length ? html`<${Scroll} label="Sources per repository"><table><caption class="sr">Sources per repository</caption>
       <thead><tr><th scope="col">Repository</th><th scope="col">Commits</th><th scope="col">Pull requests</th></tr></thead>
@@ -68,7 +69,6 @@ export function ProgressPage({ route }) {
     pageKeys.set({ p: { label: 'Previous day', run: () => setParams({ date: addDays(day, -1) }) }, n: { label: 'Next day', run: () => setParams({ date: addDays(day, 1) }) } });
     return () => pageKeys.set({});
   }, [day]);
-  const name = d && d.profile && d.profile.display_name;
   const reduce = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const tools = html`<div class="day-tools"><div class="daynav">
       <button type="button" class="btn" onClick=${() => day && setParams({ date: addDays(day, -1) })}><${Icon} name="left" size=${16} />Previous day</button>
@@ -76,17 +76,28 @@ export function ProgressPage({ route }) {
       ${want ? html`<button type="button" class="btn" onClick=${() => setParams({ date: addDays(day, 1) })}>Next<${Icon} name="right" size=${16} /></button>` : null}</div>
     <label class="field"><span class="sr">Show a day</span><input type="date" value=${day} onChange=${(e) => { const v = e.currentTarget.value; if (DAY_RE.test(v)) setParams({ date: v }); }} /></label></div>`;
   return html`<${Desk} className="progress-desk">
-    <${PageHead} title="My progress" sub=${(name ? 'Hello, ' + name + ' · ' : '') + (day ? fmtDay(day) : '') + (d && d.metrics.kind && d.metrics.kind !== 'workday' ? ' · ' + (KIND[d.metrics.kind] || d.metrics.kind) : '')}>${tools}</${PageHead}>
+    <${PageHead} title="My progress" sub=${(day ? fmtDay(day) : '') + (d && d.metrics.kind && d.metrics.kind !== 'workday' ? ' · ' + (KIND[d.metrics.kind] || d.metrics.kind) : '')}>${tools}</${PageHead}>
     <${Load} res=${res} lines=${6}>${(t) => html`
-      <${FocusBand} d=${t} />
-      <div class="two">
-        <div><${ActiveTickets} t=${t.tickets} /></div>
-        <div><${Milestones} list=${t.celebrations} animate=${t.profile.animations && !reduce} />
-          <${Reflection} day=${t.date} rec=${t.reflection} on=${t.reflection_on} /></div>
-      </div>
-      <${Sources} s=${t.sources} />
-      <p class="small pagelink"><a href=${'#/history' + (want ? '?date=' + want : '')}>History: weekly wins and personal records</a>
-        · <a href=${'#/worklog?view=month&measure=activity' + (want ? '&month=' + want.slice(0, 7) : '')}>The activity calendar, in the Worklog's month</a>
-        · <a href=${'#/worklog' + (want ? '?date=' + want : '')}>${want ? "This day's worklog" : "Today's worklog"}</a></p>`}</${Load}>
+      ${t.status && ['setup', 'attention'].includes(t.status.state) ? html`<${SourceLine} s=${t.status} />` : null}
+      <section class="focus" aria-label="Daily activity">
+        <${MetricRow} m=${t.metrics} sources=${t.sources} />
+        ${t.note ? html`<p class="small muted">${t.note}</p>` : null}
+      </section>
+      <${Reveal} label="Next actions" hint=${t.next_actions.day_off ? 'Day off' : ''}>
+        <${NextAction} na=${t.next_actions} status=${t.status} />
+      </${Reveal}>
+      <${Reveal} label="Active tickets" hint=${String(t.tickets.current.length)}>
+        <${ActiveTickets} t=${t.tickets} />
+      </${Reveal}>
+      ${t.celebrations.length ? html`<${Reveal} label="Milestones" hint=${String(t.celebrations.length)}>
+        <${Milestones} list=${t.celebrations} animate=${t.profile.animations && !reduce} />
+      </${Reveal}>` : null}
+      <${Reflection} day=${t.date} rec=${t.reflection} on=${t.reflection_on} />
+      <${Sources} s=${t.sources} status=${t.status} />
+      <nav class="related-links" aria-label="Related activity">
+        <a href=${'#/worklog' + (want ? '?date=' + want : '')}>Worklog</a>
+        <a href=${'#/worklog?view=month&measure=activity' + (want ? '&month=' + want.slice(0, 7) : '')}>Activity calendar</a>
+        <a href=${'#/history' + (want ? '?date=' + want : '')}>Weekly history</a>
+      </nav>`}</${Load}>
   </${Desk}>`;
 }

@@ -125,10 +125,9 @@ function Focus({ snap, onPick, selected, act, busy }) {
   const n = snap.next_action;
   // One primary action per context (UX-01): with a task open, its own panel holds the primary action.
   const lead = n && !(selected && n.workflow === selected);
-  const att = snap.attention_summary || { total: 0 };
   return html`<section class="sec cmp-focus" aria-labelledby="cmp-focus-h">
     <div class="sec-head"><h2 id="cmp-focus-h">Focus</h2><p class="sub">${snap.context.state === 'ambiguous' ? 'Several tasks are plausible; choose one' :
-      snap.context.state === 'evidenced' ? snap.context.evidence : snap.context.state === 'explicit' ? 'Your selection' : 'No task selected'}</p></div>
+      snap.context.state === 'evidenced' ? snap.context.evidence : snap.context.state === 'explicit' ? 'Your selection' : (n ? '' : 'No task selected')}</p></div>
     ${snap.empty ? html`<p>${snap.empty}${n && n.target ? null : html` <a href=${snap.state === 'identity_unconfirmed' ? '#/profile?section=identity' : '#/setup'}>${snap.state === 'identity_unconfirmed' ? 'Open profile setup' : 'Open setup'}</a>`}</p>` : null}
     ${snap.reconcile ? html`<div class="cmp-reconcile"><p><${Status} kind="warn">Profile changed</${Status}> ${snap.reconcile.label}. <span class="small muted">${snap.reconcile.note}.</span></p>
       <button type="button" class="btn" disabled=${busy} onClick=${() => act('reconcile_profile', {})}>Reconcile ${plural(snap.reconcile.count, 'task')} with your profile</button></div>` : null}
@@ -137,14 +136,13 @@ function Focus({ snap, onPick, selected, act, busy }) {
       ${!lead ? (n.target ? html`<a class="btn" href=${n.target}>${n.label}</a>` : html`<p><strong>${n.label}</strong></p>`)
         : n.target ? html`<a class="btn primary" href=${n.target}>${n.label}</a>`
         : html`<button type="button" class="btn primary" onClick=${() => onPick(n)}>${n.label}</button>`}
-      ${n.text ? html`<p class="small">${n.text}</p>` : null}</div>` : null}
+      ${n.text ? (n.kind === 'planner' || n.id === 'use_suggestion' ? html`<details class="cmp-why"><summary>Why this task?</summary><p class="small">${n.text}</p></details>` : html`<p class="small">${n.text}</p>`) : null}</div>` : null}
     ${snap.context.state === 'ambiguous' ? html`<ul class="cmp-cands">${snap.context.candidates.map((c) => html`<li key=${c.workflow}>
       <button type="button" class="btn" onClick=${() => onPick({ ticket: c.ticket, workflow: c.workflow })}>${c.ticket} · ${stageLabel(c.stage)} · ${c.repository}</button>
       <span class="muted small"> ${c.evidence}</span></li>`)}</ul>` : null}
     ${snap.focus ? html`<ul class="cmp-facts">${snap.focus.facts.map((f, i) => html`<li key=${i}>${f}</li>`)}</ul>` : null}
-    <details class="more"><summary>Sources: ${sourceSummary(snap.sources)}</summary><${SourceList} sources=${snap.sources} /></details>
-    <section class="cmp-att" aria-labelledby="cmp-att-h"><h3 id="cmp-att-h">Updates</h3>
-      <p class="small">${att.total ? plural(att.total, 'active alert') + ' across your tasks.' : 'No active recorded alerts.'} <a href="#/companion?view=updates">Open Updates</a></p></section>
+    <details class="more"><summary>Data sources</summary><p class="small">${sourceSummary(snap.sources)}</p><${SourceList} sources=${snap.sources} /></details>
+
   </section>`;
 }
 
@@ -269,11 +267,12 @@ function Updates({ params, get, act, busy, revoke, refreshSeq, onBack }) {
 
 // ------------------------------------------------------------------ Daily Planner
 function Planner({ data, sel, onSelect, onMore, onGroup, group, filter, setFilter, busy }) {
+  const [limit, setLimit] = useState(8);
   if (!data) return html`<${Skeleton} lines=${6} />`;
   const f = filter.trim().toLowerCase();
   const items = data.items.filter((c) => !f || [c.ticket, c.title || '', ...c.attempts.map(a => a.repository)].join(' ').toLowerCase().includes(f));
   const groups = [];
-  items.forEach((c) => { let g = groups.find((x) => x.id === c.group); if (!g) { g = { id: c.group, label: c.group_label, items: [] }; groups.push(g); } g.items.push(c); });
+  items.slice(0, limit).forEach((c) => { let g = groups.find((x) => x.id === c.group); if (!g) { g = { id: c.group, label: c.group_label, items: [] }; groups.push(g); } g.items.push(c); });
   return html`<section class="sec cmp-planner" aria-labelledby="cmp-planner-h">
     <div class="sec-head"><h2 id="cmp-planner-h">Daily Planner</h2><p class="sub">${data.scope}</p></div>
     <div class="cmp-filters">
@@ -288,7 +287,7 @@ function Planner({ data, sel, onSelect, onMore, onGroup, group, filter, setFilte
       <ul class="cmp-cards">${g.items.map((c) => html`<li key=${c.ticket} class=${'cmp-card' + (sel.ticket === c.ticket ? ' on' : '')}>
         <button type="button" class="btn quiet cmp-pick" aria-current=${sel.ticket === c.ticket ? 'true' : null} onClick=${() => onSelect(c)}>
           <span class="tkey">${c.ticket}</span> <span class="cmp-title">${c.title || 'Untitled task'}</span></button>
-        <p class="small muted">Priority ${c.priority}${c.jira_status ? ' · ' + c.jira_status : ''}${c.blockers.length ? html` · <strong>${plural(c.blockers.length, 'blocker')}</strong>` : null}</p>
+        <p class="small muted">${[c.priority && c.priority !== 'Unavailable' ? 'Priority ' + c.priority : '', c.jira_status !== 'Unavailable' && c.jira_status].filter(Boolean).join(' · ')}${c.blockers.length ? html` <strong>${plural(c.blockers.length, 'blocker')}</strong>` : null}</p>
         <details class="more cmp-task-details"><summary>Task details</summary>
         <p class="small">${c.action} · ${stageLabel(c.stage)}</p>
         <p class="small muted">${c.why}</p>
@@ -297,7 +296,8 @@ function Planner({ data, sel, onSelect, onMore, onGroup, group, filter, setFilte
           <button type="button" class="btn" onClick=${() => onSelect(c, a.workflow)}>Attempt in ${a.repository} · ${stageLabel(a.stage)}</button></li>`)}</ul>` : null}
         ${c.reconstruction ? html`<p class="small">${c.reconstruction}</p>` : null}</details></li>`)}</ul></section>`)}
     <div class="btnline">
-      ${data.more ? html`<button type="button" class="btn" disabled=${busy} onClick=${onMore}>More tasks</button>` : null}
+      ${items.length > limit ? html`<button type="button" class="btn" onClick=${() => setLimit(limit + 8)}>Show more tasks (${items.length - limit})</button>`
+        : data.more ? html`<button type="button" class="btn" disabled=${busy} onClick=${() => { setLimit(limit + 8); onMore(); }}>More tasks</button>` : null}
       ${group !== 'completed' && data.completed.count ? html`<button type="button" class="btn quiet" onClick=${() => onGroup('completed')}>Show completed (${data.completed.count})</button>` : null}</div>
   </section>`;
 }
@@ -861,12 +861,12 @@ function ResumeTab({ d, changes, moreChanges, act, busy, goTab, form, setForm, d
       ${blocking.map((r) => html`<p key=${r.state}><${Status} kind="warn">${r.label}</${Status}> ${r.reason} <span class="small">${r.action}</span></p>`)}
       ${primary}</section>
     <section class="sec" aria-labelledby="cmp-st-h" data-section="context"><h3 id="cmp-st-h">Where it stands</h3>
-      <dl class="kv"><dt>Approved plan</dt><dd>${d.approved_label}</dd><dt>Last session</dt><dd>${d.last_session || 'None recorded'}</dd>
+      <details class="more cmp-checkpoint" open=${section === "context" || !!blocking.length || !!(d.ci || []).length}><summary>Plan, checkpoint and working tree</summary><dl class="kv"><dt>Approved plan</dt><dd>${d.approved_label}</dd><dt>Last session</dt><dd>${d.last_session || 'None recorded'}</dd>
         <dt>Last checkpoint</dt><dd>${fmtTs(d.last_checkpoint)} (revision ${d.revision})</dd>
         <dt>Working tree</dt><dd>${d.context.reason}${d.context.head ? ' · HEAD ' + d.context.head.slice(0, 12) : ''}${d.context.branch ? ' · ' + d.context.branch : ''}</dd>
         <dt>Steps</dt><dd>${(d.progress.completed || []).length} completed · ${(d.progress.pending || []).length} pending · ${(d.progress.uncertain || []).length} uncertain${(d.progress.revalidate || []).length ? ' · ' + d.progress.revalidate.length + ' to revalidate' : ''}</dd>
         ${(d.ci || []).length ? html`<dt>CI checks</dt><dd>${d.ci.map((c) => html`<span class="cmp-ci" key=${c.pr}>${c.text}</span>`)}</dd>` : null}</dl>
-      <${Measures} m=${d.measures} />
+      </details><${Measures} m=${d.measures} />
       ${d.rollup && d.rollup.total > 1 ? html`<p class="small">${d.rollup.label}</p>` : null}</section>
     <section class="sec" aria-labelledby="cmp-cg-h" data-section="changes"><div class="sec-head"><h3 id="cmp-cg-h">Since your last review</h3><p class="sub">${changes ? changes.label : ''}</p></div>
       ${changes && changes.items.length ? html`<ul class="cmp-changes">${changes.items.map((c) => html`<li key=${c.id}>${cap(c.change)} ${c.kind}: ${c.label} <span class="muted small">${c.provenance} · ${c.observed_at ? fmtTs(c.observed_at) : 'time unknown'}${c.state !== 'available' ? ' · ' + c.state : ''}</span></li>`)}</ul>` : null}
@@ -996,6 +996,7 @@ function StageGuide({ d, rev, ho, goTab }) {
 // changes them without a history entry. embedded: inside a ticket's Plan & verify tab, for that ticket only (no
 // planner, no Updates; the view defaults to the one the task's stage is decided in).
 function TaskWorkspace({ P, set, embedded, ticketKey }) {
+  const [loadedTab, setLoadedTab] = useState('');
   const [snap, setSnap] = useState(null), [plan, setPlan] = useState(null), [group, setGroup] = useState('all'), [filter, setFilter] = useState('');
   const [d, setD] = useState(null), [rev, setRev] = useState(null), [jobs, setJobs] = useState(null), [changes, setChanges] = useState(null);
   const [ver, setVer] = useState(null), [ho, setHo] = useState(null), [db, setDb] = useState(null), [dr, setDr] = useState(null);
@@ -1017,6 +1018,8 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
   const deep = useRef(embedded ? !!P.section : !updates && !!(P.w || P.ticket || view)), landed = useRef('');
   const sel = { ticket: embedded ? ticketKey : P.ticket || '', workflow: P.w || '', another: newAttempt };
   selRef.current = sel;
+  const plannerOpen = useRef(false);
+  plannerOpen.current = showPlanner;
   planRef.current = plan;
   groupRef.current = group;
   dbRef.current = { flow: P.flow || '', investigation: P.investigation || '' };
@@ -1054,11 +1057,25 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
   const keepPages = (explicit, w) => (cur, next) => (!explicit && cur && cur._w === w && cur.pages > 1 ? cur : Object.assign({}, next, { _w: w, pages: 1 }));
   async function loadTask(w, n, explicit) {
     const dbSel = dbRef.current;
-    const ws = await Promise.all([get(url('detail', w)), get(url('review', w)), get(url('jobs', w)), get(url('changes', w)),
-      get(url('verification', w)), get(url('handoff', w)), get(url('drafts', w, dbSel.flow || dbSel.investigation))]);
+    // The guide embedded in a ticket also uses review and handoff. Standalone tabs read only their own data.
+    const detail = get(url('detail', w));
+    const active = TAB_IDS.includes(view) ? view : embedded ? stageView((await detail).stage) : 'resume';
+    if (n !== token.current) return;
+    const [task, review, job, delta, ledger, handoff, drafts] = await Promise.all([
+      detail,
+      embedded || active === 'review' || active === 'plan' ? get(url('review', w)) : null,
+      active === 'plan' ? get(url('jobs', w)) : null,
+      active === 'resume' ? get(url('changes', w)) : null,
+      active === 'verify' ? get(url('verification', w)) : null,
+      embedded || active === 'handoff' ? get(url('handoff', w)) : null,
+      active === 'handoff' ? get(url('drafts', w, dbSel.flow || dbSel.investigation)) : null,
+    ]);
     if (n !== token.current || selRef.current.workflow !== w) return;
     const keep = keepPages(explicit, w);
-    setD(ws[0]); setRev(ws[1]); setJobs(ws[2]); setChanges((cur) => keep(cur, ws[3])); setVer((cur) => keep(cur, ws[4])); setHo(ws[5]); setDr(ws[6]);
+    setD(task); setRev(review); setJobs(job); setHo(handoff); setDr(drafts);
+    if (delta) setChanges(cur => keep(cur, delta));
+    if (ledger) setVer(cur => keep(cur, ledger));
+    setLoadedTab(active);
   }
   // -> true (read), false (failed; earlier sections stay), null (superseded or revoked). Reads only: never a write.
   async function load(quiet, explicit) {
@@ -1073,12 +1090,12 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
         return true;
       }
       const shown = planRef.current, g = groupRef.current;
-      if (!embedded && (explicit || !shown || !shown.pages || shown.pages === 1)) {  // a paged-in planner is kept until an explicit refresh
+      if (!embedded && !updates && (!s.workflow || plannerOpen.current) && (explicit || !shown || !shown.pages || shown.pages === 1)) {  // a paged-in planner is kept until an explicit refresh
         const pl = await get(url('planner', '', g === 'all' ? '' : g));
         if (n !== token.current) return null;
         setPlan(Object.assign({}, pl, { pages: 1 }));
       }
-      if (s.workflow) await loadTask(s.workflow, n, explicit);
+      if (s.workflow && !updates) await loadTask(s.workflow, n, explicit);
       const dbSel = dbRef.current;
       if (dbSel.flow || dbSel.investigation) {
         const x = await get(url('database', '', dbSel.flow || dbSel.investigation));
@@ -1105,11 +1122,23 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
     } finally { refreshing.current = false; }
   }
   useEffect(() => { if (!embedded) document.title = 'Companion · Chitragupta'; }, []);
-  useEffect(() => { token.current += 1; load(false); }, [wid, sel.ticket, group]);
+  useEffect(() => { token.current += 1; load(false); }, [wid, sel.ticket, group, view]);
   useEffect(() => {
     const t = setInterval(() => { if (document.visibilityState === 'visible') load(true); }, POLL_MS);
     return () => { clearInterval(t); token.current += 1; };
-  }, [wid, sel.ticket, group]);
+  }, [wid, sel.ticket, group, view]);
+  // Opening the task chooser must not reload the task or discard its draft.
+  useEffect(() => {
+    if (!showPlanner || !wid || updates || embedded || planRef.current) return;
+    let live = true;
+    get(url('planner', '', group === 'all' ? '' : group)).then(pl => {
+      if (live && group === groupRef.current) setPlan({ ...pl, pages: 1 });
+    }, e => {
+      if (!live || e.revoked) return;
+      if (e.status === 403) revoke(); else say(e.message);
+    });
+    return () => { live = false; };
+  }, [showPlanner]);
   // Scroll and focus survive a full reload of the same address: kept when the page goes away, put back once.
   useEffect(() => {
     const keep = () => {
@@ -1155,7 +1184,7 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
     const panel = document.getElementById('cmp-panel');
     if (!panel) return;
     const el = sec ? panel.querySelector('[data-section="' + sec + '"]') : null;
-    if (sec && !el && (!rev || !jobs || !ver || !ho || !dr || !changes)) return;  // its data is still loading
+    if (loadedTab !== tab) return;  // this tab's detail is still loading
     landed.current = key; deep.current = false;
     let target = el ? (el.matches('[data-focus]') ? el : el.querySelector('[data-focus]') || el.querySelector('summary, h3, h4') || el)
       : document.getElementById('cmp-task-h');
@@ -1222,7 +1251,7 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
     : ctx.workflow ? [{ workflow: ctx.workflow, ticket: ctx.ticket, repository: (snap.workflow_context || {}).repository, stage: (snap.workflow_context || {}).stage }] : [];
   // A task or the new-task form is open: the planner waits behind "Change task" (the attempt chooser keeps it).
   const taskOpen = !updates && (!!wid || (!!sel.ticket && ctxReady && !choose));
-  const sideShown = !taskOpen || showPlanner;
+  const sideShown = !updates && (!taskOpen || showPlanner);
   const activeAlerts = snap && snap.attention_summary ? snap.attention_summary.total : 0;
   const jev = (snap && snap.capabilities && snap.capabilities.jev) || (rev && rev.capabilities && rev.capabilities.jev) || null;
   const otherTicket = embedded && d && wid && d.ticket !== ticketKey;
@@ -1237,7 +1266,6 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
         another=${newAttempt} used=${existing.map((c) => c.repository).filter(Boolean)} onReady=${landForm} confirmLabel=${embedded ? 'Confirm requirements' : ''} />
       ${newAttempt ? html`<${Existing} ticket=${sel.ticket} list=${existing} onPick=${(c) => select({ ticket: sel.ticket }, c.workflow)} />` : null}` : null}
     ${!updates && !wid && sel.ticket && (!ctxReady || (ctx.workflow && !choose && !newAttempt)) ? html`<${Skeleton} lines=${4} />` : null}
-    ${!updates && !wid && !sel.ticket ? html`<${Empty} title="Select a task from the Daily Planner">Selecting only changes what you look at; nothing is generated or started.</${Empty}>` : null}
     ${!updates && wid && !d ? html`<${Skeleton} lines=${6} />` : null}
     ${otherTicket ? html`<p class="small" role="status"><${Status} kind="warn">That task belongs to ${d.ticket}</${Status}> <a href=${'#/tickets/' + encodeURIComponent(d.ticket) + '?tab=plan&w=' + encodeURIComponent(wid)}>Open it on ${d.ticket}</a></p>` : null}
     ${!updates && d && !otherTicket ? html`${embedded ? html`<${StageGuide} d=${d} rev=${rev} ho=${ho} goTab=${goTab} />` : null}
@@ -1246,6 +1274,7 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
       ${Object.keys(d.overlays).length ? html`<p>${Object.entries(d.overlays).map((kv) => html`<${Status} key=${kv[0]} kind="warn">${kv[1].reason}</${Status}>`)}</p>` : null}
       <${Tabs} tabs=${TABS} active=${tab} onChange=${(id) => goTab(id)} label="Task views" idBase="cmp" />
       <${TabPanel} idBase="cmp" active=${tab}>
+        ${loadedTab !== tab ? html`<${Skeleton} lines=${4} />` : html`
         ${tab === 'resume' ? html`<${ResumeTab} d=${d} changes=${changes} moreChanges=${moreChanges} act=${act} busy=${busy} goTab=${goTab} form=${form('resume')} setForm=${setForm('resume')} db=${db} section=${section} />` : null}
         ${tab === 'plan' ? html`<${PlanTab} d=${d} jobs=${jobs} rev=${rev} act=${act} busy=${busy} draft=${draft} setDraft=${setDraft} revoke=${revoke} gen=${gen} say=${say}
           goTab=${goTab} form=${form('plan')} setForm=${setForm('plan')} reqForm=${form('requirements')} setReqForm=${setForm('requirements')} section=${section} conflict=${conflict} />` : null}
@@ -1253,6 +1282,7 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
         ${tab === 'verify' ? html`<${VerifyTab} d=${d} ver=${ver} act=${act} busy=${busy} more=${moreLedger} form=${form('observe')} setForm=${setForm('observe')} section=${section} />` : null}
         ${tab === 'handoff' ? html`<${HandoffTab} d=${d} ho=${ho} act=${act} busy=${busy} say=${say} revoke=${revoke} gen=${gen} embedded=${embedded} conflict=${conflict}
           dr=${dr} form=${form('drafts')} setForm=${setForm('drafts')} dbKey=${dbRef.current.flow || dbRef.current.investigation} />` : null}
+        `}
       </${TabPanel}></section>` : null}`;
   if (embedded) {
     return html`<div class="cmp-embed">
@@ -1263,19 +1293,20 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
       <div class="cmp-main">${main}</div></div>`;
   }
   return html`
-    <${PageHead} title="Companion" sub="Your tasks, plans and recorded evidence">
-      <a class="btn quiet" href="#/companion?view=updates" aria-current=${updates ? 'page' : null}>Updates${activeAlerts ? ' (' + activeAlerts + ')' : ''}</a>
+    <${PageHead} title="Companion">
+      ${updates ? html`<a class="btn" href="#/companion">Daily Planner</a>`
+        : html`<a class="btn quiet" href="#/companion?view=updates">Updates${activeAlerts ? ' (' + activeAlerts + ')' : ''}</a>`}
       <button type="button" class="btn" disabled=${busy} onClick=${refresh}>Refresh saved data</button></${PageHead}>
     ${status}
-    ${taskOpen ? html`<div class="cmp-taskbar"><p class="small">${d && wid ? 'Viewing ' + d.ticket + ' · ' + d.repository : 'Viewing ' + (sel.ticket || 'a task')}. Changing the task only changes what you look at.</p>
+    ${taskOpen ? html`<div class="cmp-taskbar"><p class="small">${d && wid ? 'Viewing ' + d.ticket + ' · ' + d.repository : 'Viewing ' + (sel.ticket || 'a task')}</p>
       <button type="button" class="btn quiet" aria-expanded=${showPlanner ? 'true' : 'false'} aria-controls="cmp-side" onClick=${() => setShowPlanner(!showPlanner)}>${showPlanner ? 'Hide task list' : 'Change task'}</button></div>` : null}
-    <div class=${'cmp-layout' + (sideShown ? '' : ' solo')}>
+    <div class=${'cmp-layout' + (sideShown && (taskOpen || sel.ticket) ? '' : ' solo')}>
       <div class="cmp-side" id="cmp-side" hidden=${!sideShown}>
         <${Focus} snap=${snap} onPick=${pick} selected=${wid} act=${act} busy=${busy} />
         <${Planner} data=${plan} sel=${sel} onSelect=${select} onMore=${more} busy=${busy}
           onGroup=${(g) => { setPlan(null); setGroup(g); }} group=${group} filter=${filter} setFilter=${setFilter} />
       </div>
-      <div class="cmp-main">
+      <div class="cmp-main" hidden=${!updates && !wid && !sel.ticket}>
         ${updates ? html`<${Updates} key=${(P.filter_ticket || '') + '|' + (P.alert || '')} params=${P} get=${get} act=${act} busy=${busy} revoke=${revoke} refreshSeq=${refreshSeq}
             onBack=${wid || sel.ticket ? () => set({ view: '', alert: '', filter_ticket: '' }) : null} />
           <${SourceStatus} snap=${snap} />` : null}

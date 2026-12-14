@@ -79,12 +79,12 @@ class Page(unittest.TestCase):
         self.assertRegex(read("lib/shell.js"), r"\{ id: 'graph', label: 'Evidence graph', icon: '\w+', key: 'v' \}")
         main = read("main.js")
         # loaded when its page opens (lazyPage), so Today never downloads it
-        self.assertIn("const GraphPage = lazyPage(() => import('./pages/graph.js'), 'GraphPage');", main)
+        self.assertIn("const GraphPage = lazyPage(() => import('./pages/graph.js'), 'GraphPage', ['graph', 'knowledge']);", main)
         self.assertIn("case 'graph': return html`<${GraphPage} route=${r} />`;", main)
         self.assertIn("['g then v', 'Evidence graph']", main)
         primary = re.search(r"const primary = \[([^\]]*)\]", main).group(1)
         self.assertNotIn("graph", primary)   # More menu, not the primary navigation
-        self.assertIn('<link rel="stylesheet" href="/app/graph.css">', read("index.html"))
+        self.assertNotIn('<link rel="stylesheet" href="/app/graph.css">', read("index.html"))
         self.assertIn("/app/pages/graph.js", export._STUBBED)   # an export shows only the ticket page
 
     def test_reads_only_through_api_and_never_off_the_machine(self):

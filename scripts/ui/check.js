@@ -448,6 +448,7 @@ async function launch() {
   await page.route('**/api/tickets/ABC-1002', r => r.fulfill({ json: briefTicket }));
   await page.goto(base + '#/tickets/ABC-1002');
   await page.reload();
+  if (!await page.locator('.ticket-brief[open]').count()) await page.locator('.ticket-brief > summary').click();
   await page.locator('article.brief').waitFor();
   check(await page.locator('.ticket-summary').count() === 0 && (await page.locator('article.brief').innerText()).includes('The reservation was never released.'),
     'generated brief leads without the legacy model summary');
@@ -456,6 +457,7 @@ async function launch() {
     cites: briefTicket.findings.slice(0, 1).map(i => i.id) }] });
   await page.setViewportSize({ width: 390, height: 1000 });
   await page.reload();
+  if (!await page.locator('.ticket-brief[open]').count()) await page.locator('.ticket-brief > summary').click();
   await page.locator('.full-brief > summary').click();
   await page.locator('#b-proposed').waitFor();
   check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),

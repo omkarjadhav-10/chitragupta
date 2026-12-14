@@ -6,7 +6,7 @@
 import { useEffect } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, setParams, fmtDay, monthName, plural, isoDay, addDays } from '../lib/core.js';
-import { Load, PageHead, CopyButton, Markdown } from '../lib/ui.js';
+import { Load, PageHead, CopyButton, Markdown, Reveal } from '../lib/ui.js';
 import { weekStart } from './timesheet.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
@@ -16,7 +16,7 @@ const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 function Wins({ day }) {
   const res = useApi('/api/progress/wins' + (day ? '?date=' + day : ''));
   return html`<section class="sec" aria-labelledby="sec-wins"><div class="sec-head"><h2 id="sec-wins">Weekly wins</h2>
-      <p class="sub">${res.data ? fmtDay(res.data.start, true) + ' to ' + fmtDay(res.data.end, true) + '' : 'This week'}</p>
+      <p class="sub">${res.data ? fmtDay(res.data.start, true) + ' to ' + fmtDay(res.data.end, true) : 'This week'}</p>
       <span class="grow"></span>${res.data ? html`<${CopyButton} text=${res.data.copy_text} label="Copy the summary" what="the weekly wins (emails and ids left out)" />` : null}</div>
     <${Load} res=${res} lines=${4}>${(w) => html`<div class="pwins"><${Markdown} text=${w.markdown} /></div>`}</${Load}></section>`;
 }
@@ -25,9 +25,7 @@ function Wins({ day }) {
 // calendar with the hours and leave; History keeps a link to it, and ?month= still names the month it opens.
 function CalendarMoved({ ym }) {
   const to = '#/worklog?view=month&month=' + ym + '&measure=activity';
-  return html`<section class="sec" aria-labelledby="sec-cal"><div class="sec-head"><h2 id="sec-cal">Activity calendar</h2><p class="sub">${monthName(ym)}</p></div>
-    <p class="small">The month calendar is on the Worklog: hours against each day's target, leave and holidays, the days that need review, and commits and PRs per day. Each day opens its entries.</p>
-    <p class="small pagelink"><a href=${to}>Open ${monthName(ym)} in the Worklog <span aria-hidden="true">›</span></a></p></section>`;
+  return html`<p class="related-links"><a href=${to}>Activity calendar · ${monthName(ym)}</a></p>`;
 }
 
 function Records() {
@@ -57,9 +55,13 @@ export function HistoryPage({ route }) {
     return () => pageKeys.set({});
   }, [day]);
   return html`<${Desk} className="history-desk">
-    <${PageHead} title="History" sub="Weekly wins and personal records" />
+    <${PageHead} title="History">
+      <button class="btn" onClick=${() => setParams({ date: addDays(weekStart(day || today), -7), month: '' })}>Previous week</button>
+      ${day && weekStart(day) !== weekStart(today) ? html`<button class="btn" onClick=${() => setParams({ date: '', month: '' })}>This week</button>
+        <button class="btn" onClick=${() => setParams({ date: addDays(weekStart(day), 7), month: '' })}>Next week</button>` : null}
+    </${PageHead}>
     <${Wins} day=${day} />
-    <${Records} />
+    <${Reveal} label="Personal records" className="history-records"><${Records} /></${Reveal}>
     <${CalendarMoved} ym=${ym} />
   </${Desk}>`;
 }

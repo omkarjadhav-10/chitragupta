@@ -172,12 +172,15 @@ function PerTicketFold({ open, period, summary }) {
 
 // The days that need review in a month or week (see reviewOf), newest first, each opening its entries.
 function NeedsReview({ days, today, dayHref, period }) {
+  const [expanded, setExpanded] = useState(false);
   const list = days.filter((d) => reviewOf(d, today)).sort((a, b) => (a.date < b.date ? 1 : -1));
   return html`<section class="sec wl-review" aria-labelledby="sec-review"><div class="sec-head"><h2 id="sec-review">Needs review</h2>
       <p class="sub">${list.length ? plural(list.length, 'working day') + ' this ' + period : 'Past working days with missing or partial time'}</p></div>
-    ${list.length ? html`<ul class="rlist">${list.map((d) => { const rv = REVIEW[reviewOf(d, today)]; return html`<li key=${d.date}><a href=${dayHref(d.date)}>
-      <span class="sw"></span><span><span class="k">${fmtDay(d.date, true)}</span><span class="t"><b class="rv-sym" aria-hidden="true">${rv.sym}</b> ${rv.word}: ${rv.long}</span></span>
-      <span class="m">${d.minutes ? fmtMin(d.minutes) : '—'}</span></a></li>`; })}</ul>`
+    ${list.length ? html`<ul class="rlist">${(expanded ? list : list.slice(0, 3)).map((d) => { const rv = REVIEW[reviewOf(d, today)]; return html`<li key=${d.date}><a href=${dayHref(d.date)}>
+      <span class="sw"></span><span><span class="k">${fmtDay(d.date, true)}</span><span class="t"><b class="rv-sym" aria-hidden="true">${rv.sym}</b> ${rv.word}<span class="sr">: ${rv.long}</span></span></span>
+      <span class="m">${d.minutes ? fmtMin(d.minutes) : '—'}</span></a></li>`; })}</ul>
+      ${list.length > 3 ? html`<button class="btn quiet" aria-expanded=${String(expanded)} onClick=${() => setExpanded(!expanded)}>
+        ${expanded ? 'Show fewer days' : 'Review all ' + list.length + ' days'}</button>` : null}`
       : html`<p class="muted small">No past working day this ${period} is missing time or under three quarters of its target.</p>`}</section>`;
 }
 
@@ -252,7 +255,7 @@ export function TimesheetMonth({ route, ym, dayHref, selHref }) {
       <${Load} res=${res} lines=${8}>${() => html`<div class="two month-layout">
         <section class="sec" aria-labelledby="sec-heat"><div class="sec-head"><h2 id="sec-heat">Month</h2><p class="sub">Darker means closer to the day's target</p></div><${Heatmap} ym=${ym} days=${days} sel=${sel} /></section>
         <div><section class="sec" aria-labelledby="sec-sel"><h2 id="sec-sel" class="sr">Selected day</h2><${DayPanel} d=${days.find((d) => d.date === sel)} /></section>
-          <section class="sec" aria-labelledby="sec-wk"><div class="sec-head"><h2 id="sec-wk">Weeks</h2><p class="sub">Bar is recorded time; the line is the target</p></div><${WeekBars} days=${days} /></section></div></div>`}</${Load}>
+          <details class="more weekly-bars"><summary>Weekly totals</summary><section class="sec" aria-labelledby="sec-wk"><div class="sec-head"><h2 id="sec-wk">Weeks</h2><p class="sub">Bar is recorded time; the line is the target</p></div><${WeekBars} days=${days} /></section></details></div></div>`}</${Load}>
       <details class="more month-notes"><summary>Month totals and days off</summary>${rail}</details>
       ${perTicket}`;
   }
@@ -260,15 +263,15 @@ export function TimesheetMonth({ route, ym, dayHref, selHref }) {
     aria-pressed=${measure === v ? 'true' : 'false'} onClick=${() => setParams({ measure: v === 'hours' ? '' : v })}>${l}</button>`)}</div>`;
   return html`
     <div class="day-total"><div><span class="total-label">Recorded time</span><span class="tracked-total">${fmtMin(tot.m)}</span><span class="total-target">of ${fmtMin(tot.target)}</span></div>
-      <p>Tracked time and time logged by hand · ${plural(tot.worked, 'day')} with recorded work${res.data ? ' · ' + (tot.review ? plural(tot.review, 'day') + ' to review' : 'no day to review') : ''}</p></div>
+      <p>Including manual time · ${plural(tot.worked, 'day')} with recorded work${res.data ? ' · ' + (tot.review ? plural(tot.review, 'day') + ' to review' : 'no day to review') : ''}</p></div>
     <${Load} res=${res} lines=${8}>${() => html`<div class="two month-layout">
       <section class="sec" aria-labelledby="sec-heat"><div class="sec-head"><h2 id="sec-heat">Month</h2>
           <p class="sub">${measure === 'hours' ? "Darker means closer to the day's target" : 'Commits, PRs and completed tickets per day'}</p><span class="grow"></span>${seg}
           <a class="btn" href=${'/api/timesheet.csv?period=month&key=' + ym} download><${Icon} name="download" size=${16} />Download CSV<span class="sr"> for ${monthName(ym)}</span></a></div>
         ${measure === 'hours' ? html`<${Heatmap} ym=${ym} days=${days} sel=${sel} dayHref=${dayHref} today=${today} />` : html`<${ActivityCalendar} ym=${ym} dayHref=${dayHref} sel=${sel} />`}</section>
       <div>${sel ? html`<section class="sec" aria-labelledby="sec-sel"><h2 id="sec-sel" class="sr">Selected day</h2><${DayPanel} d=${days.find((d) => d.date === sel)} /></section>` : null}
-        <${NeedsReview} days=${days} today=${today} dayHref=${dayHref} period="month" />
-        <section class="sec" aria-labelledby="sec-wk"><div class="sec-head"><h2 id="sec-wk">Weeks</h2><p class="sub">Bar is recorded time; the line is the target</p></div><${WeekBars} days=${days} /></section>
+        <${NeedsReview} key=${ym} days=${days} today=${today} dayHref=${dayHref} period="month" />
+        <details class="more weekly-bars"><summary>Weekly totals</summary><section class="sec" aria-labelledby="sec-wk"><div class="sec-head"><h2 id="sec-wk">Weeks</h2><p class="sub">Bar is recorded time; the line is the target</p></div><${WeekBars} days=${days} /></section></details>
         <${HistoryLink} date="" /></div></div>`}</${Load}>
     <details class="more month-notes"><summary>Month totals and days off</summary>${rail}</details>
     <${PerTicketFold} open=${ptOpen} period=${route.params.period === 'month' ? 'month' : 'week'} summary="Hours per ticket, by week or month" />`;
@@ -330,7 +333,7 @@ export function TimesheetWeek({ route, start, dayHref }) {
   const perTicket = html`<${PerTicket} period=${route.params.period === 'month' ? 'month' : 'week'} />`;
   return html`
     <div class="day-total"><div>${dayHref ? html`<span class="total-label">Recorded time</span>` : null}<span class="tracked-total">${fmtMin(tot.m)}</span><span class="total-target">of ${fmtMin(tot.target)}</span></div>
-      <p>${dayHref ? 'Tracked time and time logged by hand · ' : ''}${plural(tot.worked, 'day')} with recorded work · ${isoWeek(start).replace('-W', ' week ')}${dayHref && res.data ? ' · ' + (tot.review ? plural(tot.review, 'day') + ' to review' : 'no day to review') : ''}</p></div>
+      <p>${dayHref ? 'Including manual time · ' : ''}${plural(tot.worked, 'day')} with recorded work · ${isoWeek(start).replace('-W', ' week ')}${dayHref && res.data ? ' · ' + (tot.review ? plural(tot.review, 'day') + ' to review' : 'no day to review') : ''}</p></div>
     <${Load} res=${res} lines=${6}>${(c) => html`<div class="two month-layout">
       <section class="sec" aria-labelledby="sec-wdays"><div class="sec-head"><h2 id="sec-wdays">Days</h2><p class="sub">${dayHref ? 'Select a day to open its entries' : 'Select a day to see its tickets or mark it'}</p></div>
         <ul class="week-days">${days.map(row)}</ul>
@@ -338,7 +341,7 @@ export function TimesheetWeek({ route, start, dayHref }) {
       <div>${!dayHref || sel ? html`<section class="sec" aria-labelledby="sec-sel"><h2 id="sec-sel" class="sr">Selected day</h2><${DayPanel} d=${days.find((d) => d.date === sel)} /></section>` : null}
         <section class="sec" aria-labelledby="sec-wk"><div class="sec-head"><h2 id="sec-wk">The week</h2><p class="sub">Bar is recorded time; the line is the target</p></div><${WeekBars} days=${days} /></section>
         ${dayHref ? html`<${HistoryLink} date=${start} />` : null}</div></div>
-      ${dayHref ? html`<${WeekTickets} days=${days} titles=${c.titles} start=${start} dayHref=${dayHref} />` : null}`}</${Load}>
+      ${dayHref ? html`<details class="more week-breakdown"><summary>This week by ticket · Download CSV</summary><${WeekTickets} days=${days} titles=${c.titles} start=${start} dayHref=${dayHref} /></details>` : null}`}</${Load}>
     ${dayHref ? html`<${PerTicketFold} open=${ptOpen} period=${route.params.period === 'month' ? 'month' : 'week'} summary="Hours per ticket, every week or month" />` : perTicket}`;
 }
 

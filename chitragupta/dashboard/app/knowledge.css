@@ -48,3 +48,13 @@
   .kn-neighbors::before { top: 0; left: var(--s3); width: 1px; height: var(--s3); }
   .kn-neighbors li:first-child::before { top: 0; }
 }
+
+/* Keep the path and ticket links readable without sideways scrolling. */
+@media (max-width: 680px) {
+  .api-catalog .dt, .api-catalog thead, .api-catalog tbody { display: block; }
+  .api-catalog thead tr { display: flex; flex-wrap: wrap; background: var(--sunk); }
+  .api-catalog .dt th { font-size: 12px; padding: 5px 8px; }
+  .api-catalog tbody tr:not(.spacer) { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 6px 12px; padding: 14px; border-top: 1px solid var(--rule); }
+  .api-catalog .dt td { padding: 0; border: none; min-width: 0; overflow-wrap: anywhere; }
+  .api-catalog td:nth-child(n+3) { grid-column: 1 / -1; }
+}

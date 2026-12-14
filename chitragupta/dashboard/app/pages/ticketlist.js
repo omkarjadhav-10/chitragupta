@@ -5,7 +5,14 @@ import { html } from '../lib/html.js';
 import { useApi, fmtMin, fmtDay, setParams, plural, isoDay, notYours } from '../lib/core.js';
 import { Icon, Status, Empty, Load, PageHead, Chip, DataTable } from '../lib/ui.js';
 import { Desk, pageKeys } from '../lib/shell.js';
-import { StatusChips } from './tickets.js';
+
+// The Jira status and the status inferred from the work, each labelled; never one passed off as the other.
+function StatusChips({ t }) {
+  const js = t.jira_status, inf = t.status_inferred;
+  if (!js && !inf) return t.status ? html`<${Chip} title="Status">${t.status}</${Chip}>` : null;
+  return html`${js ? html`<${Chip} title="Jira status">Jira: ${js}</${Chip}>` : null}
+    ${inf ? html`<${Chip} title="Inferred from the recorded work at day close">Inferred: ${inf}</${Chip}>` : null}`;
+}
 
 // ------------------------------------------------------------------ list
 // Each row: the title with its smaller key, then the checkpoint or blocker, then the next action (the Daily Planner's
@@ -42,14 +49,15 @@ function Ownership({ o, scope }) {
   // a ticket that is listed although it is no longer yours says why it is still here
   const why = o && (o.state === 'reassigned' || o.state === 'other' || (scope && scope.basis === 'context')) && scope && scope.reason;
   if (!label && !why) return null;
-  return html`<div class="muted small" title=${(o && o.reason) || ''}>${label || ''}${why ? html`${label ? ' · ' : ''}Included because ${why}` : null}</div>`;
+  if (why) return html`<details class="tk-why"><summary>${label || 'Included as context'}</summary>${why}</details>`;
+  return html`<div class="muted small" title=${o.reason || ''}>${label}</div>`;
 }
 function counts(list, f) {
   const m = {};
   list.forEach((t) => [].concat(f(t)).forEach((v) => { m[v] = (m[v] || 0) + 1; }));
   return Object.keys(m).sort((a, b) => m[b] - m[a] || a.localeCompare(b)).map((k) => [k, m[k]]);
 }
-const EXTRA_COLUMNS = ['requests', 'findings', 'key'];
+const EXTRA_COLUMNS = ['requests', 'findings', 'key', 'minutes', 'status'];
 const CLEAR = { q: '', status: '', repo: '', alerts: '', since: '', mine: '', stage: '' };
 function TicketFilters({ list, p, groups }) {
   const statuses = counts(list, (t) => t.status || 'No status');
@@ -82,13 +90,13 @@ function rememberList(key) {
   keepList({ hash: location.hash, y: window.scrollY, inner: wrap ? wrap.scrollTop : 0, key });
 }
 // The checkpoint or blocker: the task's blocker or stage first, then delivery alerts, then the Jira status.
-function Checkpoint({ t, c }) {
+function Checkpoint({ t, c, extra }) {
   const blockers = (c && c.blockers) || [];
   const al = t.alerts || [];
   return html`<div class="tk-cp">
     ${blockers.length ? html`<${Status} kind="warn">Blocked</${Status}> <span>${blockers[0]}</span>`
       : c && (c.attempts || []).length ? html`<span class="tk-task">Task · ${c.group_label}</span>${c.attempts.length > 1 ? html` <span class="muted small">· ${c.attempts.length} attempts</span>` : null}`
-      : al.length ? html`<${Status} kind=${al.some((a) => a.kind === 'lost' || a.kind === 'only-copy') ? 'bad' : 'warn'}>${plural(al.length, 'delivery alert')}</${Status}> <span class="small">${al[0].text}</span>`
+      : al.length ? html`<${Status} kind=${al.some((a) => a.kind === 'lost' || a.kind === 'only-copy') ? 'bad' : 'warn'}>${plural(al.length, 'delivery alert')}</${Status}> <details class="tk-why" open=${extra}><summary>View alert</summary>${al[0].text}</details>`
       : t.status ? html`<${StatusChips} t=${t} />` : html`<span class="muted">No status</span>`}
     ${(t.reminders || []).length ? html`<div><${Chip} icon="release" title=${t.reminders.map((r) => r.text).join(' | ')}>${plural(t.reminders.length, 'reminder')}</${Chip}></div>` : null}</div>`;
 }
@@ -140,11 +148,11 @@ export function TicketsPage({ route }) {
   const cols = [
     { id: 'title', label: 'Title', cls: 'wide', value: (t) => (t.title || t.title_hint || t.key).toLowerCase(), render: (t) => html`<div class="tk-row-h">
         <a class="tk-row-t" data-key=${t.key} href=${'#/tickets/' + encodeURIComponent(t.key)} onClick=${() => rememberList(t.key)}>${t.title || (t.title_hint ? 'hint: ' + t.title_hint : t.key)}</a>
-        ${t.title || t.title_hint ? html`<span class="tk-row-k">${t.key}</span>` : null}${(t.alerts || []).length ? html` <${Icon} name="warn" size=${15} label=${plural(t.alerts.length, 'delivery alert')} />` : null}</div>
-      ${t.tldr ? html`<div class="muted small tk-row-sum">${t.tldr.length > 120 ? t.tldr.slice(0, 117) + '…' : t.tldr}</div>` : null}
-      <${Ownership} o=${t.ownership} scope=${t.scope} />` },
+        ${t.title || t.title_hint ? html`<span class="tk-row-k">${t.key}</span>` : null}${(t.alerts || []).length && cards[t.key] && (cards[t.key].blockers.length || cards[t.key].attempts?.length) ? html` <${Icon} name="warn" size=${15} label=${plural(t.alerts.length, 'delivery alert')} />` : null}</div>
+      ${extra && t.tldr ? html`<div class="muted small tk-row-sum">${t.tldr.length > 120 ? t.tldr.slice(0, 117) + '…' : t.tldr}</div>` : null}
+      ${extra || p.mine || !t.ownership || !t.ownership.current || (t.scope && t.scope.basis === "context") ? html`<${Ownership} o=${t.ownership} scope=${t.scope} />` : null}` },
     { id: 'checkpoint', label: 'Checkpoint', value: (t) => { const c = cards[t.key]; return c && c.blockers.length ? '0' + c.blockers[0] : c ? '1' + c.group_label : '2' + (t.status || ''); },
-      render: (t) => html`<${Checkpoint} t=${t} c=${cards[t.key]} />` },
+      render: (t) => html`<${Checkpoint} extra=${extra} t=${t} c=${cards[t.key]} />` },
     { id: 'next', cls: 'tk-next', label: 'Next action', value: (t) => (cards[t.key] || {}).action || '', render: (t) => html`<${NextStep} t=${t} c=${cards[t.key]} />` },
     { id: 'status', label: 'Jira / repos', hideSm: true, value: (t) => t.status || '', render: (t) => html`${t.status ? html`<${StatusChips} t=${t} />` : html`<span class="muted">No status</span>`}
       ${(t.repos || []).length ? html`<div class="muted small" style="margin-top:4px;overflow-wrap:anywhere">${t.repos.join(', ')}</div>` : null}` },

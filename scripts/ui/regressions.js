@@ -1,5 +1,78 @@
 // Focused browser regressions; also included in the full browser check.
 const cases = {
+  async focusedViews(browser, base, check) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 810 } });
+    const page = await ctx.newPage();
+    const requests = [], errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    page.on('request', req => { const u = new URL(req.url()); requests.push(u.pathname + u.search); });
+    try {
+      await page.goto(base + '#/tickets');
+      await page.locator('.tk-row-t').first().waitFor();
+      check(!requests.includes('/app/pages/tickets.js') && !requests.includes('/api/status'),
+        'a cold list skips ticket detail code and background diagnostics');
+      check(await page.locator('.tk-row-h').evaluateAll(rows => rows.every(r => r.clientWidth > 200)),
+        'phone rows reserve a full line for the title, even with an alert');
+      requests.length = 0;
+      await page.goto(base + '#/tickets/ABC-1001');
+      await page.locator('.tk-resume').waitFor();
+      check(!requests.includes('/api/tickets') && !await page.locator('.ticket-context[open], .ticket-brief[open]').count(),
+        'a ticket starts with its checkpoint and skips the ticket list');
+      await page.locator('.ticket-switcher > summary').click();
+      await page.locator('.ticket-switcher .rlist a').first().waitFor();
+      check(requests.includes('/api/tickets'), 'the switcher reads the list when opened');
+
+      await page.goto(base + '#/graph?ticket=ABC-1001');
+      await page.locator('.egx-req').first().waitFor();
+      check(!requests.some(r => /graph\?view=(trace|changes)/.test(r)), 'graph defers both trace and journal requests');
+      check(await page.locator('.egx-text').first().evaluate(el => el.clientWidth >= 180), 'phone requirements have room for their wording');
+      await page.locator('.egx-history > summary').click();
+      await page.locator('#egx-since').fill('20');
+      await page.locator('.egx-history > summary').click();
+      await page.locator('.egx-history > summary').click();
+      check(await page.locator('#egx-since').inputValue() === '20'
+        && requests.filter(r => r.startsWith('/api/graph?view=changes')).length === 1, 'the journal retains its draft and loads once');
+      await page.locator('.egx-req').first().click();
+      await page.locator('.egx-columns').waitFor();
+      await page.getByRole('button', { name: 'Back to requirements' }).click();
+      check(!await page.locator('.egx-trace').count() && await page.locator('.egx-req:focus').count() === 1,
+        'leaving a trace returns focus to its requirement');
+
+      await page.goto(base + '#/history');
+      await page.locator('.pwins').waitFor();
+      check(!requests.includes('/api/progress/records'), 'weekly wins skip personal records');
+      await page.locator('.history-records > summary').click();
+      await page.locator('.precords').waitFor();
+      check(requests.includes('/api/progress/records'), 'records load on request');
+      await page.goto(base + '#/search?q=order');
+      await page.locator('.results-more').waitFor();
+      check(await page.locator('.results a').count() === 8, 'the first search page is limited to eight matches');
+      await page.locator('.results-more button').first().click();
+      await page.locator('.results a').nth(8).waitFor();
+      await page.waitForFunction(() => document.activeElement === document.querySelectorAll('.results a')[8]);
+      check(true, 'show more focuses the first additional match');
+      await page.getByRole('button', { name: 'Show fewer', exact: true }).click();
+      check(await page.locator('.results a').count() === 8 && await page.locator('#search-q:focus').count() === 1,
+        'show fewer returns to the search field');
+
+      await page.goto(base + '#/settings?group=connections');
+      await page.locator('#g-connections').waitFor();
+      await page.locator('.topic-select select').selectOption('capture');
+      await page.locator('#g-capture').waitFor();
+      check(!await page.locator('#g-connections, #g-jira').count() && page.url().includes('group=capture'),
+        'the selected topic has its own bookmark and no sibling forms');
+      await page.goto(base + '#/profile');
+      await page.locator('#pf-name').fill('Developer draft');
+      await page.locator('.view-links a[href$="section=scope"]').click();
+      await page.locator('#pf-scope').waitFor();
+      check(!await page.locator('#pf-name, #pf-prefs').count() && /Unsaved/.test(await page.locator('.view-links').innerText()),
+        'Scope leaves the unsaved Identity draft labelled and hides other forms');
+      await page.locator('.view-links a[href$="section=identity"]').click();
+      check(await page.locator('#pf-name').inputValue() === 'Developer draft', 'an unsaved profile edit survives changing sections');
+      await page.locator('.pfdirty button').click();
+      check(!errors.length, 'focused views have no script errors ' + errors.join(' | '));
+    } finally { await ctx.close(); }
+  },
   async horizon(browser, base, check) {
     const ctx = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
     const page = await ctx.newPage();
@@ -15,6 +88,8 @@ const cases = {
         'the cold view skips worklog, tickets, diagnostics and progress history');
       check(!requests.some(u => (u.includes('/pages/') && !u.endsWith('/today.js')) || /lib\/(focus|release)\.js/.test(u)),
         'only the Today route and its lightweight action helpers load');
+      check(!requests.some(u => /\/(companion|graph|db|knowledge|ticket-map)\.css$/.test(u)),
+        'Today skips feature styles');
       await page.locator('#quick-tickets').click();
       await page.locator('.daily-tickets li').first().waitFor();
       check(requests.includes('/api/home?view=tickets') && !requests.some(u => u.startsWith('/api/today')),
@@ -113,8 +188,9 @@ const cases = {
       await page.locator('.today-focus').waitFor();
       check(!loaded.some(url => /pages\/(db|companion|graph)\.js/.test(url)), 'Today skips the three large feature modules');
       await page.goto(base + '#/graph?ticket=ABC-1001');
-      await page.locator('.egx-columns .egx-col').first().waitFor();
+      await page.locator('.egx-req').first().waitFor();
       check(loaded.some(url => url.endsWith('/pages/graph.js')), 'graph module loads when its route opens');
+      check(await page.locator('link[href="/app/graph.css"]').count() === 1, 'graph styles load on the graph route');
       await page.goto(base + '#/today');
       await page.locator('.today-focus').waitFor();
       check(await page.locator('.startup-book').count() === 0, 'loading animation clears after navigation');
@@ -146,6 +222,7 @@ const cases = {
         check(await page.locator('.dayline-section').isHidden(), 'recorded timeline starts collapsed');
         check(await page.locator('.worklog-ledger').isVisible(), 'worklog remains accessible');
         await page.locator('.day-records > summary').click();
+        await page.locator('.dayline-section').waitFor();
         check(await page.locator('.dayline-section').isVisible(), 'recorded timeline opens on request');
         await page.locator('.day-records > summary').click();
         check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'focused dashboard fits viewport');
@@ -215,9 +292,11 @@ const cases = {
     const page = await browser.newPage();
     try {
       await page.goto(base + '#/graph?ticket=ABC-1001');
+      check(!await page.locator('.egx-columns').count(), 'no trace selected by default');
+      await page.locator('.egx-req').first().click();
       await page.locator('.egx-columns .egx-col').first().waitFor();
       check(await page.locator('.egx-req[aria-pressed=true]').count() === 1,
-        'opening a ticket draws its first requirement trace');
+        'choosing a requirement draws its trace');
       await page.route('**/api/tickets', route => route.fulfill({ json: { tickets:
         Array.from({ length: 220 }, (_, i) => ({ key: 'ABC-' + (1000 + i) })) } }));
       await page.goto(base + '?picker#/graph');
@@ -332,6 +411,7 @@ const cases = {
         await route.fulfill({ json: ticket });
       });
       await page.goto(base + '#/tickets/ABC-1001');
+      await page.locator('.ticket-brief:not([open]) > summary').click();
       for (const id of ['problem', 'root_cause', 'changed', 'verified', 'unknowns', 'next_action']) {
         await page.locator('#s-' + id).waitFor();
         check(await page.locator('#s-' + id).isVisible(), 'summary question is visible: ' + id);
@@ -404,6 +484,7 @@ const cases = {
         await route.fulfill({ json: ticket });
       });
       await page.goto(base + '#/tickets/ABC-1001');
+      await page.locator('.ticket-brief:not([open]) > summary').click();
       await page.locator('#s-unknowns').locator('..').locator('a.cite').click();
       await page.locator('#q-hidden').waitFor({ state: 'visible', timeout: 4000 });
       check(await page.locator('#q-hidden').evaluate(e => e === document.activeElement), 'supporting query citation loads, opens and focuses its proof after lazy response');
@@ -504,7 +585,9 @@ const cases = {
       const totals = { tracked: today.total_minutes, draft: want.entries.reduce((a, e) => a + (e.minutes || 0), 0) };
       if (totals.tracked !== totals.draft) {
         check(/(more|less) in the entries than the tracked time/.test(ledger), 'a difference between tracked time and the entries is stated with its size');
-        await page.locator('.wl-why').getByRole('button', { name: 'Compare activity and entries' }).click();
+        await page.locator('.wl-explain > summary').click();
+        check(await page.locator('.wl-explain p').first().isVisible(), 'reasons are available beside the discrepancy');
+        await page.locator('.wl-why').getByRole('button', { name: 'Compare' }).click();
         await page.waitForFunction(() => document.getElementById('wl-compare').open && /compare=1/.test(location.hash));
         check(await page.locator('.dayline-section').isVisible() && await page.locator('#sec-adj').isVisible(), 'Compare activity and entries opens the Day Line and the recorded adjustments');
         await page.reload();
@@ -569,6 +652,7 @@ const cases = {
       // Week: totals by ticket and by day, the week's own CSV, a day opens its entries
       await page.goto(base + '#/worklog?view=week');
       await page.locator('.week-day').first().waitFor();
+      await page.locator('.week-breakdown > summary').click();
       const csvHref = await page.locator('#sec-wt').locator('xpath=..').getByRole('link', { name: /^Download CSV for/ }).getAttribute('href');
       check(/period=week&key=\d{4}-W\d{2}$/.test(csvHref || ''), 'the week places its own CSV with it');
       const wcsv = await page.request.get(base + csvHref.replace(/^\//, ''));
@@ -579,6 +663,7 @@ const cases = {
       await page.locator('.worklog-ledger').waitFor();
       check(true, 'selecting a day in the week opens its entries');
       await page.goto(base + '#/worklog?view=week');
+      await page.locator('.week-breakdown > summary').click();
       await page.locator('.wl-week-tickets').waitFor();
       check(await page.locator('a[href^="#/history?date="]').count() === 1, 'the week links to its weekly wins and records on History');
 
@@ -597,6 +682,10 @@ const cases = {
         cls: a.className, label: a.getAttribute('aria-label'), sym: (a.querySelector('.rv-sym') || {}).textContent })));
       check(marks.every((m) => (/rv-missing/.test(m.cls) ? m.sym === '?' && /Needs review: missing/.test(m.label) : m.sym === '+' && /Needs review: partial/.test(m.label))),
         'missing and partial days carry a symbol and words besides colour (' + marks.length + ' marked)');
+      if (marks.length > 3) {
+        check(await page.locator('.wl-review li').count() === 3, 'Month previews the three most recent review days');
+        await page.locator('.wl-review button').click();
+      }
       check(await page.locator('.wl-review li').count() === marks.length, 'Needs review lists every marked day');
       const leaveCells = await page.evaluate(() => Array.from(document.querySelectorAll('.heat a.dcell')).filter((a) => /, (Leave|Holiday|Half day)/.test(a.getAttribute('aria-label'))).map((a) => a.textContent));
       check(leaveCells.every((t) => /Leave|Holiday|Half day/.test(t)), 'days off are named in words in the calendar');
@@ -613,6 +702,8 @@ const cases = {
 
       // History: wins and records stay; its day links and its calendar lead to the Worklog
       await page.goto(base + '#/history?month=' + today.day.slice(0, 7));
+      check(!await page.locator('#sec-rec').count(), 'History starts with weekly wins only');
+      await page.locator('.history-records > summary').click();
       await page.locator('#sec-rec').waitFor();
       await page.locator('.precords').waitFor();
       check(await page.locator('.pcal').count() === 0 && await page.locator('a[href="#/worklog?view=month&month=' + today.day.slice(0, 7) + '&measure=activity"]').count() === 1,
@@ -686,6 +777,7 @@ const cases = {
       await page.locator('#all-findings > summary').click();
       check(await page.getByRole('complementary', { name: 'Recorded evidence' }).count() === 0, 'finding evidence does not create complementary landmarks');
       await page.keyboard.press('j');
+      await page.locator('.ticket-switcher .rlist a:focus').waitFor();
       check(await page.evaluate(() => document.activeElement.matches('.rlist a') && document.activeElement.getClientRects().length > 0), 'j focuses a visible ticket link');
       await page.keyboard.press('k');
       check(await page.evaluate(() => document.activeElement.matches('.rlist a') && document.activeElement.getClientRects().length > 0), 'k keeps focus on visible ticket links');
@@ -774,7 +866,7 @@ const cases = {
       check(tabs.length === 3 && /^Overview/.test(tabs[0]) && /^Plan & verify/.test(tabs[1]) && /^Evidence/.test(tabs[2]), 'a ticket has three tabs: Overview, Plan & verify, Evidence');
       check(/Jira · /.test(await page.locator('.tk-states').innerText()), 'the header labels the Jira status explicitly');
       const resume = await page.locator('.tk-resume').innerText();
-      check(/Goal/.test(resume) && /Checkpoint/.test(resume) && /Changes since review/.test(resume) && /Next action/.test(resume), 'Overview opens with goal, checkpoint, changes since review and next action');
+      check(/Goal/.test(resume) && /Checkpoint/.test(resume) && !/No task review recorded/.test(resume) && /Next action/.test(resume), 'Overview opens with goal, checkpoint and next action without an empty review');
       // the labelled Actions menu: title, focus on its first action, Escape closes it and returns focus
       await page.getByRole('button', { name: 'Actions', exact: true }).click();
       await page.locator('#tk-actions-panel:not([hidden])').waitFor();
@@ -800,6 +892,7 @@ const cases = {
       check(await page.locator('.ev a[href="#/graph?ticket=ABC-1001"]').count() >= 1, 'Evidence offers the evidence graph');
       // an evidence link moves with a history entry; Back returns to the Overview it was followed from
       await page.goto(base + '#/tickets/ABC-1001');
+      await page.locator('.ticket-brief > summary').click();
       await page.locator('nav.alld').waitFor();
       await page.locator('nav.alld').getByRole('link', { name: 'Queries', exact: true }).click();
       await page.locator('#f-queries[open]').waitFor();
@@ -930,7 +1023,7 @@ const cases = {
       await page.goto(base + '#/settings?group=jira');
       await ready(page);
       await page.locator('#g-jira').waitFor();
-      check(await page.locator('#g-connections').count() === 1 && await page.locator('.rail a[aria-current="true"]', { hasText: 'Connections and capture' }).count() === 1,
+      check(await page.locator('#g-connections').count() === 0 && await page.locator('.topic-select select').inputValue() === 'jira' && await page.locator('.rail a[aria-current="true"]', { hasText: 'Connections and capture' }).count() === 1,
         'a group address opens its section');
 
       // failing connections: the repair sits beside each one, wired to the existing allowlisted actions
@@ -1020,7 +1113,7 @@ const cases = {
     // reduced motion: the system preference and the Settings choice both still transitions and animations
     const rm = await browser.newContext({ reducedMotion: 'reduce' });
     const rp = await rm.newPage();
-    await rp.goto(base + '#/settings?group=connections');
+    await rp.goto(base + '#/settings?group=jira');
     await ready(rp);
     await rp.locator('.switch .knob').first().waitFor();
     check(await rp.locator('.switch .knob').first().evaluate((el) => parseFloat(getComputedStyle(el).transitionDuration) === 0), 'reduced motion: switches do not animate');
@@ -1028,7 +1121,7 @@ const cases = {
     const mm = await browser.newContext({ reducedMotion: 'no-preference' });
     await mm.addInitScript(() => { try { localStorage.setItem('cg-motion', 'reduce'); } catch (e) { /* ignore */ } });
     const mp = await mm.newPage();
-    await mp.goto(base + '#/settings?group=connections');
+    await mp.goto(base + '#/settings?group=jira');
     await ready(mp);
     await mp.locator('.switch .knob').first().waitFor();
     check(await mp.locator('.switch .knob').first().evaluate((el) => parseFloat(getComputedStyle(el).transitionDuration) === 0)
@@ -1065,6 +1158,7 @@ const cases = {
       await page.locator('.relscope').waitFor();
       check(await page.locator('.errorbox').count() === 0, 'a malformed month in the address falls back to the current month');
       await page.goto(base + '#/tickets/ABC-1001');
+      await page.locator('.ticket-context > summary').click();
       await page.locator('.relline a').click();
       await page.locator('#release-plan').waitFor();
       check(/open=delivery/.test(page.url()) && !/tab=/.test(page.url()), 'the header\'s release line opens the release plan in Overview\'s delivery details');

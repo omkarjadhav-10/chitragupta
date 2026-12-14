@@ -65,6 +65,9 @@ function Group({ id, title, sub, dirty, children, onDiscard }) {
 }
 
 function Sub({ id, title, sub, children }) {
+  if (id !== 'you') return html`<details class="reveal pf-part" id=${'pfs-' + id}>
+    <summary>${title}</summary><div class="reveal-body">
+      ${sub ? html`<p class="muted small">${sub}</p>` : null}${children}</div></details>`;
   return html`<section class="pfsub" id=${'pfs-' + id} aria-labelledby=${'pfh-' + id}><h3 id=${'pfh-' + id}>${title}</h3>${sub ? html`<p class="muted small">${sub}</p>` : null}${children}</section>`;
 }
 
@@ -167,8 +170,8 @@ function IdentityGroup({ d, show, v, put, propose, errs, dirty, discard, onFound
   const rows = [{ key: 'git', name: 'Git commits', s: st.git, who: plural(st.git.aliases || 0, 'confirmed email'), list: [] },
     { key: 'jira', name: 'Jira', s: st.jira, list: accts('jira') }]
     .concat((st.hosts || []).map((h) => ({ key: h.provider + h.instance, name: (PNAME[h.provider] || h.provider) + ' · ' + h.instance, s: h, list: accts(h.provider, h.instance) })));
-  return html`<${Group} id="identity" title="Identity" sub="Who you are, and the emails and accounts whose work is yours" dirty=${dirty} onDiscard=${discard}>
-    <${Sub} id="you" title="You" sub="Shown in greetings and summaries; never used to match your work">
+  return html`<${Group} id="identity" title="Identity" sub="Only confirmed identities count towards your work." dirty=${dirty} onDiscard=${discard}>
+    <${Sub} id="you" title="You" sub="Your display name appears in summaries.">
       <form onSubmit=${submit}>
         <${Row} id="pf-name" label="Display name" err=${errs['profile.display_name']}>
           <input id="pf-name" type="text" maxlength="80" value=${name} onInput=${(e) => put('name', e.currentTarget.value)} /></${Row}>
@@ -380,8 +383,10 @@ function groupDirty(draft, g) { return GROUP_KEYS[g].some((k) => k in draft); }
 export function ProfilePage({ route }) {
   // the page's data is always the masked profile: showing emails and ids reads a second copy and never reloads this one
   const res = useApi('/api/profile');
+  const section = ['scope', 'prefs'].includes(route.params.section) ? route.params.section : 'identity';
   const [reveal, setReveal] = useState(false);
-  const shown = useApi(reveal ? '/api/profile?reveal=1' : null);
+  useEffect(() => { setReveal(false); }, [section]);
+  const shown = useApi(reveal && section === 'identity' ? '/api/profile?reveal=1' : null);
   const [draft, setDraftState] = useState(readDraft);
   const restored = useRef(Object.keys(readDraft()).length > 0);
   const [pending, setPending] = useState(null);
@@ -395,11 +400,17 @@ export function ProfilePage({ route }) {
     return () => window.removeEventListener('beforeunload', warn);
   }, [draft]);
   useEffect(() => {
-    const g = route && route.params && route.params.section;
+    const g = route.params.section;
     if (!g || !res.data) return;
     const h = document.getElementById('pf-' + g);
-    if (h) setTimeout(() => { h.focus(); h.scrollIntoView({ block: 'start' }); }, 80);
+    if (h) h.focus({ preventScroll: true });
   }, [route && route.params && route.params.section, !!res.data]);
+  useEffect(() => {
+    // Keep validation feedback visible even when the affected form is in a closed section.
+    for (const field of document.querySelectorAll('.pfgroup [aria-invalid="true"], .pfgroup [role="alert"]')) {
+      for (let parent = field.closest('details'); parent; parent = parent.parentElement?.closest('details')) parent.open = true;
+    }
+  }, [errs, section]);
   const put = (k, val) => setDraftState((d) => Object.assign({}, d, { [k]: val }));
   const v = (k, saved) => (k in draft ? draft[k] : saved);
   const clear = (keys) => setDraftState((d) => { const n = Object.assign({}, d); keys.forEach((k) => { delete n[k]; }); return n; });
@@ -413,16 +424,18 @@ export function ProfilePage({ route }) {
     return { email: s.email, aliases: s.aliases, accounts: s.accounts, candidates: s.candidates };
   };
   return html`<${Desk} className="profile-desk">
-    <${PageHead} title="Profile" sub=${(d && d.display_name ? d.display_name + ' · ' : '') + 'whose work Chitragupta tracks, and why'}>
-      <button type="button" class="btn" aria-pressed=${reveal ? 'true' : 'false'} onClick=${() => setReveal(!reveal)}>
-        <${Icon} name=${reveal ? 'off' : 'search'} size=${15} />${reveal ? 'Hide emails and ids' : 'Show emails and ids'}</button></${PageHead}>
+    <${PageHead} title="Profile" sub=${d && d.display_name}>
+      ${section === 'identity' ? html`<button type="button" class="btn" aria-pressed=${reveal ? 'true' : 'false'} onClick=${() => setReveal(!reveal)}>
+        <${Icon} name=${reveal ? 'off' : 'search'} size=${15} />${reveal ? 'Hide emails and ids' : 'Show emails and ids'}</button>` : null}</${PageHead}>
     <${Load} res=${res} lines=${10}>${(dd) => html`
-      <p class="lede">Commits, pull requests and tickets count as yours only through the identities you confirm here.
-        Emails and account ids stay hidden on screen unless you show them; they never appear in progress summaries, copies or exports.</p>
-      <nav class="pfjump" aria-label="Profile sections"><a href="#/profile?section=identity">Identity</a><a href="#/profile?section=scope">Scope</a><a href="#/profile?section=prefs">Preferences and tracking</a></nav>
-      <${IdentityGroup} d=${dd} show=${view(dd)} v=${v} put=${put} propose=${propose} errs=${errs} dirty=${groupDirty(draft, 'identity')} discard=${() => clear(GROUP_KEYS.identity)} onFound=${() => { res.reload(); if (reveal) shown.reload(); }} />
-      <${ScopeGroup} d=${dd} v=${v} put=${put} propose=${propose} errs=${errs} dirty=${groupDirty(draft, 'scope')} discard=${() => clear(GROUP_KEYS.scope)} />
-      <${PrefsGroup} d=${Object.assign({ _draft: draft }, dd)} v=${v} put=${put} propose=${propose} errs=${errs} dirty=${groupDirty(draft, 'prefs')} discard=${() => clear(GROUP_KEYS.prefs)} />`}</${Load}>
+      <nav class="view-links" aria-label="Profile sections">
+        ${[['identity', 'Identity'], ['scope', 'Scope'], ['prefs', 'Preferences']].map(([id, label]) =>
+          html`<a key=${id} href=${'#/profile?section=' + id} aria-current=${section === id ? 'page' : null}>
+            ${label}${groupDirty(draft, id) ? ' • Unsaved' : ''}</a>`)}
+      </nav>
+      ${section === 'identity' ? html`<${IdentityGroup} d=${dd} show=${view(dd)} v=${v} put=${put} propose=${propose} errs=${errs} dirty=${groupDirty(draft, 'identity')} discard=${() => clear(GROUP_KEYS.identity)} onFound=${() => { res.reload(); if (reveal) shown.reload(); }} />` : null}
+      ${section === 'scope' ? html`<${ScopeGroup} d=${dd} v=${v} put=${put} propose=${propose} errs=${errs} dirty=${groupDirty(draft, 'scope')} discard=${() => clear(GROUP_KEYS.scope)} />` : null}
+      ${section === 'prefs' ? html`<${PrefsGroup} d=${Object.assign({ _draft: draft }, dd)} v=${v} put=${put} propose=${propose} errs=${errs} dirty=${groupDirty(draft, 'prefs')} discard=${() => clear(GROUP_KEYS.prefs)} />` : null}`}</${Load}>
     <${Review} pending=${pending} onClose=${() => setPending(null)} setErrs=${setErrs}
       onSaved=${(p) => { clear(p.keys || []); setPending(null); res.reload(); if (reveal) shown.reload(); }} />
   </${Desk}>`;

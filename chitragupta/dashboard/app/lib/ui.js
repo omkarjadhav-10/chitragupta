@@ -111,14 +111,28 @@ export function Empty({ title, children, icon }) {
 export function Skeleton({ lines }) {
   return html`<div class="skeleton" role="status" aria-busy="true" aria-label="Loading">${Array.from({ length: lines || 4 }, (_, i) => html`<span key=${i} style=${{ width: (92 - i * 13) + '%' }}></span>`)}</div>`;
 }
-export function ErrorBox({ error }) {
-  return html`<div class="errorbox" role="alert"><${Icon} name="bad" size=${20} /><div><p><strong>${error.status === 404 ? 'Not found' : "This page couldn't load"}</strong></p><p>${error.message || String(error)}</p></div></div>`;
+export function ErrorBox({ error, retry }) {
+  return html`<div class="errorbox" role="alert"><${Icon} name="bad" size=${20} /><div><p><strong>${error.status === 404 ? 'Not found' : "This page couldn't load"}</strong></p><p>${error.message || String(error)}</p>
+    ${retry ? html`<button type="button" class="btn" onClick=${retry}>Retry</button>` : null}</div></div>`;
 }
 // Renders loading / error / data states of a useApi() result.
 export function Load({ res, lines, children }) {
-  if (res.error && !res.data) return html`<${ErrorBox} error=${res.error} />`;
+  if (res.error && !res.data) return html`<${ErrorBox} error=${res.error} retry=${res.reload} />`;
   if (!res.data) return html`<${Skeleton} lines=${lines} />`;
   return children(res.data);
+}
+
+// Native disclosure for optional views. Controls with local edits can stay mounted after the first open.
+export function Reveal({ label, hint, children, className = '', keep = false }) {
+  const [open, setOpen] = useState(false);
+  const [visited, setVisited] = useState(false);
+  return html`<details class=${'reveal ' + className} open=${open} onToggle=${e => {
+    setOpen(e.currentTarget.open);
+    if (keep && e.currentTarget.open) setVisited(true);
+  }}>
+    <summary><span>${label}</span>${hint ? html`<span class="muted small">${hint}</span>` : null}</summary>
+    ${open || visited ? html`<div class="reveal-body">${children}</div>` : null}
+  </details>`;
 }
 
 // ------------------------------------------------------------------ tabs (WAI-ARIA tabs, automatic activation)
