@@ -91,7 +91,12 @@ function setCursor(c) {
   if (!c || c === lastCursor) return;
   const first = lastCursor === null;
   lastCursor = c;
-  if (!first) cursor.set(c);
+  if (!first) {
+    // A read started before this change may still return the old snapshot.
+    // Share requests only within a cursor, even when changes arrive in a burst.
+    inflight.clear();
+    cursor.set(c);
+  }
 }
 function poll() {
   clearTimeout(pollTimer);

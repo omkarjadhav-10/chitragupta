@@ -3,7 +3,7 @@
 For each required target of the repo's strategy and each of the ticket's commits, exactly one status:
   in       the commit is an ancestor of <remote>/<target>
   same     the same change is there (cherry-picked or rebased; equal patch-id)
-  squash   a PR that carried it was squash-merged into the target (host says merged, merge commit in target, not reverted)
+  squash   a merged PR carried it and its squash commit reached the target, directly or through a later merge
   open     a PR that carries it is open
   missing  no PR carries it, or it was pushed after its PR merged
   reverted a later commit in the target reverts it (or the merge that brought it)
@@ -236,8 +236,11 @@ class Checker:
                     loose = {"s": "check", "ref": ref, "via": sc[1][:9],
                              "why": "same message, different patch (conflict-resolved cherry-pick?)"}
             if not hit:
+                # A PR squashed into release can reach QA when release is
+                # merged there. Require the actual merge commit in this ref
+                # and the row in the final PR head, even for a direct merge.
                 for p in self.prs:
-                    if p.get("state") == "merged" and p.get("target") == (self.r.remote_name(ref) or ref) and \
+                    if p.get("state") == "merged" and p.get("target") and \
                             p.get("merge_commit") and p.get("head_at_merge") and \
                             self.r.is_ancestor(p["merge_commit"], ref) and \
                             any(self.r.is_ancestor(sha, p["head_at_merge"]) for sha in row["shas"]):
@@ -521,6 +524,7 @@ def sig_of(r, key, tk, cfg):
     names = {b[0] for b in branches}
     # a PR's CI checks (hosts.ci_record) count by their signature only, and only when present: unchanged otherwise
     prs = sorted((p["number"], p.get("state"), p.get("review"), p.get("head"), p.get("merge_commit"))
+                 + ((p.get("target"), p.get("head_at_merge")) if p.get("state") == "merged" else ())
                  + ((p["ci"]["sig"],) if isinstance(p.get("ci"), dict) and p["ci"].get("sig") else ())
                  for p in r.data.prs.values() if p.get("source") in names)
     bases = sorted((ref, r.sha(ref)) for ref in r.all_base_refs())

@@ -1420,7 +1420,7 @@ class Agent:
             for b, rec in r.data.branches.items():
                 if rec.get("ticket"):
                     linked.setdefault(rec["ticket"], set()).add((name, b))
-        due = set(linked) & (recent | tr.changed_tickets | self.git_force) | (self.git_force & set(linked))
+        due = set(linked) & (recent | tr.changed_tickets | tr.delivery_due | self.git_force)
         rel_keys = set()
         if release.enabled(cfg):  # release tracking: resolve each ticket's release branch first, so the check uses it
             rel_keys = release.candidates(self.store, cfg) | due | self.git_force
@@ -1918,7 +1918,7 @@ def cmd_branch_check(key=None, wait_s=None):
         if key:
             tickets = sorted({key} | (forced & set(agent.store.tickets)))
         else:
-            recent = tr.active_tickets(14)
+            recent = tr.active_tickets(14) | tr.delivery_due
             tickets = sorted(({b.get("ticket") for r in rx.values() for b in r.data.branches.values()} & recent
                               | (forced & set(agent.store.tickets))) - {None})
         if release.enabled(cfg):

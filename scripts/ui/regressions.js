@@ -138,6 +138,47 @@ const cases = {
         'the ticket and its action fit together at 320 px');
     } finally { await ctx.close(); }
   },
+  async homeDelivery(browser, base, check) {
+    const page = await browser.newPage();
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    try {
+      await page.addInitScript(() => {
+        window.EventSource = class extends EventTarget {
+          constructor() { super(); window.stream = this; }
+          close() {}
+        };
+        window.change = cursor => window.stream.dispatchEvent(
+          new MessageEvent('cursor', { data: JSON.stringify({ cursor }) }));
+      });
+      let reads = 0;
+      await page.route('**/api/home', async route => {
+        const n = ++reads;
+        if (n === 2) await gate;
+        if (n === 4) return route.fulfill({ status: 503, json: { error: 'Unavailable' } });
+        const text = n < 3 ? '1 commit in release/1.0 but not in qa.' : n === 3 ? 'Review another ticket' : 'Review the next change';
+        await route.fulfill({ json: { status: { state: 'ok' }, next_actions: {
+          actions: [{ ticket: 'ABC-1001', kind: 'delivery', text }] } } });
+      });
+      await page.goto(base + '#/today');
+      await page.getByText(/not in qa/).waitFor();
+      await page.evaluate(() => window.change('initial'));
+      const pending = page.waitForRequest('**/api/home');
+      await page.evaluate(() => window.change('before-merge'));
+      await pending;
+      await page.evaluate(() => window.change('merged'));
+      release();
+      await page.getByText('Review another ticket').waitFor({ timeout: 3000 });
+      check(reads === 3 && !await page.getByText(/not in qa/).count(),
+        'a saved merge supersedes an older Home request without reloading the tab');
+      await page.evaluate(() => window.change('unavailable'));
+      await page.getByText(/Couldn’t refresh Today/).waitFor();
+      await page.getByRole('button', { name: 'Retry' }).click();
+      await page.getByText('Review the next change').waitFor();
+      check(reads === 5 && !await page.locator('.home-warning').count(),
+        'a failed live update is marked and the saved view can be refreshed');
+    } finally { release(); await page.close(); }
+  },
   async homeRecovery(browser, base, check) {
     const page = await browser.newPage({ viewport: { width: 320, height: 740 } });
     try {
