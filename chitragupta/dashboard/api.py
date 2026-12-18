@@ -1422,6 +1422,8 @@ def _watch_paths(cfg):
     # the profile and progress pages: settings (identity, scope), suggestions, the evening Jira facts
     yield common.wl("config.json")
     yield common.wl("cache", "profile-candidates.json")
+    from . import assignments
+    yield assignments.path()
     yield common.wl("cache", "evidence-graph.sqlite")   # the Evidence Graph page refreshes when the index changes
     yield common.hp("data", "jira", "_evening", day + ".json")
     for d in (common.hp("data", "tickets"), common.hp("data", "timesheets"), common.hp("data", "qa-trace"),
@@ -1711,11 +1713,8 @@ def home(view="", cfg=None, now=None):
     cfg = cfg if cfg is not None else common.load_config()
     now = now or common.now()
     if view == "tickets":
-        current = [t for t in focus_tickets(cfg) if t["ownership"].get("current")]
-        rows = [{"key": t["key"], "title": t["title"] or t["title_hint"], "status": t["status"],
-                 "last": t["last"], "blocked": bool(t["alerts"] or any(
-                     r["severity"] == "alert" for r in t["reminders"]))} for t in current[:5]]
-        return _scrub({"current": rows, "count": len(current)}, _ident_needles(cfg))
+        from . import assignments
+        return _scrub(assignments.view(cfg, now), _ident_needles(cfg))
 
     ctx = P.Ctx(cfg, now, with_history=False)
     na = P.next_actions(ctx)

@@ -12,7 +12,7 @@ Today refreshes automatically when the background tracker saves changes. A warni
 
 Open a preview when you need it. Only one opens at a time. Select it again or press **Escape** inside the preview to close it.
 
-- **Active tickets** shows up to five of your current tickets. **Browse tickets** opens the full list.
+- **Active tickets** shows unfinished issues assigned to your confirmed Jira accounts in your selected projects, with Jira’s status. Open it to check Jira when the last search is five minutes old or missing. **Refresh Jira** checks sooner. Each search uses one call from the daily MCP budget. Expired results disappear until the next check. Expand the first five rows to see more. Partial results are marked when the first 50 issues do not cover the list or ownership or status could not be verified. **Browse tickets** opens the wider local history. [See the preview](images/dashboard-active-tickets.png).
 - **Worklog** compares tracked time with your draft or saved Jira entries. The longer bar marks the larger total. Choose a date to review a recent worklog. The highlighted date opens the live view.
 - **Other actions** shows additional steps and delivery alerts. **View progress and sources** opens the activity breakdown.
 

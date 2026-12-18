@@ -1043,6 +1043,59 @@ def _jql_list(values):
     return ", ".join(v if re.fullmatch(r"\d+", v) else json.dumps(v) for v in values)
 
 
+def jira_active(cfg, health, binding):
+    """One bounded Jira search. Verify assignment from raw fields before keeping any summary."""
+    from . import release, store
+    srv = binding["server"]
+    jql = "assignee in (%s) AND statusCategory != Done" % ", ".join(json.dumps(i) for i in binding["ids"])
+    if binding["projects"]:
+        jql += " AND project in (%s)" % ", ".join(binding["projects"])
+    jql += " ORDER BY updated DESC, key ASC"
+    task = ('Call jira_search exactly once with jql=%s, fields="summary,status,assignee", limit=50 '
+            'and no other arguments. Do not retry. Return {"done": true}.' % json.dumps(jql))
+    res = run("jira-active", {srv: ["jira_search"]}, [mcp_tool(srv, "jira_search")], _writes(srv, cfg),
+              task, DONE_SCHEMA, cfg, health, max_turns=3, keep_stream=False)
+    calls = tool_results(res, "jira_search")
+    if len(calls) != 1 or not isinstance(calls[0][0], dict) or calls[0][0].get("jql") != jql:
+        raise JobError("Could not verify Jira search")
+    page = unwrap(calls[0][1])
+    if not isinstance(page, dict) or not isinstance(page.get("issues"), list) or page.get("error") or page.get("errorMessages"):
+        raise JobError("Incomplete Jira search")
+    issues = page["issues"]
+    total = page.get("total")
+    partial = (page.get("isLast") is False or bool(page.get("nextPageToken")) or len(issues) > 50
+               or (total > len(issues) if isinstance(total, int) else len(issues) >= 50))
+    rows = {}
+    for issue in issues[:50]:
+        if not isinstance(issue, dict):
+            partial = True
+            continue
+        key = str(issue.get("key") or "").upper()
+        if not store.TICKET_RX.fullmatch(key) or common.is_placeholder(key):
+            continue
+        if binding["projects"] and key.split("-")[0] not in binding["projects"]:
+            continue
+        get, _ = release._getter(issue)
+        person = field_value(get("assignee"))
+        if not isinstance(person, dict) or (person.get("accountId") or person.get("account_id")) not in binding["ids"]:
+            partial = True
+            continue
+        status = field_value(get("status"))
+        name = _status_name(status)
+        category = None
+        if isinstance(status, dict):
+            category = status.get("statusCategory") or status.get("status_category") or status.get("category")
+        if isinstance(category, dict):
+            category = category.get("key") or category.get("name")
+        if not name:
+            partial = True
+            continue
+        if name.lower() in binding["done"] or str(category).lower() == "done":
+            continue
+        rows[key] = {"key": key, "title": redact(str(get("summary") or ""))[:240], "status": redact(name)}
+    return list(rows.values()), partial
+
+
 def worklog_tickets_query(cfg, keys=()):
     """(jql, why) of the attribution read: tickets assigned to your confirmed Jira accounts in the configured
     development statuses (names or ids; never a status category) within your profile's Jira projects, OR the given keys

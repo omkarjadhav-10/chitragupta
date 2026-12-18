@@ -1041,7 +1041,7 @@ dialog.palette { width: min(680px, calc(100vw - 32px)); margin-top: 10vh; }
 section.today-also { margin: 8px 0 20px; }
 .today-also h2 { margin-bottom: 12px; }
 .also-list, .daily-tickets ul { list-style: none; padding: 0; margin: 0; }
-.also-list li, .daily-tickets li a { display: grid; gap: 6px 16px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--rule); font-size: var(--fs-s); }
+.also-list li, .daily-tickets li :is(a, .daily-row) { display: grid; gap: 6px 16px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--rule); font-size: var(--fs-s); }
 .also-list li { grid-template-columns: auto minmax(0, 1fr) auto; }
 .also-k, .daily-key { display: flex; align-items: center; gap: 9px; font: 13px var(--mono); color: var(--ink-2); }
 .also-k .ic { color: var(--warn); }
@@ -1050,7 +1050,7 @@ section.today-also { margin: 8px 0 20px; }
 .also-go, .wl-open, .also-more a, .wd-open, .today-browse a, .more-active { display: inline-flex; align-items: center; gap: 4px; min-height: 36px;
   font: 500 14px var(--sans); white-space: nowrap; text-decoration: none; }
 .also-more, .left-out { margin: 6px 0 0; }
-.daily-tickets li a { grid-template-columns: auto minmax(0, 1fr) auto auto; color: var(--ink); min-height: 56px; text-decoration: none; }
+.daily-tickets li :is(a, .daily-row) { grid-template-columns: auto minmax(0, 1fr) auto auto; color: var(--ink); min-height: 56px; text-decoration: none; }
 .daily-tickets li a:hover { text-decoration: none; color: var(--accent-ink); }
 .daily-tickets li a:hover > .ic { transform: translateX(3px); color: var(--accent); }
 .daily-tickets li a > .ic { transition: transform var(--dur-1); }
@@ -1088,7 +1088,7 @@ section.today-also { margin: 8px 0 20px; }
   .horizon { height: 154px; width: 100%; mask-image: linear-gradient(to bottom, transparent, black 33%); }
   .cont-h { font-size: 24px; }
   .cont-go { margin-top: 16px; }
-  .also-list li, .daily-tickets li a { gap: 4px 8px; grid-template-columns: minmax(0, 1fr) auto; }
+  .also-list li, .daily-tickets li :is(a, .daily-row) { gap: 4px 8px; grid-template-columns: minmax(0, 1fr) auto; }
   .daily-title, .also-t { grid-row: 2; grid-column: 1/-1; }
   .daily-tickets li a > .ic { display: none; }
   .today-wl { padding: 16px; }

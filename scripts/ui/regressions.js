@@ -1,5 +1,35 @@
 // Focused browser regressions; also included in the full browser check.
+function activePreview(status = 'In Review', empty = false) {
+  return { state: 'ready', checked_at: new Date().toISOString(), expires_in: 300,
+    current: empty ? [] : [{ key: 'ABC-1001', title: 'Check totals', status, linked: true }] };
+}
+
 const cases = {
+  async activeTickets(browser, base, check) {
+    const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+    const searches = [];
+    try {
+      await page.route('**/api/home?view=tickets', r => r.fulfill({ json: !searches.length ? { state: 'due' }
+        : activePreview(searches.length === 1 ? 'In Review' : 'Ready for QA', searches.length > 2) }));
+      await page.route('**/api/actions/active-tickets-refresh', r => {
+        searches.push(r.request().postDataJSON().force);
+        return r.fulfill({ json: { ok: true } });
+      });
+      await page.goto(base + '#/today');
+      await page.locator('.today-focus').waitFor();
+      check(!searches.length, 'no Jira job on page load');
+      await page.locator('#quick-tickets').click();
+      await page.getByText('In Review', { exact: true }).waitFor();
+      const refresh = page.getByRole('button', { name: 'Refresh Jira' });
+      await refresh.click();
+      await page.getByText('Ready for QA', { exact: true }).waitFor();
+      check(!await page.getByText('In Review', { exact: true }).count(), 'refresh replaces the old Jira status');
+      await refresh.click();
+      await page.getByText('No active Jira tickets assigned to you.').waitFor();
+      check(!await page.locator('.daily-tickets li').count() && JSON.stringify(searches) === '[false,true,true]',
+        'a fresh empty result removes previous assignments without extra searches');
+    } finally { await page.close(); }
+  },
   async focusedViews(browser, base, check) {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 810 } });
     const page = await ctx.newPage();
@@ -77,6 +107,7 @@ const cases = {
     const ctx = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
     const page = await ctx.newPage();
     try {
+      await page.route('**/api/home?view=tickets', r => r.fulfill({ json: activePreview() }));
       const day = await (await page.request.get(base + 'api/today?view=summary')).json();
       const requests = [];
       page.on('request', r => { const u = new URL(r.url()); requests.push(u.pathname + u.search); });
@@ -182,6 +213,7 @@ const cases = {
   async homeRecovery(browser, base, check) {
     const page = await browser.newPage({ viewport: { width: 320, height: 740 } });
     try {
+      await page.route('**/api/home?view=tickets', r => r.fulfill({ json: activePreview() }));
       const title = 'Long synthetic title ' + 'x'.repeat(140);
       const step = 'Check the last recorded review ' + 'y'.repeat(120);
       let reads = 0;
@@ -240,6 +272,7 @@ const cases = {
   async dashboardFocus(browser, base, check) {
     const page = await browser.newPage();
     try {
+      await page.route('**/api/home?view=tickets', r => r.fulfill({ json: activePreview() }));
       for (const width of [320, 390, 768, 1280, 1440]) {
         await page.setViewportSize({ width, height: 900 });
         await page.goto(base + '#/today');

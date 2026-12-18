@@ -212,9 +212,9 @@ class HomeAnswers(ProgressBase):
         self.assertEqual(queue["next_actions"], full["next_actions"])
         self.assertFalse(first["tickets"] or first["away"])
         self.assertTrue(set(first).isdisjoint({"metrics", "reflection", "worklog_preview", "sources", "celebrations"}))
-        current = full["tickets"]["current"]
-        self.assertEqual(tickets["count"], len(current))
-        self.assertEqual([t["key"] for t in tickets["current"]], [t["key"] for t in current[:5]])
+        self.assertTrue(full["tickets"]["current"])
+        self.assertEqual(tickets["current"], [])  # local activity is not a Jira assignment
+        self.assertEqual(tickets["count"], 0)
         self.assertNotIn("ABC-1004", self.blob(tickets))
         for ident in (EMAIL, GH_ID, JIRA_ID):
             self.assertNotIn(ident, self.blob([first, queue, tickets]))
@@ -385,6 +385,8 @@ class Writes(ProgressBase):
 
     def test_new_actions_keep_every_check(self):
         tok = self.token()
+        self.assertEqual(self.write("/api/actions/active-tickets-refresh", {})[0], 403)
+        self.assertEqual(self.write("/api/actions/active-tickets-refresh", {"jql": "custom"}, token=tok)[0], 400)
         good = {"date": self.days["day"], "text": "Reviewed the refund report with the team."}
         for name, kw, want in (("no token", {}, 403), ("foreign Origin", dict(token=tok, origin="http://evil.test"), 403),
                                ("null Origin", dict(token=tok, origin="null"), 403),
