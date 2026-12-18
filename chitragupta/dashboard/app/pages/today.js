@@ -330,6 +330,8 @@ export function TodayPage() {
   }, [day]);
   return html`<${Desk} className="today-desk">
     <div class="today-head"><h1 id="page-title" tabindex="-1">Today</h1><p class="today-date">${fmtDay(day)}</p></div>
+    ${p && home.error ? html`<p class="home-warning" role="status">Couldn’t refresh Today. Showing the last update.
+      <button type="button" class="btn" onClick=${home.reload}>Retry</button></p>` : null}
     ${p ? html`<${Focus} p=${p} />` : html`<${QuietPanel} heading=${home.error ? 'Next step unavailable' : 'Finding your next step…'}>
       ${home.error ? html`<button type="button" class="btn" onClick=${() => home.reload()}>Retry</button>` : null}</${QuietPanel}>`}
     <${QuickViews} setup=${p && p.status.state === 'setup'} />

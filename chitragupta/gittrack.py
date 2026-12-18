@@ -29,6 +29,7 @@ from .gitcmd import (  # noqa: F401 - settings and command parsing live in the l
     STATUSES, URL_RX, _list, ignored, is_pattern_role, parse_command, pr_urls, repo_conf, repo_key, role_of, settings,
     suffix_role)
 from .redact import redact
+from .safety import commands
 
 ALGO = 3
 
@@ -382,6 +383,7 @@ class Tracker:
         self.active_ticket = active_ticket or (lambda ts: None)
         self.pending = {}  # repo name -> [session events]
         self.changed_tickets = set()
+        self.delivery_due = set()
         self.notes = []
         self._fetch_attempts = 0
 
@@ -403,6 +405,7 @@ class Tracker:
     # ---- main
     def refresh(self, repos=None, fetch=True, force_pr=False):
         self.flush_session_events()
+        self.delivery_due.clear()
         out = {}
         self._fetch_attempts = 0
         # the profile's repositories (every watched one when none is picked): a repository outside your scope is
@@ -445,16 +448,15 @@ class Tracker:
         from . import activity
         if meta.get("path") and activity.location_id(meta["path"]) != activity.location_id(path):
             raise ValueError("Branch cache location collision")
-        r = Repo(self.cfg, path, data, self.now)
         try:
-            info = hosts.remote_info(self.cfg, path, r.remote)
+            info = hosts.remote_info(self.cfg, path, repo_conf(self.cfg, repo_key(path))["remote"])
         except Exception:
             info = {"host": "unknown"}
         if info.get("host") == "unknown":
             meta["identity_unknown"] = True
             data.touch("meta")
             data.save()
-            return r
+            return Repo(self.cfg, path, data, self.now)
         identity = activity.canonical_id(info, path)
         previous = meta.get("identity")
         if not previous and meta.get("host"):
@@ -477,8 +479,13 @@ class Tracker:
         meta.pop("identity_unknown", None)
         meta["identity"] = identity
         data.touch("meta")
+        pending = self.pending_delivery(data)
+        self.delivery_due.update(pending)
         if fetch:
-            self.maybe_fetch(path, data)
+            self.maybe_fetch(path, data, pending)
+        # Snapshot the tips once, after fetching. The delivery signature and the
+        # ancestry checks must describe the same generation of remote refs.
+        r = Repo(self.cfg, path, data, self.now)
         # meta["path"] is the local folder; a GitHub / GitLab "owner/repo" path is kept apart as remote_path
         host = {k: v for k, v in info.items() if k != "path"}
         if info.get("path"):
@@ -527,13 +534,31 @@ class Tracker:
                 out.add(t)
         return out
 
-    def maybe_fetch(self, path, data):
+    def pending_delivery(self, data):
+        """A target can move long after activity on the source branch stops."""
+        linked = {b.get("ticket") for b in data.branches.values()} - {None}
+        if not linked:
+            return set()
+        pending = set()
+        ignored_keys = settings(self.cfg)["ignore_tickets"]
+        for key in linked.intersection(_known_tickets()) - ignored_keys:
+            git = self.store.ticket(key).get("git") or {}
+            if isinstance(git, dict) and any(
+                    isinstance(a, dict) and a.get("repo") == data.name and a.get("kind") in ("gap", "lost", "check", "only-copy")
+                    for a in git.get("alerts") or []):
+                pending.add(key)
+        return pending
+
+    def maybe_fetch(self, path, data, pending=None):
         conf = repo_conf(self.cfg, repo_key(path))
-        if not conf["fetch"]:
+        if not conf["fetch"] or not commands.allow_fetch(self.cfg):
             return
         active = self.active_tickets()
         mine = {b.get("ticket") for b in data.branches.values()}
-        if not self.force_fetch and not self.fetch_due(data, bool(active & mine) or (not data.branches and bool(active))):
+        # Pending delivery keeps this repo's bases eligible without treating
+        # historical work as recent activity or expanding PR discovery.
+        eligible = bool(pending or active & mine or (not data.branches and active))
+        if not self.force_fetch and not self.fetch_due(data, eligible):
             return
         if not self.force_fetch and self._fetch_attempts >= 2:
             return

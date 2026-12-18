@@ -154,7 +154,7 @@ Rows are the ticket's commits, grouped by patch (a cherry-picked copy is the sam
 |---|---|
 | ✓ in target | The commit is an ancestor of `<remote>/<target>`. |
 | ✓ same change in target | Cherry-picked or rebased: a commit there has the same patch-id. |
-| ✓ via squash PR | The host says the PR merged into the target, its merge commit is in the target, it wasn't reverted, and the commit was part of the PR's final head. |
+| ✓ via squash PR | The host reports a merged PR whose final head contained the change. The target contains its squash commit, directly or through a later merge, with no recorded revert. |
 | ⏳ PR open | An open PR into the target carries it. |
 | ✗ missing | No PR carries it, it was pushed after its PR merged, it isn't pushed, or the PR merged but hasn't been fetched yet. The reason is shown. |
 | ↩ reverted | A later commit in the target reverts it, or reverts its merge. |
@@ -177,9 +177,9 @@ Each alert is one plain sentence plus the commits it's about:
 
 ## Refresh and fetch
 
-- **Every tick** (5 minutes), with no network: reflogs, branches, parents, links, PR merge commits, and the delivery check for tickets whose branches moved or that were active in the last 30 days. After the first run, this takes a couple of seconds.
+- **Every tick** (5 minutes), with no network: reflogs, branches, parents, links, PR merge commits, and delivery checks for tickets whose branches moved or that were active in the last 30 days. A linked ticket with a delivery gap, a lost commit, a changed patch or an only-copy alert stays eligible even after that window. Unchanged branch and PR evidence reuses the saved result.
 - **Fetch:**
-  - Only repos with tickets active in the last 14 days, at most every 30 minutes, and once in the 20 minutes before the 8 PM message.
+  - By default, repositories with activity in the last 14 days or a linked ticket with one of those unresolved alerts qualify every 30 minutes and once in the 20 minutes before the 8 PM message. The same check uses the fetched branch tips. Once the alert clears, the usual activity window applies again.
   - The command is `git fetch --no-tags --no-auto-gc --no-auto-maintenance <remote>` with explicit refspecs, for the base branches and the active tickets' branches only. It never prunes.
   - It is non-interactive and windowless, and it is skipped (then retried) while any `.git/*.lock` file exists.
   - A branch deleted on the remote is noticed through `git ls-remote --heads`, and its history stays.
