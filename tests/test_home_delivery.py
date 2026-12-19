@@ -56,7 +56,7 @@ class HomeDelivery(TrackingCase):
         self.assertNotEqual(old, api.changes(max_age=0))
         self.assertNotIn("not in qa", self.message(now))
         self.assertFalse(api.home("actions", now=now)["tickets"])
-        self.assertFalse(api.home("tickets", now=now)["current"][0]["blocked"])
+        self.assertFalse(api.home("tickets", now=now)["current"])
 
     def test_recent_ticket_uses_new_ref_in_same_pass(self):
         self.merge_on_host()

@@ -2,7 +2,7 @@
 // and live subscriptions stay off the initial path. The detailed activity lives on My progress.
 import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
-import { api, useApi, fmtMin, fmtDay, fmtTs, addDays, copyText, toast, plural, go, isoDay, href, notYours } from '../lib/core.js';
+import { api, useApi, runAction, fmtMin, fmtDay, fmtTs, addDays, copyText, toast, plural, go, isoDay, href, notYours } from '../lib/core.js';
 import { Icon, Status, CopyButton } from '../lib/ui.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 import { CodeText, KIND_WORD, actionTarget } from '../lib/action.js';
@@ -159,20 +159,60 @@ function RecentDays({ day }) {
 }
 
 function MyTickets() {
-  const { data: tickets, error, reload } = useApi('/api/home?view=tickets');
-  const current = (tickets && tickets.current) || [];
+  const { data: tickets, error, reload, loading } = useApi('/api/home?view=tickets');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [all, setAll] = useState(false);
+  const opened = useRef(false);
+
+  async function refresh(force) {
+    setBusy(true);
+    setProblem('');
+    try {
+      const result = await runAction('active-tickets-refresh', { force });
+      if (!result.ok) setProblem(result.skipped || 'Could not check Jira.');
+      reload();
+    } catch (e) { setProblem(e.message); }
+    finally { setBusy(false); }
+  }
+
+  // Only opening the preview can trigger an automatic search. Cursor changes and
+  // expiry reread local state without spending the daily budget in a loop.
+  useEffect(() => {
+    if (!tickets || opened.current) return;
+    opened.current = true;
+    if (tickets.state === 'due' || tickets.state === 'failed') refresh(false);
+  }, [tickets]);
+  useEffect(() => {
+    if (tickets?.state !== 'ready') return;
+    const timer = setTimeout(reload, Math.ceil(tickets.expires_in * 1000));
+    return () => clearTimeout(timer);
+  }, [tickets]);
+
+  const ready = tickets?.state === 'ready' && !error && !problem && !busy && !loading;
+  const current = ready ? tickets.current : [];
   return html`<section class="daily-tickets" aria-labelledby="daily-active">
     <div class="daily-heading"><h2 id="daily-active">Active tickets</h2>
       <span class="today-browse"><a href="#/tickets">Browse tickets <${Icon} name="arrow" size=${16} /></a></span></div>
-    ${current.length ? html`<ul>${current.slice(0, 5).map(t => html`<li key=${t.key}>
-      <a href=${'#/tickets/' + encodeURIComponent(t.key)}>
-        <span class="daily-key"><${Icon} name="tickets" size=${17} />${t.key}</span>
+    <div class="daily-heading">
+      <span class="small muted" role="status">${busy ? 'Checking Jira…' : error ? 'Active tickets unavailable.'
+        : problem || (loading ? 'Reading tickets…' : ready ? 'Assigned to you · Checked ' + fmtTs(tickets.checked_at)
+        : tickets?.message || 'Refresh to check your Jira assignments.')}</span>
+      ${error ? html`<button type="button" class="btn" onClick=${reload}>Retry</button>`
+        : tickets && tickets.state !== 'setup' ? html`<button type="button" class="btn" disabled=${busy || loading}
+          title="Uses one Jira search from the daily budget" onClick=${() => refresh(true)}>Refresh Jira</button>` : null}
+    </div>
+    ${current.length ? html`<ul>${current.slice(0, all ? current.length : 5).map(t => {
+      const row = html`<span class="daily-key"><${Icon} name="tickets" size=${17} />${t.key}</span>
         <span class="daily-title">${t.title || t.key}</span>
-        <span class="daily-stage">${t.status || (t.blocked ? 'Blocked' : t.last ? fmtDay(t.last, true) : '')}</span>
-        <${Icon} name="right" size=${17} /></a></li>`)}</ul>`
-      : html`<p class="small muted">${tickets ? 'No active tickets confirmed yet.' : error
-        ? html`Active tickets unavailable. <button type="button" class="btn" onClick=${reload}>Retry</button>` : 'Reading tickets…'}</p>`}
-    ${tickets && tickets.count > 5 ? html`<a class="small more-active" href="#/tickets?mine=1">All ${tickets.count} active tickets</a>` : null}
+        <span class="daily-stage">${t.status}</span>`;
+      return html`<li key=${t.key}>${t.linked
+        ? html`<a href=${'#/tickets/' + encodeURIComponent(t.key)}>${row}<${Icon} name="right" size=${17} /></a>`
+        : html`<div class="daily-row">${row}</div>`}</li>`;
+    })}</ul>` : ready && !tickets.partial ? html`<p class="small muted">No active Jira tickets assigned to you.</p>` : null}
+    ${ready && tickets.partial ? html`<p class="small muted">Partial results. Only verified assignments from the first 50 issues are shown.</p>` : null}
+    ${current.length > 5 ? html`<button class="btn" type="button" onClick=${() => setAll(!all)}>
+      ${all ? 'Show fewer' : 'Show all ' + current.length}</button>` : null}
   </section>`;
 }
 
@@ -298,6 +338,7 @@ function QuickViews({ setup }) {
   }}>
     ${VIEWS.map(([id, name, icon, View]) => [
       html`<button type="button" key=${id} id=${'quick-' + id} aria-expanded=${String(id === open)}
+        title=${id === 'tickets' ? 'Checks Jira if needed using one search from the daily budget' : undefined}
         aria-controls=${'preview-' + id} onClick=${() => setOpen(id === open ? '' : id)}>
         <${Icon} name=${icon} size=${19} />${name}<${Icon} name=${open === id ? 'up' : 'down'} size=${15} /></button>`,
       html`<div class="quick-content" key=${'preview-' + id} id=${'preview-' + id} hidden=${id !== open}

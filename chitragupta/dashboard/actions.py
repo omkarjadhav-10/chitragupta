@@ -1,7 +1,5 @@
-"""The dashboard's allowlisted actions (POST /api/actions/<name>). Each one does a single own thing through the same
-code the CLI uses. Three run anything paid: worklog-refresh (one Jira read) and worklog-exact (one batched condensing
-call), both within the daily MCP budget (the 20:00 reserve is kept), and brief-refresh (one model call for one
-ticket's brief, within brief.daily_cap and budget.model_daily_usd, none when its inputs are unchanged)."""
+"""Allowlisted dashboard actions (POST /api/actions/<name>). Active ticket searches, worklog refresh and exact
+preview use the daily MCP budget and keep the evening reserve. Brief refresh uses the brief and model budgets."""
 import datetime as _dt
 import os
 import re
@@ -282,6 +280,18 @@ def share_ticket(body):
     out = {k: res.get(k) for k in ("ok", "blocked", "hits", "problems", "path", "committed", "pushed", "push_error",
                                    "key", "level", "sections", "target")}
     return 200, out
+
+
+@action("active-tickets-refresh", cap=256)
+def active_tickets_refresh(body):
+    from .. import jiraworklog
+    from . import assignments
+    force = body.get("force", False)
+    if not isinstance(force, bool) or set(body) - {"force"}:
+        return 400, {"error": "Only a boolean force is accepted."}
+    result = jiraworklog._locked(3, lambda a: assignments.refresh(a, force))
+    record_action("active-tickets-refresh", bool(result.get("ok")), result.get("skipped") or "")
+    return 200, result
 
 
 from . import dbactions  # noqa: E402,F401 — registers the database workspace's db-* actions
