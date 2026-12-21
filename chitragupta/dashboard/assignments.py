@@ -34,7 +34,8 @@ def scope(cfg):
 
 
 def _signature(binding):
-    return hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
+    # Discard snapshots from earlier versions that combined multiple Jira accounts.
+    return hashlib.sha256(json.dumps([mcpjobs.ACTIVE_FILTER, binding], sort_keys=True).encode()).hexdigest()
 
 
 def view(cfg, now):
@@ -53,22 +54,27 @@ def view(cfg, now):
         return dict(empty, state="due")
     if not isinstance(rec.get("rows"), list):
         return dict(empty, state="due")
+    from .api import read_json_cached
     pol = profile.Policy(cfg)
     rows = []
     for item in rec["rows"]:
         if not isinstance(item, dict) or not store.TICKET_RX.fullmatch(str(item.get("key") or "")):
             return dict(empty, state="due")
         key = item["key"]
-        tk = common.read_json(store.ticket_path(key), {}) or {}
+        tk = read_json_cached(store.ticket_path(key), {}) or {}
         # A newer local Jira read can invalidate a previously good assignment.
         own = tk.get("ownership") or {}
         checked = common.parse_ts(own.get("checked_at"))
-        if checked and checked > at:
-            if pol.ownership_of(tk)[0] != "you":
-                continue
-            card = mcpjobs.card_completion(common.read_json(common.hp("data", "jira", key + ".json"), {}))
-            observed = common.parse_ts(card["at"])
-            if observed and observed > at and card["status"] and card["status"] != item["status"]:
+        if checked and checked > at and pol.ownership_of(tk)[0] != "you":
+            return dict(empty, state="due")
+        # A card or completion can arrive before the ticket's ownership record, or
+        # for an assignment that has never had a local ticket at all.
+        card = mcpjobs.card_completion(read_json_cached(common.hp("data", "jira", key + ".json"), {}))
+        observed = common.parse_ts(card["at"])
+        if observed and observed > at:
+            if card["status"] and card["status"] != item["status"]:
+                return dict(empty, state="due")
+            if card["assignee_read"] and not mcpjobs.active_assignee(card["assignee"], binding):
                 return dict(empty, state="due")
         rows.append({"key": key, "title": item["title"], "status": item["status"],
                      "linked": bool(tk) and pol.ticket_state(key, tk)[0] == "assigned"})

@@ -58,7 +58,7 @@ The dashboard reads with GET and HEAD. It writes only through a short allowlist 
 | Action | What it does | Paid call |
 |---|---|---|
 | `mcp-check` | `claude mcp list`, the same check `/cg:doctor` runs | no |
-| `active-tickets-refresh` | When Active tickets opens without fresh results or you press Refresh Jira, search for your unfinished Jira assignments. Requires preview buttons and Jira cards. | one read-only MCP job within the daily budget, keeping the evening reserve |
+| `active-tickets-refresh` | When you open Active tickets or press Refresh Jira, search for unfinished assignments of the signed-in Jira user and verify the assignee against your confirmed accounts. Requires preview buttons and Jira cards. | one read-only MCP job within the daily budget, keeping the evening reserve |
 | `worklog-refresh` | Refresh from Jira: one read-only Jira job for the day | one MCP job, within the daily budget |
 | `worklog-exact` | Preview exactly: one batched condensing call for the lines still marked *condensed at 20:00* | one model call, within the daily budget |
 | `brief-refresh` | Refresh brief: writes one ticket's brief now (the same as `/cg:ticket <KEY> --brief`); writes only that ticket's record and hub in the data home | one model call, none when its inputs are unchanged; within `brief.daily_cap` and `budget.model_daily_usd` |
