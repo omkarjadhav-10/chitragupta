@@ -162,6 +162,8 @@ Rows are the ticket's commits, grouped by patch (a cherry-picked copy is the sam
 
 A commit that names another ticket and not this one is left out. So is someone else's commit that doesn't name this ticket (for example, a release's other changes brought in by a merge). Patch-ids never change for a commit, so each one is computed once (`data/git/<repo>/patch-ids.json`).
 
+A shared release sync can squash several tickets into QA. The tracker checks up to 40 recent merged QA PRs recorded for other branches. It looks for the ticket commit in the final integration head and the squash commit in QA, using the bounded commit logs. A match counts as delivery evidence only. It does not add the shared PR to your own PR list. A later change outside that head still needs delivery.
+
 ### Alerts
 
 Each alert is one plain sentence plus the commits it's about:
@@ -177,7 +179,7 @@ Each alert is one plain sentence plus the commits it's about:
 
 ## Refresh and fetch
 
-- **Every tick** (5 minutes), with no network: reflogs, branches, parents, links, PR merge commits, and delivery checks for tickets whose branches moved or that were active in the last 30 days. A linked ticket with a delivery gap, a lost commit, a changed patch or an only-copy alert stays eligible even after that window. Unchanged branch and PR evidence reuses the saved result.
+- **Every tick** (5 minutes), with no network: reflogs, branches, parents, links, PR merge commits, and delivery checks for tickets whose branches moved or that were active in the last 30 days. A linked ticket with a delivery gap, a lost commit, a changed patch or an only-copy alert stays eligible even after that window. A saved gap is checked again after a new fetch even if the branch tips match the previous check. Other unchanged branch and PR evidence reuses the saved result.
 - **Fetch:**
   - By default, repositories with activity in the last 14 days or a linked ticket with one of those unresolved alerts qualify every 30 minutes and once in the 20 minutes before the 8 PM message. The same check uses the fetched branch tips. Once the alert clears, the usual activity window applies again.
   - The command is `git fetch --no-tags --no-auto-gc --no-auto-maintenance <remote>` with explicit refspecs, for the base branches and the active tickets' branches only. It never prunes.

@@ -154,12 +154,22 @@ def _release_line(tk):
     return {"label": release.release_label(rel), "ready": bool((rel.get("readiness") or {}).get("ready"))}
 
 
-def _alerts(tk):
+def _alerts(tk, *, now=None, key=None):
     """The branch-tracking alerts of a ticket, as {kind, text, repo} (empty when branch tracking found nothing)."""
     out = []
     for a in ((tk.get("git") or {}).get("alerts")) or []:
         if isinstance(a, dict):
-            out.append({"kind": a.get("kind") or "", "text": a.get("text") or "", "repo": a.get("repo") or ""})
+            text = a.get("text") or ""
+            alert = {"kind": a.get("kind") or "", "repo": a.get("repo") or ""}
+            if now and key and a.get("kind") == "gap":
+                from ..progress import STALE_S
+                fetched = common.parse_ts(a.get("verified_at"))
+                age = (now - fetched).total_seconds() if fetched else STALE_S
+                if 0 <= age < STALE_S:
+                    alert["expires_in"] = STALE_S - age
+                else:
+                    text = "Delivery needs verification. Run /cg:check %s." % key
+            out.append(dict(alert, text=text))
     return out
 
 
@@ -209,19 +219,21 @@ def outside_view(key, s):
     return {"key": key, "outside": True, "scope": {k: s.get(k) for k in ("basis", "reason", "state")}}
 
 
-def focus_tickets(cfg):
+def focus_tickets(cfg, now=None):
     """Same personal scope and order as Tickets, without counting findings or walking linked branches."""
     from .. import profile
     records = _ticket_records()
     scope = scope_index(cfg, records)
     policy = profile.Policy(cfg)
+    now = now or common.now()
     rows = []
     for key, tk in records.items():
         if not (scope.get(key) or {}).get("visible"):
             continue
         rows.append({"key": key, "last": tk.get("last") or "", "title": store.display_title(tk),
                      "title_hint": tk.get("title_hint") or "", "status": store.status_of(tk) or tk.get("status") or "",
-                     "ownership": policy.ticket_ownership(key, tk), "alerts": _alerts(tk), "reminders": _reminders(tk)})
+                     "ownership": policy.ticket_ownership(key, tk), "alerts": _alerts(tk, now=now, key=key),
+                     "reminders": _reminders(tk)})
     return sorted(rows, key=lambda t: (t["last"], t["key"]), reverse=True)
 
 
@@ -1753,6 +1765,9 @@ def home(view="", cfg=None, now=None):
     title = next((t["title"] for t in ctx.tickets() if t["key"] == key), "") if key else ""
     out = {"day": _today(cfg, now), "status": status, "title": title,
            "next_actions": {**na, "actions": actions}, "tickets": alerts, "away": away}
+    expiries = [a["expires_in"] for t in ctx.tickets() for a in t["alerts"] if "expires_in" in a]
+    if expiries:
+        out["delivery_expires_in"] = min(expiries)
     return _scrub(out, _ident_needles(cfg))
 
 

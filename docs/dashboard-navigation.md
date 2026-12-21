@@ -8,7 +8,7 @@
 
 Today starts with one next step. Use the main button to open the relevant ticket, pull request or setup page. Select **Details** for the full instructions and why the step came first. If a source is out of date, the warning stays visible.
 
-Today refreshes automatically when the background tracker saves changes. A warning about a commit missing from QA clears when the tracker verifies the merge. Local checks normally run every five minutes. Remote changes appear after a successful fetch, normally scheduled every 30 minutes. Run `/cg:check ABC-1001` with your ticket key to check sooner. If Today cannot read an update, **Retry** reloads the saved view.
+Today refreshes automatically when the background tracker saves changes. A confirmed merge clears the warning even while the delivery button has focus. A failed fetch, missing remote target or check older than three hours prompts verification. Local checks normally run every five minutes. Remote changes appear after a successful fetch, normally scheduled every 30 minutes. Run `/cg:check ABC-1001` with your ticket key to check sooner. If fetching is disabled, fetch the target in your checkout first. If Today cannot read an update, **Retry** reloads the saved view.
 
 Open a preview when you need it. Only one opens at a time. Select it again or press **Escape** inside the preview to close it.
 

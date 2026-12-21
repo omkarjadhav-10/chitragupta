@@ -137,6 +137,16 @@ def rows_for(r, key, counted, cfg):
 
 # --------------------------------------------------------------------------- the check
 
+def _shared_merges(r, names):
+    """Integration PRs can carry several tickets. They never become the ticket's own PRs."""
+    from .release import MAX_SHARED_PRS
+    candidates = [p for p in r.data.prs.values()
+                  if p.get("source") and p["source"] not in names and p.get("state") == "merged"
+                  and p.get("merge_commit") and p.get("head_at_merge") and p.get("number")
+                  and gitcmd.role_of(p.get("target"), r.conf["bases"]) == "qa"]
+    return sorted(candidates, key=lambda p: p.get("merged_at") or "", reverse=True)[:MAX_SHARED_PRS]
+
+
 class Checker:
     def __init__(self, r, key, rows, prs, branches, cfg):
         self.r, self.key, self.rows, self.prs, self.branches, self.cfg = r, key, rows, prs, branches, cfg
@@ -145,6 +155,8 @@ class Checker:
         self.since = (d - gt._days(3)).isoformat() if d else since
         self._tlog = {}
         self.all_refs = []
+        self.shared = _shared_merges(r, {b["branch"] for b in branches})
+        self.syncs = {}
 
     def target_log(self, ref):
         if ref not in self._tlog:
@@ -199,7 +211,24 @@ class Checker:
         res = self._cell(row, tgt, exact=False)
         if res["s"] in GOOD or res["s"] == "reverted":
             return res
-        return self._cell(row, tgt, exact=True) or res  # a miss is confirmed with exact ancestry (older than the window)
+        exact = self._cell(row, tgt, exact=True)
+        if exact or tgt["role"] != "qa":
+            return exact or res
+        # A squash of a shared release sync has neither the source SHAs nor
+        # their individual patch IDs. Require both sides of the merged PR.
+        for ref in tgt["refs"]:
+            if ref not in self.syncs:
+                # Ordinary merges were already covered by exact ancestry.
+                # Inspect only observed single-parent commits on this QA ref.
+                squash = {c["sha"] for c in self.target_log(ref)[0] if len(c["parents"]) == 1}
+                self.syncs[ref] = [p for p in self.shared if p["target"] == (self.r.remote_name(ref) or ref)
+                                   and p["merge_commit"] in squash]
+            for pr in self.syncs[ref]:
+                head = pr["head_at_merge"]
+                if any(self.has(head, sha) for sha in row["shas"]) and not self._reverted(head, row["shas"], row["subject"]):
+                    return self._hit(ref, row, {"s": "squash", "ref": ref, "pr": pr["number"],
+                                                "via": pr["merge_commit"][:9]})
+        return res
 
     def _hit(self, ref, row, hit):
         rv = self._reverted(ref, row["shas"] + [hit.get("via") or ""] +
@@ -400,6 +429,17 @@ def compute(r, key, tk, cfg, now=None):
     out["rows"] = [{"id": x["id"][:12], "shas": [s_[:9] for s_ in x["shas"]], "loose": [s_[:9] for s_ in x.get("loose") or []],
                     "subject": x["subject"], "date": x["date"], "branches": x["branches"], "cells": x["cells"]} for x in rows]
     out["alerts"] = alerts(r, key, out, strat, branches, counted, rows, prs, targets, s, now)
+    if any(a["kind"] == "gap" for a in out["alerts"]):
+        out["gap_fetch"] = _gap_fetch(r)
+        heads = set(r.data.meta.get("_heads") or [])
+        for alert in out["alerts"]:
+            if alert["kind"] != "gap":
+                continue
+            refs = next(t["refs"] for t in targets if t["role"] == alert["target"])
+            failed = any((sha, ref) in r.containment_errors for row in rows
+                         if row["cells"][alert["target"]]["s"] == "missing" for sha in row["shas"] for ref in refs)
+            if refs and all(r.remote_name(ref) in heads for ref in refs) and not failed:
+                alert["verified_at"] = out["gap_fetch"]
     return out
 
 
@@ -527,9 +567,12 @@ def sig_of(r, key, tk, cfg):
                  + ((p.get("target"), p.get("head_at_merge")) if p.get("state") == "merged" else ())
                  + ((p["ci"]["sig"],) if isinstance(p.get("ci"), dict) and p["ci"].get("sig") else ())
                  for p in r.data.prs.values() if p.get("source") in names)
+    shared = [(p["number"], p["target"], p["merge_commit"], p["head_at_merge"])
+              for p in _shared_merges(r, names)]
     bases = sorted((ref, r.sha(ref)) for ref in r.all_base_refs())
     blob = json.dumps([branches, prs, bases, tk.get("git_override"), (tk.get("jira") or {}).get("parent"),
                        r.data.meta.get("manual"), gt.settings(cfg), r.conf, gt.ALGO]
+                      + ([shared] if shared else [])
                       + ([pins_for(tk, r.name)] if pins_for(tk, r.name) else []), sort_keys=True, default=str)
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:16]
 
@@ -646,6 +689,13 @@ def check_tldr(text, st):
     return out
 
 
+def _gap_fetch(r):
+    meta = r.data.meta
+    if not meta.get("fetch_error") and not meta.get("identity_unknown"):
+        return meta.get("fetched_at")
+    return None
+
+
 def update_ticket(store, key, rx, cfg, now=None, force=False):
     """Recompute tk['git'] for every repo in `rx` ({name: Repo}) that has branches for the ticket. Returns True if changed."""
     tk = store.ticket(key)
@@ -668,7 +718,12 @@ def update_ticket(store, key, rx, cfg, now=None, force=False):
             continue
         sg = sig_of(r, key, tk, cfg)
         if not force and sigs.get(name) == sg and name in repos and g.get("sig") is not None:
-            continue
+            # A saved negative can survive a transient Git failure even when
+            # the next successful fetch sees exactly the same destination tip.
+            old = repos[name]
+            if not any(a.get("kind") == "gap" for a in old.get("alerts") or []) or (
+                    "gap_fetch" in old and old["gap_fetch"] == _gap_fetch(r)):
+                continue
         repos[name] = compute(r, key, tk, cfg, now)
         sigs[name] = sg
         changed = True
