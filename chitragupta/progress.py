@@ -211,7 +211,7 @@ class Ctx:
     def tickets(self):
         if self._tickets is None:
             from .dashboard import api
-            self._tickets = api.tickets()["tickets"] if self.with_history else api.focus_tickets(self.cfg)
+            self._tickets = api.tickets()["tickets"] if self.with_history else api.focus_tickets(self.cfg, self.now)
         return self._tickets
 
     def ticket_record(self, key):

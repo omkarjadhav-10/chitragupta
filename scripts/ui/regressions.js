@@ -260,6 +260,7 @@ const cases = {
       });
       await page.goto(base + '#/today');
       await page.getByText(/not in qa/).waitFor();
+      await page.locator('.cont .btn.primary').focus();
       await page.evaluate(() => window.change('initial'));
       const pending = page.waitForRequest('**/api/home');
       await page.evaluate(() => window.change('before-merge'));
@@ -276,6 +277,23 @@ const cases = {
       check(reads === 5 && !await page.locator('.home-warning').count(),
         'a failed live update is marked and the saved view can be refreshed');
     } finally { release(); await page.close(); }
+  },
+  async deliveryExpiry(browser, base, check) {
+    const page = await browser.newPage();
+    try {
+      let reads = 0;
+      await page.route('**/api/home', r => {
+        const fresh = ++reads === 1;
+        const text = fresh ? '1 commit in release/1.0 but not in qa.' : 'Delivery needs verification. Run /cg:check ABC-1001.';
+        return r.fulfill({ json: { status: { state: 'ok' }, delivery_expires_in: fresh ? 0.4 : null,
+          next_actions: { actions: [{ ticket: 'ABC-1001', kind: 'delivery', text }] } } });
+      });
+      await page.goto(base + '#/today');
+      await page.getByText(/not in qa/).waitFor({ timeout: 3000 });
+      await page.getByText('Check delivery status', { exact: true }).waitFor({ timeout: 3000 });
+      check(!await page.getByText(/not in qa/).count() && reads === 2,
+        'an idle dashboard expires an unverified delivery claim without another Git fetch');
+    } finally { await page.close(); }
   },
   async homeRecovery(browser, base, check) {
     const page = await browser.newPage({ viewport: { width: 320, height: 740 } });

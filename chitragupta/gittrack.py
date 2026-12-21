@@ -203,6 +203,7 @@ class Repo:
         self.data = data or RepoData(self.name)
         self.now = now or common.now()
         self._anc, self._mb, self._log = {}, {}, {}
+        self.containment_errors = set()
         self.refs = {}       # short name -> {sha, date, email, upstream, subject, kind: local|remote}
         self.load_refs()
 
@@ -263,7 +264,18 @@ class Repo:
         key = (sha, tuple(refs))
         if key not in self._anc:
             full = ["refs/remotes/" + x if x.startswith(self.remote + "/") else "refs/heads/" + x for x in refs]
-            so = self.git(["for-each-ref", "--contains", sha, "--format=%(refname)"] + full)
+            rc, so, _ = gitro.run(self.cfg, self.path, ["for-each-ref", "--contains", sha, "--format=%(refname)"] + full)
+            if rc:
+                # An empty result from a failed command is not evidence of absence.
+                got = set()
+                for ref in refs:
+                    code, _, _ = gitro.run(self.cfg, self.path, ["merge-base", "--is-ancestor", sha, self.sha(ref)])
+                    if code == 0:
+                        got.add(ref)
+                    elif code != 1:
+                        self.containment_errors.add((sha, ref))
+                self._anc[key] = got
+                return got
             got = set()
             for line in so.split():
                 got.add(line[len("refs/remotes/"):] if line.startswith("refs/remotes/") else line[len("refs/heads/"):])

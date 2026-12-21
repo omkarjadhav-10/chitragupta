@@ -282,13 +282,14 @@ function Focus({ p }) {
   const needTask = !na.day_off && st.state !== 'setup' && !na.actions.length;
   const att = useApi(needTask ? ATTENTION : null);
   let { primary } = choices(p, needTask ? att.data : null);
-  // Keep the focused action stable while live updates arrive: a new first action waits until focus leaves the panel.
+  // Keep a focused action stable unless it would preserve an obsolete delivery warning.
   if (primary) primary.title = p.title;
   const held = useRef(null);
   const [, setTick] = useState(0);
   const panelFocused = typeof document !== 'undefined' && document.activeElement && document.activeElement.closest
     && document.activeElement.closest('.cont');
-  if (held.current && primary && held.current.key !== keyOf(primary) && panelFocused) primary = held.current.primary;
+  if (held.current && primary && held.current.key !== keyOf(primary) && panelFocused
+      && held.current.primary.kind !== 'delivery') primary = held.current.primary;
   else held.current = primary ? { key: keyOf(primary), primary } : null;
   if (needTask && !att.data && !att.error) return html`<${QuietPanel} heading="Checking for updates…" />`;
   let lead;
@@ -308,8 +309,20 @@ function Focus({ p }) {
     ${lead}</div>`;
 }
 
+// Expire an old warning even if the background tracker has stopped sending updates.
+function useHome(path) {
+  const result = useApi(path);
+  useEffect(() => {
+    const seconds = result.data?.delivery_expires_in;
+    if (!(seconds > 0)) return;
+    const timer = setTimeout(() => result.reload({ fresh: true }), Math.ceil(seconds * 1000));
+    return () => clearTimeout(timer);
+  }, [result.data]);
+  return result;
+}
+
 function OtherActions({ setup }) {
-  const actions = useApi('/api/home?view=actions');
+  const actions = useHome('/api/home?view=actions');
   const att = useApi(setup ? null : ATTENTION);
   if (!actions.data) return html`<p role="status">${actions.error
     ? html`Actions unavailable. <button type="button" class="btn" onClick=${actions.reload}>Retry</button>`
@@ -359,7 +372,7 @@ export const copyToday = () => api('/api/today?view=summary').then(d => {
 }, () => toast('Could not read today’s worklog.', 'bad'));
 
 export function TodayPage() {
-  const home = useApi('/api/home');
+  const home = useHome('/api/home');
   const p = home.data;
   const day = (p && p.day) || isoDay(new Date());
   useEffect(() => { document.title = 'Today · Chitragupta'; }, []);

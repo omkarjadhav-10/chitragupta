@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Isolate activity evidence across remote changes and preserve namesake repository PR coverage; separate namesake branch-cache writes.
 
 ### Changed
+- Today rechecks saved delivery gaps after a fetch, expires old warnings and recognizes shared QA squash merges. A confirmed merge clears the warning even when the delivery button has focus.
 - Active tickets checks the signed-in Jira account each time you open the preview. It shows current statuses for unfinished assignments in your selected projects and hides the list if verification fails or newer Jira data contradicts it.
 - Today clears resolved delivery warnings after the tracker verifies the merge, even for older tickets or squash commits carried from release into QA. Live updates replace older reads in progress. Today offers a retry if it cannot load a saved change.
 - The dashboard has new light and dark colors, grouped navigation and a local sunset illustration. Today opens with one suggested action. Active tickets, the seven-day worklog preview and other actions load when you open them. The dashboard defers other pages until you visit them. Tickets keeps advanced filters and extra columns out of the way, with stacked rows on phones. Worklog shows progress toward the daily target when one applies.
