@@ -31,7 +31,7 @@ class ActiveTickets(Isolated, unittest.TestCase):
         self.assertEqual(servers, {"fake": ["jira_search"]})
         self.assertFalse(kwargs["keep_stream"])
         query = json.JSONDecoder().raw_decode(task.split('jql=')[1])[0]
-        self.assertIn('assignee in ("test-account") AND statusCategory != Done AND project in (ABC)', query)
+        self.assertIn('assignee = currentUser() AND statusCategory != Done AND project in (ABC)', query)
         return {"calls": [{"name": "mcp__fake__jira_search", "input": {"jql": query}, "result": json.dumps(self.page)}]}
 
     def refresh(self, force=False):
@@ -91,6 +91,33 @@ class ActiveTickets(Isolated, unittest.TestCase):
         common.write_json(common.hp("data", "jira", "ABC-1002.json"),
                           {"raw": issue("ABC-1002", "In Review"), "fetched_at": now.isoformat()})
         self.assertEqual(api.home("tickets", now=now)["state"], "due")
+
+    def test_newer_jira_card_without_local_ticket_disqualifies_old_snapshot(self):
+        data = self.refresh()
+        now = common.parse_ts(data["checked_at"]) + dt.timedelta(seconds=20)
+        path = common.hp("data", "jira", "ABC-1002.json")
+        before = api.changes(max_age=0)["cursor"]
+        for newer in (issue("ABC-1002", "In Review"), issue("ABC-1002", owner="other"),
+                      issue("ABC-1002", owner=None)):
+            with self.subTest(card=newer):
+                common.write_json(path, {"raw": newer, "fetched_at": now.isoformat()})
+                result = api.home("tickets", now=now)
+                self.assertEqual(result["state"], "due")
+                self.assertFalse(result["current"])
+        self.assertNotEqual(before, api.changes(max_age=0)["cursor"])
+        self.job.assert_called_once()
+
+    def test_reopen_replaces_recent_search_with_three_current_assignments(self):
+        self.page["issues"].append(issue("ABC-1003", "In Review"))
+        self.refresh()
+        self.page["issues"] = [issue("ABC-1003", "Ready for QA"), issue("ABC-1004", "To Do"),
+                               issue("ABC-1005", "In Development"), issue("ABC-1002", owner="someone-else"),
+                               issue("ABC-1006", "Done")]
+        data = self.refresh(force=True)
+        self.assertEqual(data["count"], 3)
+        self.assertEqual([(t["key"], t["status"]) for t in data["current"]],
+                         [("ABC-1003", "Ready for QA"), ("ABC-1004", "To Do"), ("ABC-1005", "In Development")])
+        self.assertEqual(self.job.call_count, 2)
 
     def test_no_search_when_preview_is_disabled(self):
         self.cfg["dashboard"] = {"preview_buttons": False}

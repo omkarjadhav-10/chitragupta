@@ -146,7 +146,11 @@ export function useApi(path, opts) {
   }, [path]);
   useEffect(() => { load(false); }, [load]);
   useEffect(() => (live ? cursor.sub(() => load(true)) : undefined), [load, live]);
-  return { ...st, reload: () => load(false) };
+  return { ...st, reload: (options) => {
+    // After an action, a quiet read that started before the write may still be in flight.
+    if (options?.fresh) inflight.delete(path);
+    load(false);
+  } };
 }
 
 // ------------------------------------------------------------------ routing (hash URLs)

@@ -171,17 +171,17 @@ function MyTickets() {
     try {
       const result = await runAction('active-tickets-refresh', { force });
       if (!result.ok) setProblem(result.skipped || 'Could not check Jira.');
-      reload();
+      reload({ fresh: true });
     } catch (e) { setProblem(e.message); }
     finally { setBusy(false); }
   }
 
-  // Only opening the preview can trigger an automatic search. Cursor changes and
-  // expiry reread local state without spending the daily budget in a loop.
+  // Each explicit open verifies the signed-in user's list, including recent
+  // snapshots. Cursor updates and expiry only read local data.
   useEffect(() => {
     if (!tickets || opened.current) return;
     opened.current = true;
-    if (tickets.state === 'due' || tickets.state === 'failed') refresh(false);
+    if (tickets.state !== 'setup') refresh(tickets.state === 'ready');
   }, [tickets]);
   useEffect(() => {
     if (tickets?.state !== 'ready') return;
@@ -189,17 +189,18 @@ function MyTickets() {
     return () => clearTimeout(timer);
   }, [tickets]);
 
-  const ready = tickets?.state === 'ready' && !error && !problem && !busy && !loading;
+  const checking = busy || (!opened.current && tickets && tickets.state !== 'setup');
+  const ready = tickets?.state === 'ready' && !error && !problem && !checking && !loading;
   const current = ready ? tickets.current : [];
   return html`<section class="daily-tickets" aria-labelledby="daily-active">
     <div class="daily-heading"><h2 id="daily-active">Active tickets</h2>
       <span class="today-browse"><a href="#/tickets">Browse tickets <${Icon} name="arrow" size=${16} /></a></span></div>
     <div class="daily-heading">
-      <span class="small muted" role="status">${busy ? 'Checking Jira…' : error ? 'Active tickets unavailable.'
+      <span class="small muted" role="status">${checking ? 'Checking Jira…' : error ? 'Active tickets unavailable.'
         : problem || (loading ? 'Reading tickets…' : ready ? 'Assigned to you · Checked ' + fmtTs(tickets.checked_at)
         : tickets?.message || 'Refresh to check your Jira assignments.')}</span>
       ${error ? html`<button type="button" class="btn" onClick=${reload}>Retry</button>`
-        : tickets && tickets.state !== 'setup' ? html`<button type="button" class="btn" disabled=${busy || loading}
+        : tickets && tickets.state !== 'setup' ? html`<button type="button" class="btn" disabled=${checking || loading}
           title="Uses one Jira search from the daily budget" onClick=${() => refresh(true)}>Refresh Jira</button>` : null}
     </div>
     ${current.length ? html`<ul>${current.slice(0, all ? current.length : 5).map(t => {
@@ -338,7 +339,7 @@ function QuickViews({ setup }) {
   }}>
     ${VIEWS.map(([id, name, icon, View]) => [
       html`<button type="button" key=${id} id=${'quick-' + id} aria-expanded=${String(id === open)}
-        title=${id === 'tickets' ? 'Checks Jira if needed using one search from the daily budget' : undefined}
+        title=${id === 'tickets' ? 'Opening checks Jira using one search from the daily budget' : undefined}
         aria-controls=${'preview-' + id} onClick=${() => setOpen(id === open ? '' : id)}>
         <${Icon} name=${icon} size=${19} />${name}<${Icon} name=${open === id ? 'up' : 'down'} size=${15} /></button>`,
       html`<div class="quick-content" key=${'preview-' + id} id=${'preview-' + id} hidden=${id !== open}

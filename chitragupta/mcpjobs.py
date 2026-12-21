@@ -1043,11 +1043,19 @@ def _jql_list(values):
     return ", ".join(v if re.fullmatch(r"\d+", v) else json.dumps(v) for v in values)
 
 
+ACTIVE_FILTER = "assignee = currentUser() AND statusCategory != Done"
+
+
+def active_assignee(value, binding):
+    person = field_value(value)
+    return isinstance(person, dict) and (person.get("accountId") or person.get("account_id")) in binding["ids"]
+
+
 def jira_active(cfg, health, binding):
     """One bounded Jira search. Verify assignment from raw fields before keeping any summary."""
     from . import release, store
     srv = binding["server"]
-    jql = "assignee in (%s) AND statusCategory != Done" % ", ".join(json.dumps(i) for i in binding["ids"])
+    jql = ACTIVE_FILTER
     if binding["projects"]:
         jql += " AND project in (%s)" % ", ".join(binding["projects"])
     jql += " ORDER BY updated DESC, key ASC"
@@ -1076,8 +1084,7 @@ def jira_active(cfg, health, binding):
         if binding["projects"] and key.split("-")[0] not in binding["projects"]:
             continue
         get, _ = release._getter(issue)
-        person = field_value(get("assignee"))
-        if not isinstance(person, dict) or (person.get("accountId") or person.get("account_id")) not in binding["ids"]:
+        if not active_assignee(get("assignee"), binding):
             partial = True
             continue
         status = field_value(get("status"))
