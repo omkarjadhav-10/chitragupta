@@ -158,23 +158,70 @@ function RecentDays({ day }) {
   </nav>`;
 }
 
+const TICKETS_PATH = '/api/home?view=tickets';
+
 function MyTickets() {
-  const { data: tickets, error, reload, loading } = useApi('/api/home?view=tickets');
-  const [busy, setBusy] = useState(false);
+  const { data: tickets, error, reload, loading } = useApi(TICKETS_PATH);
+  const [request, setRequest] = useState(null);
+  const [waiting, setWaiting] = useState(false);
   const [problem, setProblem] = useState('');
   const [all, setAll] = useState(false);
   const opened = useRef(false);
 
-  async function refresh(force) {
-    setBusy(true);
+  function refresh(force) {
     setProblem('');
-    try {
-      const result = await runAction('active-tickets-refresh', { force });
-      if (!result.ok) setProblem(result.skipped || 'Could not check Jira.');
-      reload({ fresh: true });
-    } catch (e) { setProblem(e.message); }
-    finally { setBusy(false); }
+    setRequest({ force, snapshot: tickets });
   }
+
+  // Wait locally for a running tick. Only a lock race can send another POST.
+  // Closing this preview cancels pending timers and ignores late responses.
+  useEffect(() => {
+    if (!request) return;
+    let cancelled = false, timer, delay = 2000;
+    const deadline = Date.now() + 300000;
+
+    function finish(message) {
+      if (cancelled) return;
+      setWaiting(false);
+      setRequest(null);
+      setProblem(message || '');
+      reload({ fresh: true });
+    }
+
+    function defer() {
+      if (cancelled) return;
+      setWaiting(true);
+      timer = setTimeout(check, Math.min(delay, Math.max(0, deadline - Date.now())));
+      delay = Math.min(delay * 2, 10000);
+    }
+
+    async function check() {
+      if (Date.now() >= deadline) return finish('Still waiting for the background sync. Select Refresh Jira to retry.');
+      if (document.hidden) return defer();
+      try {
+        const latest = await api(TICKETS_PATH);
+        if (cancelled) return;
+        if (latest.state === 'setup') return finish();
+        // Another tab may have completed the same search while we waited.
+        if (latest.state === 'ready' && latest.checked_at !== request.snapshot.checked_at) return finish();
+        if (latest.agent_busy) return defer();
+        await search();
+      } catch (e) { finish(e.message); }
+    }
+
+    async function search() {
+      setWaiting(false);
+      try {
+        const result = await runAction('active-tickets-refresh', { force: request.force });
+        if (result.busy) return defer();
+        finish(result.ok ? '' : result.skipped || 'Could not check Jira.');
+      } catch (e) { finish(e.message); }
+    }
+
+    if (request.snapshot.agent_busy) defer();
+    else search();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [request]);
 
   // Each explicit open verifies the signed-in user's list, including recent
   // snapshots. Cursor updates and expiry only read local data.
@@ -189,14 +236,15 @@ function MyTickets() {
     return () => clearTimeout(timer);
   }, [tickets]);
 
-  const checking = busy || (!opened.current && tickets && tickets.state !== 'setup');
+  const checking = !!request || (!opened.current && tickets && tickets.state !== 'setup');
   const ready = tickets?.state === 'ready' && !error && !problem && !checking && !loading;
   const current = ready ? tickets.current : [];
   return html`<section class="daily-tickets" aria-labelledby="daily-active">
     <div class="daily-heading"><h2 id="daily-active">Active tickets</h2>
       <span class="today-browse"><a href="#/tickets">Browse tickets <${Icon} name="arrow" size=${16} /></a></span></div>
     <div class="daily-heading">
-      <span class="small muted" role="status">${checking ? 'Checking Jira…' : error ? 'Active tickets unavailable.'
+      <span class="small muted" role="status">${waiting ? 'Waiting for background sync. Jira will refresh automatically.'
+        : checking ? 'Checking Jira…' : error ? 'Active tickets unavailable.'
         : problem || (loading ? 'Reading tickets…' : ready ? 'Assigned to you · Checked ' + fmtTs(tickets.checked_at)
         : tickets?.message || 'Refresh to check your Jira assignments.')}</span>
       ${error ? html`<button type="button" class="btn" onClick=${reload}>Retry</button>`

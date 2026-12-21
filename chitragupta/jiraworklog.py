@@ -1424,7 +1424,7 @@ def _locked(wait_s, fn):
     from . import agent as agentmod
     lock = agentmod.Lock()
     if not lock.acquire_wait(wait_s):
-        return {"ok": False, "skipped": "the agent is busy; try again in a minute"}
+        return {"ok": False, "busy": True, "skipped": "the agent is busy; try again in a minute"}
     a = None
     try:
         a = agentmod.Agent()
