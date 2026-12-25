@@ -40,7 +40,7 @@ RESERVED = 8        # of them kept for older waits while the tickets of your wor
 ASK_S = 600         # after a read, before the next one for histories it did not ask for
 RETRY_S = (600, 3600)  # after the first and second unanswered request of one ticket; later ones wait for the next work day
 RETRY_READS = 2     # reads a work day made only to ask again for a ticket Jira left out
-SETTLE_MIN = 5      # a corrected update needs at least this many minutes settled
+SETTLE_MIN = 5      # a corrected update needs at least this many minutes that a ticket gets now
 
 WHY = {
     "scope_changed": "your Jira accounts, source, projects or statuses changed",

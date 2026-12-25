@@ -57,7 +57,7 @@ The limits are `attribution.reads_per_day` and the daily MCP budget, with the ev
 
 ## Corrections after the message
 
-When a Jira read, a PR of yours or a branch link arrives after the evening message and settles at least 5 minutes that it left pending, the day gets one "Corrected update", 15 minutes later (`correction_debounce_minutes`), up to `late_days` back. No extra read of your tickets is needed for it. Work done after the message doesn't count towards it. There is at most one such update a day:
+When a Jira read, a PR of yours or a branch link arrives after the evening message and gives at least 5 minutes that it left pending to a ticket, the day gets one "Corrected update", 15 minutes later (`correction_debounce_minutes`), up to `late_days` back. No extra read of your tickets is needed for it. Work done after the message doesn't count towards it. Time that ends up kept out for good (no PR was opened that day) sends nothing. There is at most one such update a day:
 
 - a `resend:` or a `time:` line of yours in the meantime takes its place;
 - if the evidence is gone again before it is sent, nothing is sent;

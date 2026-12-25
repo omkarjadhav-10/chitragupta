@@ -459,7 +459,8 @@ class JiraWorklog:
     def _attr_inputs(self):
         """The evidence the resolver reads, read and indexed once per JiraWorklog (one draft build, one preview, a
         range) and reused while its files are unchanged: the Jira read (worklogattr.Evidence) and your authored PRs
-        (worklogattr.PRIndex), so a hundred completed-ticket intervals read the PR ledgers once."""
+        (worklogattr.PRIndex: the PR ledgers and your branch unlinks in data/git/*/repo.json), so a hundred
+        completed-ticket intervals read the PR ledgers once."""
         from . import worklogattr as W
         memo = self.__dict__.setdefault("_attr_memo", {})
         m, why = W.mode(self.cfg)
@@ -480,11 +481,6 @@ class JiraWorklog:
                     sig.append((fn, st.st_mtime_ns, st.st_size))
                 except OSError:
                     continue
-        if memo.get("pr_sig") != tuple(sig):
-            memo["prs"] = W.PRIndex(self.cfg)
-            memo["pr_sig"] = tuple(sig)
-            memo["verified"] = {}
-            self.ledger_reads = getattr(self, "ledger_reads", 0) + 1
         gsig = []
         g = common.hp("data", "git")
         for name in sorted(os.listdir(g)) if os.path.isdir(g) else []:
@@ -494,6 +490,12 @@ class JiraWorklog:
                     gsig.append((name, fn, st.st_mtime_ns, st.st_size))
                 except OSError:
                     continue
+        sig = (tuple(sig), tuple(x for x in gsig if x[1] == "repo.json"))  # your branch unlinks decide a PR's ticket too
+        if memo.get("pr_sig") != sig:
+            memo["prs"] = W.PRIndex(self.cfg)
+            memo["pr_sig"] = sig
+            memo["verified"] = {}
+            self.ledger_reads = getattr(self, "ledger_reads", 0) + 1
         if memo.get("git_sig") != tuple(gsig):  # branch tracking's records changed: links and verifications again
             memo["git_sig"] = tuple(gsig)
             memo["links"], memo["verified"] = {}, {}
@@ -1165,19 +1167,25 @@ class JiraWorklog:
                                  "answered); sending it again, so you may get it twice" % (day, common.hhmm(v.get("at"))))
         common.log("agent", "worklog of %s: composed at %s but not sent; sending again" % (day, v.get("at")))
 
-    def _pending_at(self, day, cutoff):
-        """Minutes of `day` still pending with the evidence there is now, in the work the message covered."""
+    def _settled(self, day, cutoff, pending, kept):
+        """(minutes still pending, minutes the evidence there is now gives to a ticket) in the work the message covered,
+        when it left `pending` minutes waiting and kept `kept` out of Jira in all. Pending time that is now kept out for
+        good (no PR was opened) settled nothing worth a message."""
         comments = (evening_cache(day).get("facts") or {}).get("comments")  # as the message's build had them
-        return pending_minutes(self.attribution(day, cutoff, comments).get("held"))
+        held = self.attribution(day, cutoff, comments).get("held")
+        left = pending_minutes(held)
+        return left, min(pending - left, kept - kept_minutes(held))
 
     def check_settled(self, now=None):
         """A day already messaged (within late_days) whose message left time pending that evidence read since has
-        settled (a Jira read, a PR of yours, a branch link) gets one "Corrected update" through the debounced correction
-        path. The day is compared up to its message's own cutoff, so later work doesn't count, and only a change of
-        worklogrefresh.SETTLE_MIN minutes or more does. Cached records only: no Jira or Git-host call. A day whose work
-        and evidence are as they were at the last check is not decided again. The sheet keeps `settle_correction` (one a
-        day) and `settlement`: {"id", "of" (the version corrected), "cutoff", "before", "after", "marked_at", "state"
-        marked | composed | sent | failed | uncertain | replaced | dropped}. -> the days marked."""
+        given to a ticket (a Jira read, a PR of yours, a branch link) gets one "Corrected update" through the debounced
+        correction path. The day is compared up to its message's own cutoff, so later work doesn't count. It takes
+        worklogrefresh.SETTLE_MIN minutes that a ticket now gets: pending time that ends up kept out is no news, and
+        leaves the day's one correction unspent. Cached records only: no Jira or Git-host call. A day whose work and
+        evidence are as they were at the last check is not decided again. The sheet keeps `settle_correction` (one a
+        day) and `settlement`: {"id", "of" (the version corrected), "cutoff", "before", "after" (minutes pending), "kept"
+        (minutes the message kept out), "gained", "marked_at", "state" marked | composed | sent | failed | uncertain |
+        replaced | dropped}. -> the days marked."""
         from . import worklogattr as W, worklogrefresh as R
         if not W.active(self.cfg):
             return []
@@ -1203,14 +1211,16 @@ class JiraWorklog:
             token = R.digest([evidence, work[day]["rev"], v.get("v"), cutoff])
             if seen.get(day) == token:
                 continue
-            before, after = int(sh["pending_minutes"]), self._pending_at(day, cutoff)
+            before = int(sh["pending_minutes"])
+            kept = int(sh.get("kept_minutes") or before)  # a sheet of an earlier version knows its pending time only
+            after, gained = self._settled(day, cutoff, before, kept)
             seen[day] = token
-            if before - after < R.SETTLE_MIN:
+            if gained < R.SETTLE_MIN:
                 continue
             at = common.now_iso()
             sh["settlement"] = {"id": R.digest([day, v.get("v"), cutoff]), "of": v.get("v"), "state": "marked",
                                 "cutoff": cutoff.isoformat(timespec="seconds"), "before": before, "after": after,
-                                "marked_at": at}
+                                "kept": kept, "gained": gained, "marked_at": at}
             sh["pending_correction"] = sh["settle_correction"] = at  # one per day
             save_sheet(day, sh)
             out.append(day)
@@ -1256,8 +1266,8 @@ class JiraWorklog:
         self._stop_if_lost()
         sh = load_sheet(day)
         auto = self._settlement(sh, why)
-        if auto and why == "correction" and int(auto.get("before") or 0) - self._pending_at(
-                day, common.parse_ts(auto.get("cutoff"))) < worklogrefresh.SETTLE_MIN:
+        if auto and why == "correction" and self._settled(day, common.parse_ts(auto["cutoff"]), auto["before"], auto["kept"])[
+                1] < worklogrefresh.SETTLE_MIN:
             auto["state"] = "dropped"  # the evidence was withdrawn: a later change may still mark the day
             sh.pop("pending_correction", None)
             sh.pop("settle_correction", None)
@@ -1303,10 +1313,11 @@ class JiraWorklog:
                              for e in res["entries"]]
             sh["tracked"], sh["target"] = res.get("tracked"), res.get("target")
         pend = pending_minutes((res.get("attribution") or {}).get("held"))
-        if pend:  # time the message left pending: a later Jira read that settles it sends a corrected update
-            sh["pending_minutes"] = pend
+        if pend:  # time the message left pending: later evidence that gives it to a ticket sends a corrected update
+            sh["pending_minutes"], sh["kept_minutes"] = pend, kept_minutes((res.get("attribution") or {}).get("held"))
         else:
             sh.pop("pending_minutes", None)
+            sh.pop("kept_minutes", None)
         sh.setdefault("versions", []).append(ver)
         if early:  # kept until Slack answers: a run stopped mid-send still owes the evening message
             sh["early_resend"] = before
@@ -1391,6 +1402,11 @@ def _restore(sh, before):
 def pending_minutes(held):
     """Minutes an attribution result left pending (its "held" rows in state pending)."""
     return sum(int(r.get("minutes") or 0) for r in held or [] if isinstance(r, dict) and r.get("state") == "pending")
+
+
+def kept_minutes(held):
+    """Minutes an attribution result keeps out of Jira, pending or for good."""
+    return sum(int(r.get("minutes") or 0) for r in held or [] if isinstance(r, dict))
 
 
 # --------------------------------------------------------------------------- navigation-only turns

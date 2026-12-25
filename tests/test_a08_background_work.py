@@ -535,7 +535,7 @@ class LatePR(Background):
     def test_the_same_evidence_is_not_decided_again(self):
         from chitragupta import jiraworklog
         self.tick(D, 20, 5)
-        with mock.patch.object(jiraworklog.JiraWorklog, "_pending_at", side_effect=AssertionError("decided again")):
+        with mock.patch.object(jiraworklog.JiraWorklog, "_settled", side_effect=AssertionError("decided again")):
             self.prs([], fetched_at=iso(D, 19, 5))
             self.clock(D, 20, 10)
             self.assertEqual(self.agent().jwl.check_settled(), [])
@@ -567,8 +567,35 @@ class LatePR(Background):
         from chitragupta import jiraworklog
         self.pr()
         self.clock(D, 20, 30)
-        with mock.patch.object(jiraworklog.JiraWorklog, "_pending_at", return_value=56):
+        with mock.patch.object(jiraworklog.JiraWorklog, "_settled", return_value=(56, 4)):
             self.assertEqual(self.agent().jwl.check_settled(), [])
+
+    def test_a_day_that_ends_without_a_pr_is_no_news(self):
+        """Pending becomes kept out for good: no message, and the day's one correction stays unspent."""
+        self.prs([], fetched_at=iso(NEXT, 9, 0))  # a complete read after the day: no PR was opened
+        self.tick(NEXT, 9, 0)
+        self.tick(NEXT, 9, 20)
+        self.clock(NEXT, 9, 20)
+        res = self.agent().jwl.attribution(D)["held"]
+        self.assertEqual([(h["state"], h["code"], h["minutes"]) for h in res], [("held", "pr_missing", 60)])
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse({"settlement", "settle_correction", "pending_correction"} & set(self.sheet()))
+        self.pr()  # the host lists your PR of that day after all
+        for mm in (30, 45, 59):
+            self.tick(NEXT, 9, mm)
+        self.assertEqual(len(self.sent), 2)
+        self.assertTrue(self.sent[1].startswith("Corrected update for 4 Nov"), self.sent[1][:60])
+
+    def test_only_the_part_a_ticket_gets_counts(self):
+        """90 minutes wait. 30 are kept out for good and 60 get a ticket: one update, for the 60."""
+        self.jira_server.add(C, DONE, moved(9, 0, DEV, DONE))
+        self.clock(D, 20, 5)
+        held = [{"state": "held", "minutes": 30}]
+        a = self.agent()
+        with mock.patch.object(a.jwl, "attribution", return_value={"held": held}):
+            self.assertEqual(a.jwl._settled(D, at(D, 20, 0), 90, 90), (0, 60))
+            self.assertEqual(a.jwl._settled(D, at(D, 20, 0), 30, 30), (0, 0))
+            self.assertEqual(a.jwl._settled(D, at(D, 20, 0), 30, 60), (0, 30))  # 30 were kept out before already
 
     def test_evidence_that_is_withdrawn_before_the_send(self):
         self.pr()
@@ -603,6 +630,43 @@ class LatePRStrict(Background):
         self.assertEqual(len(self.sent), 2)
         self.assertTrue(self.sent[1].startswith("Corrected update for 4 Nov"), self.sent[1][:60])
         self.assertNotIn("pending_minutes", self.sheet())
+
+    @strict
+    def test_a_day_without_a_pr_sends_nothing_the_next_morning(self):
+        self.jira_server.add(A)
+        self.my_branch(A, BRANCH)
+        self.turn("s1", 10, 0, 60, BRANCH)
+        self.prs([], fetched_at=iso(D, 19, 5))
+        self.tick(D, 19, 30)
+        self.tick(D, 20, 0)
+        self.assertEqual(self.sheet()["pending_minutes"], 60)
+        self.prs([], fetched_at=iso(NEXT, 9, 0))
+        for mm in (0, 20, 40):
+            self.tick(NEXT, 9, mm)
+        self.assertEqual([h["state"] for h in self.agent().jwl.attribution(D)["held"]], ["held"])
+        self.assertEqual(len(self.sent), 1)
+        self.assertNotIn("settle_correction", self.sheet())
+
+
+class PullRequestInputs(Background):
+    """One long-running JiraWorklog sees a branch unlink (data/git/<repo>/repo.json) without a new command or tick."""
+
+    def test_the_index_is_rebuilt_after_an_unlink_and_only_then(self):
+        from chitragupta import common
+        self.prs([{"number": 7, "branch": BRANCH, "created_at": iso(D, 9, 0)}])
+        repo = common.hp("data", "git", "shop-api", "repo.json")
+        common.write_json(repo, {"path": REPO})
+        common.write_json(common.hp("data", "git", "shop-api", "branches.json"), {})
+        jwl = self.agent().jwl
+        _, first = jwl._attr_inputs()
+        self.assertIs(jwl._attr_inputs()[1], first)
+        common.write_json(common.hp("data", "git", "shop-api", "branches.json"), {"branches": {"main": {}}})
+        self.assertIs(jwl._attr_inputs()[1], first)  # a fetch says nothing about your PRs
+        self.assertEqual(jwl.ledger_reads, 1)
+        common.write_json(repo, {"path": REPO, "unlinked": {BRANCH: [A]}})
+        self.assertIsNot(jwl._attr_inputs()[1], first)
+        jwl._attr_inputs()
+        self.assertEqual(jwl.ledger_reads, 2)
 
 
 # =============================================================================== AC04: budgets and stops
@@ -727,7 +791,8 @@ class OneCorrection(LatePR):
     test_r14_one_correction_without_a_jira_read = test_the_same_evidence_is_not_decided_again = None
     test_a_pr_of_another_day_or_author_settles_nothing = test_later_work_alone_is_no_correction = None
     test_after_the_window_nothing_is_marked = test_a_few_minutes_are_not_worth_a_second_message = None
-    test_evidence_that_is_withdrawn_before_the_send = None
+    test_evidence_that_is_withdrawn_before_the_send = test_a_day_that_ends_without_a_pr_is_no_news = None
+    test_only_the_part_a_ticket_gets_counts = None
 
     def later(self, *times):
         for hh, mm in times:
