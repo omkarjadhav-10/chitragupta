@@ -796,8 +796,10 @@ class PreflightTests(PostFlowTests):
         return t.strftime("%Y-%m-%dT%H:%M:%S.000%z")
 
     def clear_ledger(self):
+        """A fresh start for the next case: no receipts, and no earlier case's read kept for the next review."""
         from chitragupta import common, jirapost
         common.write_json(jirapost.ledger_path(), {})
+        common.write_json(jirapost.observed_path(DAY), {})
 
     def held(self, res):
         """The entry was held: nothing sent, no post job, and the report names the issue."""
@@ -1120,16 +1122,17 @@ class PreflightTests(PostFlowTests):
     # ------------------------------------------------------------------ AC-09
     def test_ac09_the_minute_boundary_and_equivalent_time_zones_are_unchanged(self):
         """AC-09: 59 seconds apart is the same worklog and 60 is not; the same instant written at another UTC
-        offset still matches, and a length that differs never does."""
+        offset still matches, and a length that differs never does. A worklog that is not the entry is time the review
+        did not count, so the entry is held (A01: it used to be posted on top of it)."""
         for name, secs, offset, dur, want in (
                 ("59 seconds earlier", -59, None, 0, "skipped-duplicate"),
                 ("59 seconds later", 59, None, 0, "skipped-duplicate"),
-                ("60 seconds later", 60, None, 0, "posted"),
-                ("60 seconds earlier", -60, None, 0, "posted"),
+                ("60 seconds later", 60, None, 0, "failed"),
+                ("60 seconds earlier", -60, None, 0, "failed"),
                 ("the same instant in UTC", 0, 0, 0, "skipped-duplicate"),
                 ("the same instant at +05:30", 0, 5.5, 0, "skipped-duplicate"),
                 ("the same instant at -04:00", 0, -4, 0, "skipped-duplicate"),
-                ("one second longer", 0, None, 1, "posted")):
+                ("one second longer", 0, None, 1, "failed")):
             with self.subTest(case=name):
                 self.clear_ledger()
                 d = self.one()
@@ -1139,7 +1142,8 @@ class PreflightTests(PostFlowTests):
                      "timeSpentSeconds": e["minutes"] * 60 + dur}]}})
                 r = self.only(self.post(d["hash"]))
                 self.assertEqual(r["status"], want, "%s -> %s" % (name, r))
-                self.assertEqual(len(self.posts), 1 if want == "posted" else 0, name)
+                self.assertEqual(self.posts, [], name)
+                self.assertEqual("not sent" in r["why"], want == "failed", r)
 
     # ------------------------------------------------------------------ AC-10
     def test_ac10_no_unrelated_or_unreliable_answer_can_authorize_a_write(self):
