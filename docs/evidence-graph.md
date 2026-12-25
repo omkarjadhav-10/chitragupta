@@ -235,32 +235,27 @@ The index can always be thrown away; the history files cannot. In this order:
 A read's cost follows the page it returns, not the ticket. Measured 2026-12-25 on Windows 11 (10.0.26300), Intel64
 Family 6 Model 170, 18 CPUs, Python 3.13.15, with `CG_SCALE_REPORT=1 python -m unittest
 tests.test_graph_scale.FixtureB.test_fixture_b_reads_without_ci`: one ticket with 120 requirements, 1,500 commits
-and 3,302 nodes, 200 calls per view. The version before and this one ran one after the other, twice, while other test
-runs shared the machine; a third run of this version alone under the same load is the last column. The timings are
-therefore a range, not a promise; the work per read is the same on every machine.
+and 3,302 nodes, 200 calls per view, the version before and this one right after each other. Nothing else was running,
+but the laptop was on battery, which slows it. The times depend on the machine; the work per read does not.
 
-| View | Before, p50 / p95 | After, p50 / p95 | After, third run | Before: decoded / redacted | After: decoded / redacted |
-|---|---:|---:|---:|---:|---:|
-| `summary` | 196 / 221 ms; 274 / 307 ms | 32 / 40 ms; 26 / 32 ms | 25 / 37 ms | 13,490 / 721 | 271 / 60 |
-| `trace` (R1) | 605 / 779 ms; 706 / 815 ms | 36 / 43 ms; 31 / 37 ms | 39 / 59 ms | 13,489 / 10,900 | 212 / 151 |
-| `changes` | 249 / 297 ms; 187 / 242 ms | 26 / 32 ms; 19 / 24 ms | 31 / 41 ms | 13,489 / 361 | 215 / 7 |
+| View | Before, p50 / p95 | After, p50 / p95 | Before: decoded / redacted | After: decoded / redacted |
+|---|---:|---:|---:|---:|
+| `summary` | 147.5 / 162.5 ms | 16.3 / 21.1 ms | 13,490 / 721 | 271 / 60 |
+| `trace` (R1) | 384.4 / 411.4 ms | 19.1 / 23.3 ms | 13,489 / 10,900 | 212 / 151 |
+| `changes` | 126.4 / 144.6 ms | 13.1 / 17.3 ms | 13,489 / 361 | 215 / 7 |
 
-The design target is a p95 under 50 ms per view. Both matched runs of this version met it for every view; the third run's
-`trace` did not. What is left in a `trace` is mostly fixed: making the page's texts safe, checking the tasks' access
-and hashing the input files. Peak memory of a read (`tracemalloc`) went from 28-29 MiB to 1.3-4.6 MiB. A `trace` of a
-requirement linked to all 1,500 commits took 72 / 99 ms (674 / 711 ms before) and stays above the target. The first
-read in a new process took 59-126 ms (219-743 ms before). Small tickets (200 tickets, 14,520 nodes) stayed below 36 ms
-at p95.
-
-The index grew by 8 KiB.
+The design target is a p95 under 50 ms per view. Every view meets it here, and so does a `trace` of a requirement linked
+to all 1,500 commits (33.2 / 41.9 ms). With several test runs sharing the machine, `trace` reached 59 ms and the
+1,500-commit trace 99 ms. On this fixture `changes` has no published history to show, so its time covers that answer
+only. Peak memory of a read (`tracemalloc`) went from 28-29 MiB to 1.3-4.6 MiB. The first read in a new process took
+59-126 ms under load (219-743 ms before). The index grew by 8 KiB.
 
 The background run looks up once per pass what its tickets share: your personal scope, the task checks, the profile,
 and the hashes of repository and activity files. Each ticket's own record, card and tasks are still read for itself,
-and a ticket that looks changed goes through the full checks again before anything is built or deleted. Measured on
-2026-12-25 on the same machine while a test run shared it, with 200 tickets and five calls each: a complete scan with
-nothing changed took 115-167 ms (1.9-2.4 s before; target 100 ms), and a run that rebuilds one changed ticket
-190-266 ms, once 539 ms (1.9-4.3 s before; target 200 ms). A shared file that changes during a pass is picked up by
-the next one.
+and a ticket that looks changed goes through the full checks again before anything is built or deleted. A shared file
+that changes during a pass is picked up by the next one. With 200 tickets, on the same machine on battery and
+alternating with the version before: a complete scan with nothing changed took 185-252 ms (1.8-2.6 s before; target
+100 ms, open), and a run that rebuilds one changed ticket 298-525 ms (1.9-3.4 s before; target 200 ms, open).
 
 ### Measurement of 2026-11-26
 
