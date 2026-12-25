@@ -250,6 +250,7 @@ authorized tasks once; `_cards` reuses a card only when every input object is th
 orders them per answer. The module caches hold file content, never a permission, and drop what the current profile no
 longer needs. `workflowstore.save` leaves `slim()` of each published checkpoint in sixteen files under
 `data/workflows/.summaries/`; `summaries()` uses an entry only when it names the published head and the checkpoint file is
-unchanged, else it loads the checkpoint. Reads never write it; `write_summaries` is the maintenance entry. Raise
+unchanged, else it loads the checkpoint. Reads never write it; `write_summaries(limit)` fills in missing entries from the
+background run (each file read once, the writer lock only for a file that lacks something). Raise
 `workflowstore.SUMMARY` when `slim()` changes. Benchmark: `tests.test_companion_views.Scale`; work counts, invalidation
 and access: `tests/test_a09_planner_performance.py`. See [the change note](changes/A09.md).

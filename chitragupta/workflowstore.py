@@ -159,18 +159,23 @@ def _valid(entry, folder):
         return False
 
 
+def _entry(folder, digest, rec):
+    return {"digest": digest, "schema_version": rec["schema_version"], "slim": slim(rec),
+            "checkpoint": _stat(os.path.join(folder, "checkpoints", digest + ".json"))}
+
+
+def _put_shard(path, entries):
+    workflowio.durable_json(path, {"v": SUMMARY, "check": model.digest(entries), "entries": entries})
+
+
 def _write_summary(wid, digest, rec):
     """The caller holds the writer lock and has published `digest`. Best effort: without it readers are slower,
-    never wrong, so no failure here may fail or undo a save. -> True when written."""
+    never wrong, so no failure here may fail or undo a save."""
     try:
-        path, folder = _shard(wid), root(wid)
-        entries = _read_shard(path)
-        entries[wid] = {"digest": digest, "schema_version": rec["schema_version"], "slim": slim(rec),
-                        "checkpoint": _stat(os.path.join(folder, "checkpoints", digest + ".json"))}
-        workflowio.durable_json(path, {"v": SUMMARY, "check": model.digest(entries), "entries": entries})
-        return True
+        path = _shard(wid)
+        _put_shard(path, dict(_read_shard(path), **{wid: _entry(root(wid), digest, rec)}))
     except Exception:  # noqa: BLE001 - derived data
-        return False
+        pass
 
 
 def summaries():
@@ -189,22 +194,54 @@ def summaries():
     return read
 
 
+def _published(wid):
+    """(digest, normalized record) of a published checkpoint, or None when it is missing, damaged or newer: load()
+    without the search for the last complete checkpoint."""
+    folder = root(wid)
+    head = common.read_json(os.path.join(folder, "head.json"), None)
+    rec = _checkpoint(folder, head.get("digest")) if isinstance(head, dict) else None
+    if rec is None or rec.get("schema_version", 0) > model.SCHEMA or rec.get("id") != wid \
+            or rec.get("revision") != head.get("revision"):
+        return None
+    return head["digest"], model.normalize(rec)
+
+
 def write_summaries(limit=200):
-    """Maintenance: write the missing or stale summaries of at most `limit` published heads, e.g. after an upgrade.
-    Never from a read. Checkpoints and heads are not touched; an unreadable workflow is left for recovery. -> written"""
-    done = 0
+    """Maintenance for the background run: write the missing or stale summaries of at most `limit` tasks, e.g. those
+    saved before an upgrade. Never from a read. -> how many were written.
+
+    Each summary file is read once, and only checkpoints without a valid entry are loaded. The writer lock is taken
+    once per file that lacks something, after the checkpoints were read, for one read and one write of that file: a
+    save waits for no more than that, and this gives up when a save holds the lock. Checkpoints and heads are not
+    touched; an unreadable task is left for recovery."""
+    shards, done = {}, 0
     for wid in ids():
-        if done >= limit:
-            break
-        if _valid(_read_shard(_shard(wid)).get(wid), root(wid)):
-            continue
-        with workflowio.lock():
-            try:
-                published, rec = _head(wid)
-            except ValueError:
+        shards.setdefault(_shard(wid), []).append(wid)
+    for path, wids in sorted(shards.items()):
+        seen, found = _read_shard(path), {}
+        for wid in wids:
+            if done + len(found) >= limit:
+                break
+            if _valid(seen.get(wid), root(wid)):
                 continue
-            if rec is not None:
-                done += _write_summary(wid, published["digest"], model.normalize(rec))
+            try:
+                published = _published(wid)
+                if published:
+                    found[wid] = _entry(root(wid), *published)
+            except Exception:  # noqa: BLE001 - one unreadable task never stops the others
+                continue
+        if not found:
+            continue
+        try:
+            with workflowio.lock(1.0):
+                now = _read_shard(path)
+                # an entry that changed since `seen` was written by a save, with a newer checkpoint
+                fresh = {wid: e for wid, e in found.items() if now.get(wid) == seen.get(wid)}
+                if fresh:
+                    _put_shard(path, dict(now, **fresh))
+                    done += len(fresh)
+        except OSError:  # TimeoutError included: the next run continues
+            break
     return done
 
 

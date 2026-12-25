@@ -272,6 +272,73 @@ class Summary(A09Base):
         self.assertEqual(n["checkpoint"], 0)
 
 
+class Maintenance(A09Base):
+    """write_summaries as the background run calls it: cheap when nothing is missing, one write per file otherwise."""
+
+    def run_counted(self, **kw):
+        n = {"reads": 0, "writes": 0, "locks": 0, "loads": 0}
+
+        def count(name, real):
+            def f(*a, **k):
+                n[name] += 1
+                return real(*a, **k)
+            return f
+        with mock.patch.object(workflowstore, "_read_shard", count("reads", workflowstore._read_shard)), \
+                mock.patch.object(workflowstore, "_put_shard", count("writes", workflowstore._put_shard)), \
+                mock.patch.object(workflowstore, "_checkpoint", count("loads", workflowstore._checkpoint)), \
+                mock.patch.object(workflowio, "lock", count("locks", workflowio.lock)):
+            return workflowstore.write_summaries(**kw), n
+
+    def drop(self):
+        for name in os.listdir(summaries_dir()):
+            os.remove(os.path.join(summaries_dir(), name))
+
+    def test_reads_writes_and_locks(self):
+        recs = self.tasks(20)
+        files = len({workflowstore._shard(r["id"]) for r in recs})
+        self.assertLess(files, 20, "several tasks share a file")
+        with self.subTest("nothing missing"):
+            self.assertEqual(self.run_counted(), (0, {"reads": files, "writes": 0, "locks": 0, "loads": 0}))
+        with self.subTest("all missing"):
+            self.drop()
+            self.assertEqual(self.run_counted(),
+                             (20, {"reads": 2 * files, "writes": files, "locks": files, "loads": 20}))
+        with self.subTest("one stale"):
+            with mock.patch.object(workflowstore, "_write_summary", lambda *a: None):
+                companion.review(recs[3]["id"], recs[3]["revision"], "Looks right")
+            self.assertEqual(self.run_counted(),
+                             (1, {"reads": files + 1, "writes": 1, "locks": 1, "loads": 1}))
+        with self.subTest("limit"):
+            self.drop()
+            done, n = self.run_counted(limit=7)
+            self.assertEqual((done, n["loads"]), (7, 7))
+            self.assertEqual([self.run_counted(limit=7)[0] for _ in range(3)], [7, 6, 0])
+        self.cold()
+        self.assertEqual(self.both(), self.without_summaries())
+
+    def test_a_save_meanwhile_wins_and_a_held_lock_is_not_waited_for(self):
+        rec = self.planned()
+        self.drop()
+        real = workflowstore._published
+
+        def saved_meanwhile(wid):
+            out = real(wid)
+            companion.review(rec["id"], rec["revision"], "Looks right")
+            return out
+        with mock.patch.object(workflowstore, "_published", saved_meanwhile):
+            self.assertEqual(workflowstore.write_summaries(), 0)
+        entry = workflowstore._read_shard(workflowstore._shard(rec["id"]))[rec["id"]]
+        self.assertEqual(entry["slim"]["revision"], rec["revision"] + 1)
+        self.drop()
+
+        def busy(timeout=5.0):
+            self.assertLessEqual(timeout, 1.0)
+            raise TimeoutError("busy")
+        with mock.patch.object(workflowio, "lock", busy):
+            self.assertEqual(workflowstore.write_summaries(), 0)
+        self.assertEqual(workflowstore.write_summaries(), 1)
+
+
 class Invalidation(A09Base):
     """AC03: every change of an input shows in the next answer, and equals a cold read."""
 
