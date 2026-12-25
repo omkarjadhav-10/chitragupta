@@ -98,6 +98,7 @@ class Independent(Reversals):
             with self.subTest(squash=squash):
                 if squash:
                     self.tearDown()
+                    self.doCleanups()  # isolate() must be undone before it runs again
                     self.setUp()
                 merge, shas = self.deliver(squash=squash)
                 mainline = () if squash else ("-m", "1")
