@@ -353,11 +353,8 @@ const cases = {
         'tracked and draft durations use the same scale');
       await page.locator('.today-wl .copy').click();
       await page.locator('.today-wl .copy.done').waitFor();
-      const copied = await page.evaluate(() => navigator.clipboard.readText());  // Windows gives its lines back with 
-
-      check(copied.replace(/
-/g, '
-') === day.worklog_preview.text, 'Today copies the exact draft');
+      const copied = await page.evaluate(() => navigator.clipboard.readText());  // Windows adds a carriage return to each line
+      check(copied.replace(/\r/g, '') === day.worklog_preview.text, 'Today copies the exact draft');
       await days.nth(5).click();
       const yesterday = new Date(day.day + 'T00:00:00Z');
       yesterday.setUTCDate(yesterday.getUTCDate() - 1);
