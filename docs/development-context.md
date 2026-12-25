@@ -244,3 +244,15 @@ leaves out keep theirs, and `_verify_missing` reads at most `VERIFY_MAX` of them
 `activity.pr_evidence` gives the rows that prove you opened a PR, with a material revision that ignores fetch times,
 review, head and merge state. `worklogattr.PRIndex` still has its own link rule until it calls the mapper (A07).
 Tests: `tests/test_a04_pull_requests.py`.
+
+<!-- A08 --> Unreleased (background reads and late evidence): `worklogrefresh.py` decides, from cached records only, when
+the attribution read is due (`plan`), for which tickets (`groups`, `batch`: worked, never read, oldest; the `asked`
+cursor in `state.kbjobs.worklog_tickets` is bound to the record's `scope_key`) and how long a ticket that Jira's answer
+left out waits (`cursor`: `waits`, `RETRY_S`, `RETRY_READS`). `work` keeps one work revision per day (`state.worklog_work`)
+over measured turns, commits, Bruno runs, your comments, picks and `time:` lines; it replaces the raw files' mtime.
+`KBJobs.worklog_refresh` runs first in the jobs step; Home's assignment job belongs right after it. `KBJobs._stopped`
+(paused, lock lost, time used) guards every job. `JiraWorklog.check_settled` runs on every tick and marks at most one
+automatic correction a day (`settlement` in the sheet, `correction_id`, `cutoff` and `sending_at` in the version); one
+that may have reached Slack is never sent again by itself. `Lock.acquire` tells a file Windows is still deleting (busy)
+from one that can't be written (`LockUnavailable`, tick outcome `lock-unavailable`), and `_guarded` lets `LockLost` end
+the run. Tests: `tests/test_a08_background_work.py`; the contract: [changes/A08.md](changes/A08.md).

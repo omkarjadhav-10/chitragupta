@@ -583,6 +583,28 @@ class LatePR(Background):
         self.assertEqual(len(self.sent), 2)
 
 
+class LatePRStrict(Background):
+    """The same with a ticket still In Development: under the strict policy it waits for its PR too."""
+    policy = STRICT
+
+    @strict
+    def test_the_pr_settles_a_ticket_in_development(self):
+        self.jira_server.add(A)
+        self.my_branch(A, BRANCH)
+        self.turn("s1", 10, 0, 60, BRANCH)
+        self.prs([], fetched_at=iso(D, 19, 5))
+        self.tick(D, 19, 30)
+        self.tick(D, 20, 0)
+        self.assertEqual((len(self.sent), self.sheet()["pending_minutes"]), (1, 60))
+        self.prs([{"number": 13, "branch": BRANCH, "title": A + " Order form validation", "created_at": iso(D, 19, 40)}],
+                 fetched_at=iso(D, 20, 30))
+        for hh, mm in ((20, 30), (20, 45), (21, 0), (21, 30)):
+            self.tick(D, hh, mm)
+        self.assertEqual(len(self.sent), 2)
+        self.assertTrue(self.sent[1].startswith("Corrected update for 4 Nov"), self.sent[1][:60])
+        self.assertNotIn("pending_minutes", self.sheet())
+
+
 # =============================================================================== AC04: budgets and stops
 
 class Limits(Background):

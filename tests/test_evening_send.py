@@ -308,8 +308,10 @@ class PreSendRead(Base):
             day = common.workday(now, cfg)
             reads = dict(old.get("reads") or {})
             reads[day] = int(reads.get(day) or 0) + 1
-            rec = dict(old, read_at=now.isoformat(timespec="seconds"), binding=profile.Policy(cfg).jira_binding(),
-                       reads=reads)
+            stamp = now.isoformat(timespec="seconds")
+            rec = dict(old, read_at=stamp, last_complete_at=stamp, binding=profile.Policy(cfg).jira_binding(), reads=reads)
+            for ev in [r["evidence"] for r in rec["issues"].values() if r.get("evidence")]:  # a version-2 fixture
+                ev.update(last_verified_at=stamp, observed_at=stamp)
             common.write_json(worklogattr.tickets_path(), rec)
             self.reads.append(now.strftime("%Y-%m-%d %H:%M"))
             calls = health.setdefault("mcp", {}).setdefault("calls", {})
