@@ -302,7 +302,7 @@ class PreSendRead(Base):
         mcpjobs.jira_evening = lambda day, tickets, cfg, health: {"comments": [], "worklogs": [], "status_changes": []}
         jiraworklog.delivery_block = lambda store, tickets: ""
 
-        def fake_read(cfg, health, keys=()):
+        def fake_read(cfg, health, keys=(), priority=()):
             now = common.now()
             old = common.read_json(worklogattr.tickets_path(), {}) or {}
             day = common.workday(now, cfg)
