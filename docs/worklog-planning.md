@@ -338,7 +338,9 @@ or an explicit final-page flag. A continuation such as `hasMore: true`, a trunca
 ID means the check cannot prove that every record was seen.
 
 Every row needs a start time with a time zone and a positive duration. If several fields describe the duration,
-they must agree. A matching row without an ID still prevents a duplicate and is shown with `?`. An invalid ID
+they must agree. Jira shows 8 hours as `1d` and 5 days as `1w`; such a text is accepted beside Jira's own seconds
+when both say the same length. If your Jira counts days or weeks differently, a worklog shown that way still holds
+the issue. A matching row without an ID still prevents a duplicate and is shown with `?`. An invalid ID
 holds the issue and stays out of the report and ledger.
 
 **Why an entry is held.** A malformed or incomplete answer holds the entry. The report gives a short reason

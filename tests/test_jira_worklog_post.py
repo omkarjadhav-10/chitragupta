@@ -408,6 +408,16 @@ class PostFlowTests(Base):
                 self.assertNotIn("private synthetic value", why)
         self.assertEqual(jirapost.receipt_outcome({"statusCode": 403}, args)[0], "failed")
 
+    def test_a_receipt_that_says_a_day_confirms_an_eight_hour_post(self):
+        from chitragupta import jirapost
+        args = {"issue_key": "ABC-1001", "time_spent": "8h", "started": "2026-11-02T10:30:00.000+0530", "comment": "x"}
+        ok = {"id": 501, "started": args["started"], "time_spent": "1d", "time_spent_seconds": 28800}
+        for raw in ({"worklog": ok}, ok, {"worklog": dict(ok, time_spent="8h")}):
+            self.assertEqual(jirapost.receipt_outcome(raw, args), ("posted", "501", ""), raw)
+        for bad in (dict(ok, time_spent="2d"), dict(ok, time_spent_seconds=27000), dict(ok, time_spent="1d 1m"),
+                    {k: v for k, v in ok.items() if k != "time_spent_seconds"}):
+            self.assertEqual(jirapost.receipt_outcome({"worklog": bad}, args)[0], "unknown", bad)
+
     def test_refusal_after_unknown_preserves_original_attempt(self):
         from chitragupta import jirapost, mcpjobs
         from unittest.mock import patch
@@ -691,6 +701,27 @@ class ReadOutcomeTests(Base):
             "a bad row beside a good one": ({"worklogs": [good, "x"], "total": 2}, jirapost.PARTIAL),
         })
 
+    def test_jiras_days_and_weeks_are_read_when_the_seconds_agree(self):
+        """Jira shows 8 hours as "1d" and 5 days as "1w". The seconds stay the length; the text only has to agree."""
+        from chitragupta import jirapost
+        rows = {"1d": 28800, "1d 2h 30m": 37800, "2d 45m": 60300, "1w": 144000, "1w 2d 4h": 216000}
+        for text, seconds in rows.items():
+            for name in ("time_spent", "timeSpent"):
+                with self.subTest(text=text, name=name):
+                    got = jirapost.read_outcome({"worklogs": [dict(ROW, timeSpentSeconds=seconds, **{name: text})]}, self.cfg())
+                    self.assertEqual((got["coverage"], got["rows"][0]["seconds"]), (jirapost.COMPLETE, seconds))
+        day = {"id": "400", "started": ROW["started"]}
+        self.check({
+            "a day that is not 8 hours": ({"worklogs": [dict(ROW, timeSpentSeconds=27000, time_spent="1d")]}, jirapost.PARTIAL),
+            "a week that is not 5 days": ({"worklogs": [dict(ROW, timeSpentSeconds=604800, time_spent="1w")]}, jirapost.PARTIAL),
+            "a day without its seconds": ({"worklogs": [dict(day, time_spent="1d")]}, jirapost.PARTIAL),
+            "a day whose seconds are no number": ({"worklogs": [dict(day, timeSpentSeconds="28800", time_spent="1d")]},
+                                                  jirapost.PARTIAL),
+            "units out of order": ({"worklogs": [dict(ROW, timeSpentSeconds=36000, time_spent="2h 1d")]}, jirapost.PARTIAL),
+        })
+        for text in ("1d", "1w", "1d 2h"):  # what you type for an entry stays hours and minutes
+            self.assertIsNone(jirapost.parse_minutes(text))
+
     def test_a_row_without_an_id_is_still_a_row(self):
         """AC-08: an absent id never hides a valid worklog; it only has no receipt to show."""
         from chitragupta import jirapost
@@ -860,6 +891,17 @@ class PreflightTests(PostFlowTests):
         r = self.only(self.post(d["hash"]))
         self.assertEqual((r["status"], r["worklog_id"]), ("skipped-duplicate", "400"))
         self.assertEqual(self.posts, [])
+
+    def test_an_earlier_full_day_worklog_no_longer_blocks_the_ticket(self):
+        """A "1d" row of another day is read like any other, so the entry is added; a length that disagrees holds it."""
+        d = self.one()
+        row = {"id": "399", "started": "2026-10-01T10:00:00.000+0000", "time_spent": "1d", "time_spent_seconds": 28800}
+        self.raw_jobs({"ABC-1001": [row]})
+        self.assertEqual(self.only(self.post(d["hash"]))["status"], "posted")
+        self.assertEqual(len(self.posts), 1)
+        self.clear_ledger()
+        self.raw_jobs({"ABC-1001": [dict(row, time_spent_seconds=27000)]})
+        self.held(self.post(self.one()["hash"]))
 
     def test_check_stream_keeps_only_valid_inline_text(self):
         from unittest.mock import patch
