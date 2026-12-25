@@ -289,7 +289,8 @@ def active_tickets_refresh(body):
     force = body.get("force", False)
     if not isinstance(force, bool) or set(body) - {"force"}:
         return 400, {"error": "Only a boolean force is accepted."}
-    result = jiraworklog._locked(3, lambda a: assignments.refresh(a, force))
+    # The preview waits outside the request and retries only lock contention.
+    result = jiraworklog._locked(0, lambda a: assignments.refresh(a, force))
     record_action("active-tickets-refresh", bool(result.get("ok")), result.get("skipped") or "")
     return 200, result
 

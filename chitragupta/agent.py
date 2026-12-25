@@ -81,6 +81,13 @@ class Lock:
                 return False
         return False
 
+    def busy(self):
+        """Advisory only. Never claim or remove a lock during a dashboard read."""
+        try:
+            return time.time() - os.path.getmtime(self.path) <= self.stale_s
+        except OSError:
+            return False
+
     def acquire_wait(self, wait_s=None, poll_s=None):
         """acquire(), retrying for up to wait_s seconds (default LOCK_WAIT_S) while a tick holds the lock."""
         wait_s = LOCK_WAIT_S if wait_s is None else wait_s
