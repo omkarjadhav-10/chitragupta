@@ -426,7 +426,9 @@ def _cards(read, idx, pinned=()):
         hit = None if key in pinned else _CARDS.get(key)
         if hit:
             was_tk, was_source, was_recs, was_rules, links = hit[0]
-            if was_tk is not tk or was_source is not source or was_rules != rules or len(was_recs) != len(recs)                     or any(a is not b for a, b in zip(was_recs, recs))                     or any((k in visible) != shown for k, shown in links):
+            if was_tk is not tk or was_source is not source or was_rules != rules or len(was_recs) != len(recs) \
+                    or any(a is not b for a, b in zip(was_recs, recs)) \
+                    or any((k in visible) != shown for k, shown in links):
                 hit = None
         if not hit:
             links = [(k, k in visible) for k, _ in planning.blocking(source["record"]) or ()]
