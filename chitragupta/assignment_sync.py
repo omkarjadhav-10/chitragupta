@@ -258,9 +258,14 @@ def _newer_status(card, seen):
     return mcpjobs.redact(f["status"]) if ok else ""
 
 
+def _planned(sc):
+    return sc["visible"] and sc["state"] not in ("reassigned", "other", "outside")
+
+
 def visible(cfg, binding, lst, read=common.read_json):
     """(rows, hidden): the saved rows without those a newer local Jira read rules out. A row takes the newer read's
-    status when that read confirms it is still yours. Each row also has `linked`: your profile lists it already."""
+    status when that read confirms it is still yours. Each row also has `linked`: your tickets and the planner list it
+    already (companionviews._cards has the same rule)."""
     pol, out, hidden = profile.Policy(cfg), [], 0
     for r in lst["rows"]:
         key, at = r["key"], _ts(r["seen_at"])
@@ -272,7 +277,7 @@ def visible(cfg, binding, lst, read=common.read_json):
             hidden += 1
             continue
         out.append({"key": key, "title": r["title"], "status": status or r["status"], "seen_at": r["seen_at"],
-                    "older": at < lst["at"], "linked": bool(tk) and pol.ticket_state(key, tk)[0] == "assigned"})
+                    "older": at < lst["at"], "linked": bool(tk) and _planned(pol.ticket_scope(key, tk))})
     return out, hidden
 
 

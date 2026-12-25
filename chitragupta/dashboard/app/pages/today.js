@@ -197,13 +197,14 @@ function TicketRow({ t, busy, add }) {
     <span class="daily-title">${t.title || t.key}
       ${t.older ? html` <span class="small muted">Not in the last check. Seen ${fmtTs(t.seen_at)}</span>` : null}
       ${planned ? html` <span class="small muted">In your planner. Open Plan & verify</span>` : null}
+      ${queued ? html` <span class="small muted">Added with the next background sync</span>` : null}
       ${t.add === 'refused' ? html` <span class="small muted">Not added. ${REFUSED[t.add_reason] || 'Jira’s answer did not match this ticket.'}</span>` : null}</span>
     <span class="daily-stage">${t.status}</span>`;
   if (t.linked) {
     return html`<a href=${'#/tickets/' + encodeURIComponent(t.key) + (planned ? '?tab=plan' : '')}>${row}<${Icon} name="right" size=${17} /></a>`;
   }
   // One button in every state, so the keyboard focus stays where it was pressed.
-  return html`<div class="daily-row">${row}${t.add || busy ? html`<button type="button" class="btn" aria-disabled=${String(!!queued)}
+  return html`<div class="daily-row">${row}${t.add || busy ? html`<button type="button" class="btn" style=${{ justifySelf: 'start' }} aria-disabled=${String(!!queued)}
     onClick=${() => { if (!queued) add(t); }}>${queued ? 'Being added' : 'Add to planner'}<span class="sr"> ${t.key}</span></button>` : null}</div>`;
 }
 

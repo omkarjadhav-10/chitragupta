@@ -757,6 +757,20 @@ class Planner(Http, Home):
         self.tick(9, 10)
         self.assertEqual(self.row(self.KEY)["add"], "added")
 
+    def test_a_ticket_you_worked_on_is_linked_and_one_that_was_reassigned_can_come_back(self):
+        from chitragupta import common, store
+        tk = dict(store.new_ticket(self.KEY), timeline={D: {"minutes": 30}})
+        common.write_json(store.ticket_path(self.KEY), tk)  # your own work, its assignee never read
+        self.assertEqual((self.row(self.KEY)["linked"], self.row(self.KEY)["add"]), (True, ""))
+        self.assertEqual(len(self.planner()), 1)
+        tk["ownership"] = {"state": "other", "account": ME, "checked_at": iso(D, 8, 0), "history": []}
+        common.write_json(store.ticket_path(self.KEY), tk)
+        self.assertEqual((self.row(self.KEY)["linked"], self.row(self.KEY)["add"], self.planner()), (False, "offer", []))
+        self.add()
+        self.tick(9, 5)
+        self.assertEqual((self.row(self.KEY)["add"], len(self.planner())), ("added", 1))
+        self.assertEqual(self.ticket()["timeline"], tk["timeline"], "the earlier work is kept")
+
     def test_an_old_request_lapses(self):
         self.add()
         self.spend(7)
