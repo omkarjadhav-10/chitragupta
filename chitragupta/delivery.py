@@ -6,8 +6,11 @@ For each required target of the repo's strategy and each of the ticket's commits
   squash   a merged PR carried it and its squash commit reached the target, directly or through a later merge
   open     a PR that carries it is open
   missing  no PR carries it, or it was pushed after its PR merged
-  reverted a later commit in the target reverts it (or the merge that brought it)
-  check    only the message or a "cherry picked from" trailer matches: the patch changed (conflict?), check by hand
+  reverted a later commit in the target reverts it (or the merge that brought it), and nothing restored it
+  check    a person has to look: only the message or a "cherry picked from" trailer matches (the patch changed), or a
+           revert there can't be tied to it with certainty (`review` says why, deliveryhistory.REVIEW)
+The first three hold for what the target contains now, not only for what once arrived: a change whose revert was itself
+reverted is back. A cell's `path` lists the commits that decided it.
 Rows are the ticket's own commits grouped by patch-id, so a cherry-picked copy is the same row.
 """
 import fnmatch
@@ -16,9 +19,11 @@ import json
 import re
 
 from . import common
+from . import deliveryhistory as dh
 from . import gitcmd
 from . import gittrack as gt
 from . import relations
+from .redact import redact
 
 SYMBOL = {"in": "✓", "same": "✓", "squash": "✓", "open": "⏳", "missing": "✗", "reverted": "↩", "check": "?"}
 LABEL = {"in": "in target", "same": "same change in target", "squash": "via squash PR", "open": "PR open",
@@ -148,145 +153,225 @@ def _shared_merges(r, names):
 
 
 class Checker:
+    """One ticket's rows against its targets. What a target still holds is replayed from its own history
+    (deliveryhistory.py), which the refresh reads once per target and shares between tickets."""
+
     def __init__(self, r, key, rows, prs, branches, cfg):
         self.r, self.key, self.rows, self.prs, self.branches, self.cfg = r, key, rows, prs, branches, cfg
         since = min([x["date"] for x in rows] or [common.now_iso()])
         d = common.parse_ts(since)
-        self.since = (d - gt._days(3)).isoformat() if d else since
-        self._tlog = {}
+        self.since = d - gt._days(3) if d else None
         self.all_refs = []
         self.shared = _shared_merges(r, {b["branch"] for b in branches})
-        self.syncs = {}
+        self.merged = [p for p in prs if p.get("state") == "merged" and p.get("target") and p.get("merge_commit")
+                       and p.get("head_at_merge")]
+        self.checked = {}  # ref -> its History
+        self._recent, self._intro, self._carried = {}, {}, {}
 
-    def target_log(self, ref):
-        if ref not in self._tlog:
-            cs = self.r.commits(["--since=" + self.since, ref], merges=True, limit=3000)
-            reverts = {}
-            for c in cs:
-                for sha in re.findall(r"This reverts commit ([0-9a-f]{7,40})", c["body"] or ""):
-                    reverts[sha] = c["sha"]
-                m = re.match(r'^Revert "(.+)"$', c["subject"] or "")
-                if m:
-                    reverts["subject:" + m.group(1)] = c["sha"]
-            self._tlog[ref] = ([c for c in cs if len(c["parents"]) < 2], reverts, {c["sha"] for c in cs})
-        return self._tlog[ref]
+    def history(self, ref):
+        if ref not in self.checked:
+            self.checked[ref] = self.r.history(ref)
+        return self.checked[ref]
 
-    def has(self, ref, sha, exact=False):
-        """sha is in ref: first from the target's recent history (one git log per target), exactly only when asked."""
-        return sha in self.target_log(ref)[2] or (exact and ref in self.r.containing(sha, self.all_refs))
+    # ---- how a change can have come in
+    def recent(self, ref):
+        """The target's commits since this ticket began, without merges: [(commit, redacted subject)]."""
+        if ref not in self._recent:
+            out = []
+            for c in self.history(ref).nodes.values():
+                d = common.parse_ts(c["date"]) if len(c["parents"]) < 2 else None
+                if d and (not self.since or d >= self.since):
+                    if "text" not in c:
+                        c["text"] = redact(c["subject"])[:200]  # as the ticket's own commits are kept
+                    out.append((c, c["text"]))
+            self._recent[ref] = out
+        return self._recent[ref]
 
-    def _reverted(self, ref, shas, subject):
-        rv = self.target_log(ref)[1]
-        for s in shas:
-            if not s or len(s) < 7:
+    def copies(self, ref, row, squashes=()):
+        """({sha: "same"} of the target commits with the row's patch (or a squash's), {sha: why} of the ones where only
+        the message or a trailer matches)."""
+        nodes = self.history(ref).nodes
+        shas = row["shas"] + list(squashes)
+        subjects = {row["subject"]} | {nodes[s].get("text") for s in squashes}
+        others = {s for x in self.rows if x is not row for s in x["shas"]}
+        cands, near = [], {}
+        for c, text in self.recent(ref):
+            if c["sha"] in shas:
                 continue
-            for k, v in rv.items():
-                if not k.startswith("subject:") and (s.startswith(k) or k.startswith(s)):
-                    return v
-        return rv.get("subject:" + (subject or ""))
+            pick = re.search(r"cherry picked from commit ([0-9a-f]{7,40})", c["body"] or "")
+            match = text in subjects or bool(pick and any(s.startswith(pick.group(1)) for s in shas))
+            if match or self.key in _subject_tickets(text, self.cfg):
+                cands.append(c["sha"])
+            if match and c["sha"] not in others:
+                near[c["sha"]] = "same message, different patch (conflict-resolved cherry-pick?)"
+        pids = self.r.patch_ids(cands + list(squashes)) if cands else {}
+        want = {x for x in [row["pid"]] + [pids.get(s) for s in squashes] if x}
+        same = {s: "same" for s in cands if pids.get(s) in want}
+        for s in row.get("loose") or []:
+            if s in nodes:
+                near[s] = "cherry-picked with changes (conflict resolved?)"
+        return same, {s: why for s, why in near.items() if s not in same}
 
-    def same_change(self, ref, row):
-        """('same', sha) if a target commit has the row's patch-id; ('check', sha) if only subject/trailer match."""
-        cands = []
-        log = self.target_log(ref)[0]
-        for c in log:
-            body_pick = re.search(r"cherry picked from commit ([0-9a-f]{7,40})", c["body"] or "")
-            if c["subject"] == row["subject"] or (body_pick and any(s.startswith(body_pick.group(1)) for s in row["shas"])) \
-                    or self.key in _subject_tickets(c["subject"], self.cfg):
-                cands.append(c)
-        if not cands:
-            return None
-        pids = self.r.patch_ids([c["sha"] for c in cands])
-        for c in cands:
-            if row["pid"] and pids.get(c["sha"]) == row["pid"]:
-                return "same", c["sha"]
-        for c in cands:
-            body_pick = re.search(r"cherry picked from commit ([0-9a-f]{7,40})", c["body"] or "")
-            if c["subject"] == row["subject"] or (body_pick and any(s.startswith(body_pick.group(1)) for s in row["shas"])):
-                return "check", c["sha"]
-        return None
+    def carried(self, row, pr):
+        """Did the final head of a merged PR hold this row? True, False (it never did), "undone" (reverted in it) or
+        "unsure" (a revert in it may concern the row)."""
+        k = (row["id"], pr["number"])
+        if k not in self._carried:
+            head, h = pr["head_at_merge"], self.r.pr_heads()
+            mine = [s for s in row["shas"] if s in h.ancestors(head)]
+            if mine:
+                state, _path = dh.settle(self.r, h, dict.fromkeys(mine, "in"), None, row["shas"], {row["subject"]}, at=head)
+                self._carried[k] = {True: True, False: "undone", None: "unsure"}[state]
+            elif head in h.nodes and h.state == dh.COMPLETE:
+                self._carried[k] = False
+            else:
+                self._carried[k] = any(self.r.is_ancestor(s, head) for s in row["shas"])
+        return self._carried[k]
 
+    # ---- one cell
     def cell(self, row, tgt):
-        """{s: status, ref?, via?, pr?, why?}"""
-        res = self._cell(row, tgt, exact=False)
-        if res["s"] in GOOD or res["s"] == "reverted":
-            return res
-        exact = self._cell(row, tgt, exact=True)
-        if exact or tgt["role"] != "qa":
-            return exact or res
-        # A squash of a shared release sync has neither the source SHAs nor
-        # their individual patch IDs. Require both sides of the merged PR.
+        """{s: status, ref?, via?, pr?, why?, review?, path?}"""
+        found = {}
         for ref in tgt["refs"]:
-            if ref not in self.syncs:
-                # Ordinary merges were already covered by exact ancestry.
-                # Inspect only observed single-parent commits on this QA ref.
-                squash = {c["sha"] for c in self.target_log(ref)[0] if len(c["parents"]) == 1}
-                self.syncs[ref] = [p for p in self.shared if p["target"] == (self.r.remote_name(ref) or ref)
-                                   and p["merge_commit"] in squash]
-            for pr in self.syncs[ref]:
-                head = pr["head_at_merge"]
-                if any(self.has(head, sha) for sha in row["shas"]) and not self._reverted(head, row["shas"], row["subject"]):
-                    return self._hit(ref, row, {"s": "squash", "ref": ref, "pr": pr["number"],
-                                                "via": pr["merge_commit"][:9]})
-        return res
+            found[ref] = self._settled(ref, row)
+            if (found[ref] or {}).get("s") in GOOD:
+                return found[ref]
+        for ref in tgt["refs"]:
+            if found[ref] is None or found[ref].pop("_loose", None):
+                far = self._outside(ref, row)
+                if (far or {}).get("s") in GOOD:
+                    return far
+                found[ref] = far or found[ref]
+        if tgt["role"] == "qa":
+            for ref in tgt["refs"]:
+                got = self._shared(ref, row)
+                if got:
+                    return got
+        rest = [c for c in found.values() if c]
+        if rest:  # another release branch may still hold it: a doubt outranks a revert
+            return next((c for c in rest if c["s"] == "check"), rest[0])
+        return self._absent(row, tgt)
 
-    def _hit(self, ref, row, hit):
-        rv = self._reverted(ref, row["shas"] + [hit.get("via") or ""] +
-                            [p.get("merge_commit") or "" for p in self.prs if p.get("number") == hit.get("pr")],
-                            row["subject"])
-        if rv:
-            return {"s": "reverted", "ref": ref, "via": rv[:9], "why": "reverted by %s" % rv[:9]}
+    def _verdict(self, ref, row, intro, maybe=None, prs=None):
+        """The row's cell from the commits that brought it to `ref`, or None when nothing did."""
+        h, prs = self.history(ref), prs or {}
+        # a revert can also name the row's commit or merge as it is in another target
+        alias = list(row["shas"]) + [p["merge_commit"] for p in self.merged if p["merge_commit"] not in h.nodes
+                                     and h.names(p["merge_commit"]) and self.carried(row, p) is True]
+        state, path = dh.settle(self.r, h, intro, maybe, alias, {row["subject"]})
+        steps = dh.saved_path(path)
+        last = {op: (sha, detail) for op, sha, detail in path if detail is not None or op == "introduced"}
+        if state:
+            sha = last["introduced"][0] if "introduced" in last else last["restored"][0]
+            hit = {"s": intro.get(sha, "same"), "ref": ref, "via": sha[:9], "path": steps}
+            if sha in prs:
+                hit["pr"] = prs[sha]
+            undo = ["%s by %s" % (op, s[:9]) for op, s, _d in path if op in ("reverted", "restored")]
+            if undo:
+                hit["why"] = ", then ".join(undo[-4:])
+                if path[-1][0] == "introduced" or undo[-1].startswith("reverted"):
+                    hit["why"] += ", then brought in again by %s" % sha[:9]
+            return hit
+        if state is False:
+            if not intro or "reverted" not in last:
+                return None  # only a lookalike was there, and it is gone
+            sha, of = last["reverted"]
+            return {"s": "reverted", "ref": ref, "via": sha[:9], "path": steps,
+                    "why": "reverted by %s" % sha[:9] + ("" if of in row["shas"] else " (which undoes %s)" % of[:9])}
+        sha, code = last.get("review") or (path[-1][1], "merge")
+        cell = {"s": "check", "ref": ref, "via": sha[:9], "path": steps}
+        if code in dh.REVIEW:
+            return dict(cell, why=dh.REVIEW[code][0] % sha[:9], review=code)
+        return dict(cell, why=code, **({} if intro else {"_loose": True}))
+
+    def _settled(self, ref, row):
+        """From the target's own bounded history: the exact commits, then same-patch copies, then the squash of a PR."""
+        h = self.history(ref)
+        intro = self._intro[(ref, row["id"])] = {s: "in" for s in row["shas"] if s in h.nodes}
+        got = self._verdict(ref, row, intro) if intro else None
+        if got and got["s"] in GOOD:
+            return got
+        same, near = self.copies(ref, row)
+        if same:
+            intro.update(same)
+            got = self._verdict(ref, row, intro)
+            if got and got["s"] in GOOD:
+                return got
+        # A PR squashed into release can reach QA when release is merged there. Require the actual merge commit in this
+        # ref and the row in the final PR head, even for a direct merge.
+        prs = {}
+        for p in self.merged:
+            mc = p["merge_commit"]
+            if mc not in h.nodes or mc in intro:
+                continue
+            had = self.carried(row, p)
+            if had is True:
+                prs[mc] = p["number"]
+            elif had == "unsure":
+                near[mc] = "PR #%s carried it, but a revert on its branch may concern it" % p["number"]
+            elif had == "undone" and not got:
+                got = {"s": "reverted", "ref": ref, "via": mc[:9],
+                       "why": "reverted on the branch before PR #%s merged" % p["number"]}
+        if prs:
+            intro.update(dict.fromkeys(prs, "squash"))
+            got = self._verdict(ref, row, intro, prs=prs)
+            if not got or got["s"] not in GOOD:  # the squash itself may have been brought back
+                again = {s: "same" for s in self.copies(ref, row, list(prs))[0] if s not in intro}
+                if again:
+                    intro.update(again)
+                    got = self._verdict(ref, row, intro, prs=prs)
+        if near and (not got or got["s"] == "reverted"):
+            got = self._verdict(ref, row, intro, near, prs) or got
+        return got
+
+    def _outside(self, ref, row):
+        """The change is in the target, but came in before the history read, or that read failed: ask git directly."""
+        h, hit, merge = self.history(ref), None, None
+        for sha in row["shas"]:
+            if sha not in h.nodes and ref in self.r.containing(sha, self.all_refs):
+                hit = {"s": "in", "ref": ref, "via": sha[:9], "path": [{"op": "introduced", "sha": sha}]}
+                break
+        for p in self.merged if not hit else ():
+            merge = p["merge_commit"]
+            if merge not in h.nodes and self.r.is_ancestor(merge, ref) and self.carried(row, p) is True:
+                hit = {"s": "squash", "ref": ref, "pr": p["number"], "via": merge[:9], "path": [{"op": "introduced", "sha": merge}]}
+                break
+        if not hit:
+            return None
+        if h.state == dh.UNAVAILABLE:  # ancestry alone, tried again on the next check
+            return dict(hit, why="reverts not checked: git could not read the target's history")
+        dh.older_reverts(self.r, h, self.r.history_since())
+        if h.concerns(row["shas"] + ([merge] if merge else []), {row["subject"]}):
+            return {"s": "check", "ref": ref, "via": hit["via"], "why": dh.REVIEW["limited"][0], "review": "limited",
+                    "path": hit["path"]}
         return hit
 
-    def _cell(self, row, tgt, exact):
-        names = {tgt["name"]} | {self.r.remote_name(x) or x for x in tgt["refs"]}
-        loose = None
-        for ref in tgt["refs"]:
-            hit = None
-            for sha in row["shas"]:
-                if self.has(ref, sha, exact):
-                    hit = {"s": "in", "ref": ref, "via": sha[:9]}
-                    break
-            if exact:
-                if hit:
-                    return self._hit(ref, row, hit)
-                continue  # the exact pass only re-checks ancestry; the rest was answered by the first pass
-            if not hit and not loose:
-                for sha in row.get("loose") or []:
-                    if self.has(ref, sha):
-                        loose = {"s": "check", "ref": ref, "via": sha[:9],
-                                 "why": "cherry-picked with changes (conflict resolved?)"}
-                        break
-            if not hit:
-                sc = self.same_change(ref, row)
-                if sc and sc[0] == "same":
-                    hit = {"s": "same", "ref": ref, "via": sc[1][:9]}
-                elif sc and not loose:
-                    loose = {"s": "check", "ref": ref, "via": sc[1][:9],
-                             "why": "same message, different patch (conflict-resolved cherry-pick?)"}
-            if not hit:
-                # A PR squashed into release can reach QA when release is
-                # merged there. Require the actual merge commit in this ref
-                # and the row in the final PR head, even for a direct merge.
-                for p in self.prs:
-                    if p.get("state") == "merged" and p.get("target") and \
-                            p.get("merge_commit") and p.get("head_at_merge") and \
-                            self.r.is_ancestor(p["merge_commit"], ref) and \
-                            any(self.r.is_ancestor(sha, p["head_at_merge"]) for sha in row["shas"]):
-                        hit = {"s": "squash", "ref": ref, "pr": p["number"], "via": p["merge_commit"][:9]}
-                        break
-            if hit:
-                return self._hit(ref, row, hit)
-        if exact:
+    def _shared(self, ref, row):
+        """A squash of a shared release sync has neither the source SHAs nor their individual patch IDs. Require both
+        sides of the merged PR: the row in its final head, and its single-parent merge commit in this QA ref."""
+        nodes, name = self.history(ref).nodes, self.r.remote_name(ref) or ref
+        prs = {p["merge_commit"]: p["number"] for p in self.shared if p["target"] == name and p["merge_commit"] in nodes
+               and len(nodes[p["merge_commit"]]["parents"]) == 1 and self.carried(row, p) is True}
+        if not prs:
             return None
-        if loose:
-            return loose
+        return self._verdict(ref, row, dict(self._intro.get((ref, row["id"])) or {}, **dict.fromkeys(prs, "squash")), prs=prs)
+
+    def _absent(self, row, tgt):
+        names = {tgt["name"]} | {self.r.remote_name(x) or x for x in tgt["refs"]}
         for p in self.prs:
             if p.get("state") in ("open", "draft") and p.get("target") in names:
                 head = self._branch_tip(p.get("source")) or p.get("head")
                 if head and any(self.r.is_ancestor(sha, head) for sha in row["shas"]):
                     return {"s": "open", "pr": p["number"]}
-        return {"s": "missing", "why": self.why_missing(row, names)}
+        why = self.why_missing(row, names)
+        if why == "no PR carries it":
+            for p in self.merged:  # merged there once, and this clone has the merge: the target was rewritten
+                if p["target"] in names and self.r.sha(p["merge_commit"]) and self.carried(row, p) is True:
+                    return {"s": "check", "pr": p["number"], "via": p["merge_commit"][:9], "review": "rewritten",
+                            "why": dh.REVIEW["rewritten"][0] % p["number"]}
+            if any(self.history(ref).state == dh.SHALLOW for ref in tgt["refs"]):
+                return {"s": "check", "why": dh.REVIEW["shallow"][0], "review": "shallow"}
+        return {"s": "missing", "why": why}
 
     def _branch_tip(self, b):
         rec = self.r.data.branches.get(b or "") or {}
@@ -428,6 +513,10 @@ def compute(r, key, tk, cfg, now=None):
                            **{k: True for k in ("pinned", "extra") if t.get(k)}) for t in targets]
     out["rows"] = [{"id": x["id"][:12], "shas": [s_[:9] for s_ in x["shas"]], "loose": [s_[:9] for s_ in x.get("loose") or []],
                     "subject": x["subject"], "date": x["date"], "branches": x["branches"], "cells": x["cells"]} for x in rows]
+    # what the verdicts stand on: the rules' version, each target tip and how far its history could be read, and the
+    # fetch those tips came from (None: the last fetch failed or none ran, so no fetch vouches for them)
+    out["evidence"] = {"algo": dh.ALGO, "fetched_at": _gap_fetch(r),
+                       "targets": {ref: {"tip": h.tip, "history": h.state} for ref, h in sorted(ck.checked.items())}}
     out["alerts"] = alerts(r, key, out, strat, branches, counted, rows, prs, targets, s, now)
     if any(a["kind"] == "gap" for a in out["alerts"]):
         out["gap_fetch"] = _gap_fetch(r)
@@ -474,7 +563,7 @@ def alerts(r, key, out, strat, branches, counted, rows, prs, targets, s, now):
     for row in rows:
         for ro, c in row["cells"].items():
             if c["s"] == "check":
-                checks.setdefault(ro, []).append(row)
+                checks.setdefault((ro, c.get("review") or ""), []).append(row)
         have = [ro for ro, c in row["cells"].items() if c["s"] in GOOD]
         if not have:
             continue
@@ -483,9 +572,10 @@ def alerts(r, key, out, strat, branches, counted, rows, prs, targets, s, now):
                 gaps.setdefault((have[0], ro), []).append(row)
     for (h, m), rs in sorted(gaps.items()):
         add("gap", "%s in %s but not in %s." % (_n(len(rs), "commit"), tname[h], tname[m]), [x["shas"][0] for x in rs], target=m)
-    for ro, rs in sorted(checks.items()):
-        add("check", "%s reached %s only with a changed patch — check it by hand." % (_n(len(rs), "commit"), tname[ro]),
-            [x["shas"][0] for x in rs], target=ro)
+    for (ro, code), rs in sorted(checks.items()):
+        n = _n(len(rs), "commit")
+        add("check", "Check %s in %s by hand: %s." % (n, tname[ro], dh.REVIEW[code][1]) if code else
+            "%s reached %s only with a changed patch — check it by hand." % (n, tname[ro]), [x["shas"][0] for x in rs], target=ro)
     # 3. only on an abandoned / superseded branch
     counted_ids = {x["id"] for x in rows}
     excluded = [b for b in branches if b not in counted]
@@ -573,6 +663,7 @@ def sig_of(r, key, tk, cfg):
     blob = json.dumps([branches, prs, bases, tk.get("git_override"), (tk.get("jira") or {}).get("parent"),
                        r.data.meta.get("manual"), gt.settings(cfg), r.conf, gt.ALGO]
                       + ([shared] if shared else [])
+                      + ([{"delivery": dh.ALGO}] if bases else [])  # without targets there is no verdict to redo
                       + ([pins_for(tk, r.name)] if pins_for(tk, r.name) else []), sort_keys=True, default=str)
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:16]
 
@@ -696,6 +787,21 @@ def _gap_fetch(r):
     return None
 
 
+def _unread(old, r):
+    """Was a verdict settled on a target history that may read better now, with the same tips? A failed read is tried
+    again; a shallow clone is looked at again once it is no longer shallow."""
+    states = {t.get("history") for t in ((old.get("evidence") or {}).get("targets") or {}).values()}
+    return dh.UNAVAILABLE in states or (dh.SHALLOW in states and not r.shallow())
+
+
+def unsettled(old):
+    """Must a saved check still follow its targets once the ticket went quiet? One made by older rules, or one that
+    found a change reverted: the target can bring it back at any time."""
+    rows = old.get("rows") or []
+    return bool(rows) and ((old.get("evidence") or {}).get("algo") != dh.ALGO or
+                           any(c.get("s") == "reverted" for row in rows for c in (row.get("cells") or {}).values()))
+
+
 def update_ticket(store, key, rx, cfg, now=None, force=False):
     """Recompute tk['git'] for every repo in `rx` ({name: Repo}) that has branches for the ticket. Returns True if changed."""
     tk = store.ticket(key)
@@ -721,7 +827,7 @@ def update_ticket(store, key, rx, cfg, now=None, force=False):
             # A saved negative can survive a transient Git failure even when
             # the next successful fetch sees exactly the same destination tip.
             old = repos[name]
-            if not any(a.get("kind") == "gap" for a in old.get("alerts") or []) or (
+            if not _unread(old, r) and not any(a.get("kind") == "gap" for a in old.get("alerts") or []) or (
                     "gap_fetch" in old and old["gap_fetch"] == _gap_fetch(r)):
                 continue
         repos[name] = compute(r, key, tk, cfg, now)
