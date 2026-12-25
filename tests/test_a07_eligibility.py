@@ -44,6 +44,13 @@ class Strict(Pipeline):
     """A12: this configuration is the strict fixture (Base's profile with PR_POLICY below)."""
     PR_POLICY = STRICT
 
+    def again(self):
+        """A fresh home inside one test. tearDown puts the real clock back: without it setUp would save the frozen one
+        as the real one, and every later test of the run would live in it."""
+        self.tearDown()
+        self.doCleanups()
+        self.setUp()
+
     def rows(self, day=D, until=None):
         return [(r["start"].strftime("%H:%M"), r["ticket"], r["state"], r["code"])
                 for r in self.agent().jwl.attribution(day, until)["intervals"]]
@@ -215,8 +222,7 @@ class AC01EveryWayIn(Strict):
     def test_the_ticket_is_chosen_first_and_then_waits_for_its_pr(self):
         for name in self.scenarios():
             with self.subTest(name):
-                self.doCleanups()
-                self.setUp()
+                self.again()
                 issues, go, key = self.scenarios()[name]
                 self.jira(issues)
                 go()
@@ -239,8 +245,7 @@ class AC01EveryWayIn(Strict):
         for value in (COMPAT, STRICT):
             for items in ([], [pr(4, A)]):
                 with self.subTest(policy=value, prs=len(items)):
-                    self.doCleanups()
-                    self.setUp()
+                    self.again()
                     self.policy(value)
                     self.jira({A: (DONE, True, [(8, 0, DEV, DONE)]), C: (DEV, True, []), B: (DEV, True, [])})
                     self.my_branch(A, BRANCH)
