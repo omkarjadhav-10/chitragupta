@@ -995,5 +995,22 @@ class DaysInTheDraft(Strict):
         self.assertEqual(P.day_end(D, self.cfg()), at(NEXT, 4, 0))
 
 
+class PickNote(Strict):
+    """/cg:log says what an `active:` pick needs under the rule in effect."""
+
+    def test_an_in_development_pick_names_the_pr_only_under_the_strict_rule(self):
+        import contextlib
+        import io
+        from chitragupta import cli
+        self.jira({A: (DEV, True, [])})
+        self.turn("s1", 10, 0, 60, "main")
+        for value, said in ((STRICT, True), ("completed_only", False)):
+            self.policy(value)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(cli.main(["log", "active: %s 10:00 %s in %s" % (D, A, REPO)]), 0)
+            self.assertEqual("its time counts only with a PR of yours" in buf.getvalue(), said, buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
