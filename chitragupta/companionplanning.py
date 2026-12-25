@@ -5,12 +5,13 @@ git or database call happens here. Jira text, ticket evidence and model output a
 cited from configured fields or description fragments, never invented; a proposal is only a proposal until the
 developer confirms it through `create`, `requirements` or `accept_requirement` (zero Jira writes).
 """
+import collections
 import difflib
 import json
 import math
 import re
 
-from . import brief, common, configstore, workflowmodel as model
+from . import brief, common, configstore, prlink, workflowmodel as model
 from .redact import redact
 
 DESCRIPTION_CAP = 3000  # mcpjobs.card_sources
@@ -368,12 +369,12 @@ def _prs(tk):
     return out[:10]
 
 
-def dependencies(rec, visible=()):
-    """Unresolved `blocks` links from the cached raw card. A linked ticket outside your scope is counted, not named."""
+def blocking(rec):
+    """[(ticket, status)] of the unresolved `blocks` links on the cached raw card; None when links weren't read."""
     links = (_issue(rec).get("fields") or {}).get("issuelinks") if rec else None
     if not isinstance(links, list):
-        return {"state": "Unavailable", "unresolved": [], "outside": 0}
-    out, outside = [], 0
+        return None
+    out = []
     for link in links:
         if not isinstance(link, dict):
             continue
@@ -382,18 +383,35 @@ def dependencies(rec, visible=()):
         if not isinstance(other, dict):
             continue
         status = str((((other.get("fields") or {}).get("status")) or {}).get("name") or "")
-        if status.lower() in DONE:
-            continue
-        if other.get("key") in visible:
-            out.append({"ticket": other["key"], "status": safe(status or "Unknown", 40)})
-        else:
-            outside += 1
-    return {"state": "known", "unresolved": out[:10], "outside": outside}
+        if status.lower() not in DONE:
+            out.append((other.get("key"), status))
+    return out
 
 
-def _legacy(row, tk):
+def dependencies(rec, visible=()):
+    """Unresolved `blocks` links from the cached raw card. A linked ticket outside your scope is counted, not named."""
+    links = blocking(rec)
+    if links is None:
+        return {"state": "Unavailable", "unresolved": [], "outside": 0}
+    out = [{"ticket": key, "status": safe(status or "Unknown", 40)} for key, status in links if key in visible]
+    return {"state": "known", "unresolved": out[:10], "outside": len(links) - len(out)}
+
+
+def _pr_evidence(key, tk, prefixes):
+    """A recorded pull request counts as work on this ticket. Which ticket a PR is for is prlink's decision, as on
+    Home and in My progress: one that names several tickets, or another one, says nothing about this ticket."""
+    for repo in (((tk or {}).get("git") or {}).get("repos") or {}).values():
+        for p in (repo or {}).get("prs") or []:
+            if isinstance(p, dict) and p.get("number") is not None:
+                link = prlink.of_item(dict(p, branch=p.get("source")), prefixes)
+                if link["state"] != prlink.AMBIGUOUS and link["ticket"] in (None, key):
+                    return True
+    return False
+
+
+def _legacy(row, tk, prefixes=()):
     files = (tk or {}).get("files") or {}
-    return bool((tk or {}).get("commits") or row.get("branches") or _prs(tk) or
+    return bool((tk or {}).get("commits") or row.get("branches") or _pr_evidence(row["key"], tk, prefixes) or
                 any(isinstance(f, dict) and (f.get("changed") or f.get("committed")) for f in files.values()))
 
 
@@ -405,7 +423,7 @@ def _blockers(rec):
     return out
 
 
-def card(row, jira, recs, tk, pinned=(), visible=(), fields=()):
+def card(row, jira, recs, tk, pinned=(), visible=(), fields=(), prefixes=()):
     """One planner card. Unknown values say `Unavailable`; nothing is guessed."""
     key = row["key"]
     c = jira.get("card") or {}
@@ -421,7 +439,7 @@ def card(row, jira, recs, tk, pinned=(), visible=(), fields=()):
     elif recs:
         stage, workflow = recs[0]["stage"], recs[0]["id"]
         action = "View evidence" if stage == "completed" else "Resume Task" if stage != "new" else "Generate Plan"
-    elif _legacy(row, tk):
+    elif _legacy(row, tk, prefixes):
         stage, action = "legacy", "Resume Task"
         reconstruction = "Earlier development without a workflow: reconstruct it from recorded evidence and review it; " \
                          "nothing is generated automatically"
@@ -478,14 +496,18 @@ def card(row, jira, recs, tk, pinned=(), visible=(), fields=()):
             "gaps": gaps, "why": "; ".join(why), "_rank": (key in pinned, resumable, bool(blockers))}
 
 
-def cards(rows, jira, workflows, tickets, pinned=(), fields=()):
-    """Ordered planner cards from the scoped ticket rows only (never broader than the confirmed profile).
-    Order: pinned -> resumable with actionable blockers -> other resumable -> priority -> due -> recent activity
-    -> ticket key. Completed cards are collapsed. Pure: selection, pinning and focus are session-local inputs."""
+def cards(rows, jira, workflows, tickets, pinned=(), fields=(), prefixes=()):
+    """Ordered planner cards from the scoped ticket rows only (never broader than the confirmed profile)."""
     pinned = [p for p in pinned or () if isinstance(p, str)]
     visible = {r["key"] for r in rows}
-    out = [card(r, jira.get(r["key"]) or {}, workflows.get(r["key"]) or [], tickets.get(r["key"]) or {}, pinned,
-                visible, fields) for r in rows]
+    return arrange([card(r, jira.get(r["key"]) or {}, workflows.get(r["key"]) or [], tickets.get(r["key"]) or {},
+                         pinned, visible, fields, prefixes) for r in rows], pinned)
+
+
+def arrange(out, pinned=()):
+    """The planner listing of card() results (consumed: each loses its `_rank`).
+    Order: pinned -> resumable with actionable blockers -> other resumable -> priority -> due -> recent activity
+    -> ticket key. Completed cards are collapsed. Pure: selection, pinning and focus are session-local inputs."""
     out.sort(key=lambda c: c["ticket"])
     out.sort(key=lambda c: c["history"]["last"] or "", reverse=True)
 
@@ -498,7 +520,7 @@ def cards(rows, jira, workflows, tickets, pinned=(), fields=()):
     done = [c for c in out if c["group"] == "completed"]
     return {"items": [c for c in out if c["group"] != "completed"],
             "completed": {"collapsed": True, "count": len(done), "items": done},
-            "groups": {g: sum(1 for c in out if c["group"] == g) for g in GROUPS},
+            "groups": dict({g: 0 for g in GROUPS}, **collections.Counter(c["group"] for c in out)),
             "scope": "Tickets visible in your confirmed profile only"}
 
 
@@ -520,7 +542,7 @@ def planner(cfg=None, pinned=()):
     jira = {k: {"card": brief.jira_card(k), "record": cached(k)} for k in visible}
     from . import store
     tickets = {k: common.read_json(store.ticket_path(k), {}) or {} for k in visible}
-    return cards(rows, jira, workflows, tickets, pinned, criteria_fields(cfg))
+    return cards(rows, jira, workflows, tickets, pinned, criteria_fields(cfg), cfg.get("ticket_prefixes") or ())
 
 
 # ---------------------------------------------------------------- plan packet (PLAN-02)

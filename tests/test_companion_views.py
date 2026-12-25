@@ -636,7 +636,8 @@ class Scale(unittest.TestCase):
         rev, r50, r95 = self.timed(lambda: views.read({"operation": "review", "workflow": wid}), 10)
         for out in (snap, plan, det, rev):
             self.assertLessEqual(len(json.dumps(out).encode()), views.MAX_BYTES)
-        # Regression guard, not the 500 ms target: a per-workflow full load in resume() took ~13 s here.
+        # Regression guard, not the targets (cold snapshot 1,000 ms, warm snapshot and planner p95 100 ms): a shared
+        # machine cannot assert those. A per-workflow full load in resume() took ~13 s here.
         for name, p95_ms in (("snapshot", s95), ("planner", p95), ("detail", d95), ("review", r95)):
             self.assertLess(p95_ms, 2000, "%s p95 %.0f ms at %d tasks" % (name, p95_ms, self.TASKS))
         self.assertLessEqual(len(snap["items"]), views.PAGE_SIZE)
@@ -644,16 +645,20 @@ class Scale(unittest.TestCase):
         self.assertTrue(plan["more"] and plan["cursor"])
         self.assertEqual(det["plan_versions_total"], self.VERSIONS)
         self.assertLessEqual(len(det["plan_versions"]), 20)
-        seen, cur, pages = set(), None, 0
-        while True:
-            page = views.read(dict({"operation": "planner"}, **({"cursor": cur} if cur else {})))
-            seen |= {c["ticket"] for c in page["items"]}
-            pages += 1
-            cur = page["cursor"]
-            if not cur:
-                break
-        completed = plan["completed"]["count"]
-        self.assertEqual(len(seen) + completed, self.TASKS)
+        seen, pages = [], 0
+        for group in ("all", "completed"):  # every record once: no skip, no duplicate, every page within the bounds
+            cur = None
+            while True:
+                page = views.read(dict({"operation": "planner", "group": group}, **({"cursor": cur} if cur else {})))
+                self.assertLessEqual(len(page["items"]), views.PAGE_SIZE)
+                self.assertLessEqual(len(json.dumps(page, ensure_ascii=False).encode()), views.MAX_BYTES)
+                seen += [c["ticket"] for c in page["items"]]
+                pages += 1
+                cur = page["cursor"]
+                if not cur:
+                    break
+        self.assertEqual(len(seen), self.TASKS)
+        self.assertEqual(len(set(seen)), self.TASKS)
         report = ("A76 scale (%d tasks x %d plan versions, fixture built in %.1f s): snapshot cold %.0f ms, "
                   "p50 %.0f / p95 %.0f ms; planner p50 %.0f / p95 %.0f ms (%d pages); detail p50 %.0f / p95 %.0f ms; "
                   "review p50 %.0f / p95 %.0f ms" % (self.TASKS, self.VERSIONS, self.build_s, cold, s50, s95, p50, p95,

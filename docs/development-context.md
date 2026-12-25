@@ -269,3 +269,13 @@ automatic correction a day (`settlement` in the sheet, `correction_id`, `cutoff`
 that may have reached Slack is never sent again by itself. `Lock.acquire` tells a file Windows is still deleting (busy)
 from one that can't be written (`LockUnavailable`, tick outcome `lock-unavailable`), and `_guarded` lets `LockLost` end
 the run. Tests: `tests/test_a08_background_work.py`; the contract: [changes/A08.md](changes/A08.md).
+
+<!-- A09 --> Unreleased (planner reads): `companionviews._Read` collects one answer's ticket records, scope index and
+authorized tasks once; `_cards` reuses a card only when every input object is the same one, and `companionplanning.arrange`
+orders them per answer. The module caches hold file content, never a permission, and drop what the current profile no
+longer needs. `workflowstore.save` leaves `slim()` of each published checkpoint in sixteen files under
+`data/workflows/.summaries/`; `summaries()` uses an entry only when it names the published head and the checkpoint file is
+unchanged, else it loads the checkpoint. Reads never write it; `write_summaries(limit)` fills in missing entries from the
+background run (each file read once, the writer lock only for a file that lacks something). Raise
+`workflowstore.SUMMARY` when `slim()` changes. Benchmark: `tests.test_companion_views.Scale`; work counts, invalidation
+and access: `tests/test_a09_planner_performance.py`. See [the change note](changes/A09.md).

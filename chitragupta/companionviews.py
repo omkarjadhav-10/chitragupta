@@ -6,6 +6,7 @@ read is scoped by the current profile and rechecked after reading, so an old-gen
 revoked content. Envelopes stay within 64 KiB and 50 items; longer content pages through HMAC-signed cursors bound
 to the profile generation, the content generation and the view.
 """
+import copy
 import datetime as dt
 import hashlib
 import hmac
@@ -13,7 +14,7 @@ import json
 import os
 import re
 
-from . import brief, common, companion, geminireview, jev, profile, workflowmodel as model, workflowstore
+from . import brief, common, companion, geminireview, jev, prlink, profile, workflowmodel as model, workflowstore
 from .redact import redact
 
 SCHEMA = 1
@@ -70,8 +71,14 @@ _DBID = {"flow": re.compile(r"^f_[0-9a-f]{8,40}$"), "investigation": re.compile(
 _URL = re.compile(r"(?i)\b(?:https?|ftp|file)://\S+")
 _ABS = re.compile(r"(?<![\w.])(?:[A-Za-z]:[\\/]|\\\\[\w.$]|/(?:home|Users|usr|etc|var|opt|tmp|mnt|root|srv)/)\S*")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_SLIM = {}   # wid -> (head stat, slim record): checkpoints are immutable, so a changed head is the only change
-_JIRA = {}   # path -> (stat, {"card", "record"})
+# File content kept between reads, never a decision: who may see a row is decided again for every answer. Each entry
+# is reused only for the same file (path, time, size) or the same content objects, and leaves the cache with the first
+# answer that no longer needs it (deleted, hidden or of another home), so the caches never outgrow the data home.
+_RECORDS = {}  # ticket record path -> (stat, record)
+_SLIM = {}     # head path -> (stat, slim record): checkpoints are immutable, so a changed head is the only change
+_JIRA = {}     # path -> (stat, {"card", "record"})
+_ROWS = {}     # ticket -> (record, api.ticket_summary)
+_CARDS = {}    # ticket -> (content it was built from, card)
 
 
 def safe(value, limit=300):
@@ -107,6 +114,12 @@ def generations(cfg):
              "include": sorted(p["include"]), "jira": sorted(a.get("instance", "") for a in p["jira_accounts"])}
     return ("pf_" + model.digest(who)[:16], profile.signature(cfg), "sg_" + model.digest(scope)[:16],
             p["settings"].get("timezone") or "local", bool(p["aliases"] or p["accounts"]))
+
+
+def _confirmed(cfg):
+    """generations(cfg)[4] on its own."""
+    p = profile.load(cfg)
+    return bool(p["aliases"] or p["accounts"])
 
 
 def _key():
@@ -203,76 +216,163 @@ def _page(rows, offset, build, limit=PAGE_SIZE):
 
 # ---------------------------------------------------------------- cached, authorized workflow index
 
-def _slim(rec):
-    """What the planner and summaries need: never plan text, evaluations or evidence."""
-    base = rec["baselines"][rec["baseline"]]
-    return {"id": rec["id"], "binding": dict(rec["binding"]), "stage": rec["stage"], "revision": rec["revision"],
-            "archived": rec.get("archived"), "baseline": rec["baseline"], "baselines": {rec["baseline"]: base},
-            "overlays": dict(rec.get("overlays") or {}), "jobs": dict(rec.get("jobs") or {}),
-            "updated_at": rec.get("updated_at"), "selected_plan": rec.get("selected_plan"),
-            "approved_plan": rec.get("approved_plan"), "next_action": rec.get("next_action"),
-            "owner": rec.get("owner"), "resume_stage": rec.get("resume_stage"), "plans": len(rec.get("plans") or {})}
-
-
-def visibility(cfg, any_generation=False):
+def visibility(cfg, any_generation=False, read=None):
     """companion.authorize's four checks (profile generation, ticket in the personal projection, repository in scope,
     authorized Jira instance) against one scope index built once per read, instead of once per workflow.
     tests/test_companion_views.BatchAuthorization keeps it equal to companion.authorize. `any_generation` drops the
-    generation check only, to count what an explicit reconciliation would re-bind."""
+    generation check only, to count what an explicit reconciliation would re-bind. `read`: this answer's _Read, whose
+    scope index, policy and generation are used. A location is resolved once per read, not once per workflow in it."""
     from .dashboard import api
-    sig = profile.signature(cfg)
-    scope = api.scope_index(cfg)
-    pol = profile.Policy(cfg)
+    sig, pol = (read.generation, read.policy) if read else (profile.signature(cfg), profile.Policy(cfg))
+    scope = read.scope if read else api.scope_index(cfg)
     instances = {a.get("instance", "") for a in pol.p["jira_accounts"]}
+    places = {}
+
+    def in_scope(location):
+        if location not in places:
+            places[location] = pol.repo_in_scope(location)
+        return places[location]
 
     def ok(binding):
         return bool((any_generation or binding.get("profile_generation") == sig)
                     and (scope.get(binding.get("ticket")) or {}).get("visible")
-                    and pol.repo_in_scope(binding.get("location")) and binding.get("jira_instance") in instances)
+                    and in_scope(binding.get("location")) and binding.get("jira_instance") in instances)
     return ok
 
 
-def _slims():
-    """Every workflow's slim record, cached per head (checkpoints are immutable)."""
+def _stats(folder):
+    """{name: (mtime_ns, size)} of a folder's JSON files from one directory listing."""
+    out = {}
+    try:
+        with os.scandir(folder) as entries:
+            for e in entries:
+                if e.name.endswith(".json"):
+                    try:
+                        st = e.stat()
+                    except OSError:
+                        continue
+                    out[e.name] = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        pass
+    return out
+
+
+def _keep(cache, used):
+    for key in [k for k in list(cache) if k not in used]:
+        cache.pop(key, None)
+
+
+def _records():
+    """api._ticket_records from one listing instead of one stat per file."""
     from .dashboard import api
+    folder = common.hp("data", "tickets")
+    out, used = {}, set()
+    for name, stat in sorted(_stats(folder).items()):
+        if not api.TICKET_RE.match(name[:-5]):
+            continue
+        path = os.path.join(folder, name)
+        hit = _RECORDS.get(path)
+        if not hit or hit[0] != stat:
+            hit = _RECORDS[path] = (stat, api.read_json_cached(path))
+        used.add(path)
+        if isinstance(hit[1], dict):
+            out[name[:-5]] = hit[1]
+    _keep(_RECORDS, used)
+    return out
+
+
+def _tasks(visible):
+    """[(authorized now, slim record)] of every published workflow. A workflow this profile may not see keeps only
+    what a later access check needs."""
+    from .dashboard import api
+    out, used, read = [], set(), workflowstore.summaries()
+    base = common.hp("data", "workflows")
     for wid in workflowstore.ids():
-        stat = api._stat_key(os.path.join(workflowstore.root(wid), "head.json"))
+        path = os.path.join(base, wid, "head.json")
+        stat = api._stat_key(path)
         if stat is None:
             continue
-        hit = _SLIM.get(wid)
-        if hit and hit[0] == stat:
-            yield hit[1]
-            continue
+        hit = _SLIM.get(path)
+        slim = hit[1] if hit and hit[0] == stat else None
         try:
-            rec = workflowstore.load(wid)
+            slim = slim or read(wid)
+            shown = bool(slim) and visible(slim["binding"])
+            if shown and "stage" not in slim:
+                slim = read(wid)
+                shown = bool(slim) and visible(slim["binding"])
         except ValueError:
             continue
-        if rec:
-            _SLIM[wid] = (stat, _slim(rec))
-            yield _SLIM[wid][1]
+        if not slim:
+            continue
+        if not shown:
+            slim = {k: slim.get(k) for k in ("id", "binding", "archived")}
+        if not hit or hit != (stat, slim):
+            _SLIM[path] = (stat, slim)
+        used.add(path)
+        out.append((shown, slim))
+    _keep(_SLIM, used)
+    return out
+
+
+def _forget():
+    """No confirmed identity: nothing of an earlier one stays in memory."""
+    for cache in (_RECORDS, _SLIM, _JIRA, _ROWS, _CARDS):
+        cache.clear()
+
+
+class _Read:
+    """What one answer reads, collected once: the ticket records, the personal projection over them and the tasks,
+    each authorized for this answer."""
+
+    def __init__(self, cfg):
+        from .dashboard import api
+        self.cfg, self.generation, self.policy = cfg, profile.signature(cfg), profile.Policy(cfg)
+        self.records = _records()
+        self.scope = api.scope_index(cfg, self.records)
+        self.tasks = _tasks(visibility(cfg, read=self))
+
+    def index(self, hidden=None):
+        out = {}
+        for shown, slim in self.tasks:
+            key = slim["binding"]["ticket"]
+            if shown:
+                out.setdefault(key, []).append(slim)
+            elif hidden is not None:
+                hidden[key] = hidden.get(key, 0) + 1
+        return out
+
+    def reconcilable(self):
+        fits = visibility(self.cfg, any_generation=True, read=self)
+        return sum(1 for shown, s in self.tasks if not shown and not s.get("archived")
+                   and s["binding"].get("profile_generation") != self.generation and fits(s["binding"]))
+
+    def rows(self):
+        """api.tickets' rows, newest activity first, with the parts of `ownership` and `scope` these views read."""
+        from .dashboard import api
+        out = []
+        for key, tk in self.records.items():
+            s = self.scope.get(key) or {}
+            if not s.get("visible"):
+                continue
+            hit = _ROWS.get(key)
+            if not hit or hit[0] is not tk:
+                hit = _ROWS[key] = (tk, api.ticket_summary(key, tk))
+            out.append(dict(hit[1], ownership={"state": s["state"]}, scope={"basis": s["basis"]}))
+        _keep(_ROWS, {t["key"] for t in out})
+        out.sort(key=lambda t: (t["last"], t["key"]), reverse=True)
+        return out
 
 
 def reconcilable(cfg):
     """How many tasks were saved under an earlier profile generation that the current profile still authorizes in
     full (ticket, repository, Jira instance): an explicit reconciliation re-binds them. Counted, never shown."""
-    sig = profile.signature(cfg)
-    fits = visibility(cfg, any_generation=True)
-    return sum(1 for s in _slims() if s["binding"].get("profile_generation") != sig and not s.get("archived")
-               and fits(s["binding"]))
+    return _Read(cfg).reconcilable()
 
 
 def index(cfg, hidden=None):
     """{ticket: [slim workflow]} visible under the current profile; `hidden` collects per-ticket counts of the
     workflows this profile may not see (counted, never shown)."""
-    out = {}
-    visible = visibility(cfg)
-    for slim in _slims():
-        if not visible(slim["binding"]):
-            if hidden is not None:
-                hidden[slim["binding"]["ticket"]] = hidden.get(slim["binding"]["ticket"], 0) + 1
-            continue
-        out.setdefault(slim["binding"]["ticket"], []).append(slim)
-    return out
+    return _Read(cfg).index(hidden)
 
 
 def rollup(cfg, key):
@@ -285,39 +385,67 @@ def rollup(cfg, key):
     return out
 
 
-def _jira(key):
-    """brief.jira_card plus the raw cached record, re-read only when the file changes."""
-    from .dashboard import api
-    path = common.hp("data", "jira", key + ".json")
-    stat = api._stat_key(path)
-    hit = _JIRA.get(path)
-    if hit and hit[0] == stat:
-        return hit[1]
-    value = {"card": brief.jira_card(key) if stat else {}, "record": common.read_json(path, {}) or {} if stat else {}}
-    if len(_JIRA) > 4000:
-        _JIRA.clear()
-    _JIRA[path] = (stat, value)
-    return value
+def _jira(keys):
+    """{ticket: brief.jira_card plus the raw cached record}, each re-read only when its file changes."""
+    folder = common.hp("data", "jira")
+    stats, out, used = _stats(folder), {}, set()
+    for key in keys:
+        path = os.path.join(folder, key + ".json")
+        stat = stats.get(key + ".json")
+        hit = _JIRA.get(path)
+        if not hit or hit[0] != stat:
+            rec = common.read_json(path, {}) or {} if stat else {}
+            card = rec.get("card")
+            if not isinstance(card, dict) or not card or "comments" in card or not rec.get("raw"):
+                card = dict(card) if isinstance(card, dict) else {}  # what jira_card returns, without a second read
+            else:
+                card = brief.jira_card(key)
+            hit = _JIRA[path] = (stat, {"card": card, "record": rec})
+        used.add(path)
+        out[key] = hit[1]
+    _keep(_JIRA, used)
+    return out
 
 
-def _cards(cfg, idx, pinned=()):
+def _cards(read, idx, pinned=()):
+    """(planner listing, ticket rows). A card is rebuilt only when its record, Jira card, workflows or the rules
+    changed; grouping and order are decided from the cards for this answer."""
     from . import companionplanning as planning
-    from .dashboard import api
-    rows = api.tickets(cfg=cfg)["tickets"]
-    records = api._ticket_records()
+    rows = read.rows()
     # a ticket that is no longer yours (reassigned, someone else's) is history, not work to plan: it stays listed only
     # while you have a task on it
     plannable = [r for r in rows if idx.get(r["key"]) or (r.get("ownership") or {}).get("state")
                  not in ("reassigned", "other", "outside")]
-    keys = [r["key"] for r in plannable]
-    return planning.cards(plannable, {k: _jira(k) for k in keys}, {k: idx.get(k) or [] for k in keys},
-                          {k: records.get(k) or {} for k in keys}, pinned, planning.criteria_fields(cfg)), rows
+    visible = {r["key"] for r in plannable}
+    fields, prefixes = planning.criteria_fields(read.cfg), read.cfg.get("ticket_prefixes") or ()
+    rules = (fields, prlink.basis(prefixes))
+    jira, out = _jira(visible), []
+    for row in plannable:
+        key = row["key"]
+        tk, source, recs = read.records[key], jira[key], idx.get(key) or []
+        hit = None if key in pinned else _CARDS.get(key)
+        if hit:
+            was_tk, was_source, was_recs, was_rules, links = hit[0]
+            if was_tk is not tk or was_source is not source or was_rules != rules or len(was_recs) != len(recs) \
+                    or any(a is not b for a, b in zip(was_recs, recs)) \
+                    or any((k in visible) != shown for k, shown in links):
+                hit = None
+        if not hit:
+            links = [(k, k in visible) for k, _ in planning.blocking(source["record"]) or ()]
+            hit = ((tk, source, recs, rules, links),
+                   planning.card(row, source, recs, tk, pinned, visible, fields, prefixes))
+            if key not in pinned:  # a pin belongs to one session's request
+                _CARDS[key] = hit
+        out.append(dict(hit[1]))
+    _keep(_CARDS, visible)
+    return planning.arrange(out, list(pinned)), rows
 
 
 def _card_view(card, privacy):
-    out = {k: card[k] for k in ("ticket", "group", "stage", "workflow", "action", "pinned", "priority", "jira_status",
-                                "due", "criteria", "history", "branches", "prs", "dependencies", "blockers",
-                                "freshness", "gaps", "reconstruction")}
+    out = {k: copy.deepcopy(card[k])  # the reader owns its answer; the card may be shared with other readers
+           for k in ("ticket", "group", "stage", "workflow", "action", "pinned", "priority", "jira_status", "due",
+                     "criteria", "history", "branches", "prs", "dependencies", "blockers", "freshness", "gaps",
+                     "reconstruction")}
     out.update(id="card:" + card["ticket"], source={"type": "ticket record + cached Jira card",
                                                      "ref": "tickets:" + card["ticket"]},
                title=HIDDEN if privacy else card["title"], why=scrub(card["why"], 300),
@@ -404,9 +532,9 @@ def _attention_items(cfg, rows, idx):
     the same ticket alerts/reminders get_alerts reads plus workflow overlays. A delivery reminder about UAT carries
     the UAT revision it refers to, so a new commit reopening UAT is a new generation. Repeated reads never multiply."""
     from .dashboard import api
-    yours = [t for t in rows if t["ownership"]["state"] not in ("reassigned", "other", "outside")
+    listed = [t for t in rows if t["alerts"] or t.get("reminders")]
+    yours = [t for t in listed if t["ownership"]["state"] not in ("reassigned", "other", "outside")
              and (t.get("scope") or {}).get("basis") != "context"]
-    records = api._ticket_records()
     found = {}
 
     def add(iid, material, kind, ticket, label, text, source, task=None):
@@ -428,7 +556,7 @@ def _attention_items(cfg, rows, idx):
         for r in t.get("reminders") or []:
             label = REMINDER_LABEL.get(r["kind"], "Review delivery reminder")
             grouped.setdefault(label, []).append(r)
-        rel = (records.get(t["key"]) or {}).get("release")
+        rel = api.read_json_cached(common.hp("data", "tickets", t["key"] + ".json")).get("release") if grouped else None
         uat = rel.get("uat") if isinstance(rel, dict) and isinstance(rel.get("uat"), dict) else {}
         for label, rs in sorted(grouped.items()):
             repos = sorted({r["repo"] for r in rs if r.get("repo")})
@@ -453,15 +581,14 @@ def _attention_items(cfg, rows, idx):
             if unknown:
                 add("job:%s" % r["id"][:14], unknown, "job", key, "Review job outcome", "Plan job outcome unknown",
                     "local job", _attempt(r, "plan", "job"))
-    left = sum(1 for t in rows if t not in yours and (t["alerts"] or t.get("reminders")))
-    return list(found.values()), left
+    return list(found.values()), len(listed) - len(yours)
 
 
 def attention_items(cfg):
     """The attention items recorded for your profile now (an acknowledge/snooze action checks its item against
     these, so an item outside your scope or one that changed since it was shown cannot be acted on)."""
-    from .dashboard import api
-    return _attention_items(cfg, api.tickets(cfg=cfg)["tickets"], index(cfg))[0]
+    data = _Read(cfg)
+    return _attention_items(cfg, data.rows(), data.index())[0]
 
 
 def _attention(cfg, rows, idx, pid):
@@ -492,15 +619,14 @@ def attention(args):
     snoozed; required items included), optional `ticket` filter, signed cursor bound to the profile, scope, filter
     and content generations. Read-only: acknowledging and snoozing stay protected browser actions."""
     from . import companionattention as att
-    from .dashboard import api
     cfg = common.load_config()
     out = _envelope("attention", cfg, _privacy(args, cfg))
     if not generations(cfg)[4]:
         raise PermissionError("confirm your identity in setup first")
     status = args.get("status") or "active"
     key = args.get("ticket") or None
-    rows = api.tickets(cfg=cfg)["tickets"]
-    raw, left = _attention_items(cfg, rows, index(cfg))
+    data = _Read(cfg)
+    raw, left = _attention_items(cfg, data.rows(), data.index())
     shown = att.present(raw, out["profile_id"])
     order = lambda i: (not i["required"], i["ticket"] or "", i["id"])  # noqa: E731
     active = sorted((i for i in shown if i["presentation"]["state"] == "active"), key=order)
@@ -528,10 +654,9 @@ def attention(args):
     return _finish(out)
 
 
-def _select(args, cfg, idx):
+def _select(args, scope, idx):
     """Session-local context: explicit > evidenced (an active execution owner) > ambiguous > absent. A ticket-like
     name in a branch is never evidence."""
-    from .dashboard import api
     wid, key = args.get("workflow"), args.get("ticket")
     flat = {r["id"]: r for recs in idx.values() for r in recs}
     if wid:
@@ -539,7 +664,7 @@ def _select(args, cfg, idx):
             return {"state": "explicit", "ticket": flat[wid]["binding"]["ticket"], "workflow": wid, "candidates": []}
         return {"state": "absent", "reason": "The selected task is unavailable in this profile", "candidates": []}
     if key:
-        if not api.scope_of(key, cfg).get("visible"):
+        if not (scope.get(key) or {}).get("visible"):
             return {"state": "absent", "reason": "The selected ticket is unavailable in this profile", "candidates": []}
         recs = [r for r in idx.get(key) or [] if not r.get("archived")]
         if len(recs) > 1:
@@ -704,12 +829,10 @@ def suggestion(sel, cards, idx):
 
 def snapshot(args=None):
     """The persistent companion summary (Focus / Evidence / Attention) plus the first planner items."""
-    from .dashboard import api
     args = args or {}
     cfg = common.load_config()
     privacy = _privacy(args, cfg)
     out = _envelope("snapshot", cfg, privacy)
-    confirmed = generations(cfg)[4]
     out.update(context={"state": "absent", "reason": "No task selected", "candidates": []},
                database_context=database_context(cfg, args), workflow_context=None, sources=_sources(cfg),
                capabilities=capabilities(cfg), focus=None, next_action=None, items=[], more=False, cursor=None,
@@ -718,7 +841,8 @@ def snapshot(args=None):
                                   "initial": 3, "left_out": 0, "semantics": "Nothing read",
                                   "coverage": "unavailable", "snooze": []},
                empty=None, state="ready", reconcile=None, suggestion=None)
-    if not confirmed:
+    if not _confirmed(cfg):
+        _forget()
         out.update(state="identity_unconfirmed", empty="Confirm your identity and scope in Setup. Nothing of yours "
                                                        "is shown until then.",
                    next_action={"label": "Open profile setup", "text": "Confirm your commit email and accounts",
@@ -726,21 +850,21 @@ def snapshot(args=None):
                                 "target": "#/profile?section=identity", "id": "setup_profile",
                                 "destination": "profile", "section": None})
         return _finish(out)
-    idx = index(cfg)
-    stale = reconcilable(cfg)
+    data = _Read(cfg)
+    idx = data.index()
+    stale = data.reconcilable()
     out["reconcile"] = {"count": stale, "label": "%d task%s saved before your profile changed still fit%s it: "
                                                  "reconcile to show %s again" % (
                             stale, "" if stale == 1 else "s", "s" if stale == 1 else "", "it" if stale == 1 else "them"),
                         "note": "Tasks outside your profile stay hidden and unchanged"} if stale else None
-    planner_data, rows = _cards(cfg, idx, _pinned(args))
+    planner_data, rows = _cards(data, idx, _pinned(args))
     cards = planner_data["items"]
     gen = _content(out["profile_generation"], "all", cards)
-    page, n = _page(cards, 0, lambda rs: dict(out, items=[_card_view(c, privacy) for c in rs]), 20)
-    out["items"] = [_card_view(c, privacy) for c in page]
+    out["items"], n = _page([_card_view(c, privacy) for c in cards[:20]], 0, lambda rs: dict(out, items=rs), 20)
     out["more"] = n < len(cards)
     out["cursor"] = make_cursor("planner:all", "", n, out["profile_generation"], gen) if out["more"] else None
     out["attention_summary"] = _attention(cfg, rows, idx, out["profile_id"])
-    sel = _select(args, cfg, idx)
+    sel = _select(args, data.scope, idx)
     out["context"] = sel
     res = None
     if sel.get("workflow"):
@@ -798,7 +922,8 @@ def planner(args=None):
     cfg = common.load_config()
     privacy = _privacy(args, cfg)
     out = _envelope("planner", cfg, privacy)
-    if not generations(cfg)[4]:
+    if not _confirmed(cfg):
+        _forget()
         out.update(state="identity_unconfirmed", items=[], groups=[], completed={"collapsed": True, "count": 0},
                    group="all", scope="Nothing is listed until your identity is confirmed", total=0, more=False,
                    cursor=None, empty="Confirm your identity and scope in Setup first.")
@@ -806,7 +931,8 @@ def planner(args=None):
     group = args.get("group") or "all"
     if group != "all" and group not in GROUP_LABELS and group not in GROUP_SETS:
         raise ValueError("unknown planner group")
-    data, rows = _cards(cfg, index(cfg), _pinned(args))
+    source = _Read(cfg)
+    data, rows = _cards(source, source.index(), _pinned(args))
     members = GROUP_SETS.get(group, (group,))
     pool = data["items"] + data["completed"]["items"] if group in ("all", "completed") else data["items"]
     pool = [c for c in pool if group == "all" and c["group"] != "completed" or c["group"] in members]
@@ -816,8 +942,8 @@ def planner(args=None):
                groups=[{"id": g, "label": GROUP_LABELS[g], "count": data["groups"].get(g, 0)} for g in GROUP_LABELS],
                completed={"collapsed": group != "completed", "count": data["completed"]["count"]},
                total=len(pool), empty=None if rows else "No recorded work yet. Captured tickets appear here.")
-    page, n = _page(pool, offset, lambda rs: dict(out, items=[_card_view(c, privacy) for c in rs]))
-    out["items"] = [_card_view(c, privacy) for c in page]
+    out["items"], n = _page([_card_view(c, privacy) for c in pool[offset:offset + PAGE_SIZE]], 0,
+                            lambda rs: dict(out, items=rs))
     out["offset"] = offset
     out["more"] = offset + n < len(pool)
     out["cursor"] = make_cursor("planner:" + group, "", offset + n, out["profile_generation"], gen) \
