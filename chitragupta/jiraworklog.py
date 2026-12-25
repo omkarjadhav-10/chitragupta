@@ -29,6 +29,7 @@ from . import worklogcache
 from . import worklogrefresh
 from .redact import redact
 from .safety import paths
+from .store import day_path, ticket_path
 
 _AUTO = object()  # build(until=...): "now" for the current work day, the whole day otherwise
 RESEND_WINDOW_S = 120  # a Resend request with the same id inside this window counts once
@@ -180,9 +181,13 @@ def save_sheet(day, sh):
     common.write_json(sheet_path(day), sh)
 
 
+def evening_path(day):
+    return common.hp("data", "jira", "_evening", day + ".json")
+
+
 def evening_cache(day):
     """The latest evening-facts record of `day` ({"facts", "fetched_at", ...}) or {} (written by mcpjobs.jira_evening)."""
-    rec = common.read_json(common.hp("data", "jira", "_evening", day + ".json"), {}) or {}
+    rec = common.read_json(evening_path(day), {}) or {}
     return rec if isinstance(rec.get("facts"), dict) else {}
 
 
@@ -417,7 +422,7 @@ class JiraWorklog:
         if self._snap is not None:
             yield self._snap
             return
-        self._snap = {"days": {}, "folders": {}, "resolvers": {}, "decided": {}, "stored": stored,
+        self._snap = {"days": {}, "folders": {}, "resolvers": {}, "decided": {}, "listed": {}, "stored": stored,
                       "new": {} if stored and keep else None}
         try:
             self._snap["cal"] = load_cal()
@@ -426,6 +431,16 @@ class JiraWorklog:
                 worklogcache.keep(self._snap["new"])
         finally:
             self._snap = None
+
+    def _there(self, path):
+        """Whether a record is there: inside a request one listing of its folder answers for all of them, so the days and
+        tickets without one cost nothing."""
+        if not self._snap:
+            return True  # opening it will tell
+        folder, name = os.path.split(path)
+        if folder not in self._snap["listed"]:
+            self._snap["listed"][folder] = {os.path.normcase(fn) for fn in _names(folder)}
+        return os.path.normcase(name) in self._snap["listed"][folder]
 
     def calendar(self):
         """Your calendar (leave, picks, `time:` lines): the running request's copy, else as it is now."""
@@ -456,11 +471,12 @@ class JiraWorklog:
         got = snap["days"].get(day) if snap else None
         if got is None:
             files, inputs, seen = worklogcache.raw(day), None, []
-            if snap and snap["stored"]:
-                inputs = worklogcache.key(day, files, self.cfg)
+            if snap and snap["stored"] and (files["day"] or files["time"]):  # an empty day costs nothing to read
+                snap["settings"] = snap.get("settings") or worklogcache.settings(self.cfg)
+                inputs = worklogcache.key(day, files, self.cfg, snap["settings"])
                 got = worklogcache.load(day, inputs, self.a.capture_rule)
             if got is None:
-                keep = snap is not None and snap["new"] is not None
+                keep = inputs is not None and snap["new"] is not None
                 got = self._read_timeline(day, files, seen.extend if keep else None)
                 if keep:
                     snap["new"][day] = worklogcache.entry(day, inputs, *got, *worklogcache.depends(seen, self.a.capture_rule))
@@ -539,7 +555,7 @@ class JiraWorklog:
             if ts and t:
                 iv.append({"kind": kind, "start": ts - pm, "end": ts, "observed": t, "explicit": t, "ctx": None,
                            "session": None, "branch": "", "repo": "", "intent": kind, "refs": []})
-        dd = self.store.day(day)
+        dd = self.store.day(day) if day in self.store.days or self._there(day_path(day)) else {}
         for c in dd.get("commits") or []:
             before(common.parse_ts(c.get("date")), c.get("ticket"), "commit")
         for b in (dd.get("outside") or {}).get("bruno") or []:
@@ -608,7 +624,7 @@ class JiraWorklog:
             self.ledger_reads = getattr(self, "ledger_reads", 0) + 1
         if memo.get("git_sig") != tuple(gsig):  # branch tracking's records changed: links and verifications again
             memo["git_sig"] = tuple(gsig)
-            memo["links"], memo["verified"] = {}, {}
+            memo["links"], memo["verified"], memo["records"] = {}, {}, {}
         if self._snap:
             self._snap["evidence"] = True
         return memo["ev"], memo["prs"]
@@ -623,11 +639,21 @@ class JiraWorklog:
         k = (branch or "", common.norm_path(repo) if repo else "")
         if k not in memo:
             try:
-                memo[k] = gittrack.branch_link(repo, branch, self.cfg)
+                memo[k] = gittrack.branch_link(repo, branch, self.cfg, self._branch_records(repo))
             except Exception:  # noqa: an unreadable record: the branch name alone, as before
                 common.log("agent", "branch link of %s failed: %s" % (branch, traceback.format_exc()))
                 memo[k] = None
         return memo[k]
+
+    def _branch_records(self, repo):
+        """Branch tracking's records of the folder `repo`, read once for all its branches while they are unchanged. None
+        for a linked worktree, whose repository's records count too: gittrack.branch_link reads both."""
+        from . import gittrack
+        records = self.__dict__["_attr_memo"].setdefault("records", {})
+        if repo not in records:
+            keys = gittrack.repo_keys(repo, self.cfg)
+            records[repo] = gittrack.RepoData(keys[0]) if len(keys) == 1 else None
+        return records[repo]
 
     def verified_branch(self, ticket, branch, repo=None):
         """Your own working branch of `ticket`: a commit of yours recorded on it for that ticket, a PR of yours from
@@ -655,11 +681,8 @@ class JiraWorklog:
 
     def _ticket_repos(self, ticket):
         from .gitcmd import repo_key
-        if self._snap and ticket not in self.store.tickets:
-            if "records" not in self._snap:
-                self._snap["records"] = {fn.lower() for fn in _names(common.hp("data", "tickets"))}
-            if ticket.lower() + ".json" not in self._snap["records"]:
-                return set()  # no record yet: nothing to read for it
+        if ticket not in self.store.tickets and not self._there(ticket_path(ticket)):
+            return set()
         tk = self.store.ticket(ticket)
         out = {repo_key(c.get("repo_name") or "") for c in (tk.get("commits") or {}).values()
                if isinstance(c, dict) and c.get("repo_name")}
@@ -1073,7 +1096,7 @@ class JiraWorklog:
                 except Exception:
                     common.log("agent", "jira evening facts failed: " + traceback.format_exc())
             elif tickets and facts == "cached":
-                rec = evening_cache(day)
+                rec = evening_cache(day) if self._there(evening_path(day)) else {}
                 fx, facts_at = rec.get("facts"), rec.get("fetched_at")
             if fx:
                 source = facts

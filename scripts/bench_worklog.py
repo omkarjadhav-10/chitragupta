@@ -140,6 +140,15 @@ def _record(cfg, rec):
 
 def make_home(home, days, seed, policy=LOOSE):
     """Write the synthetic dataset into `home` (a data home). Deterministic for (days, seed, policy) on one machine."""
+    from chitragupta import common
+    now, common.now = common.now, lambda: _at(_days(days)[-1], 19, 30)  # the records carry the time they were saved
+    try:
+        return _make_home(home, days, seed, policy)
+    finally:
+        common.now = now
+
+
+def _make_home(home, days, seed, policy):
     from chitragupta import common, profile
     from chitragupta.store import Store
     rnd = random.Random(seed)

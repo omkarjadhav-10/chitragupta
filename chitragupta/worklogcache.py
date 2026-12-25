@@ -95,14 +95,19 @@ def _code():
     return _CODE[0]
 
 
-def key(day, files, cfg):
-    """The digest `in` of a day's inputs, or None when one of its files could not be read."""
+def settings(cfg):
+    """The digest of what every day of a request shares: the whole configuration, the data home, the code and V."""
+    return _digest([V, _code(), common.home(), cfg])
+
+
+def key(day, files, cfg, shared=None):
+    """The digest `in` of a day's inputs, or None when one of its files could not be read. `shared`: settings(cfg)."""
     if any(data is None for group in files.values() for data in group.values()):
         return None
     d = _dt.datetime.combine(_dt.date.fromisoformat(day), _dt.time())
     clock = [list(time.tzname), time.timezone, time.altzone, [str(x) for x in common.day_bounds(day, cfg)],
              [str((d + _dt.timedelta(days=n)).astimezone()) for n in (0, 1, 2)]]
-    return _digest([V, _code(), day, common.home(), cfg, clock,
+    return _digest([day, shared or settings(cfg), clock,
                     [[group, [[fn, hashlib.sha256(data).hexdigest()] for fn, data in files[group].items()]]
                      for group in ("day", "before", "time")]])
 

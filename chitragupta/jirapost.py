@@ -248,12 +248,12 @@ def _bounds(day, cfg):
     return tuple((_dt.datetime.combine(x, _dt.time()) + off).astimezone() for x in (d, d + _dt.timedelta(days=1)))
 
 
-def source_info(day, cfg, pv=None, source=None):
+def source_info(day, cfg, pv=None, source=None, kept=None):
     """{"source", "rows", "held", "attributed", "mode", "why"} for `day` (see source_rows). With attribution also
     "gross" (each ticket's minutes before your Jira time is taken off), "windows" (each ticket's allocated windows),
     "kept_out" (the windows of pending and held time), "jira_worklogs" (your worklogs in the evening facts) and
     "jira_now" (_jira_view: the evening read, or a newer pre-flight's): what reconcile measures posted entries against.
-    `pv`: a preview already built for this day (jiraworklog.preview_view). "scope": see scope()."""
+    `pv`: a preview already built for this day (jiraworklog.preview_view). `kept`: see _observed. "scope": see scope()."""
     from . import jiraworklog
     from . import worklogattr
     m, why = worklogattr.mode(cfg)
@@ -278,7 +278,7 @@ def source_info(day, cfg, pv=None, source=None):
         info = {"source": "attributed worklog", "rows": _rows_of(pv), "attributed": True, "mode": m, "why": why,
                 "held": list(att.get("held") or []), "gross": gross, "windows": wins, "kept_out": kept_out,
                 "manual_windows": pv.get("manual_windows"), "scope": scope(day, cfg, source)}
-        info.update(_jira_view(day, cfg, rec, info["scope"]))
+        info.update(_jira_view(day, cfg, rec, info["scope"], kept))
         info["rows"] = _balanced(info, day, cfg)
         return info
     src, rows = _legacy_rows(day, pv)
@@ -353,8 +353,11 @@ def _observed_scope(sc):
     return _h([sc.get(k) for k in ("source", "accounts", "workday")])
 
 
-def _observed(day, sc):
-    """The complete pre-flight reads kept for `day` under the scope `sc`: {key: {"at", "rows"}} (keep_observed)."""
+def _observed(day, sc, kept=None):
+    """The complete pre-flight reads kept for `day` under the scope `sc`: {key: {"at", "rows"}} (keep_observed). `kept`:
+    the files of the days that have any, when a range listed them already."""
+    if kept is not None and day + ".json" not in kept:
+        return {}
     rec = common.read_json(observed_path(day), None)
     if not isinstance(rec, dict) or rec.get("v") != 1 or rec.get("scope") != _observed_scope(sc) or \
             not isinstance(rec.get("issues"), dict):
@@ -400,11 +403,11 @@ def _author(key, r, known):
     return known.get((key, r["id"])) if r["mine"] is None and r["id"] else r["mine"]
 
 
-def _jira_view(day, cfg, rec, sc):
+def _jira_view(day, cfg, rec, sc, kept=None):
     """{"jira_worklogs", "jira_now"}: your worklogs as the evening read `rec` has them, and the raw rows per issue with
     every issue a later pre-flight read completely (_observed) in its place."""
     now = _jira_now(rec, cfg)
-    for k, ob in (_observed(day, sc) if sc else {}).items():
+    for k, ob in (_observed(day, sc, kept) if sc else {}).items():
         if now["fetched"] is None or ob["at"] >= now["fetched"] or (now["issues"] and k not in now["issues"]):
             now["issues"][k] = {"complete": True, "at": ob["at"],
                                 "rows": [dict(r, minutes=int(round(r["seconds"] / 60))) for r in ob["rows"]]}
@@ -569,20 +572,21 @@ def save(d, cfg=None):
     return d
 
 
-def ensure(day, cfg, rebuild=False, pv=None, source=None, led=None):
+def ensure(day, cfg, rebuild=False, pv=None, source=None, led=None, kept=None):
     """The saved draft of `day`, built (and saved) when there is none; `rebuild` builds it again from the worklog
     (the previous draft is kept as <day>.prev.json) and keeps your explicit edits and drops (reconcile). With Jira-aware
     attribution (mode on or blocked), a saved draft is reconciled with a fresh build every time: it can't keep entries
     the rules no longer allow, and when its postable entries change so does its hash. With attribution off it is
     reconciled when it may be out of date (_legacy_stale: built from a preview, for today, or older than the evening
     message, or reviewed under another scope or other worklogs of yours). `pv`: a preview of this day already built (no
-    second build); `source`: jira_source(cfg) when already read; `led`: load_ledger(), read after `pv` was built."""
+    second build); `source`: jira_source(cfg) when already read; `led`: load_ledger(), read after `pv` was built; `kept`: see
+    _observed."""
     from . import worklogattr
     old = load(day, cfg)
     if old and not rebuild and not worklogattr.measured(cfg) and not _legacy_stale(day, old, cfg) and \
             B.token(old.get("basis")) == legacy_basis(day, old, cfg, source)["token"]:
         return old
-    info = source_info(day, cfg, pv, source)
+    info = source_info(day, cfg, pv, source, kept)
     led = load_ledger() if led is None else led
     fresh = build(day, cfg, info=info, led=led)
     new = reconcile(old or {"day": day, "entries": []}, fresh, info, cfg, led)
@@ -643,7 +647,9 @@ def ensure_range(days, cfg, rebuild=False, stored=True):
     pvs = jiraworklog.previews(days, stored=stored, keep=stored) if worklogattr.measured(cfg) else {}
     src = jira_source(cfg)
     led = load_ledger()  # once, after the previews: what was posted until now
-    return [ensure(day, cfg, rebuild=rebuild, pv=pvs.get(day), source=src, led=led) for day in days]
+    folder = os.path.dirname(observed_path(days[0])) if days else ""
+    kept = set(os.listdir(folder)) if os.path.isdir(folder) else set()
+    return [ensure(day, cfg, rebuild=rebuild, pv=pvs.get(day), source=src, led=led, kept=kept) for day in days]
 
 
 FROZEN = ("posted", "skipped-duplicate", "pending", "unknown", "failed")  # statuses that may be in Jira
