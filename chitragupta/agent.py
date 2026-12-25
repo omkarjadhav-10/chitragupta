@@ -344,6 +344,13 @@ def attribute(events, prefixes, cfg=None, seed=()):
     # and a comparison never is either. `_ctx` is the session's working context (its worktree). `_t` stays.
     named, explicit, intent = {}, {}, {}
     cg = set()  # sessions whose current turn is a /cg: command
+    norm, ctx = {}, {}  # a folder's comparable form; a session's working context: each worked out once per call
+
+    def same_folder(a, b):
+        for p in (a, b):
+            if p not in norm:
+                norm[p] = common.norm_path(p)
+        return norm[a] == norm[b]
 
     def decide(sid, pt, ps, selected_carry, recent=False):
         key = (pt, ps, own_branch.get(sid), own.get(sid), selected_carry, recent)
@@ -357,7 +364,8 @@ def attribute(events, prefixes, cfg=None, seed=()):
         repo = ev.get("repo_root")
         if repo and sid not in own:
             own[sid] = repo
-        if ev.get("branch") and (not repo or common.norm_path(repo) == common.norm_path(own.get(sid))):
+            ctx[sid] = common.norm_path(repo)
+        if ev.get("branch") and (not repo or repo == own[sid] or same_folder(repo, own[sid])):
             own_branch[sid] = ev["branch"]
         kind = ev.get("event")
         prompt = str((ev.get("payload") or {}).get("prompt") or "") if kind == "user-prompt" else ""
@@ -414,7 +422,7 @@ def attribute(events, prefixes, cfg=None, seed=()):
         else:
             ev["_own"] = explicit.get(sid)
             ev["_intent"], ev["_refs"] = intent.get(sid) or (None, ())
-        ev["_ctx"] = common.norm_path(own[sid]) if own.get(sid) else None
+        ev["_ctx"] = ctx.get(sid)
 
     seeded = set()
     for ev in sorted(seed or (), key=lambda e: e.get("ts") or ""):
@@ -813,17 +821,19 @@ class Agent:
         timestamp and the ticket their prompt named (keep_time=False drops them too, for extraction and fallbacks).
         Rules only ever narrow what was written, so a removed marker simply lets the events back in."""
         memo = self.__dict__.setdefault("_capture_memo", {})
-        out = []
+        out, modes = [], {}  # modes: by folder as written, so a file's thousand events look one folder up once
         for ev in evs:
             where = ev.get("cwd") or ev.get("repo_root")
             if ev.get("_time") or not where:
                 if keep_time or not ev.get("_time"):
                     out.append(ev)
                 continue
-            key = common.norm_path(where)
-            if key not in memo:
-                memo[key] = common.capture_mode(where, self.cfg)
-            mode = memo[key]
+            if where not in modes:
+                key = common.norm_path(where)
+                if key not in memo:
+                    memo[key] = common.capture_mode(where, self.cfg)
+                modes[where] = memo[key]
+            mode = modes[where]
             if mode == "full":
                 out.append(ev)
             elif mode == "time" and keep_time:
