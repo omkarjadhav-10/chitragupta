@@ -160,107 +160,99 @@ function RecentDays({ day }) {
 
 const TICKETS_PATH = '/api/home?view=tickets';
 
-function MyTickets() {
-  const { data: tickets, error, reload, loading } = useApi(TICKETS_PATH);
-  const [request, setRequest] = useState(null);
-  const [waiting, setWaiting] = useState(false);
-  const [problem, setProblem] = useState('');
-  const [all, setAll] = useState(false);
-  const opened = useRef(false);
+// When Jira is checked next, in words. Only the background sync checks it (every three hours); this page never does.
+export function nextCheck(t) {
+  const at = t.next_due_at ? fmtTs(t.next_due_at) : '';
+  switch (t.reason) {
+    case 'fresh': return 'Next check after ' + at + '.';
+    case 'failed': return 'Next try after ' + at + '.';
+    case 'running': return 'A check is running now.';
+    case 'budget': return 'The rest of today’s Jira reads are kept for your worklog. Next check after ' + at + '.';
+    case 'offline': return 'The Jira connection failed. Next try after ' + at + '.';
+    case 'paused': return 'Recording is paused. Checks go on when you resume it.';
+    default: return 'The next check is due and runs with the next background sync, normally within five minutes.';
+  }
+}
 
-  function refresh(force) {
-    setProblem('');
-    setRequest({ force, snapshot: tickets });
+function checkedText(t) {
+  if (t.state === 'setup') return t.message;
+  if (t.state === 'stale') return 'The last check failed. This is the list from ' + fmtTs(t.checked_at) + '. ' + nextCheck(t);
+  if (!t.checked_at) return (t.reason === 'failed' ? 'The first check failed. ' : 'Jira has not been checked yet. ') + nextCheck(t);
+  return 'Assigned to you · Checked ' + fmtTs(t.checked_at) + '. ' + nextCheck(t);
+}
+
+const REFUSED = {
+  owner: 'Jira no longer assigns it to you.',
+  status: 'It is finished in Jira, or its status is not clear.',
+  gone: 'It is no longer on your list.',
+  scope: 'Your Jira settings changed.',
+  expired: 'It could not be checked within a day.',
+  failed: 'Jira could not be read.',
+};
+
+function TicketRow({ t, busy, add }) {
+  const planned = t.add === 'added';
+  const queued = t.add === 'queued' || busy;
+  const row = html`<span class="daily-key"><${Icon} name="tickets" size=${17} />${t.key}</span>
+    <span class="daily-title">${t.title || t.key}
+      ${t.older ? html` <span class="small muted">Not in the last check. Seen ${fmtTs(t.seen_at)}</span>` : null}
+      ${planned ? html` <span class="small muted">In your planner. Open Plan & verify</span>` : null}
+      ${t.add === 'refused' ? html` <span class="small muted">Not added. ${REFUSED[t.add_reason] || 'Jira’s answer did not match this ticket.'}</span>` : null}</span>
+    <span class="daily-stage">${t.status}</span>`;
+  if (t.linked) {
+    return html`<a href=${'#/tickets/' + encodeURIComponent(t.key) + (planned ? '?tab=plan' : '')}>${row}<${Icon} name="right" size=${17} /></a>`;
+  }
+  // One button in every state, so the keyboard focus stays where it was pressed.
+  return html`<div class="daily-row">${row}${t.add || busy ? html`<button type="button" class="btn" aria-disabled=${String(!!queued)}
+    onClick=${() => { if (!queued) add(t); }}>${queued ? 'Being added' : 'Add to planner'}<span class="sr"> ${t.key}</span></button>` : null}</div>`;
+}
+
+// The saved list, as it is on this machine. Opening, reloading, a lapsed time and a changed cursor only read it again.
+function MyTickets() {
+  const { data, error, reload, loading } = useApi(TICKETS_PATH);
+  const [all, setAll] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [note, setNote] = useState('');
+  const last = useRef(null);
+  if (data) last.current = data;
+  const tickets = last.current;
+
+  useEffect(() => {  // the words change when the next check becomes due
+    if (!data?.refresh_in) return;
+    const timer = setTimeout(reload, Math.min(data.refresh_in * 1000, 2 ** 31 - 1));
+    return () => clearTimeout(timer);
+  }, [data]);
+
+  async function add(t) {
+    if (busy) return;
+    setBusy(t.key);
+    setNote('');
+    try {
+      const r = await runAction('planner-add', { key: t.key, generation: tickets.generation });
+      setNote(r.state === 'added' ? t.key + ' is in your planner.'
+        : t.key + ' will be added with the next background sync, after one more check of the ticket in Jira.');
+    } catch (e) { setNote(e.message); }
+    reload({ fresh: true });
+    setBusy('');
   }
 
-  // Wait locally for a running tick. Only a lock race can send another POST.
-  // Closing this preview cancels pending timers and ignores late responses.
-  useEffect(() => {
-    if (!request) return;
-    let cancelled = false, timer, delay = 2000;
-    const deadline = Date.now() + 300000;
-
-    function finish(message) {
-      if (cancelled) return;
-      setWaiting(false);
-      setRequest(null);
-      setProblem(message || '');
-      reload({ fresh: true });
-    }
-
-    function defer() {
-      if (cancelled) return;
-      setWaiting(true);
-      timer = setTimeout(check, Math.min(delay, Math.max(0, deadline - Date.now())));
-      delay = Math.min(delay * 2, 10000);
-    }
-
-    async function check() {
-      if (Date.now() >= deadline) return finish('Still waiting for the background sync. Select Refresh Jira to retry.');
-      if (document.hidden) return defer();
-      try {
-        const latest = await api(TICKETS_PATH);
-        if (cancelled) return;
-        if (latest.state === 'setup') return finish();
-        // Another tab may have completed the same search while we waited.
-        if (latest.state === 'ready' && latest.checked_at !== request.snapshot.checked_at) return finish();
-        if (latest.agent_busy) return defer();
-        await search();
-      } catch (e) { finish(e.message); }
-    }
-
-    async function search() {
-      setWaiting(false);
-      try {
-        const result = await runAction('active-tickets-refresh', { force: request.force });
-        if (result.busy) return defer();
-        finish(result.ok ? '' : result.skipped || 'Could not check Jira.');
-      } catch (e) { finish(e.message); }
-    }
-
-    if (request.snapshot.agent_busy) defer();
-    else search();
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [request]);
-
-  // Each explicit open verifies the signed-in user's list, including recent
-  // snapshots. Cursor updates and expiry only read local data.
-  useEffect(() => {
-    if (!tickets || opened.current) return;
-    opened.current = true;
-    if (tickets.state !== 'setup') refresh(tickets.state === 'ready');
-  }, [tickets]);
-  useEffect(() => {
-    if (tickets?.state !== 'ready') return;
-    const timer = setTimeout(reload, Math.ceil(tickets.expires_in * 1000));
-    return () => clearTimeout(timer);
-  }, [tickets]);
-
-  const checking = !!request || (!opened.current && tickets && tickets.state !== 'setup');
-  const ready = tickets?.state === 'ready' && !error && !problem && !checking && !loading;
-  const current = ready ? tickets.current : [];
+  const current = tickets?.current || [];
+  const held = tickets?.adding && nextCheck(tickets.adding.reason ? { reason: tickets.adding.reason, next_due_at: tickets.adding.next_at } : {});
   return html`<section class="daily-tickets" aria-labelledby="daily-active">
     <div class="daily-heading"><h2 id="daily-active">Active tickets</h2>
       <span class="today-browse"><a href="#/tickets">Browse tickets <${Icon} name="arrow" size=${16} /></a></span></div>
-    <div class="daily-heading">
-      <span class="small muted" role="status">${waiting ? 'Waiting for background sync. Jira will refresh automatically.'
-        : checking ? 'Checking Jira…' : error ? 'Active tickets unavailable.'
-        : problem || (loading ? 'Reading tickets…' : ready ? 'Assigned to you · Checked ' + fmtTs(tickets.checked_at)
-        : tickets?.message || 'Refresh to check your Jira assignments.')}</span>
-      ${error ? html`<button type="button" class="btn" onClick=${reload}>Retry</button>`
-        : tickets && tickets.state !== 'setup' ? html`<button type="button" class="btn" disabled=${checking || loading}
-          title="Uses one Jira search from the daily budget" onClick=${() => refresh(true)}>Refresh Jira</button>` : null}
-    </div>
-    ${current.length ? html`<ul>${current.slice(0, all ? current.length : 5).map(t => {
-      const row = html`<span class="daily-key"><${Icon} name="tickets" size=${17} />${t.key}</span>
-        <span class="daily-title">${t.title || t.key}</span>
-        <span class="daily-stage">${t.status}</span>`;
-      return html`<li key=${t.key}>${t.linked
-        ? html`<a href=${'#/tickets/' + encodeURIComponent(t.key)}>${row}<${Icon} name="right" size=${17} /></a>`
-        : html`<div class="daily-row">${row}</div>`}</li>`;
-    })}</ul>` : ready && !tickets.partial ? html`<p class="small muted">No active Jira tickets assigned to you.</p>` : null}
-    ${ready && tickets.partial ? html`<p class="small muted">Partial results. Only verified assignments from the first 50 issues are shown.</p>` : null}
-    ${current.length > 5 ? html`<button class="btn" type="button" onClick=${() => setAll(!all)}>
+    ${error ? html`<p class="small" role="status">${tickets ? 'Couldn’t read the list again. This is what was shown last.' : 'Active tickets unavailable.'}
+      <button type="button" class="btn" onClick=${reload}>Retry</button></p>` : null}
+    ${tickets ? html`<p class="small muted" role="status" data-state=${tickets.state}>${tickets.state === 'stale' ? html`<${Icon} name="warn" size=${15} /> ` : null}${checkedText(tickets)}</p>`
+      : loading ? html`<p class="small muted" role="status">Reading tickets…</p>` : null}
+    ${note || tickets?.adding ? html`<p class="small" role="status">${note} ${tickets.adding?.reason ? 'Adding to the planner waits. ' + held : ''}</p>` : null}
+    ${current.length ? html`<ul>${current.slice(0, all ? current.length : 5).map((t) =>
+      html`<li key=${t.key}><${TicketRow} t=${t} busy=${busy === t.key} add=${add} /></li>`)}</ul>`
+      : tickets?.checked_at && !tickets.partial && !tickets.hidden ? html`<p class="small muted">${tickets.state === 'fresh'
+        ? 'No active Jira tickets assigned to you.' : 'That check found no active Jira tickets assigned to you.'}</p>` : null}
+    ${tickets?.partial ? html`<p class="small muted">Partial results. Jira did not return or confirm every ticket, so some may be missing.</p>` : null}
+    ${tickets?.hidden ? html`<p class="small muted">${plural(tickets.hidden, 'ticket is', 'tickets are')} hidden because newer Jira data disagrees with this list.</p>` : null}
+    ${current.length > 5 ? html`<button class="btn" type="button" aria-expanded=${String(all)} onClick=${() => setAll(!all)}>
       ${all ? 'Show fewer' : 'Show all ' + current.length}</button>` : null}
   </section>`;
 }
@@ -400,7 +392,6 @@ function QuickViews({ setup }) {
   }}>
     ${VIEWS.map(([id, name, icon, View]) => [
       html`<button type="button" key=${id} id=${'quick-' + id} aria-expanded=${String(id === open)}
-        title=${id === 'tickets' ? 'Opening checks Jira using one search from the daily budget' : undefined}
         aria-controls=${'preview-' + id} onClick=${() => setOpen(id === open ? '' : id)}>
         <${Icon} name=${icon} size=${19} />${name}<${Icon} name=${open === id ? 'up' : 'down'} size=${15} /></button>`,
       html`<div class="quick-content" key=${'preview-' + id} id=${'preview-' + id} hidden=${id !== open}

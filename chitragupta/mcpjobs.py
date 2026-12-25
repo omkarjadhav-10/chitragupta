@@ -179,8 +179,9 @@ def _harden_git_host(server, s):
 # --------------------------------------------------------------------------- the call
 
 class JobError(Exception):
-    def __init__(self, msg, skip=False, transient=False):
+    def __init__(self, msg, skip=False, transient=False, code=""):
         super().__init__(msg)
+        self.code = code  # Jira answered, and what it said rules the ticket out: "key", "source", "owner", "status"
         self.skip = skip  # offline / signed out / over budget: skip quietly
         self.transient = transient  # a server still connecting ("pending") when the job started: worth a later retry
 
@@ -838,7 +839,10 @@ def card_fields(cfg):
     return ",".join([CARD_FIELDS] + [f for f in extra if f not in CARD_FIELDS.split(",")])
 
 
-def jira_card(key, cfg, health, *, fresh_instance=None):
+def jira_card(key, cfg, health, *, fresh_instance=None, verify=None):
+    """One read-only job for a ticket's card, saved as data/jira/<KEY>.json. `fresh_instance`: only a new answer from
+    that Jira site counts. `verify`: callable(raw issue) that raises JobError to refuse it. A refused answer is
+    not saved anywhere, and no copy of the job's output is kept."""
     srv = server_name(cfg, "jira")  # resolved by jiraserver; run() skips with its reason when none resolves
     reads = [mcp_tool(srv, "jira_get_issue")]
     fields = card_fields(cfg)
@@ -846,24 +850,28 @@ def jira_card(key, cfg, health, *, fresh_instance=None):
             "found=false only when the tool says the issue does not exist. summary: 2-3 plain sentences on the problem "
             "and where it stands." % (key, fields))
     res = run("jira-card-" + key, {srv: ["jira_get_issue"]}, reads, _writes(srv, cfg), task, CARD_SCHEMA, cfg, health,
-              max_turns=3)
+              max_turns=3, **({"keep_stream": False} if verify else {}))
     raw = tool_results(res, "jira_get_issue")
     out = res.get("out") or {}
     rec = {"key": key, "fetched_at": common.now_iso(), "card": out, "raw": raw[0][1] if raw else None,
            "error": next((c["result"] for c in res["calls"] if c.get("is_error")), None), "fields": fields}
+    issue = unwrap(rec["raw"])
+    if fresh_instance is not None or verify:
+        if (len(raw) != 1 or raw[0][0].get("issue_key") != key or not isinstance(issue, dict)
+                or issue.get("key", key) != key or not out.get("found") or rec["error"] or out.get("error")):
+            other = isinstance(issue, dict) and issue.get("key", key) != key
+            raise JobError("No fresh Jira issue was returned for the requested key.", code="key" if other else "")
     if fresh_instance is not None:
         from urllib.parse import urlsplit
         from . import jiraserver
-        issue = unwrap(rec["raw"])
-        if (len(raw) != 1 or raw[0][0].get("issue_key") != key or not isinstance(issue, dict)
-                or issue.get("key", key) != key or not out.get("found") or rec["error"] or out.get("error")):
-            raise JobError("No fresh Jira issue was returned for the requested key.")
         expected_host = urlsplit(fresh_instance if "://" in fresh_instance else "//" + fresh_instance).hostname
         hosts = {host for host in (urlsplit(issue.get("self") or "").hostname,
                                    jiraserver.resolve(cfg).get("instance")) if host}
         if not expected_host or hosts != {expected_host}:
-            raise JobError("Cannot confirm the Jira instance of this issue.")
+            raise JobError("Cannot confirm the Jira instance of this issue.", code="source")
         rec["instance"] = fresh_instance
+    if verify:
+        verify(issue)
     path = common.hp("data", "jira", key + ".json")
     old = common.read_json(path, {}) or {}
     if not raw and old.get("raw"):
@@ -1043,6 +1051,7 @@ def _jql_list(values):
 
 
 ACTIVE_FILTER = "assignee = currentUser() AND statusCategory != Done"
+ACTIVE_LIMIT = 50  # one jira_search page
 
 
 def active_assignee(value, binding):
@@ -1050,56 +1059,60 @@ def active_assignee(value, binding):
     return isinstance(person, dict) and (person.get("accountId") or person.get("account_id")) in binding["ids"]
 
 
+def status_category(value):
+    """The category of a raw Jira status in lower case ("done", "in progress", "indeterminate", ...), or ""."""
+    status = field_value(value)
+    status = status if isinstance(status, dict) else {}
+    got = next((status[k] for k in ("statusCategory", "status_category", "category") if status.get(k)), "")
+    if isinstance(got, dict):
+        got = got.get("key") or got.get("name")
+    return str(got or "").strip().lower()
+
+
 def jira_active(cfg, health, binding):
-    """One bounded Jira search. Verify assignment from raw fields before keeping any summary."""
-    from . import release, store
+    """One bounded Jira search for Home (assignment_sync). Every row is checked against the raw answer: your confirmed
+    account, a configured project, a status that isn't done. What proves the page to be the whole result is decided as
+    for the worklog's read (jiraevidence.read_search). Writes nothing.
+    -> {"rows": [{"key", "title", "status"}], "partial": bool, "gone": [keys on the page that aren't yours or are done]}"""
+    from . import jiraevidence, release, store
     srv = binding["server"]
     jql = ACTIVE_FILTER
     if binding["projects"]:
         jql += " AND project in (%s)" % ", ".join(binding["projects"])
     jql += " ORDER BY updated DESC, key ASC"
-    task = ('Call jira_search exactly once with jql=%s, fields="summary,status,assignee", limit=50 '
-            'and no other arguments. Do not retry. Return {"done": true}.' % json.dumps(jql))
+    want = {"jql": jql, "fields": "summary,status,assignee", "limit": ACTIVE_LIMIT}
+    task = ('Call jira_search exactly once with jql=%s, fields="%s", limit=%d '
+            'and no other arguments. Do not retry. Return {"done": true}.' % (json.dumps(jql), want["fields"], ACTIVE_LIMIT))
+
+    def fail(msg):
+        job_error(health, "jira-active", msg)
+        return JobError(msg)
     res = run("jira-active", {srv: ["jira_search"]}, [mcp_tool(srv, "jira_search")], _writes(srv, cfg),
               task, DONE_SCHEMA, cfg, health, max_turns=3, keep_stream=False)
-    calls = tool_results(res, "jira_search")
-    if len(calls) != 1 or not isinstance(calls[0][0], dict) or calls[0][0].get("jql") != jql:
-        raise JobError("Could not verify Jira search")
-    page = unwrap(calls[0][1])
-    if not isinstance(page, dict) or not isinstance(page.get("issues"), list) or page.get("error") or page.get("errorMessages"):
-        raise JobError("Incomplete Jira search")
-    issues = page["issues"]
-    total = page.get("total")
-    partial = (page.get("isLast") is False or bool(page.get("nextPageToken")) or len(issues) > 50
-               or (total > len(issues) if isinstance(total, int) else len(issues) >= 50))
-    rows = {}
-    for issue in issues[:50]:
-        if not isinstance(issue, dict):
-            partial = True
-            continue
-        key = str(issue.get("key") or "").upper()
+    pages, other = _asked_calls(res, srv, "jira_search", want, ("fields",))
+    got = jiraevidence.read_search(pages[0], ACTIVE_LIMIT) if pages else None
+    if got is None:
+        raise fail("Could not verify Jira search")
+    found, why, _ = got
+    if "provider_error" in why:
+        raise fail("Incomplete Jira search")
+    partial, rows = bool(why) or other or len(pages) > 1, {}
+    for row in found[:ACTIVE_LIMIT]:
+        key, get = row["key"], release._getter(row["issue"])[0]
         if not store.TICKET_RX.fullmatch(key) or common.is_placeholder(key):
             continue
         if binding["projects"] and key.split("-")[0] not in binding["projects"]:
             continue
-        get, _ = release._getter(issue)
         if not active_assignee(get("assignee"), binding):
-            partial = True
+            partial = True  # the filter asked for your tickets only
             continue
-        status = field_value(get("status"))
-        name = _status_name(status)
-        category = None
-        if isinstance(status, dict):
-            category = status.get("statusCategory") or status.get("status_category") or status.get("category")
-        if isinstance(category, dict):
-            category = category.get("key") or category.get("name")
-        if not name:
-            partial = True
-            continue
-        if name.lower() in binding["done"] or str(category).lower() == "done":
+        name = _status_name(get("status"))
+        if name.lower() in binding["done"] or status_category(get("status")) == "done":
             continue
         rows[key] = {"key": key, "title": redact(str(get("summary") or ""))[:240], "status": redact(name)}
-    return list(rows.values()), partial
+    seen = {str(i.get("key") or "").strip().upper() for i in pages[0]["issues"] if isinstance(i, dict)}
+    return {"rows": list(rows.values()), "partial": partial,
+            "gone": sorted(k for k in seen - set(rows) if store.TICKET_RX.fullmatch(k))}
 
 
 def worklog_tickets_query(cfg, keys=(), ids=None):

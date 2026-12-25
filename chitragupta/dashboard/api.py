@@ -1435,15 +1435,7 @@ def _watch_paths(cfg):
     yield common.wl("config.json")
     yield common.wl("cache", "profile-candidates.json")
     from . import assignments
-    yield assignments.path()
-    # Jira can refresh a card before its corresponding local ticket exists.
-    snapshot = read_json_cached(assignments.path(), {})
-    rows = snapshot.get("rows") if isinstance(snapshot, dict) else None
-    if isinstance(rows, list):
-        for row in rows[:50]:
-            key = row.get("key") if isinstance(row, dict) else None
-            if isinstance(key, str) and store.TICKET_RX.fullmatch(key):
-                yield common.hp("data", "jira", key + ".json")
+    yield from assignments.watch_paths(read_json_cached)
     yield common.wl("cache", "evidence-graph.sqlite")   # the Evidence Graph page refreshes when the index changes
     yield common.hp("data", "jira", "_evening", day + ".json")
     for d in (common.hp("data", "tickets"), common.hp("data", "timesheets"), common.hp("data", "qa-trace"),
@@ -1734,10 +1726,7 @@ def home(view="", cfg=None, now=None):
     now = now or common.now()
     if view == "tickets":
         from . import assignments
-        from ..agent import Lock
-        snapshot = assignments.view(cfg, now)
-        snapshot["agent_busy"] = Lock().busy()
-        return _scrub(snapshot, _ident_needles(cfg))
+        return _scrub(assignments.view(cfg, now), _ident_needles(cfg))
 
     ctx = P.Ctx(cfg, now, with_history=False)
     na = P.next_actions(ctx)
