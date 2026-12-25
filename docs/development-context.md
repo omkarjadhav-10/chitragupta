@@ -125,6 +125,16 @@ cause (`code`, `params`) with a pasteable hint. `JiraWorklog._carried` replays t
 order inside `carry_days` and `CARRY_CAP_DAYS`, reusing cached intervals. Tests:
 `tests/test_worklog_selection.py`.
 
+<!-- A03 --> Unreleased (work timeline): `worktimeline.py` is pure. `JiraWorklog.controls(day)` gives the day's
+zero-minute events beside `intervals(day)`: `branch` (the worktree was seen on another branch, taken from the captured
+events before `nav_turns` drops branch-only turns, so a failed switch or a listing gives none) and `prompt` (a ticket
+you named). `worktimeline.steps` orders them with the `active:` picks and the measured parts: by instant, then
+checkout, prompt, pick for every folder, pick for this folder. `Resolver.resolve(intervals, controls)` applies each
+once; `_part` keeps a turn's words from being replayed on its later parts, `_picked` asks (`choose`) when two picks of
+one scope and instant name different tickets. Intervals carry `asked`, `turn` and `worked`. `_carried` replays
+controls and folder picks too. Rows and the ordering contract: [A03](changes/A03.md); tests:
+`tests/test_a03_work_timeline.py`.
+
 Unreleased (worklog posting): the posted ledger is read per (day, ticket, part) (`jirapost.ledger_groups`), so a
 comment edit never lifts the lock of an entry that may be in Jira, and a try refused before any call is recorded
 `sent: false` and stays editable. With attribution on, each draft entry carries its `BASIS` (`measured`: the rules'

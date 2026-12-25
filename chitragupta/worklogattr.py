@@ -15,6 +15,9 @@ Inputs
              their dated changelogs. Only the record bound to the Jira accounts and statuses configured now counts.
   Git host   data/activity/<repo>.json (activity.collect_prs): PRs authored by your confirmed provider account,
              rechecked when collected, with their creation time, source branch and title.
+  controls   JiraWorklog.controls(day): checkouts and the tickets you named, with their instants and no minutes, also of
+             turns that only moved between branches. worktimeline.steps gives the order everything applies in: a turn is
+             decided in parts, and what you typed or picked counts once, at its time.
   picks      data/calendar.json "active" (an `active:` inbox line through /cg:log): your choice of the active ticket,
              for one working context (`in <path>`, or `in session:<id>` for a session outside a repository) or, without
              `in`, for every context (there it holds on no branch).
@@ -536,7 +539,7 @@ def picks(cal, day, cfg=None):
             continue
         ctx = ctx_key(p["ctx"]) if p.get("ctx") else None
         out.append({"ticket": common.ticket_key(p["ticket"]), "at": at, "ctx": ctx or None})
-    return sorted(out, key=lambda p: p["at"])
+    return sorted(out, key=lambda p: (p["at"], p["ctx"] is not None))  # at one instant the scoped pick comes last
 
 
 # --------------------------------------------------------------------------- the resolver
@@ -583,8 +586,10 @@ def _in_ctx(iv):
 
 
 def _ctx_branch(iv):
-    """The context's branch at the interval: its branch when it ran in the context's repository, else None."""
-    return (_norm_branch(iv.get("branch")) or None) if _in_ctx(iv) else None
+    """The context's branch at the interval: its branch when it ran in the context's repository, else None. "HEAD" is a
+    transcript's word for no branch it knows (a detached head, a rebase)."""
+    b = _norm_branch(iv.get("branch")) if _in_ctx(iv) else ""
+    return b if b and b != "HEAD" else None
 
 
 def pick_line(day, at, ticket, folder=None):
@@ -600,7 +605,9 @@ def _confirm_hint(t, at, day, folder=None, prev=None):
 def _sel(ticket, at, source, iv=None):
     """A selection of the context's active ticket: since when, how it was made (only | branch | confirmed: your pick |
     switch | named: your own words | carried: an earlier day's) and the context's branch it was made on (None when
-    made in another repository; in memory only). `hold` marks a carried selection your pick or words made."""
+    made in another repository; in memory only). `hold` marks a carried selection your pick or words made, `bind` a
+    pick whose branch the next event of its folder tells, `by` the turn whose words made it, `choose` the tickets of
+    contradictory picks (no ticket until you choose)."""
     return {"ticket": ticket, "since": at.isoformat(timespec="seconds"), "source": source,
             "branch": _ctx_branch(iv) if iv else None}
 
@@ -662,8 +669,11 @@ class Resolver:
     @staticmethod
     def _moved(iv, sel):
         """`sel`, no longer held on the branch it was made on once its context is on another branch (a checkout; a
-        turn in another repository of the session checks nothing out)."""
+        turn in another repository of the session checks nothing out). A pick for the folder takes its first branch
+        from here on."""
         b = _ctx_branch(iv)
+        if sel and b and sel.get("bind"):
+            return dict(sel, branch=b, bind=False)
         if sel and sel.get("branch") and b and b != sel["branch"]:
             return dict(sel, branch=None)
         return sel
@@ -688,6 +698,8 @@ class Resolver:
         sel = self._moved(iv, sel)
         bt = self._branch_ticket(iv)
         if self._held(iv, sel):
+            if sel.get("choose"):
+                return self._ask(iv, sel), sel
             kind, detail = self.ev.state(sel["ticket"], t0, t1)
             if kind is None:
                 return _row(iv, None, "pending", detail), sel
@@ -718,6 +730,8 @@ class Resolver:
             if kind is None:
                 return _row(iv, None, "pending", detail), sel
             # not yours (a colleague's ticket, or not in a development status): inspected for the active ticket
+        if sel and sel.get("choose"):
+            return self._ask(iv, sel), sel
         if sel:
             kind, detail = self.ev.state(sel["ticket"], t0, t1)
             if kind is None:
@@ -747,6 +761,16 @@ class Resolver:
                                                                       for k in dev[:3])),
                 "choose", candidates=list(dev), day=self.day, folder=folder)), None
         return self._allocate_active(iv, sel), sel
+
+    def _ask(self, iv, sel):
+        """Two picks at one time name different tickets, and nothing says which came last: you choose. The line to add
+        starts a minute after them when the work was already running (at the same time it would settle nothing)."""
+        at, folder = max(iv["start"], sel["at"] + _dt.timedelta(minutes=1)), pick_folder(iv)
+        return _row(iv, None, "pending", Reason(
+            "two picks at %s name different tickets: %s: add %s with /cg:log" % (
+                _hhmm(sel["at"]), ", ".join(sel["choose"]),
+                " or ".join(pick_line(self.day, at, k, folder) for k in sel["choose"][:3])),
+            "choose", candidates=list(sel["choose"]), day=self.day, folder=folder, pick_at=at, twice=_hhmm(sel["at"])))
 
     def _allocate_active(self, iv, sel):
         t = sel["ticket"]
@@ -797,6 +821,64 @@ class Resolver:
         return _row(iv, t, "held", Reason("%s was %s, not In Development or Development Completed (%s)" % (
             t, detail, SOURCES.get(sel.get("source"), "selected")), "status_other", ticket=t, day=self.day)), sel
 
+    @staticmethod
+    def _switched(iv, sel, at):
+        """The selection once your words switched to the ticket they name (`explicit`), at `at`."""
+        x = iv["explicit"]
+        if sel and sel["ticket"] == x:
+            return dict(sel, source=sel["source"] if sel["source"] in EXPLICIT else
+                        "switch" if iv.get("intent") == "switch" else "named",
+                        branch=_ctx_branch(iv) if _in_ctx(iv) else sel.get("branch"))
+        return _sel(x, at, "switch", iv)
+
+    def _picked(self, p, here):
+        """The selection an `active:` pick makes. `here`: for this folder, so it holds on the branch the folder is on
+        (its next event tells); a pick for every folder holds on none. Different tickets picked at the same instant ask
+        you, unless only one of them was yours then."""
+        ts = p["tickets"]
+        if len(ts) > 1:
+            ts = [t for t in ts if self.ev.state(t, p["at"], p["at"])[0] not in ("not-mine", "outside")] or ts[-1:]
+        sel = dict(_sel(ts[0], p["at"], "confirmed"), bind=here)
+        return dict(sel, ticket=None, choose=ts, at=p["at"]) if len(ts) > 1 else sel
+
+    def _overruled(self, iv, sel):
+        """A part of a turn whose words no longer decide (a pick, or a checkout, came after them): the active ticket's.
+        The ticket they named stays on the row (`explicit`, `observed`) and was not inspected for the active one."""
+        same = iv.get("observed") == iv.get("explicit")
+        row, sel = self._active(dict(iv, observed=None) if same else iv, sel)
+        return dict(row, observed=iv.get("observed")), sel
+
+    def _part(self, iv, sel, said, moved, picked):
+        """decide() for one part of a turn, with what you named in it applied once, at its prompt. `said`: the turns
+        whose words made a selection; `moved`, `picked`: the last checkout and pick of this context so far.
+        After a pick the pick decides. After a checkout the branch and the selection do, as for the next turn. After
+        another turn's words the selection is theirs, and this turn's own time stays on the ticket it named."""
+        x, intent, asked = iv.get("explicit"), iv.get("intent"), iv.get("asked", iv["start"])
+        if iv.get("kind") != "turn" or not x or intent == "reference":
+            return self.decide(iv, sel)
+        if picked and (asked is None or picked >= asked):
+            return self._overruled(iv, sel)
+        turn = iv.get("turn") or iv.get("id")
+        if (turn in said or (asked is None and sel and intent != "named")) and \
+                self.ev.state(x, iv["start"], iv["end"])[0] == "dev":
+            if asked is None:  # typed on the work day before: the carried selection is what came of it
+                return self._overruled(iv, sel)
+            after = bool(moved and moved > asked)
+            if sel and sel.get("by") not in (None, turn):
+                if after:
+                    return self._overruled(iv, _sel(x, iv["start"], "switch"))[0], sel
+                return dict(_row(iv, x, "allocated", "worked on %s" % x), inspected=False), sel
+            if sel and after:
+                return self._overruled(iv, sel)
+            if sel and sel["ticket"] != x:
+                return dict(_row(iv, x, "allocated", "worked on %s" % x), inspected=False), sel
+        row, new = self.decide(iv, sel)
+        if row["state"] == "allocated" and new and new["ticket"] == x and (
+                intent != "named" or (not sel and new["source"] == "named")):
+            said.add(turn)
+            new = dict(new, by=turn)
+        return row, new
+
     def decide(self, iv, sel):
         t0, t1 = iv["start"], iv["end"]
         x = iv.get("explicit")
@@ -825,13 +907,7 @@ class Resolver:
             if intent == "switch" or intent is None:
                 # your words: the active ticket from now on, held on this branch until you check out another (a
                 # switch typed in another repository of the session keeps the context's branch it had)
-                if sel and sel["ticket"] == x:
-                    sel = dict(sel, source=sel["source"] if sel["source"] in EXPLICIT else
-                               "switch" if intent == "switch" else "named",
-                               branch=_ctx_branch(iv) if _in_ctx(iv) else sel.get("branch"))
-                else:
-                    sel = _sel(x, t0, "switch", iv)
-                return dict(_row(iv, x, "allocated", "worked on %s" % x), inspected=False), sel
+                return dict(_row(iv, x, "allocated", "worked on %s" % x), inspected=False), self._switched(iv, sel, t0)
             # a plain mention (or its continuation), of the active ticket or another: allocated when the rules select
             # it, or when nothing is active in this context (your words select it); otherwise confirm it. It never
             # makes a selection yours or pins it to this branch.
@@ -865,43 +941,53 @@ class Resolver:
                 detail, cur or "your active ticket"), "not_yours_named", cur=cur, about=str(detail), day=self.day,
             folder=pick_folder(iv))), sel
 
-    def resolve(self, intervals):
-        """-> {"intervals": [row], "final": {ctx: sel}}; each row is the interval plus ticket, state
-        (allocated | held | pending), reason and its code."""
-        by = {}
+    def resolve(self, intervals, controls=(), contexts=()):
+        """-> {"intervals": [row], "final": {ctx: sel}, "seen": [ctx]}; each row is a part of an interval plus ticket,
+        state (allocated | held | pending), reason and its code. `controls`: the day's zero-minute events
+        (worktimeline.controls). `contexts`: contexts a pick for them alone settles too, without any activity."""
+        from . import worktimeline as L
+        by, moves = {}, {}
         for iv in intervals:
             by.setdefault(iv.get("ctx"), []).append(iv)
+        for c in controls:
+            moves.setdefault(c["ctx"], []).append(c)
+        named = {p["ctx"] for p in self.picks if p["ctx"]}
         rows, final = [], {}
         cuts = self.ev.cut_points() if hasattr(self.ev, "cut_points") else []
-        for ctx in sorted(by, key=lambda c: c or ""):
-            mine = [p for p in self.picks if p["ctx"] is None or p["ctx"] == ctx_key(ctx)]
-            # a status or assignee change, the read's time or your pick inside a turn: decide each part on its own
-            ivs = split_at(by[ctx], sorted(set(cuts) | ({p["at"] for p in mine} if ctx is not None else set())))
-            ivs.sort(key=lambda i: (i["start"], i.get("id") or ""))
+        seen = sorted(set(by) | set(moves) | {c for c in contexts if ctx_key(c) in named}, key=lambda c: c or "")
+        for ctx in seen:
             if ctx is None:  # lead-up windows outside any session: their own ticket or nothing
-                for iv in ivs:
+                for iv in split_at(by[ctx], cuts):
                     rows.append(self.decide(iv, None)[0])
                 continue
+            mine = [p for p in self.picks if p["ctx"] is None or p["ctx"] == ctx_key(ctx)]
             ctx_sel = self._carried(ctx)
             if ctx_sel:  # an earlier day's selection: your pick or words still hold on the branch they were made on
                 # (until the context checks out another); any other holds on no branch (your own ticket's branch decides)
                 hold = _explicit(ctx_sel)
-                ctx_sel = dict(ctx_sel, source="carried", hold=hold, branch=ctx_sel.get("branch") if hold else None)
+                ctx_sel = dict(ctx_sel, source="carried", hold=hold, branch=ctx_sel.get("branch") if hold else None,
+                               bind=hold and ctx_sel.get("bind", False), by=None)
             # A checkout or switch changes the worktree for every session using it. Outside a repository the
-            # context already identifies just one session. Apply each pick once, in chronological order.
-            next_pick = 0
-            for iv in ivs:
-                while next_pick < len(mine) and mine[next_pick]["at"] <= iv["start"]:
-                    p = mine[next_pick]
-                    next_pick += 1
-                    # A pick without a folder holds on no branch.
-                    ctx_sel = _sel(p["ticket"], p["at"], "confirmed", iv if p["ctx"] else None)
-                row, ctx_sel = self.decide(iv, ctx_sel)
-                rows.append(row)
-            if ctx_sel:
+            # context already identifies just one session. Each choice and checkout applies once, in the order of
+            # worktimeline.steps. A status or assignee change, the read's time, a choice or a checkout inside a turn
+            # starts a new part of it, decided on its own.
+            said, moved, picked = set(), None, None
+            for rank, x in L.steps(by.get(ctx, ()), moves.get(ctx, ()), mine, cuts):
+                if rank == L.BRANCH:
+                    ctx_sel = self._moved(x, ctx_sel)
+                    moved = x["at"] if x["from"] else moved
+                elif rank == L.PROMPT:  # you switched in a turn that did nothing else but check a branch out
+                    if self.ev.state(x["ticket"], x["at"], x["at"])[0] == "dev":
+                        ctx_sel = dict(self._switched(dict(x, explicit=x["ticket"]), ctx_sel, x["at"]), by=x["id"])
+                elif rank in (L.PICK_ALL, L.PICK_HERE):
+                    ctx_sel, picked = self._picked(x, rank == L.PICK_HERE), x["at"]
+                else:
+                    row, ctx_sel = self._part(x, ctx_sel, said, moved, picked)
+                    rows.append(row)
+            if ctx_sel and ctx_sel["ticket"]:
                 final[ctx] = ctx_sel
         rows.sort(key=lambda r: (r["start"], r.get("id") or ""))
-        return {"intervals": rows, "final": final}
+        return {"intervals": rows, "final": final, "seen": seen}
 
 
 # --------------------------------------------------------------------------- minutes
@@ -926,8 +1012,9 @@ def _group_reason(code, rows, minutes):
         return "waiting for a Jira read after the last one at %s" % p.get("last", "?"), None
     if code == "choose" and day:
         cands = list(dict.fromkeys(k for r in rows for k in (r.get("params") or {}).get("candidates") or []))
-        hint = "add %s with /cg:log" % " or ".join(pick_line(day, at, k, folder) for k in cands[:3])
-        return "choose the active ticket: %s: %s" % (common.truncate(", ".join(cands), 120), hint), hint
+        hint = "add %s with /cg:log" % " or ".join(pick_line(day, p.get("pick_at") or at, k, folder) for k in cands[:3])
+        what = "two picks at %s name different tickets" % p["twice"] if p.get("twice") else "choose the active ticket"
+        return "%s: %s: %s" % (what, common.truncate(", ".join(cands), 120), hint), hint
     if code == "named" and day:
         hint = _confirm_hint(p.get("ticket"), at, day, folder, p.get("prev"))
         return "you named %s %s: %s" % (p.get("ticket"), "while %s was active" % p["prev"] if p.get("prev") else

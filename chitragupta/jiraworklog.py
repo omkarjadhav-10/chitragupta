@@ -340,15 +340,24 @@ class JiraWorklog:
     def intervals(self, day, until=None, jira_comments=None):
         """points() with what attribution needs: [{"id", "kind" (turn | commit | bruno | comment), "start", "end",
         "observed" (the turn's `_t`), "explicit" (the ticket you named yourself, `_own`), "ctx" (the working context:
-        the worktree, else the session), "session", "branch", "repo"}]. Read once per JiraWorklog for the same day and
-        window (a day's own build and the next day's carry-over in one range); callers get copies."""
+        the worktree, else the session), "session", "branch", "repo", and for a turn "asked", "turn" and "worked"
+        (worktimeline)}]. Read once per JiraWorklog for the same day and window (a day's own build and the next day's
+        carry-over in one range); callers get copies."""
         key = (day, until, json.dumps(jira_comments, sort_keys=True, default=str) if jira_comments else None)
         memo = self.__dict__.setdefault("_iv_memo", {})
         if key not in memo:
             memo[key] = self._intervals(day, until, jira_comments)
         return [dict(i) for i in memo[key]]
 
+    def controls(self, day, until=None):
+        """The zero-minute events of the same window (worktimeline.controls): checkouts and the tickets you named, also
+        of turns that measured no work. Read with intervals(), once; callers get copies."""
+        self.intervals(day, until)
+        return [dict(c) for c in self.__dict__.get("_ctl_memo", {}).get((day, until), ())]
+
     def _intervals(self, day, until=None, jira_comments=None):
+        from . import worktimeline as L
+        window = (day, until)
         start, end = common.day_bounds(day, self.cfg)
         until = min(until or end, end)
         pm = _dt.timedelta(minutes=self.ts["point_minutes"])
@@ -389,14 +398,20 @@ class JiraWorklog:
                 if sticky or r.get("where") == "home":  # worklog-system sessions without a ticket are not work
                     evs.append({"ts": r.get("ts"), "event": r.get("event"), "session_id": "time:" + fn, "_t": sticky,
                                 "_own": own, "_intent": intent[0], "_refs": intent[1], "_ctx": "time:" + fn})
-        evs = [e for e in evs if not e.get("_nav")] if nav_turns(evs) else evs
+        evs = L.number(evs)
+        nav = nav_turns(evs)
+        self.__dict__.setdefault("_ctl_memo", {})[window] = L.controls(evs, start, until)
+        worked = L.worked(evs, nav_command)
+        evs = [e for e in evs if not e.get("_nav")] if nav else evs
 
         def key(e):
             sid = e.get("session_id")
             return (e.get("_t"), e.get("_own"), e.get("_ctx") or "session:%s" % sid, sid, e.get("branch") or "",
-                    e.get("repo_root") or "", e.get("_intent"), tuple(e.get("_refs") or ()))
+                    e.get("repo_root") or "", e.get("_intent"), tuple(e.get("_refs") or ()),
+                    e["_at"] if e.get("event") == "user-prompt" else None, e["_seq"])
         iv = [{"kind": "turn", "start": a, "end": b, "observed": k[0], "explicit": k[1], "ctx": k[2], "session": k[3],
-               "branch": k[4], "repo": k[5], "intent": k[6], "refs": list(k[7])}
+               "branch": k[4], "repo": k[5], "intent": k[6], "refs": list(k[7]), "asked": k[8],
+               "turn": "%s|%d" % (k[3], k[9]), "worked": worked.get((k[3], k[9]))}
               for a, b, k in T.active_intervals(evs, tail, idle, key=key)]
 
         def before(ts, t, kind):
@@ -539,7 +554,7 @@ class JiraWorklog:
         cal = load_cal()
         contexts = {iv["ctx"] for iv in ivs if iv.get("ctx")}
         carried = self._carried(day, contexts, cal)
-        res = self._resolver(day, cal, carried).resolve(ivs)
+        res = self._resolver(day, cal, carried).resolve(ivs, self.controls(day, until))
         blocks, held = W.summarize(res["intervals"], T.time_params(self.cfg)[1])
         res.update(on=True, mode=m, why=why, blocks=blocks, held=held)
         return res
@@ -564,27 +579,29 @@ class JiraWorklog:
         for offset in range(1, min(CARRY_CAP_DAYS + 1, date.toordinal())):
             d = (date - _dt.timedelta(days=offset)).isoformat()
             try:
-                ivs = self.intervals(d)
+                ivs, ctls = self.intervals(d), self.controls(d)
             except Exception:  # noqa: an unreadable day may contain a checkout, so stop looking further back
                 common.log("agent", "attribution carry-over of %s failed: %s" % (d, traceback.format_exc()))
                 break
+            relevant = [iv for iv in ivs if iv.get("ctx") in contexts], [c for c in ctls if c["ctx"] in contexts]
+            # a checkout or a pick for the folder counts on a day without work there too, without extending the window
+            if any(relevant) or (cal.get("active") or {}).get(d):
+                history.append((d,) + relevant)
             if not ivs and T.day_kind(d, cal, self.ts) not in ("workday", "half_day"):
                 continue
-            relevant = [iv for iv in ivs if iv.get("ctx") in contexts]
-            if relevant:
-                history.append((d, relevant))
             remaining -= 1
             if not remaining:
                 break
         carried = {}
-        for d, ivs in reversed(history):
+        for d, ivs, ctls in reversed(history):
             try:
-                final = self._resolver(d, cal, carried).resolve(ivs)["final"]
+                res = self._resolver(d, cal, carried).resolve(ivs, ctls, contexts)
+                final, seen = res["final"], res["seen"]
             except Exception:  # noqa: don't carry a stale selection past a failed resolution
                 common.log("agent", "attribution carry-over of %s failed: %s" % (d, traceback.format_exc()))
-                final = {}
+                final, seen = {}, {x["ctx"] for x in ivs + ctls}
             # A context with no activity keeps its selection. One that lost its ticket must forget it.
-            for ctx in {iv["ctx"] for iv in ivs}:
+            for ctx in seen:
                 carried.pop(ctx, None)
             carried.update(final)
         return carried
