@@ -33,11 +33,37 @@ The status says *current* when the job is exactly what setup would write now (fo
 
 ## Run records
 
-Every background run appends one line to `.worklog\logs\ticks.jsonl`: `{"at", "outcome", "ms", "steps"}` (`steps`: milliseconds per tick step, which the slow-run warning reads), where `outcome` is `ok`, `error`, `skipped-busy` (another run held the agent lock) or `skipped-upgrade` (an upgrade was in progress). A skipped run can't write `health.json` (the run holding the lock owns it), so this file is where skips show; the run that holds the lock keeps it to the last 50 lines.
+Every background run appends one line to `.worklog\logs\ticks.jsonl`: `{"at", "outcome", "ms", "steps"}` (`steps`: milliseconds per tick step, which the slow-run warning reads), where `outcome` is `ok`, `error`, `skipped-busy` (another run held the agent lock), `lock-unavailable` (the lock file can't be written: see below) or `skipped-upgrade` (an upgrade was in progress). A skipped run can't write `health.json` (the run holding the lock owns it), so this file is where skips show; the run that holds the lock keeps it to the last 50 lines.
 
-A step that fails inside a run that still finishes (pending summaries, a commit, Bruno, SQL or inbox item, profile, activity, artifacts, curate, pathcheck, day close, the Jira worklog, the MCP jobs, the database ingest, the Companion checkpoint, the Evidence Graph, including tickets the graph could not index) is logged to `agent.log` and kept in `health.json` `step_errors` until that step next succeeds. It shows as a warning on the Health page, in `get_alerts` and at session start, and in `/cg:doctor`'s *recent errors* row, which also lists each MCP job's last failure and a Slack send that keeps failing.
+A step that fails inside a run that still finishes (pending summaries, a commit, Bruno, SQL or inbox item, profile, activity, artifacts, curate, pathcheck, day close, the Jira worklog, the MCP jobs, the database ingest, the Companion checkpoint, the planner summaries, the Evidence Graph, including tickets the graph could not index) is logged to `agent.log` and kept in `health.json` `step_errors` until that step next succeeds. It shows as a warning on the Health page, in `get_alerts` and at session start, and in `/cg:doctor`'s *recent errors* row, which also lists each MCP job's last failure and a Slack send that keeps failing.
 
 When Claude Code hooks recorded events in the last hour but no background run has succeeded for over 30 minutes, SessionStart, `/cg:doctor` (the *last tick* row), the Health page and the MCP server's `get_alerts` show one warning line, with how the runs since the last good one ended (for example `skipped-busy x6`). A new install gets 30 minutes before it counts.
+
+**The lock.** One run at a time writes the data home. A run that finds `.worklog/locks/agent.lock` held leaves at once; commands you type wait for it. Windows can refuse the file for a moment while another run is still deleting it: that is tried again for a quarter of a second, then counts as busy. When the file or its folder can't be written at all (permissions, a full disk, an old lock that can't be removed), nobody is busy and waiting doesn't help: commands stop at once with "the lock file agent.lock can't be written", and the background run records `lock-unavailable`, which the stale-run warning lists. Hooks take no lock and keep capturing.
+
+## When Jira is read for the worklog
+
+With Jira-aware attribution on, the background run reads your tickets in one read-only job (`jira-worklog-tickets`) when there is a reason to:
+
+- work after the last complete read: measured turns, a commit, a Bruno run or a Jira comment of yours. A commit alone counts, also one this run has just found. A touched file, `git status` or a branch listing doesn't. At most every `attribution.refresh_minutes`.
+- a ticket of your work that Jira was not asked about yet, or a history not asked for yet (more than 40 tickets take several reads). A history is asked for 10 minutes after the last read.
+- your accounts, projects, Jira server or statuses changed: at once.
+
+One read asks for the histories of at most 40 tickets: those you worked on first, then those never read, then the oldest; with more than that they take turns.
+
+**A ticket whose history Jira leaves out** is asked for again after 10 minutes and after an hour, then not before the next work day unless another read is due anyway. At most two reads a day are made for that alone, and never the day's last one. Its time stays pending with the reason.
+
+The limits are `attribution.reads_per_day` and the daily MCP budget, with the evening's part kept. Right before the evening message one more read may run from that part. The message never waits for a read that can't run. `health.json` `jira_worklog.jira_read` says what the read is waiting for: `state` (`idle`, `waiting`, `blocked`, `read`, `failed`), `reason`, `next_at`, the last attempt, the last good read, whether the last search was complete, and the tickets left out.
+
+## Corrections after the message
+
+When a Jira read, a PR of yours or a branch link arrives after the evening message and gives at least 5 minutes that it left pending to a ticket, the day gets one "Corrected update", 15 minutes later (`correction_debounce_minutes`), up to `late_days` back. No extra read of your tickets is needed for it. Work done after the message doesn't count towards it. Time that ends up kept out for good (no PR was opened that day) sends nothing. There is at most one such update a day:
+
+- a `resend:` or a `time:` line of yours in the meantime takes its place;
+- if the evidence is gone again before it is sent, nothing is sent;
+- if Slack doesn't confirm it, it is not sent again by itself. Health says so and names the `resend:` line.
+
+Nothing is ever posted to Jira by this.
 
 ## What Chitragupta may run here
 

@@ -40,12 +40,13 @@ In ONE message, ask them to confirm or change:
 - **Repos** to watch and **Bruno collections** — offer the detected ones.
 - **GitHub remote** for the daily notes (optional; a private repo URL, or none).
 - **Scheduled task** `Chitragupta` (runs the background tick at logon and every 5 minutes) — yes unless they say no.
+- **Pull request rule for Jira time** (only if they use Jira): whether automatic worklog time needs their own PR for the ticket, opened the same work day. `authored_same_workday` (strict) asks for it In Development and Development Completed, `completed_only` only for Development Completed. A new profile gets the strict rule. For an existing one, say which rule is in effect (`pr_policy` in the check) and that it stays unless they choose the other one. Never switch it without their answer.
 
 ## 3. Apply
 
 Run, with their answers (lists comma-separated):
 
-`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup apply --home "<folder>" --prefixes <A,B> --repos "<path>,<path>" --bruno "<path>"` plus `--github-remote <url>` if given and `--no-task` if they declined the task.
+`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup apply --home "<folder>" --prefixes <A,B> --repos "<path>,<path>" --bruno "<path>"` plus `--github-remote <url>` if given, `--no-task` if they declined the task and `--pr-policy <value>` only if they chose a pull request rule. Tell them what the `pr-policy` step of the result says; `setup pr-policy <value>` changes it later.
 
 Report what it did in a few lines. If it fails, show the error and stop.
 

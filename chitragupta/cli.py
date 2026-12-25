@@ -864,7 +864,7 @@ def _active_report(d, cfg):
     written; the line is added either way."""
     try:
         from . import agent as agentmod
-        from . import worklogattr as W
+        from . import worklogattr as W, worklogpolicy
         if W.mode(cfg)[0] == "off":
             return
         day = d["days"][0]
@@ -883,7 +883,7 @@ def _active_report(d, cfg):
                 "worktree on your own ticket's branch that branch still decides. For one worktree only, run /cg:log "
                 "there or add ` in <folder>`." % (day, common.truncate(", ".join(places), 200)))
         kind, detail = W.Evidence(cfg).state(d["ticket"], at, at)
-        if kind == "completed":
+        if kind in ("dev", "completed") and worklogpolicy.needs_pr(W.settings(cfg)["pr_policy"], kind):
             out("Note: %s was %s at %s, so its time counts only with a PR of yours for it opened that day."
                 % (d["ticket"], detail, common.hhmm(at)))
         elif kind == "other":

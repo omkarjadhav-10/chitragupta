@@ -3,8 +3,13 @@
 Payload first, head last: the atomic head is the only publication point. Orphan or
 incomplete payloads are never read; recovery quarantines them. No transcript or
 second activity stream is collected here, and nothing here sends or dispatches.
+
+The writer also keeps `.summaries/`: the few facts of each published checkpoint that a task list needs. It is derived
+and disposable. A reader uses an entry only when it names the published head and its checkpoint file is the
+one it was made from; otherwise it reads the checkpoint. Reading never writes or repairs a summary.
 """
 import copy
+import json
 import os
 import re
 
@@ -13,6 +18,7 @@ from .safety import paths, workflowio
 
 _ID = re.compile(r"^w_[a-f0-9]{64}$")
 _HASH = re.compile(r"^[a-f0-9]{64}$")
+SUMMARY = 1  # raise it whenever slim() changes: older summaries are then ignored and the checkpoints read
 
 
 class Conflict(Exception):
@@ -94,6 +100,151 @@ def load(wid):
     return model.normalize(record) if record else None
 
 
+# ---------------------------------------------------------------- derived summary of a published head
+
+def slim(rec):
+    """What the planner and summaries need of a normalized record: never plan text, criterion wording, evaluations
+    or evidence."""
+    base = rec["baselines"][rec["baseline"]]
+    return {"id": rec["id"], "binding": dict(rec["binding"]), "stage": rec["stage"], "revision": rec["revision"],
+            "archived": rec.get("archived"), "baseline": rec["baseline"],
+            "baselines": {rec["baseline"]: {"id": base["id"], "completeness": base["completeness"],
+                                            "criteria": [{"excluded": bool(c["excluded"])} for c in base["criteria"]]}},
+            "overlays": dict(rec.get("overlays") or {}),
+            "jobs": {k: {"status": j.get("status")} if isinstance(j, dict) else j
+                     for k, j in (rec.get("jobs") or {}).items()},
+            "updated_at": rec.get("updated_at"), "selected_plan": rec.get("selected_plan"),
+            "approved_plan": rec.get("approved_plan"), "next_action": rec.get("next_action"),
+            "owner": rec.get("owner"), "resume_stage": rec.get("resume_stage"), "plans": len(rec.get("plans") or {})}
+
+
+def _stat(path):
+    try:
+        st = os.stat(path)
+        return [st.st_mtime_ns, st.st_size]
+    except OSError:
+        return None
+
+
+def _shard(wid):
+    """The summary file of a workflow: sixteen in all, so a first read opens sixteen files instead of one or two per
+    task and a save rewrites a sixteenth of them."""
+    return common.hp("data", "workflows", ".summaries", wid[2] + ".json")
+
+
+def _read_shard(path):
+    """{workflow: entry}; {} for a missing, damaged, older or newer file: its entries must hash to `check`."""
+    try:
+        with open(path, "rb", buffering=0) as f:
+            body = json.loads(f.read())
+        ok = body["v"] == SUMMARY and body["check"] == model.digest(body["entries"])
+        return body["entries"] if ok else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _valid(entry, folder):
+    """Whether an entry describes the checkpoint and revision published now, and that checkpoint file is still the one
+    it was made from (same time and size: its content was hashed when it was written)."""
+    if not entry:
+        return False
+    try:
+        with open(os.path.join(folder, "head.json"), "rb", buffering=0) as f:
+            head = json.loads(f.read())
+        return entry["digest"] == head["digest"] and entry["slim"]["revision"] == head["revision"] \
+            and entry["schema_version"] <= model.SCHEMA and entry["slim"]["id"] == os.path.basename(folder) \
+            and bool(_HASH.fullmatch(entry["digest"])) and entry["checkpoint"] is not None \
+            and entry["checkpoint"] == _stat(os.path.join(folder, "checkpoints", entry["digest"] + ".json"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _entry(folder, digest, rec):
+    return {"digest": digest, "schema_version": rec["schema_version"], "slim": slim(rec),
+            "checkpoint": _stat(os.path.join(folder, "checkpoints", digest + ".json"))}
+
+
+def _put_shard(path, entries):
+    workflowio.durable_json(path, {"v": SUMMARY, "check": model.digest(entries), "entries": entries})
+
+
+def _write_summary(wid, digest, rec):
+    """The caller holds the writer lock and has published `digest`. Best effort: without it readers are slower,
+    never wrong, so no failure here may fail or undo a save."""
+    try:
+        path = _shard(wid)
+        _put_shard(path, dict(_read_shard(path), **{wid: _entry(root(wid), digest, rec)}))
+    except Exception:  # noqa: BLE001 - derived data
+        pass
+
+
+def summaries():
+    """A reader for one pass over many workflows: `read(wid)` -> slim(load(wid)), from the writer's summary when it is
+    valid, else from the checkpoint. Read-only. Raises like load(); None when nothing is published."""
+    shards, base = {}, common.hp("data", "workflows")
+
+    def read(wid):
+        if wid[2] not in shards:
+            shards[wid[2]] = _read_shard(_shard(wid))
+        entry = shards[wid[2]].get(wid)
+        if _valid(entry, os.path.join(base, wid)):
+            return entry["slim"]
+        rec = load(wid)
+        return slim(rec) if rec else None
+    return read
+
+
+def _published(wid):
+    """(digest, normalized record) of a published checkpoint, or None when it is missing, damaged or newer: load()
+    without the search for the last complete checkpoint."""
+    folder = root(wid)
+    head = common.read_json(os.path.join(folder, "head.json"), None)
+    rec = _checkpoint(folder, head.get("digest")) if isinstance(head, dict) else None
+    if rec is None or rec.get("schema_version", 0) > model.SCHEMA or rec.get("id") != wid \
+            or rec.get("revision") != head.get("revision"):
+        return None
+    return head["digest"], model.normalize(rec)
+
+
+def write_summaries(limit=200):
+    """Maintenance for the background run: write the missing or stale summaries of at most `limit` tasks, e.g. those
+    saved before an upgrade. Never from a read. -> how many were written.
+
+    Each summary file is read once, and only checkpoints without a valid entry are loaded. The writer lock is taken
+    once per file that lacks something, after the checkpoints were read, for one read and one write of that file: a
+    save waits for no more than that, and this gives up when a save holds the lock. Checkpoints and heads are not
+    touched; an unreadable task is left for recovery."""
+    shards, done = {}, 0
+    for wid in ids():
+        shards.setdefault(_shard(wid), []).append(wid)
+    for path, wids in sorted(shards.items()):
+        seen, found = _read_shard(path), {}
+        for wid in wids:
+            if done + len(found) >= limit:
+                break
+            if _valid(seen.get(wid), root(wid)):
+                continue
+            try:
+                published = _published(wid)
+                if published:
+                    found[wid] = _entry(root(wid), *published)
+            except Exception:  # noqa: BLE001 - one unreadable task never stops the others
+                continue
+        if not found:
+            continue
+        try:
+            with workflowio.lock(1.0):
+                now = _read_shard(path)
+                # an entry that changed since `seen` was written by a save, with a newer checkpoint
+                fresh = {wid: e for wid, e in found.items() if now.get(wid) == seen.get(wid)}
+                if fresh:
+                    _put_shard(path, dict(now, **fresh))
+                    done += len(fresh)
+        except OSError:  # TimeoutError included: the next run continues
+            break
+    return done
+
+
 def save(record, expected_revision, authorize, timeout=5.0):
     """authorize runs inside the short lock with current config; never a provider call.
 
@@ -116,7 +267,9 @@ def save(record, expected_revision, authorize, timeout=5.0):
         except OSError as exc:
             raise NotSaved("Not saved: %s. Your draft is kept, the previous checkpoint is unchanged and "
                            "nothing was sent." % (exc.strerror or exc.__class__.__name__)) from exc
-        return model.normalize(out)
+        out = model.normalize(out)
+        _write_summary(wid, digest, out)
+        return out
 
 
 def attach_ticket(record, timeout=5.0):
@@ -168,6 +321,7 @@ def recover(wid, restore=None):
             workflowio.move(bad, os.path.join(folder, "quarantine", "head.%s.json" % common.now().strftime("%Y%m%d%H%M%S")))
             workflowio.durable_json(bad, {"digest": digest, "revision": revision})
             head, record = _head(wid)
+            _write_summary(wid, digest, model.normalize(record))
             report["restored"] = digest
         keep = set()
         node, digest = record, (head or {}).get("digest")

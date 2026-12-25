@@ -369,13 +369,11 @@ class CapWhenPostedTimeGoesToNoTicket(Pipeline):
         self.assertEqual(sent(fj), [(A, "1h", "10:00"), (C, "1h", "14:00")])
 
     def test_posted_time_later_held(self):
-        from chitragupta import common
         fj = self.morning_posted()
-        p = common.hp("data", "jira", "_worklog", "tickets.json")
-        rec = common.read_json(p)
+        rec = self.jira_rec
         rec["issues"][A]["assignee_me"] = False  # handed to a colleague before that morning
         rec["issues"][A]["assignee_history"] = [{"at": iso(D, 9, 0), "from_id": ME, "to_id": OTHER}]
-        common.write_json(p, rec)
+        self.put_jira(rec)
         self.check(fj)
 
     def test_posted_time_later_pending(self):

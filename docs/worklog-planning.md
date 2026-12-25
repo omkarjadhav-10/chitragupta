@@ -33,8 +33,8 @@ It has three modes (`worklogattr.mode`):
 
 - **on**: `jira_worklog.attribution.enabled` is not `false`, the Jira MCP is on, a Jira account is confirmed in your
   profile and a development status is configured. The rules below decide every minute.
-- **blocked**: enabled and the Jira MCP on, but no Jira account is confirmed (or no development status is
-  configured). The worklog stays measured, every interval is *pending* with that reason, and the draft has no entries
+- **blocked**: enabled and the Jira MCP on, but no Jira account is confirmed, no development status is configured, or
+  the [pull request rule](#the-pull-request-rule) has no usable value. The worklog stays measured, every interval is *pending* with that reason, and the draft has no entries
   and says why. It never falls back to the turn's own ticket or a branch name, and never fills the daily target; a
   composed evening message or a saved draft from before can't put that time in a post either.
 - **off**: `enabled` is `false`, or the Jira MCP is off. The worklog keeps its earlier behaviour (each turn's own
@@ -42,7 +42,8 @@ It has three modes (`worklogattr.mode`):
   already logged in Jira that day comes off the target, and off a ticket's `time:` lines once its tracked minutes are
   used up, so a meeting logged in both places is not listed again. The largest entry evens the day out to the target
   but never drops below `step_minutes`; when your `time:` lines or the short entries leave no room for that, the
-  closing note says the entries don't add up to the target.
+  closing note says the entries don't add up to the target. With the strict pull request rule and the Jira MCP on, the
+  draft keeps that estimate out of its entries (listed as *held*): only your `time:` lines and leave can be posted.
 
 **Evidence.** The background tick runs one read-only job, `jira-worklog-tickets` (`mcpjobs.jira_worklog_tickets`):
 one `jira_search` for tickets assigned to your confirmed Jira accounts in `attribution.dev_statuses` or
@@ -54,9 +55,23 @@ before a day's evening message is built, one more read runs when there is work n
 doesn't leave the afternoon pending: it is the evening reserve's own unit, outside `refresh_minutes` and
 `reads_per_day`, and it waits when the 20:00 Jira call and its retry would lose their units. A later read that settles
 time a sent message left pending sends that day (within `late_days`) one "Corrected update". The
-record is `data/jira/_worklog/tickets.json` (account ids only). PR authorship comes from the activity step's ledgers
-(`data/activity/<repo>.json`): only PRs your confirmed provider account opened, linked to the ticket by their source
-branch or title. Hooks stay offline and fast: they record nothing new.
+record is `data/jira/_worklog/tickets.json` (account ids only). Hooks stay offline and fast: they record nothing new.
+
+What a read proves:
+
+- *Each ticket stands on its own history.* A ticket you pick, name or work on the branch of counts for the time its
+  dated history covers, even when the search that returned it was incomplete. A changelog that is missing, cut or
+  failed later changes nothing up to the last time it was read whole.
+- *"Your only In Development ticket" needs a complete search.* After an incomplete one (more pages, no proof that the
+  list is whole) that time stays pending, and so does the question whether a ticket that isn't listed is yours.
+- *Nothing counts before the ticket was created.* When Jira's creation time can't be read, time before the first dated
+  sign of the ticket waits for you.
+- *A read belongs to your Jira server, accounts, projects and statuses.* After you change one of them it proves nothing
+  until the next read; a project you remove stops counting at once.
+
+PR authorship comes from the activity step's ledgers (`data/activity/<repo>.json`): PRs your confirmed provider account
+opened, each tied to one ticket or to none by the same decision Today and My progress show
+([progress](progress.md)). A `/cg:branch unlink` applies here too.
 
 **Rules.**
 
@@ -121,18 +136,19 @@ branch or title. Hooks stay offline and fast: they record nothing new.
 3. *Development Completed tickets* get only the time you spent explicitly on them (named in your own words, a short
    follow-up within 30 minutes of that, or work on its branch verified as yours) on a workday when your own PR for
    exactly that ticket was opened, to any target branch. A colleague's PR, your review, comment or merge, a PR from an
-   earlier day, or a ticket key only in the target branch don't count. The PR is linked by its source branch or by a
-   title naming only that ticket, its author is checked against your whole confirmed Git-host account (provider,
-   instance and account id) and its creation time against the configured workday. The PR adds no minutes of its own:
-   without measured preparation time the ticket gets none. Until such a PR shows up the time is *pending* ("waiting for
-   authored PR evidence"). When a repository's PR read was partial or failed, or its Git host has no confirmed
-   account of yours, the reason names it and how to fix it: install the Git host's CLI and confirm your account in
-   `/cg:setup`, or take the repository out of your profile. A repository with no Git host configured never holds this
-   up; when none of your repositories has one, no PR can be shown, and the time is *held* once a read after the day
-   finds that. Once the day is over and a complete later read of the
-   repositories where the ticket has branches or commits (every repository when none is known) still shows none, it
+   earlier or later day, or a ticket key only in the target branch don't count. The PR's source branch and title must
+   name that ticket and no other: when one of them names two tickets, or they disagree, the PR counts for none of them.
+   Its author is checked against your whole confirmed Git-host account (provider, instance and account id) and its
+   creation time against the configured workday. The PR adds no minutes of its own: without measured preparation time
+   the ticket gets none, and preparation before the PR was opened that day counts. Until such a PR shows up the time is
+   *pending* on that ticket ("waiting for authored PR evidence") and the reason says what is needed. When a repository's
+   PR read was partial, or its Git host has no confirmed account of yours, the reason names it and how to fix it:
+   install the Git host's CLI and confirm your account in `/cg:setup`, or take the repository out of your profile. A
+   repository with no Git host configured never holds this up; when none of your repositories has one, no PR can be
+   shown, and the time is *held* once a read after the day finds that. Once the day is over and a complete later read of
+   the repositories where the ticket has branches or commits (every repository when none is known) still shows none, it
    is *held*. A comparison you ask for on that branch follows rule 2. Development time earned before a same-day move
-   to Development Completed stays.
+   to Development Completed stays, unless the strict rule below asks for the PR there too.
 4. *Each minute once.* Overlapping sessions split their shared minutes evenly, as before. Only *allocated* minutes
    enter an entry: one entry per ticket, its measured minutes (rounded down to whole minutes), at its first real
    start, less what you already logged in Jira that day (your worklogs only: a colleague's time on the ticket never
@@ -152,13 +168,52 @@ branch or title. Hooks stay offline and fast: they record nothing new.
    checkout comes first, then your prompt, then a pick for every folder, then a pick for this one. Times before `day_starts_at` (a turn after
    midnight, a pick or a `time:` start such as `00:10`) belong to the same work day.
 
+### The pull request rule
+
+`jira_worklog.attribution.pr_policy` says which automatic time needs that same-day PR of yours:
+
+| Value | In Development | Development Completed |
+|---|---|---|
+| `authored_same_workday` (strict; new profiles) | needs your PR | needs your PR |
+| `completed_only` (existing profiles until you change it) | no PR needed | needs your PR |
+
+- The ticket is chosen first, by the rules above. Then the pull request rule is applied once. Time that lacks a PR stays
+  on its ticket as pending or held; it never moves to another ticket, and another ticket's PR never attracts it.
+- With the strict rule the PR must also be in a repository the ticket has work in: the one you worked in, or one with a
+  branch or commit of the ticket. A PR with the same key in an unrelated repository doesn't count.
+- Your own `time:` lines and leave are your word, not measured time: they need no PR, and they never let the automatic
+  time around them in.
+- Set it with `setup pr-policy <value>` (`/cg:setup`) or on the dashboard's settings page. Changing it asks for a new
+  review of every draft you haven't posted. What is in Jira already stays as it is.
+- An existing profile gets `completed_only` written down once by an upgrade step, with a backup. Nothing but you ever
+  switches a profile to the strict rule. An unknown value, or a value removed from the configuration after that step,
+  blocks automatic time with the reason until you choose.
+
+Why time waits for a PR, by reason code:
+
+| Code | Meaning | Who settles it |
+|---|---|---|
+| `pr_wait` | no PR of yours for the ticket has been seen that day | your PR, then the next PR read |
+| `pr_stale` | a repository's PR read failed or is missing | the next PR read |
+| `pr_other_day` | your PR for it was opened on another work day | your PR of that day |
+| `pr_author` | a PR of that day isn't by an account confirmed as yours | your own PR |
+| `pr_repo` | your PR is in a repository without work of the ticket (strict) | branch tracking, once it sees the ticket's branch there |
+| `pr_link` | a PR of that day names two tickets, or you unlinked its branch | you |
+| `pr_partial` | a PR read stays incomplete until a setting changes | you |
+| `pr_day` | this computer's clock and your profile's time zone put the PR, or the work, on different work days | you: make the two match |
+| `pr_missing` | the day is over and a complete read shows none (held) | nothing: it stays out |
+
+A work day runs from `day_starts_at` to `day_starts_at` on the wall clock, so it has 23 or 25 hours when the clock
+changes.
+
 Each interval keeps a short reason ("ABC-1001 was active while ABC-1002 was inspected", "waiting for authored PR
 evidence") and a reason code. The closing note of the message and the draft table list what was kept out of Jira and
 why (local only: the DM to yourself, the preview, the draft; never a Jira comment). Time kept out for the same cause
 and ticket is one item: its minutes added up, from its earliest time. Items come in up to three parts:
 **Needs you** (choose the active ticket, confirm a ticket you named, work on someone else's ticket, a branch not
-verified as yours, a partial PR read, attribution blocked), each with the line that settles it, ready to paste with
-the day and the worktree; **Settles by itself** (waiting for a Jira read, a status history or your PR); and
+verified as yours, a partial PR read, a PR that names two tickets, two clocks that disagree, attribution blocked), each
+with what settles it, ready to paste with the day and the worktree where a line does; **Settles by itself** (waiting for
+a Jira read, a status history or your PR); and
 **Kept out** (held). For example: "Not in the Jira entries (1h 10m): Needs you: 40m from 10:00 (choose the active
 ticket: ABC-1001, ABC-1002: add `active: 2026-11-04 10:00 ABC-1001 in C:/work/shop-api` or
 `active: 2026-11-04 10:00 ABC-1002 in C:/work/shop-api` with /cg:log). Settles by itself: 30m from 14:05 (waiting for

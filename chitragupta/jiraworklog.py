@@ -1,8 +1,9 @@
 """Daily Jira worklog -> Slack DM: agent wiring around timesheet.py (deterministic) and the few model calls.
 
 State: data/calendar.json (leave / half days / holidays / extra workdays / manual time), data/timesheets/<day>.json
-(entries, message versions, status, Slack ts). One message per day, plus one "Corrected update" when an inbox line
-changes a day that was already messaged (up to 3 days back, debounced 15 min).
+(entries, message versions, status, Slack ts). One message per day, plus a "Corrected update" when an inbox line
+changes a day that was already messaged (up to 3 days back, debounced 15 min), and at most one per day when a later Jira
+or PR read settles time its message left pending (check_settled).
 
 One builder, JiraWorklog.build(), makes the 20:00 text; the sender (run_day) and every preview (dashboard, `/cg:today`,
 `agent worklog-show`) call it, so a preview from the same inputs is the message byte for byte. A preview reads the
@@ -23,6 +24,7 @@ from . import extract
 from . import mcpjobs
 from . import slack
 from . import timesheet as T
+from . import worklogrefresh
 from .redact import redact
 from .safety import paths
 
@@ -457,7 +459,8 @@ class JiraWorklog:
     def _attr_inputs(self):
         """The evidence the resolver reads, read and indexed once per JiraWorklog (one draft build, one preview, a
         range) and reused while its files are unchanged: the Jira read (worklogattr.Evidence) and your authored PRs
-        (worklogattr.PRIndex), so a hundred completed-ticket intervals read the PR ledgers once."""
+        (worklogattr.PRIndex: the PR ledgers and your branch unlinks in data/git/*/repo.json), so a hundred
+        completed-ticket intervals read the PR ledgers once."""
         from . import worklogattr as W
         memo = self.__dict__.setdefault("_attr_memo", {})
         m, why = W.mode(self.cfg)
@@ -478,11 +481,6 @@ class JiraWorklog:
                     sig.append((fn, st.st_mtime_ns, st.st_size))
                 except OSError:
                     continue
-        if memo.get("pr_sig") != tuple(sig):
-            memo["prs"] = W.PRIndex(self.cfg)
-            memo["pr_sig"] = tuple(sig)
-            memo["verified"] = {}
-            self.ledger_reads = getattr(self, "ledger_reads", 0) + 1
         gsig = []
         g = common.hp("data", "git")
         for name in sorted(os.listdir(g)) if os.path.isdir(g) else []:
@@ -492,6 +490,12 @@ class JiraWorklog:
                     gsig.append((name, fn, st.st_mtime_ns, st.st_size))
                 except OSError:
                     continue
+        sig = (tuple(sig), tuple(x for x in gsig if x[1] == "repo.json"))  # your branch unlinks decide a PR's ticket too
+        if memo.get("pr_sig") != sig:
+            memo["prs"] = W.PRIndex(self.cfg)
+            memo["pr_sig"] = sig
+            memo["verified"] = {}
+            self.ledger_reads = getattr(self, "ledger_reads", 0) + 1
         if memo.get("git_sig") != tuple(gsig):  # branch tracking's records changed: links and verifications again
             memo["git_sig"] = tuple(gsig)
             memo["links"], memo["verified"] = {}, {}
@@ -940,7 +944,7 @@ class JiraWorklog:
                         res["text"] = res["text"] + "\n\n" + res["delivery"]
                 except Exception:
                     common.log("agent", "delivery check block failed: " + traceback.format_exc())
-        res.update(facts=bool(fx), facts_at=facts_at, facts_source=source, blocks=bl,
+        res.update(facts=bool(fx), facts_at=facts_at, facts_source=source, blocks=bl, until=until,
                    pending_condense=any(e.get("pending_condense") for e in res.get("entries") or []),
                    attribution={"on": measured, "mode": attr.get("mode") or ("on" if measured else "off"),
                                 "why": attr.get("why") or "", "held": attr.get("held") or [],
@@ -1058,9 +1062,16 @@ class JiraWorklog:
                     out.append((day, "correction"))
             elif sh.get("status") in (None, "", "failed") and int(sh.get("attempts") or 0) < 4:
                 out.append((day, "retry" if sh.get("status") == "failed" and sh.get("attempts") else "first"))
-            elif int(sh.get("attempts") or 0) < 4 and self._stuck(sh, now):
+            elif int(sh.get("attempts") or 0) < 4 and self._stuck(sh, now) and not _maybe_sent(sh):
                 out.append((day, "correction" if self._stuck(sh, now).get("why") == "correction" else "retry"))
         return out
+
+    def _stop_if_lost(self):
+        """LockLost when another run took the agent lock over: it owns the sheets now, and sends what is due."""
+        lock = getattr(self.a, "lock", None)
+        if lock is not None and not lock.held():
+            from .agent import LockLost
+            raise LockLost("another run took the agent lock over")
 
     def _pre_send_read(self):
         """The attribution read right before a day's first message is built (KBJobs.pre_send_read), so its afternoon
@@ -1086,6 +1097,11 @@ class JiraWorklog:
         else:  # shown by doctor / health; never a SessionStart warning
             h["slack"] = sstate
             h["slack_note"] = slack.OFF_NOTE if sstate == "off" else slack.NOT_CONNECTED_NOTE
+        self._review_uncertain(h)
+        try:  # evidence that came in since a message: your PRs, a Jira read, a branch link
+            self.check_settled()
+        except Exception:
+            common.log("agent", "settled-time check failed: " + traceback.format_exc())
         due = self.due_days()
         if not due:
             try:
@@ -1094,7 +1110,11 @@ class JiraWorklog:
                 common.log("agent", "evening facts retry failed: " + traceback.format_exc())
             return
         read = False
+        from .agent import LockLost
         for day, why in due:  # one day that fails never holds back the others
+            self._stop_if_lost()
+            if os.path.exists(common.wl("PAUSED")):  # paused during this run: the rest stays due
+                return
             try:
                 if why in ("first", "resend"):  # make the lines current before composing
                     try:
@@ -1106,6 +1126,8 @@ class JiraWorklog:
                     self._pre_send_read()
                 self._note_stuck(day, h)
                 self.run_day(day, why)
+            except LockLost:
+                raise
             except Exception:
                 self._compose_failed(day, why, traceback.format_exc(), h)
 
@@ -1137,47 +1159,123 @@ class JiraWorklog:
         sh["attempts"] = int(sh.get("attempts") or 0) + 1
         save_sheet(day, sh)
         h["interrupted"] = {"day": day, "composed_at": v.get("at"), "retried_at": now.isoformat(timespec="seconds")}
-        h["send_warning"] = ("%s: the message composed at %s may not have been sent (the run stopped before Slack "
-                             "answered); sending it again, so you may get it twice" % (day, common.hhmm(v.get("at"))))
+        if v.get("sending_at", "") is None:  # recorded as never handed to Slack
+            h["send_warning"] = "%s: the message composed at %s was not sent (the run stopped before); sending it now" % (
+                day, common.hhmm(v.get("at")))
+        else:
+            h["send_warning"] = ("%s: the message composed at %s may not have been sent (the run stopped before Slack "
+                                 "answered); sending it again, so you may get it twice" % (day, common.hhmm(v.get("at"))))
         common.log("agent", "worklog of %s: composed at %s but not sent; sending again" % (day, v.get("at")))
 
+    def _settled(self, day, cutoff, pending, kept):
+        """(minutes still pending, minutes the evidence there is now gives to a ticket) in the work the message covered,
+        when it left `pending` minutes waiting and kept `kept` out of Jira in all. Pending time that is now kept out for
+        good (no PR was opened) settled nothing worth a message."""
+        comments = (evening_cache(day).get("facts") or {}).get("comments")  # as the message's build had them
+        held = self.attribution(day, cutoff, comments).get("held")
+        left = pending_minutes(held)
+        return left, min(pending - left, kept - kept_minutes(held))
+
     def check_settled(self, now=None):
-        """After a good attribution read: a day already messaged (within late_days) whose message left time pending
-        that the read has now settled gets one "Corrected update" through the debounced correction path. The day is
-        compared up to its message's time, so later work doesn't count. -> the days marked."""
-        from . import worklogattr as W
+        """A day already messaged (within late_days) whose message left time pending that evidence read since has
+        given to a ticket (a Jira read, a PR of yours, a branch link) gets one "Corrected update" through the debounced
+        correction path. The day is compared up to its message's own cutoff, so later work doesn't count. It takes
+        worklogrefresh.SETTLE_MIN minutes that a ticket now gets: pending time that ends up kept out is no news, and
+        leaves the day's one correction unspent. Cached records only: no Jira or Git-host call. A day whose work and
+        evidence are as they were at the last check is not decided again. The sheet keeps `settle_correction` (one a
+        day) and `settlement`: {"id", "of" (the version corrected), "cutoff", "before", "after" (minutes pending), "kept"
+        (minutes the message kept out), "gained", "marked_at", "state" marked | composed | sent | failed | uncertain |
+        replaced | dropped}. -> the days marked."""
+        from . import worklogattr as W, worklogrefresh as R
         if not W.active(self.cfg):
             return []
-        rec = common.read_json(W.tickets_path(), {}) or {}
-        read_at = common.parse_ts(rec.get("read_at")) if isinstance(rec, dict) else None
-        if not read_at:
-            return []
         first, today = self.late_window(common.workday(now or common.now(), self.cfg))
-        out = []
+        waiting = []
         d = _dt.date.fromisoformat(first)
         while d.isoformat() <= today:
             day, d = d.isoformat(), d + _dt.timedelta(days=1)
             sh = load_sheet(day)
-            before = int(sh.get("pending_minutes") or 0)
-            if (sh.get("status") not in ("sent", "nudged") or before <= 0 or sh.get("pending_correction")
-                    or sh.get("resend") or sh.get("settle_correction")):
-                continue
             vs = sh.get("versions") or []
-            at = common.parse_ts(vs[-1].get("at")) if vs and isinstance(vs[-1], dict) else None
-            if not at or read_at <= at:
+            v = vs[-1] if vs and isinstance(vs[-1], dict) else {}
+            cutoff = common.parse_ts(v.get("cutoff") or v.get("at"))
+            if cutoff and sh.get("status") in ("sent", "nudged") and int(sh.get("pending_minutes") or 0) > 0 and not (
+                    sh.get("pending_correction") or sh.get("resend") or sh.get("settle_correction")):
+                waiting.append((day, sh, v, cutoff))
+        seen = self.a.state.get("worklog_settle")
+        seen = {k: x for k, x in seen.items() if k >= first} if isinstance(seen, dict) else {}
+        self.a.state["worklog_settle"] = seen
+        if not waiting:
+            return []
+        evidence, work, out = R.evidence(self.cfg), R.work(self.a, [w[0] for w in waiting]), []
+        for day, sh, v, cutoff in waiting:
+            token = R.digest([evidence, work[day]["rev"], v.get("v"), cutoff])
+            if seen.get(day) == token:
                 continue
-            comments = (evening_cache(day).get("facts") or {}).get("comments")  # as the message's build had them
-            if pending_minutes(self.attribution(day, at, comments).get("held")) < before:
-                sh["pending_correction"] = sh["settle_correction"] = common.now_iso()  # one per day
-                save_sheet(day, sh)
-                out.append(day)
+            before = int(sh["pending_minutes"])
+            kept = int(sh.get("kept_minutes") or before)  # a sheet of an earlier version knows its pending time only
+            after, gained = self._settled(day, cutoff, before, kept)
+            seen[day] = token
+            if gained < R.SETTLE_MIN:
+                continue
+            at = common.now_iso()
+            sh["settlement"] = {"id": R.digest([day, v.get("v"), cutoff]), "of": v.get("v"), "state": "marked",
+                                "cutoff": cutoff.isoformat(timespec="seconds"), "before": before, "after": after,
+                                "kept": kept, "gained": gained, "marked_at": at}
+            sh["pending_correction"] = sh["settle_correction"] = at  # one per day
+            save_sheet(day, sh)
+            out.append(day)
         return out
+
+    def _review_uncertain(self, h):
+        """An automatic correction whose send never got an answer may have reached you: it is not sent again. The day
+        goes back to the message it has, and health says how to send it once more."""
+        first, today = self.late_window()
+        d = _dt.date.fromisoformat(first)
+        while d.isoformat() <= today:
+            day, d = d.isoformat(), d + _dt.timedelta(days=1)
+            sh = load_sheet(day)
+            v = self._stuck(sh, common.now())
+            if v and _maybe_sent(sh):
+                v["slack"] = {"ok": False, "uncertain": True, "error": "the run stopped before Slack answered"}
+                self._uncertain(day, sh, h)
+
+    def _uncertain(self, day, sh, h):
+        sh["settlement"]["state"] = "uncertain"
+        sh.update(status=sh["settlement"].get("was") or "sent", attempts=0)
+        save_sheet(day, sh)
+        h["send_warning"] = ("%s: Slack did not confirm the corrected update, so it may or may not have arrived; it is not "
+                             "sent again by itself. To send it once more, add `resend: %s` with /cg:log" % (day, day))
+        common.log("agent", "worklog of %s: the corrected update is unconfirmed; left for you" % day)
+
+    def _settlement(self, sh, why):
+        """The settlement this run sends, when nothing else asked for the correction, else None. A line of yours that came
+        in meanwhile moved `pending_correction` on: that correction is yours."""
+        st = sh.get("settlement") if isinstance(sh.get("settlement"), dict) else None
+        if not st:
+            return None
+        if why == "correction":
+            asked = sh.get("pending_correction")
+            return st if st.get("state") in ("marked", "composed") and asked in (None, st.get("marked_at")) else None
+        return st if why == "retry" and st.get("state") in ("failed", "composed") else None
 
     def run_day(self, day, why, send=True):
         """Compose and send `day`. why: first | retry (a failed send again: reuses the evening facts fetched within
         FACTS_REUSE_S) | resend | correction. A resend of today before send_at sends the day so far and leaves the
-        day's status as it was, so its evening message still goes out at send_at."""
+        day's status as it was, so its evening message still goes out at send_at. An automatic correction
+        (check_settled) is sent at most once: not when its reason is gone by now, and not again when Slack may have it."""
+        self._stop_if_lost()
         sh = load_sheet(day)
+        auto = self._settlement(sh, why)
+        if auto and why == "correction" and self._settled(day, common.parse_ts(auto["cutoff"]), auto["before"], auto["kept"])[
+                1] < worklogrefresh.SETTLE_MIN:
+            auto["state"] = "dropped"  # the evidence was withdrawn: a later change may still mark the day
+            sh.pop("pending_correction", None)
+            sh.pop("settle_correction", None)
+            sh["status"] = auto.get("was") or sh.get("status")
+            save_sheet(day, sh)
+            (self.a.state.get("worklog_settle") or {}).pop(day, None)  # decide again, also when the same evidence is back
+            return sh
+        fix = why == "correction" or bool(auto)  # a failed correction tried again is still a correction
         now = common.now()
         today = common.workday(now, self.cfg)
         mark = sh.get("early_resend") if sh.get("status") == "composed" else None  # an early resend that stopped
@@ -1187,8 +1285,8 @@ class JiraWorklog:
                   else {k: sh.get(k) for k in ("status", "attempts")})
         if not early:
             sh.pop("early_resend", None)
-        res = self.build(day, today, facts="recent" if why == "retry" else "live", condense="model",
-                         correction=(why == "correction"))
+        res = self.build(day, today, facts="recent" if why == "retry" else "live", condense="model", correction=fix)
+        self._stop_if_lost()  # composing can take minutes
         for k in ("resend", "pending_correction", "request_attempts"):
             sh.pop(k, None)
         if res["kind"] == "none":
@@ -1199,18 +1297,27 @@ class JiraWorklog:
             save_sheet(day, sh)
             return sh
         text = res["text"]
+        until = res.get("until") or common.day_bounds(day, self.cfg)[1]
         ver = {"v": len(sh.get("versions") or []) + 1, "at": common.now_iso(), "kind": res["kind"], "why": why, "text": text,
-               "jira_facts": res.get("facts", False), "jira_facts_at": res.get("facts_at")}
+               "jira_facts": res.get("facts", False), "jira_facts_at": res.get("facts_at"),
+               "cutoff": until.isoformat(timespec="seconds"), "sending_at": None}
+        if auto:
+            auto.setdefault("was", sh.get("status"))
+            auto["state"] = "composed"
+            ver["correction_id"] = auto["id"]
+        elif (sh.get("settlement") or {}).get("state") in ("marked", "composed", "failed"):
+            sh["settlement"]["state"] = "replaced"  # this message, asked for by you, has what was settled
         if res["kind"] == "message":
             sh["entries"] = [{k: (v.isoformat() if isinstance(v, _dt.datetime) else v) for k, v in e.items()
                               if k in ("ticket", "minutes", "start_hhmm", "desc", "manual", "known", "needs_description")}
                              for e in res["entries"]]
             sh["tracked"], sh["target"] = res.get("tracked"), res.get("target")
         pend = pending_minutes((res.get("attribution") or {}).get("held"))
-        if pend:  # time the message left pending: a later Jira read that settles it sends a corrected update
-            sh["pending_minutes"] = pend
+        if pend:  # time the message left pending: later evidence that gives it to a ticket sends a corrected update
+            sh["pending_minutes"], sh["kept_minutes"] = pend, kept_minutes((res.get("attribution") or {}).get("held"))
         else:
             sh.pop("pending_minutes", None)
+            sh.pop("kept_minutes", None)
         sh.setdefault("versions", []).append(ver)
         if early:  # kept until Slack answers: a run stopped mid-send still owes the evening message
             sh["early_resend"] = before
@@ -1233,6 +1340,9 @@ class JiraWorklog:
             return sh
         h.pop("slack", None)
         h.pop("slack_note", None)
+        self._stop_if_lost()
+        ver["sending_at"] = common.now_iso()  # from here on Slack may have it, whatever happens to this run
+        save_sheet(day, sh)
         r = slack.send(self.cfg, text, self.a.health)
         ver["slack"] = {k: r.get(k) for k in ("ok", "ts", "error", "tokens", "mismatch")}
         if r.get("tokens"):
@@ -1245,7 +1355,15 @@ class JiraWorklog:
             sh.update(status="nudged" if res["kind"] == "nudge" else "sent", sent_at=common.now_iso(), attempts=0,
                       slack_ts=r.get("ts"))
             h.pop("send_warning", None)
+            if auto:
+                auto["state"] = "sent"
+        elif auto and not _not_sent(r):
+            ver["slack"]["uncertain"] = True
+            self._uncertain(day, sh, h)
+            return sh
         else:
+            if auto:
+                auto["state"] = "failed"
             sh["attempts"] = int(sh.get("attempts") or 0) + 1
             sh["status"] = "failed"
             sh["last_error"] = r.get("error")
@@ -1254,6 +1372,21 @@ class JiraWorklog:
                     day, sh["attempts"], (r.get("error") or "")[:120])
         save_sheet(day, sh)
         return sh
+
+
+def _maybe_sent(sh):
+    """The day's last version is an automatic correction that was handed to Slack without an answer coming back."""
+    v = (sh.get("versions") or [{}])[-1]
+    return bool(sh.get("status") == "composed" and v.get("correction_id") and v.get("sending_at") and
+                v["correction_id"] == (sh.get("settlement") or {}).get("id"))
+
+
+def _not_sent(r):
+    """slack.send's failure proves that nothing was posted: no Slack set up, no send call made, or the tool refused it.
+    A crash, a timeout or an answer that doesn't say proves nothing."""
+    err = str(r.get("error") or "")
+    return bool(r.get("not_connected")) or err.startswith(("Slack not set up", "forced failure", "send tool error")) or (
+        err.startswith("no send call") and "timeout after" not in err)
 
 
 def _restore(sh, before):
@@ -1269,6 +1402,11 @@ def _restore(sh, before):
 def pending_minutes(held):
     """Minutes an attribution result left pending (its "held" rows in state pending)."""
     return sum(int(r.get("minutes") or 0) for r in held or [] if isinstance(r, dict) and r.get("state") == "pending")
+
+
+def kept_minutes(held):
+    """Minutes an attribution result keeps out of Jira, pending or for good."""
+    return sum(int(r.get("minutes") or 0) for r in held or [] if isinstance(r, dict))
 
 
 # --------------------------------------------------------------------------- navigation-only turns
@@ -1356,6 +1494,8 @@ def daily_section(day):
           "composed": "composed, not sent yet", "not_connected": "saved here, Slack isn't connected"}.get(sh.get("status"), sh.get("status") or "")
     if sh.get("status") == "not_connected" and sh.get("slack") == "off":
         st = "saved here, Slack sending is off"
+    if isinstance(v.get("slack"), dict) and v["slack"].get("uncertain"):
+        st = "corrected update: Slack did not confirm it"
     return ["## Jira worklog", "_%s · version %d_" % (st, v["v"]), "", "~~~text", v["text"], "~~~", ""]
 
 
@@ -1440,8 +1580,11 @@ def _locked(wait_s, fn):
     such a run then saves no state, which is that other run's now."""
     from . import agent as agentmod
     lock = agentmod.Lock()
-    if not lock.acquire_wait(wait_s):
-        return {"ok": False, "busy": True, "skipped": "the agent is busy; try again in a minute"}
+    try:
+        if not lock.acquire_wait(wait_s):
+            return {"ok": False, "busy": True, "skipped": "the agent is busy; try again in a minute"}
+    except agentmod.LockUnavailable as e:  # not "busy": trying again would not help
+        return {"ok": False, "skipped": str(e)}
     a = None
     try:
         a = agentmod.Agent()

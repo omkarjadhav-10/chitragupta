@@ -15,6 +15,7 @@ import re
 
 from . import common
 from . import configstore
+from . import worklogpolicy
 
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 MODELS = ["haiku", "sonnet", "opus"]
@@ -28,7 +29,11 @@ BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9*][A-Za-z0-9._/*-]{0,99}$")  # a branch
 def _defaults():
     from . import gitcmd, timesheet
     d = common.load_config()
+    policy = worklogpolicy.effective(d)["value"]
     d["jira_worklog"] = timesheet.settings(d)
+    if policy:  # what is in effect, also before it is written down; an unusable value is shown as it is
+        att = d["jira_worklog"].get("attribution")
+        d["jira_worklog"]["attribution"] = dict(att if isinstance(att, dict) else {}, pr_policy=policy)
     b = gitcmd.settings(d)
     d["branching"] = dict(d.get("branching") or {}, guard_mode=b["guard_mode"], stale_pr_days=b["stale_pr_days"],
                           fetch=b["fetch"])
@@ -127,6 +132,13 @@ STATIC = [
        "pages.", "bool", "jira", default_value=True),
     _i("mcp.jira.evening", "Evening facts", "Before the 8 PM message, read what's already logged in Jira that day so it "
        "isn't logged twice.", "bool", "jira", default_value=True),
+    _i(worklogpolicy.KEY, "Pull request rule for Jira time", "What automatic worklog time needs before it can go to Jira. "
+       "Strict: your own PR for that ticket, opened the same work day, for In Development and Development Completed. "
+       "Otherwise only Development Completed time needs it. Time without the PR stays on its ticket as pending. Your own "
+       "time: lines are not affected.", "choice", "jira", default_value="",
+       choices=[[worklogpolicy.STRICT, "Strict: both development statuses need my PR of that day"],
+                [worklogpolicy.COMPLETED_ONLY, "Only Development Completed needs my PR of that day"]],
+       affects="Which measured time reaches a Jira worklog entry. Open drafts need a new review"),
     _i("mcp.jira.worklog_post", "Post reviewed worklogs to Jira", "Lets /cg:worklog-post add the draft entries you "
        "reviewed to Jira as worklogs, only when you type that command with the draft's hash. The one Jira write; "
        "changed only with /cg:setup (`setup jira-worklog-post on|off`).", "bool", "jira", editable=False,

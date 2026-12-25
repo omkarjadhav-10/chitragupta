@@ -242,5 +242,40 @@ list (`prs.generation`) and stamps the rows it returns (`last_seen_at`, `observe
 leaves out keep theirs, and `_verify_missing` reads at most `VERIFY_MAX` of them by branch in a later due read.
 `progress.Ctx.prs` folds the copies of several checkouts and `_pr_action` says "merge it" only from a current sighting.
 `activity.pr_evidence` gives the rows that prove you opened a PR, with a material revision that ignores fetch times,
-review, head and merge state. `worklogattr.PRIndex` still has its own link rule until it calls the mapper (A07).
-Tests: `tests/test_a04_pull_requests.py`.
+review, head and merge state. Tests: `tests/test_a04_pull_requests.py`.
+
+<!-- A07 --> Unreleased (eligibility): `worklogattr.Resolver` first chooses each part's ticket (`_chosen`, with the kind of
+status it was in), then `_eligible`, called only from `resolve`, applies the pull request rule once: it changes the state,
+reason and code, never the ticket, and leaves `proof` on the row. Never let a choice depend on whether a PR exists.
+`worklogpolicy.py` is pure: the setting `jira_worklog.attribution.pr_policy` and its safe reading (`effective`),
+`needs_pr`, and `day_match` / `day_edges` / `day_end` for this machine's clock against the profile's zone. Setup writes the
+strict value into a new profile only (`setup.new_profile`); `migrate._policy_step` writes `completed_only` and its marker
+in one locked write. `Evidence` reads `jiraevidence.load`: `state(key)` is decided by that ticket's own verified history,
+`covers` / `dev_tickets` by a complete search. `PRIndex` takes ownership, link and unlinks from `activity.pr_evidence`;
+`near` keeps the PRs that name a ticket and don't count, for the reason only. `jirapost.rules(cfg)` puts `RULES_V` and the
+policy into the review basis; `_without_estimates` keeps the estimate of a switched-off resolver out of the draft unless the
+rule is `completed_only`. Memos live on one resolver or index: never keep a decision across builds. Tests that need a
+Jira record write it with `tests.test_worklog_attribution.jira_record`; the old suites state `PR_POLICY = "completed_only"`,
+the strict ones are in `tests/test_a07_eligibility.py`. Contract: [changes/A07.md](changes/A07.md).
+
+<!-- A08 --> Unreleased (background reads and late evidence): `worklogrefresh.py` decides, from cached records only, when
+the attribution read is due (`plan`), for which tickets (`groups`, `batch`: worked, never read, oldest; the `asked`
+cursor in `state.kbjobs.worklog_tickets` is bound to the record's `scope_key`) and how long a ticket that Jira's answer
+left out waits (`cursor`: `waits`, `RETRY_S`, `RETRY_READS`). `work` keeps one work revision per day (`state.worklog_work`)
+over measured turns, commits, Bruno runs, your comments, picks and `time:` lines; it replaces the raw files' mtime.
+`KBJobs.worklog_refresh` runs first in the jobs step; Home's assignment job belongs right after it. `KBJobs._stopped`
+(paused, lock lost, time used) guards every job. `JiraWorklog.check_settled` runs on every tick and marks at most one
+automatic correction a day (`settlement` in the sheet, `correction_id`, `cutoff` and `sending_at` in the version); one
+that may have reached Slack is never sent again by itself. `Lock.acquire` tells a file Windows is still deleting (busy)
+from one that can't be written (`LockUnavailable`, tick outcome `lock-unavailable`), and `_guarded` lets `LockLost` end
+the run. Tests: `tests/test_a08_background_work.py`; the contract: [changes/A08.md](changes/A08.md).
+
+<!-- A09 --> Unreleased (planner reads): `companionviews._Read` collects one answer's ticket records, scope index and
+authorized tasks once; `_cards` reuses a card only when every input object is the same one, and `companionplanning.arrange`
+orders them per answer. The module caches hold file content, never a permission, and drop what the current profile no
+longer needs. `workflowstore.save` leaves `slim()` of each published checkpoint in sixteen files under
+`data/workflows/.summaries/`; `summaries()` uses an entry only when it names the published head and the checkpoint file is
+unchanged, else it loads the checkpoint. Reads never write it; `write_summaries(limit)` fills in missing entries from the
+background run (each file read once, the writer lock only for a file that lacks something). Raise
+`workflowstore.SUMMARY` when `slim()` changes. Benchmark: `tests.test_companion_views.Scale`; work counts, invalidation
+and access: `tests/test_a09_planner_performance.py`. See [the change note](changes/A09.md).
