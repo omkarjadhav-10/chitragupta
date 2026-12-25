@@ -5,7 +5,8 @@ Fixture A: 200 tickets, 800 requirements, 5,000 commits over 6 repositories, 2,0
 the 50-test cap and a pull request at the CI caps, three workflows, a full 200-entry journal).
 
 Asserted are guards only: every response <= 64 KiB and <= 50 items a page, a no-change sync writes nothing, reads
-start no process and open no connection. The timings are measured, not asserted; CG_SCALE_REPORT=1 prints them.
+start no process and open no connection. The timings are measured, not asserted; CG_SCALE_REPORT=1 prints them, with
+the JSON values decoded and texts redacted by one read of each view (the same on every machine).
 Targets to compare against (design section 21): p95 read < 50 ms, no-change tick step < 100 ms, one-ticket
 sync < 200 ms."""
 import json
@@ -20,7 +21,7 @@ import unittest
 from contextlib import ExitStack
 from unittest import mock
 
-from chitragupta import common, extract, gitcmd, graphstore as gs, graphviews as gv, hosts, store, testruns
+from chitragupta import common, extract, gitcmd, graphmodel as gm, graphstore as gs, graphviews as gv, hosts, store, testruns
 from tests import graphfixture as fx
 from tests.support import write_config
 
@@ -139,6 +140,19 @@ class ScaleBase(fx.Workflows):
                         self.assertEqual(env["graph"]["state"], "ok")
                 out[view] = pcts(times)
         return out
+
+    def work(self, **args):
+        """What one read decodes and redacts, whatever the machine is doing."""
+        n = {"decoded": 0, "redacted": 0}
+
+        def counting(name, real):
+            def call(*a, **k):
+                n[name] += 1
+                return real(*a, **k)
+            return call
+        with mock.patch.object(json, "loads", counting("decoded", json.loads)),                 mock.patch.object(gv.cv, "redact", counting("redacted", gv.cv.redact)):
+            gv.read(args)
+        return "%(decoded)d JSON values decoded, %(redacted)d texts redacted" % n
 
     def machine(self):
         report("machine: %s; %s; %d CPUs; Python %s" % (platform.platform(), platform.processor() or "processor unknown",
@@ -311,7 +325,36 @@ class FixtureB(ScaleBase):
         report("fixture B (no CI): %s nodes; build %.0f ms, peak memory %.1f MiB; %d journal entries; %d pages within bounds"
                % (sum(counts.values()), ms(took), peak / 1048576.0, entries, pages))
         for view, (p50, p95) in timings.items():
-            report("fixture B (no CI): %-7s p50 %.1f ms, p95 %.1f ms over %d calls" % (view, p50, p95, CALLS))
+            report("fixture B (no CI): %-7s p50 %.1f ms, p95 %.1f ms over %d calls; %s" % (
+                view, p50, p95, CALLS, self.work(view=view, ticket=BIG, **({"requirement": "R1"} if view == "trace" else {}))))
+
+    def test_fixture_b_high_fanout_trace(self):
+        """One requirement linked to every commit of the large ticket."""
+        self.write(ci=False)
+        self.build()
+        con = gs.open_write()
+        try:
+            nodes, edges, statuses, source = gs.ticket_rows(con, BIG)
+            revision = next(n["attrs"]["revision"] for n in nodes if n["type"] == "requirement"
+                            and n["attrs"]["ordinal"] == 1)
+            edges = [{k: v for k, v in e.items() if k != "generation"} for e in edges]
+            edges += [gm.edge("IMPLEMENTED_BY", revision, n["id"], BIG, "declared", scope="fan-out")
+                      for n in nodes if n["type"] == "commit"]
+            gs.publish(con, BIG, {"nodes": nodes, "edges": edges, "statuses": statuses}, gs.load_history(BIG)[1],
+                       source["sig"], source["profile_generation"], common.now_iso(), coverage=source["coverage"])
+        finally:
+            con.close()
+        with self.no_side_effects():
+            times, args = [], {"view": "trace", "ticket": BIG, "requirement": "R1"}
+            for _ in range(CALLS):
+                t0 = time.perf_counter()
+                out = gv.read(args)
+                times.append(ms(time.perf_counter() - t0))
+                self.guarded(out, "items")
+        self.assertGreaterEqual(out["totals"]["commits"], BIG_COMMITS)
+        p50, p95 = pcts(times)
+        report("fixture B (no CI): trace of a requirement linked to %d commits p50 %.1f ms, p95 %.1f ms over %d calls; %s"
+               % (out["totals"]["commits"], p50, p95, CALLS, self.work(**args)))
 
     def test_summary_with_ci_runs_answers(self):
         self.write(ci=True)

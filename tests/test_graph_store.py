@@ -71,7 +71,7 @@ class Schema(StoreBase):
         self.assertEqual(names, {"meta", "sources", "nodes", "edges", "requirements"})
         indexes = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'index' "
                                              "AND name NOT LIKE 'sqlite%'")}
-        self.assertEqual(indexes, {"nodes_type", "edges_type", "edges_src", "edges_dst"})
+        self.assertEqual(indexes, {"nodes_type", "edges_type", "edges_src", "edges_dst"} | set(gs._INDEXES))
         self.assertEqual(gs.db_path(), os.path.join(self.home, ".worklog", "cache", "evidence-graph.sqlite"))
         m = gs.meta(con)
         self.assertEqual((m["schema"], m["builder"], m["generation"]), (str(gs.SCHEMA), str(gs.BUILDER), "0"))

@@ -163,7 +163,9 @@ see, and each task's own line is listed under it.
 
 Every read checks the ticket against your current profile first; a ticket outside it reads as "Not available". Tasks
 in repositories your profile no longer includes are left out entirely: their links, aliases, statuses, counts and
-next action. After a profile change the graph answers "rebuilding" until the next background run, and changes from
+next action. The filter runs before anything is counted, ordered or cut into pages. Page cursors are bound to the
+published content and, when something is left out, to what is visible: after a revocation or a new publication an old
+cursor asks you to reload the view instead of resuming in the wrong place. After a profile change the graph answers "rebuilding" until the next background run, and changes from
 before the change are "unavailable". Text from Jira, commits and PRs is shown as plain text: secrets are redacted and
 links, paths and control characters are removed.
 
@@ -171,6 +173,9 @@ links, paths and control characters are removed.
 
 - `<home>/.worklog/cache/evidence-graph.sqlite`: the index. It is derived; deleting it loses nothing. Five tables
   (nodes, edges, requirements, sources, meta). A change of its schema or of the builder's version rebuilds every ticket.
+  Two small read indexes over the rows that can count as ambiguous or stale (`nodes_flagged`, `edges_flagged`) are
+  added to an older file by the next sync, in one transaction and without a rebuild; until then reads give the same
+  answers, slower.
 - `<home>/data/graph/<KEY>.json`: per ticket, the requirement wording over time and a journal of what changed. This is
   the one file a rebuild cannot recreate. Bounds: at most 200 journal entries, 50 requirement snapshots, 100 items per
   list in one entry, 20,000 items in one state, and 4 MiB. Old journal entries and requirement occurrences are
@@ -212,9 +217,48 @@ After a profile change every index row is removed before anything is rebuilt, an
 until the next background run. The history files stay, but their earlier entries are not shown under the new
 profile.
 
+### If the index looks wrong
+
+The index can always be thrown away; the history files cannot. In this order:
+
+1. `cli graph status` says whether the index is built, how many tickets are behind and the last problem.
+2. `cli graph rebuild` replaces every row from the cached records and keeps the journal positions.
+3. If the file itself is damaged, the graph reads as *not built* and the next background run starts a new file.
+   Deleting `<home>/.worklog/cache/evidence-graph.sqlite` while nothing runs has the same effect. Leave
+   `<home>/data/graph/` alone.
+4. To check an answer against the slower path that loads the whole ticket before it filters and pages, set
+   `CHITRAGUPTA_GRAPH_READS=full` for that command (or for the dashboard process) and ask again. Both paths apply the
+   same access rules and give the same answer, cursors included; a difference is a bug worth reporting.
+
 ## Performance (measured)
 
-Current synthetic measurement, 2026-11-26: Windows 11 (10.0.26200), Intel64 Family 6 Model 170, 18 CPUs,
+A read's cost follows the page it returns, not the ticket. Measured 2026-12-25 on Windows 11 (10.0.26300), Intel64
+Family 6 Model 170, 18 CPUs, Python 3.13.15, with `CG_SCALE_REPORT=1 python -m unittest
+tests.test_graph_scale.FixtureB.test_fixture_b_reads_without_ci`: one ticket with 120 requirements, 1,500 commits
+and 3,302 nodes, 200 calls per view. The version before and this one ran one after the other, twice, while other test
+runs shared the machine; a third run of this version alone under the same load is the last column. The timings are
+therefore a range, not a promise; the work per read is the same on every machine.
+
+| View | Before, p50 / p95 | After, p50 / p95 | After, third run | Before: decoded / redacted | After: decoded / redacted |
+|---|---:|---:|---:|---:|---:|
+| `summary` | 196 / 221 ms; 274 / 307 ms | 32 / 40 ms; 26 / 32 ms | 25 / 37 ms | 13,490 / 721 | 271 / 60 |
+| `trace` (R1) | 605 / 779 ms; 706 / 815 ms | 36 / 43 ms; 31 / 37 ms | 39 / 59 ms | 13,489 / 10,900 | 212 / 151 |
+| `changes` | 249 / 297 ms; 187 / 242 ms | 26 / 32 ms; 19 / 24 ms | 31 / 41 ms | 13,489 / 361 | 215 / 7 |
+
+The design target is a p95 under 50 ms per view. Both matched runs of this version met it for every view; the third run's
+`trace` did not. What is left in a `trace` is mostly fixed: making the page's texts safe, checking the tasks' access
+and hashing the input files. Peak memory of a read (`tracemalloc`) went from 28-29 MiB to 1.3-4.6 MiB. A `trace` of a
+requirement linked to all 1,500 commits took 72 / 99 ms (674 / 711 ms before) and stays above the target. The first
+read in a new process took 59-126 ms (219-743 ms before). Small tickets (200 tickets, 14,520 nodes) stayed below 36 ms
+at p95.
+
+The background run was not the subject of this work: a complete no-change scan of 200 tickets takes 1.2-1.4 s
+(1.5-1.9 s before; target 100 ms, open), most of it in listing the ticket records again for each ticket. The index
+grew by 8 KiB.
+
+### Measurement of 2026-11-26
+
+Synthetic measurement, 2026-11-26: Windows 11 (10.0.26200), Intel64 Family 6 Model 170, 18 CPUs,
 Python 3.13.15. `CG_SCALE_REPORT=1 python -m unittest tests.test_graph_scale -v` passed all four tests in
 908.719 seconds. Fixture A has 200 tickets, 14,520 nodes; Fixture B has 120 requirements and 1,500 commits,
 with 4,502 nodes at the CI caps or 3,302 without CI. The 200 calls per view are in process and use an isolated
@@ -232,8 +276,8 @@ synthetic home. These are one-run observations; the design targets remain unmet 
 | Large-ticket build peak (`tracemalloc`) | — | 24.1 MiB with CI; 17.2 MiB without | — |
 | Large-ticket history, 200 entries | — | 742.8 KiB with CI | — |
 
-The 50-item and 64-KiB response caps held, including 36 pages for the large ticket. Large-ticket reads still
-materialize the ticket's graph for each page, so the read latency target is substantially missed. The background
+The 50-item and 64-KiB response caps held, including 36 pages for the large ticket. At that
+time a read materialized the ticket's whole graph for each page, so the read latency target was missed. The background
 run processes its first ticket even if opening or preparing the index takes two seconds. It checks the time budget before starting each subsequent ticket. A bounded run that
 stops before scanning all tickets writes its progress cursor; the no-write measurement above gave the complete
 scan a 30-second budget.
