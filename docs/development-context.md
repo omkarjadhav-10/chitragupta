@@ -228,3 +228,13 @@ status and assignee; `parse_moment` also reads the server's `YYYY-MM-DD HH:MM:SS
 before it publishes. `select_keys` keeps the caller's order under the 40-key cap. The version-1 fields are a
 conservative view for `worklogattr.Evidence` (`legacy_issue`), kept until that reader uses `jiraevidence.load`. Tests:
 `tests/test_a02_jira_evidence.py`; the contract: [changes/A02.md](changes/A02.md).
+
+<!-- A04 --> Unreleased (PR links and observations): `prlink.py` is the one pure decision which ticket a PR is for (`resolve`
+over the source ref, the whole title, the configured prefixes and unlinked keys; `of_item` for stored rows, legacy
+included) and what its last sighting proves (`standing`, `approval`, `coverage`). `activity.collect_prs` numbers each good
+list (`prs.generation`) and stamps the rows it returns (`last_seen_at`, `observed_generation`, `approved_head`); rows it
+leaves out keep theirs, and `_verify_missing` reads at most `VERIFY_MAX` of them by branch in a later due read.
+`progress.Ctx.prs` folds the copies of several checkouts and `_pr_action` says "merge it" only from a current sighting.
+`activity.pr_evidence` gives the rows that prove you opened a PR, with a material revision that ignores fetch times,
+review, head and merge state. `worklogattr.PRIndex` still has its own link rule until it calls the mapper (A07).
+Tests: `tests/test_a04_pull_requests.py`.

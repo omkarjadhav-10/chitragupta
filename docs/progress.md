@@ -142,6 +142,23 @@ The status travels with the number: a partial or stale count is said as "at leas
 - The squash or rebase-merge commit of one of your merged PRs, whose head commit is already counted, is the same work and isn't counted again. When its head commits are gone, the squash commit is the one that counts.
 - PR diff totals are never added to commit line totals.
 
+### Which ticket a PR is for, and when its approval counts
+
+**The ticket.** One rule (`chitragupta/prlink.py`) reads the PR's source branch and its whole title, before the title is shortened for display. The target branch is never read.
+
+| The source branch and title | Link |
+|---|---|
+| name one ticket, once or repeated | *unique*: that ticket |
+| name two or more tickets, or a different one each | *ambiguous*: no ticket is chosen. The step on Today names the candidates |
+| name none, or only one you unlinked from the branch (`/cg:branch unlink`) | *unlinked* |
+| can't be read in full: an older record whose title was cut, no source branch, no configured prefix | *unknown* |
+
+Unlinking one of two named tickets doesn't confirm the other. An ambiguous PR still counts as a PR you raised.
+
+**Its state.** A PR list can be cut at the host's maximum page, or come back empty. So each stored PR keeps when it was last seen and by which read. A PR that a later read leaves out stays in the history with that earlier time, still counts on the day you opened it, and is shown as unverified. It is never taken as closed, and its old approval is never repeated as advice. If it was still open, a later hourly read asks for it by its source branch, for at most two branches per repository.
+
+"Merge it" needs all of these: the latest read worked, was less than 3 hours ago and returned the PR; the PR is open and not a draft; its author is your confirmed account; and the host reports it approved on the commit the approval was first seen on. When you push after an approval, the advice stops until a read sees the PR unapproved and then approved again. The PR list doesn't say which commit was reviewed, so a new approval given between two reads can't be told from the old one; the step then asks you to check on the Git host. Reviews from a Git host's MCP server come from a cache and never lead to "merge it".
+
 ## Personal records
 
 Records are computed over the imported history: most authored commits, PRs raised, PRs merged and tickets completed in a day (the last only with status history), and the **most active day**. That is the largest number of distinct activity events in one day: authored commits + PRs raised + PRs merged + tickets completed, shown with its breakdown. It is a count, not a weighted score.
@@ -157,7 +174,7 @@ There is no "most worked day". Tracked time comes from Claude Code activity and 
 - **Milestone messages** (`profile.celebrations`) are short factual sentences, for example "You opened 3 PRs today and merged 2. Your highest PR-opening day within imported history since 2026-09-01 was 4." The same evidence always gives the same text, so a refresh never repeats or inflates one. Animations follow `profile.animations` and the system's reduced-motion setting.
 - **Weekly wins** summarise the week deterministically, with no model call: merged PRs with links, PRs raised, completed tickets, commits and committed changes, records set, the day summaries already written at day close, and your notes. The Copy text passes the public redaction and contains no email or account id.
 - **Daily reflection** (`profile.reflection`): an optional note for what moved forward that commits don't show, such as investigation, design, reviews or helping a teammate. It is stored locally in `data/reflections/<YYYY-MM>.json`, never in the pushed `daily/` files, and always labelled self-reported.
-- **Next steps** (at most three) come first: setting up an unconfigured source, then recovering a failing one (named, with the step), then your own work: your open PRs with their recorded review state, and the release / UAT reminders and delivery alerts of tickets that are yours now. When a PR source is disconnected or wasn't read in the last 3 hours, a recorded approval becomes "was approved when last read …: check its current state", never "merge it". With nothing to do, the page says what it checked ("checked 12:00"), or that not every source is connected. A blocker is never inferred from inactivity. A day off (your workdays, leave and holidays) suggests nothing. There are no streaks.
+- **Next steps** (at most three) come first: setting up an unconfigured source, then recovering a failing one (named, with the step), then your own work: your open PRs with their recorded review state, and the release / UAT reminders and delivery alerts of tickets that are yours now. "Merge it" is said only for a PR the latest read returned as open and approved on the commit it has now; anything recorded earlier becomes "was approved when last read …: check its current state" ([below](#which-ticket-a-pr-is-for-and-when-its-approval-counts)). With nothing to do, the page says what it checked ("checked 12:00"), or that not every source is connected. A blocker is never inferred from inactivity. A day off (your workdays, leave and holidays) suggests nothing. There are no streaks.
 
 ## Where to see it
 
@@ -175,6 +192,7 @@ Identity, ledgers and reflections stay in the data home (`data/activity/`, `data
 
 - Tickets completed covers only the tickets the evening Jira check reads (those you worked on that day). Other days show unknown.
 - GitLab has no date filter on its author list. A full page of 100 merge requests is marked partial.
+- After an update, PRs recorded by an earlier version have no recorded read time. Their approvals show as unverified until the next hourly PR read.
 - A host whose PRs come only from its MCP server lists PRs per tracked branch, so it is partial. PRs found only through merge commits carry no author, so they are unavailable.
 - On Windows, Python has no time zone database unless the `tzdata` package is installed. Use this machine's zone (leave it empty) or a UTC offset such as `+05:30`. A zone name this machine can't resolve is refused with that explanation.
 - Progress, the monthly release view, overdue releases and reminders use the profile's zone and `day_starts_at`. The rest of the worklog (the daily note, the evening Jira worklog) still uses this machine's time zone; ticket completions read the evening files around the day, so a completion near midnight is counted on the right profile day, once.

@@ -17,6 +17,7 @@ from tests.test_profile import ME, Base, DstZone
 UTC = dt.timezone.utc
 NOW = dt.datetime(2026, 3, 10, 15, 0, tzinfo=UTC)  # a Tuesday
 JIRA = {"provider": "jira", "instance": "acme.atlassian.net", "id": "acct-1001", "login": ""}
+GITHUB = {"provider": "github", "instance": "github.com", "id": "1001", "login": "dev-example"}
 
 
 def commit(sha, when, added=1, deleted=0, role="author", coauthored=False, state="counted", **kw):
@@ -221,10 +222,31 @@ class Actions(Case):
                {"key": "ABC-1002", "ownership": {"current": False, "state": "reassigned", "reason": "reassigned"},
                 "reminders": [{"text": "someone else's release step"}], "alerts": [{"text": "not yours"}]}]
 
-    def test_open_prs_and_your_tickets_only(self):
+    def seen(self, p, **kw):
+        """The PR as a read ten minutes ago (generation 1) recorded it: when, by which list, on which commit."""
+        at = (NOW - dt.timedelta(minutes=10)).isoformat(timespec="seconds")
+        return dict(p, by=["github", "github.com", "1001"], last_seen_at=at, observed_generation=1, review_observed=True,
+                    head="1" * 40, approved_head="1" * 40 if p["review"] == "approved" else "", **kw)
+
+    def test_a_row_without_a_recorded_sighting_never_says_merge_it(self):
         from chitragupta import progress
-        self.ledger([], [pr(1, "2026-03-02T10:00:00Z", review="approved"), pr(2, "2026-03-01T10:00:00Z", state="draft",
-                                                                              draft=True)])
+        self.ledger([], [pr(1, "2026-03-02T10:00:00Z", review="approved")])  # as an earlier version stored it
+        with mock.patch.object(progress.Ctx, "tickets", lambda self: []):
+            act = next(a for a in progress.next_actions(self.ctx())["actions"] if a["kind"] not in ("setup", "recover"))
+        self.assertEqual((act["kind"], act["stale"], act["ticket"]), ("check", True, "ABC-1001"))
+        self.assertIn("was approved when last read (time not recorded)", act["text"])
+        self.assertIn("verification is pending", act["text"])
+        self.assertNotIn("merge it", act["text"])
+
+    def test_open_prs_and_your_tickets_only(self):
+        from chitragupta import activity, common, gitcmd, progress
+        self.config(profile={"timezone": "+00:00", "tracking_start": "2026-03-01", "accounts": [JIRA, GITHUB]})
+        self.ledger([], [self.seen(pr(1, "2026-03-02T10:00:00Z", review="approved")),
+                         self.seen(pr(2, "2026-03-01T10:00:00Z", state="draft", draft=True))])
+        path = activity.ledger_path(gitcmd.repo_key(self.repo))
+        led = common.read_json(path)
+        led["prs"]["generation"] = 1
+        common.write_json(path, led)
         with mock.patch.object(progress.Ctx, "tickets", lambda self: Actions.TICKETS):
             na = progress.next_actions(self.ctx())
         texts = [a["text"] for a in na["actions"]]
