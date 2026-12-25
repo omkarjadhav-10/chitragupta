@@ -293,7 +293,7 @@ class PreSendRead(Base):
 
     def setUp(self):
         super().setUp()
-        from chitragupta import common, jiraworklog, mcpjobs, profile, worklogattr
+        from chitragupta import common, jiraworklog, mcpjobs, worklogattr
         self.sent, self.reads = [], []
         self._saved = (jiraworklog.slack.state, jiraworklog.slack.send, mcpjobs.jira_evening,
                        mcpjobs.jira_worklog_tickets, jiraworklog.delivery_block)
@@ -308,8 +308,8 @@ class PreSendRead(Base):
             day = common.workday(now, cfg)
             reads = dict(old.get("reads") or {})
             reads[day] = int(reads.get(day) or 0) + 1
-            rec = dict(old, read_at=now.isoformat(timespec="seconds"), binding=profile.Policy(cfg).jira_binding(),
-                       reads=reads)
+            self.put_jira(dict(self.jira_rec, read_at=now.isoformat(timespec="seconds")))  # the same tickets, read now
+            rec = dict(common.read_json(worklogattr.tickets_path()), reads=reads)
             common.write_json(worklogattr.tickets_path(), rec)
             self.reads.append(now.strftime("%Y-%m-%d %H:%M"))
             calls = health.setdefault("mcp", {}).setdefault("calls", {})
