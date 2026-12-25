@@ -152,17 +152,45 @@ Rows are the ticket's commits, grouped by patch (a cherry-picked copy is the sam
 
 | Status | Meaning |
 |---|---|
-| ✓ in target | The commit is an ancestor of `<remote>/<target>`. |
+| ✓ in target | The commit is an ancestor of `<remote>/<target>`, and no revert there took it out for good. |
 | ✓ same change in target | Cherry-picked or rebased: a commit there has the same patch-id. |
-| ✓ via squash PR | The host reports a merged PR whose final head contained the change. The target contains its squash commit, directly or through a later merge, with no recorded revert. |
+| ✓ via squash PR | The host reports a merged PR whose final head contained the change. The target contains its squash commit, directly or through a later merge, with no revert still in effect. |
 | ⏳ PR open | An open PR into the target carries it. |
 | ✗ missing | No PR carries it, it was pushed after its PR merged, it isn't pushed, or the PR merged but hasn't been fetched yet. The reason is shown. |
-| ↩ reverted | A later commit in the target reverts it, or reverts its merge. |
-| ? check by hand | Only the message or a `cherry picked from` trailer matches: the patch changed, most likely while resolving a conflict. |
+| ↩ reverted | A later commit in the target reverts it, its squash or its merge, and nothing restored it. |
+| ? check by hand | Only the message or a `cherry picked from` trailer matches: the patch changed, most likely while resolving a conflict. Or a revert in the target may concern it and can't be tied to it with certainty. The cell says which. |
 
 A commit that names another ticket and not this one is left out. So is someone else's commit that doesn't name this ticket (for example, a release's other changes brought in by a merge). Patch-ids never change for a commit, so each one is computed once (`data/git/<repo>/patch-ids.json`).
 
 A shared release sync can squash several tickets into QA. The tracker checks up to 40 recent merged QA PRs recorded for other branches. It looks for the ticket commit in the final integration head and the squash commit in QA, using the bounded commit logs. A match counts as delivery evidence only. It does not add the shared PR to your own PR list. A later change outside that head still needs delivery.
+
+#### Reverts, and reverts of reverts
+
+A commit can be an ancestor of a target whose files no longer hold its change, so ancestry alone is not enough. The tracker reads each target's recent history once per refresh and follows the change through it, parents before children, never by date:
+
+- `This reverts commit <id>` removes what that commit did to the change: the commit itself, its squash commit or the merge that brought it. Reverting one commit of a merge or squash leaves the others.
+- Reverting the revert restores it. A second revert removes it again. A revert of something else changes nothing, even when the subjects are the same.
+- A later cherry-pick with the same patch brings the change back.
+- A merge follows git's own rule: the side that changed since the merge base wins. Merging a branch again after its merge was reverted therefore brings only its new commits.
+
+| Step | Files in the target | Normal merge | Squash merge |
+|---|---|---|---|
+| Merged | present | ✓ in target | ✓ via squash PR |
+| That merge reverted | gone | ↩ reverted | ↩ reverted |
+| That revert reverted | present | ✓ in target | ✓ via squash PR |
+
+The cell names the commits that decided it (`reverted by 1a2b3c4d5, then restored by 6e7f8a9b0`). The saved ticket keeps the whole path with full commit ids (`path`: introduced, merged, reverted, restored, review).
+
+The tracker says *? check by hand* instead of guessing when:
+
+- a revert gives only the subject, a short id that fits more than one commit, or an id the target doesn't hold
+- a revert was edited, so its patch isn't the exact opposite of what it names. The comparison ignores context lines and line numbers.
+- a commit message quotes several reverts
+- a merged PR's commit is no longer in the target (a force push)
+- the clone is shallow and the target's history stops short
+- the target gained more than 3,000 commits since your oldest tracked commit, the change came in before the ones read, and a revert may concern it
+
+Each verdict set records what it stands on in `evidence`: the version of these rules (`algo`), each target's tip and how far its history was read (`complete`, `limited`, `shallow`, `unavailable`), and `fetched_at`, the fetch those tips came from. `fetched_at` is empty when the last fetch failed or none ran. A failed fetch never renews an older answer. A fetch that moves nothing leaves the saved answer as it was. An unreadable history is read again on the next check.
 
 ### Alerts
 
@@ -174,12 +202,12 @@ Each alert is one plain sentence plus the commits it's about:
 - a branch created from a parent the strategy doesn't use (recorded parents only)
 - a PR into an unexpected base, with the commits from other work it would carry
 - commits not pushed
-- a commit that reached a target only with a changed patch
+- a commit that reached a target only with a changed patch, or whose revert there needs a look by hand
 - a PR open longer than `stale_pr_days`, or approved but not merged
 
 ## Refresh and fetch
 
-- **Every tick** (5 minutes), with no network: reflogs, branches, parents, links, PR merge commits, and delivery checks for tickets whose branches moved or that were active in the last 30 days. A linked ticket with a delivery gap, a lost commit, a changed patch or an only-copy alert stays eligible even after that window. A saved gap is checked again after a new fetch even if the branch tips match the previous check. Other unchanged branch and PR evidence reuses the saved result.
+- **Every tick** (5 minutes), with no network: reflogs, branches, parents, links, PR merge commits, and delivery checks for tickets whose branches moved or that were active in the last 30 days. A linked ticket with a delivery gap, a lost commit, a changed patch or an only-copy alert stays eligible even after that window. A saved gap is checked again after a new fetch even if the branch tips match the previous check. Other unchanged branch and PR evidence reuses the saved result. A ticket with a reverted commit, or one checked by older rules, also stays eligible after that window: it is checked again when a target moves, without causing a fetch.
 - **Fetch:**
   - By default, repositories with activity in the last 14 days or a linked ticket with one of those unresolved alerts qualify every 30 minutes and once in the 20 minutes before the 8 PM message. The same check uses the fetched branch tips. Once the alert clears, the usual activity window applies again.
   - The command is `git fetch --no-tags --no-auto-gc --no-auto-maintenance <remote>` with explicit refspecs, for the base branches and the active tickets' branches only. It never prunes.
@@ -253,6 +281,9 @@ The guard starts only for those commands, through the hooks' `if` filter. It rea
 ## Limits
 
 - **Squash merges** are recognised only with PR data from a host CLI (git-only mode can't tell a squash commit from any other).
+- **Edits without a revert commit** (deleting the code by hand, a merge that drops one side, a rollback commit whose message names nothing) are not recognised. The commit still reads ✓.
+- **Reverts by a host's button, squashed** ("Reverts acme/shop#5" with no commit id) read *? check by hand* when they quote the subject.
+- **Idle delivered work**: a ticket with no activity for 30 days and no open alert is not checked again, so a revert made after that shows only once you run `/cg:check <KEY>` or work on it.
 - **Conflict-resolved cherry-picks** have a different patch-id. They show as *? check by hand* (matched by message or `-x` trailer), never as ✓.
 - **Git-only mode** sees merged PRs only, through their merge commits: no open, draft or closed PRs, and no reviews.
 - **Inferred parents** (branches older than the reflog) are labelled and never judged.

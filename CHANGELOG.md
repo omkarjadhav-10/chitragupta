@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Isolate activity evidence across remote changes and preserve namesake repository PR coverage; separate namesake branch-cache writes.
 
 ### Changed
+- A05: The delivery check now follows reverts through the target's history. Reverting a normal merge shows its commits as reverted instead of in the target, and reverting that revert shows them as delivered again, for normal and squash merges. Reverting one of several commits affects only that one. A revert that can't be tied to a commit with certainty (subject only, ambiguous short id, edited by hand), a force-pushed target or a shallow clone reads "check by hand" with the reason. The background agent redoes verdicts saved by older rules once. Each target's history is read once per refresh.
 - Today rechecks saved delivery gaps after a fetch, expires old warnings and recognizes shared QA squash merges. A confirmed merge clears the warning even when the delivery button has focus.
 - Active tickets checks the signed-in Jira account each time you open the preview. It shows current statuses for unfinished assignments in your selected projects and hides the list if verification fails or newer Jira data contradicts it.
 - Today clears resolved delivery warnings after the tracker verifies the merge, even for older tickets or squash commits carried from release into QA. Live updates replace older reads in progress. Today offers a retry if it cannot load a saved change.

@@ -21,6 +21,7 @@ import re
 
 from . import branches as legacy
 from . import common
+from . import deliveryhistory
 from . import gitro
 from . import hosts
 from . import profile
@@ -204,6 +205,8 @@ class Repo:
         self.now = now or common.now()
         self._anc, self._mb, self._log = {}, {}, {}
         self.containment_errors = set()
+        self._hist, self._shallow = {}, None
+        self.undo_ids = {}   # deliveryhistory.verify's patch-ids, for this refresh
         self.refs = {}       # short name -> {sha, date, email, upstream, subject, kind: local|remote}
         self.load_refs()
 
@@ -335,6 +338,38 @@ class Repo:
                 cache[s] = got.get(s, "")  # "" = no patch (empty or merge): cached too
             self.data.touch("patch_ids")
         return {s: cache.get(s, "") for s in shas}
+
+    # ---- delivery history: one bounded read per target and refresh, whoever asks (deliveryhistory.py)
+    def shallow(self):
+        if self._shallow is None:
+            self._shallow = self.git(["rev-parse", "--is-shallow-repository"]).strip() == "true"
+        return self._shallow
+
+    def history_since(self):
+        """Just before the oldest own commit of any linked branch, so one read serves every ticket."""
+        if "since" not in self._hist:
+            dates = [d for d in (common.parse_ts(c.get("date")) for b in self.data.branches.values() if b.get("ticket")
+                                 for c in b.get("own") or []) if d]
+            self._hist["since"] = (min(dates or [self.now]) - _days(3)).isoformat()
+        return self._hist["since"]
+
+    def history(self, ref):
+        """The bounded history of a target, keyed by its tip in this refresh."""
+        tip = self.sha(ref)
+        if (ref, tip) not in self._hist:
+            self._hist[(ref, tip)] = deliveryhistory.read(self, [tip] if tip else [], self.history_since(),
+                                                          holds=lambda sha: self.is_ancestor(sha, tip))
+        return self._hist[(ref, tip)]
+
+    def pr_heads(self):
+        """The final heads of the newest merged PRs, read together: what a squash of one of them carried."""
+        if "heads" not in self._hist:
+            got = [p for p in self.data.prs.values() if p.get("state") == "merged" and p.get("merge_commit")
+                   and re.fullmatch(r"[0-9a-f]{40,64}", p.get("head_at_merge") or "")]
+            got.sort(key=lambda p: p.get("merged_at") or "", reverse=True)
+            tips = list(dict.fromkeys(p["head_at_merge"] for p in got))[:deliveryhistory.MAX_HEADS]
+            self._hist["heads"] = deliveryhistory.read(self, tips, self.history_since())
+        return self._hist["heads"]
 
     # ---- bases
     def base_refs(self, role):
@@ -492,7 +527,7 @@ class Tracker:
         meta["identity"] = identity
         data.touch("meta")
         pending = self.pending_delivery(data)
-        self.delivery_due.update(pending)
+        self.delivery_due.update(pending | self.unsettled_delivery(data))
         if fetch:
             self.maybe_fetch(path, data, pending)
         # Snapshot the tips once, after fetching. The delivery signature and the
@@ -560,6 +595,19 @@ class Tracker:
                     for a in git.get("alerts") or []):
                 pending.add(key)
         return pending
+
+    def unsettled_delivery(self, data):
+        """Idle tickets whose saved verdict must follow the target: looked at again when a tip moves (delivery.sig_of),
+        without making the repo due for a fetch."""
+        from . import delivery
+        out = set()
+        linked = {b.get("ticket") for b in data.branches.values()} - {None}
+        for key in (linked.intersection(_known_tickets()) if linked else set()) - settings(self.cfg)["ignore_tickets"]:
+            git = self.store.ticket(key).get("git")
+            old = ((git.get("repos") if isinstance(git, dict) else None) or {}).get(data.name)
+            if isinstance(old, dict) and delivery.unsettled(old):
+                out.add(key)
+        return out
 
     def maybe_fetch(self, path, data, pending=None):
         conf = repo_conf(self.cfg, repo_key(path))
