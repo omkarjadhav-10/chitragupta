@@ -40,6 +40,7 @@ from . import timesheet  # noqa: E402
 from .redact import redact  # noqa: E402
 from .store import Store  # noqa: E402
 from .safety import paths  # noqa: E402
+from .safety.log import Blocked  # noqa: E402
 
 LOCK_STALE_S = 30 * 60
 TICK_BUDGET_S = 15 * 60  # one tick's model work (extraction, day close, MCP jobs) stops starting new work after this;
@@ -47,6 +48,7 @@ TICK_BUDGET_S = 15 * 60  # one tick's model work (extraction, day close, MCP job
 HARD_LIMIT_S = 20 * 60 - 90  # Task Scheduler and systemd stop a run at 20 minutes: an extraction call starts only when
 # its whole timeout still fits before this (hard_limited)
 INBOX_RETRIES = 3  # an inbox line that fails this often is given up (health jira_worklog.invalid_inbox)
+LOCK_RETRY_S = (0.01, 0.02, 0.04, 0.08, 0.1)  # waits while Windows refuses a lock file it is still deleting
 LOCK_WAIT_S = 300  # how long CLI commands that change state wait for a running tick
 LOCK_POLL_S = 10
 LOOP_INTERVAL_S = 300
@@ -56,6 +58,11 @@ time_params = timesheet.time_params  # (turn tail, idle) minutes of the time mod
 
 # --------------------------------------------------------------------------- lock
 
+class LockUnavailable(OSError):
+    """A lock can't be taken because its folder or file can't be written, not because another run holds it. Waiting does
+    not help, so it is raised at once instead of being reported as busy."""
+
+
 class Lock:
     def __init__(self, name="agent.lock", stale_s=LOCK_STALE_S):
         self.stale_s = stale_s
@@ -63,8 +70,16 @@ class Lock:
         self.token = None  # ownership is the token in the file, not an open handle
 
     def acquire(self):
-        common.ensure_dir(os.path.dirname(self.path))
-        for _ in range(2):
+        """True when this run holds the lock now, False when another one does; LockUnavailable when it can't be written.
+        On Windows a file that is being deleted while anyone (another run's check, a virus scanner) still has it open
+        refuses to be created again for a moment: tried again for LOCK_RETRY_S, then busy if other files can be created
+        beside it."""
+        try:
+            common.ensure_dir(os.path.dirname(self.path))
+        except OSError as e:
+            raise self._unavailable(e) from e
+        refused = None
+        for wait in LOCK_RETRY_S + (0,):
             try:
                 token = "%d %s %s" % (os.getpid(), common.now_iso(), os.urandom(4).hex())
                 # O_EXCL claims the path. Close immediately so Windows can remove a stale lock.
@@ -72,14 +87,51 @@ class Lock:
                 self.token = token
                 return True
             except FileExistsError:
+                age = self._age()
+                if age is None or age <= self.stale_s:
+                    return False
                 try:
-                    if time.time() - os.path.getmtime(self.path) > self.stale_s:
-                        paths.delete(self.path)
-                        continue
-                except OSError:
-                    pass
-                return False
-        return False
+                    paths.delete(self.path)
+                    refused = None
+                    continue  # the next try takes it
+                except FileNotFoundError:
+                    continue
+                except PermissionError as e:
+                    refused = e
+            except Blocked:
+                raise  # Chitragupta's own path rule, logged there
+            except PermissionError as e:
+                refused = e
+            except OSError as e:
+                raise self._unavailable(e) from e
+            time.sleep(wait)
+        if refused is None:
+            return False
+        age = self._age()
+        if (age is None or age <= self.stale_s) and self._folder_writable():
+            return False  # only this file is refused: another run is deleting or holding it
+        raise self._unavailable(refused) from refused
+
+    def _age(self):
+        """Seconds since the lock file was last touched, or None when there is none (any more)."""
+        try:
+            return time.time() - os.path.getmtime(self.path)
+        except OSError:
+            return None
+
+    def _folder_writable(self):
+        """Another file can be created beside the lock (and is removed again)."""
+        probe = "%s.probe-%s" % (self.path, os.urandom(4).hex())
+        try:
+            os.close(paths.create_exclusive(probe))
+        except OSError:
+            return False
+        _delete_soon(probe)
+        return True
+
+    def _unavailable(self, e):
+        return LockUnavailable("the lock file %s can't be written (%s): check its folder's permissions and free space"
+                               % (os.path.basename(self.path), e.strerror or e.__class__.__name__))
 
     def busy(self):
         """Advisory only. Never claim or remove a lock during a dashboard read."""
@@ -89,7 +141,8 @@ class Lock:
             return False
 
     def acquire_wait(self, wait_s=None, poll_s=None):
-        """acquire(), retrying for up to wait_s seconds (default LOCK_WAIT_S) while a tick holds the lock."""
+        """acquire(), retrying for up to wait_s seconds (default LOCK_WAIT_S) while a tick holds the lock. A lock that
+        can't be written raises LockUnavailable at once: there is nothing to wait for."""
         wait_s = LOCK_WAIT_S if wait_s is None else wait_s
         poll_s = LOCK_POLL_S if poll_s is None else poll_s
         deadline = time.time() + wait_s
@@ -121,15 +174,32 @@ class Lock:
             pass
 
     def release(self):
-        """Remove only the file still owned by this run, including after a stale-lock takeover."""
+        """Remove only the file still owned by this run, including after a stale-lock takeover. On Windows another run
+        reading the file at this moment refuses the delete: tried again briefly, or the lock would look held until it
+        is stale."""
         try:
-            if not self.held():
-                return
-            paths.delete(self.path)
-        except OSError:
-            pass
+            if self.held() and not _delete_soon(self.path, self.held):
+                common.log("agent", "%s could not be removed; it is taken over in %d minutes" % (
+                    os.path.basename(self.path), self.stale_s // 60))
         finally:
             self.token = None
+
+
+def _delete_soon(path, still=lambda: True):
+    """Delete `path`, again for LOCK_RETRY_S while it is refused and `still()`. -> it is gone (or no longer ours)."""
+    for wait in LOCK_RETRY_S + (0,):
+        try:
+            paths.delete(path)
+            return True
+        except FileNotFoundError:
+            return True
+        except Blocked:
+            return False
+        except OSError:
+            time.sleep(wait)
+            if not still():
+                return True
+    return False
 
 
 class LockLost(RuntimeError):
@@ -1737,6 +1807,8 @@ class Agent:
             out = self._timed(name, fn, *args, **kwargs)
             errs.pop(name, None)
             return out
+        except LockLost:  # another run owns the data now: the run ends here (cmd_tick writes nothing more)
+            raise
         except Exception:
             tb = traceback.format_exc()
             common.log("agent", "%s failed: %s" % (label, tb))
@@ -1861,9 +1933,15 @@ def cmd_tick(force=False):
         ticklog.record("skipped-upgrade")
         return 0  # an upgrade is in progress; hooks keep capturing, processing resumes afterwards
     lock = Lock()
-    if not lock.acquire():
-        ticklog.record("skipped-busy")  # another run holds the lock (and health.json): recorded only here
-        return 0
+    try:
+        if not lock.acquire():
+            ticklog.record("skipped-busy")  # another run holds the lock (and health.json): recorded only here
+            return 0
+    except LockUnavailable as e:  # nobody holds it: not "busy", which the next run would settle by itself
+        ticklog.record("lock-unavailable")
+        common.log("agent", "tick not run: %s" % e)
+        print("tick not run: %s" % e, file=sys.stderr)
+        return 1
     agent = None
     outcome = "error"
     try:
@@ -1900,8 +1978,11 @@ def cmd_branch_check(key=None, wait_s=None):
     check now (under the agent lock). -> {"tickets": [...], "repos": [...], "fetched": [repos actually fetched],
     "applied": inbox lines applied} or {"skipped": why}."""
     lock = Lock()
-    if not lock.acquire_wait(LOCK_WAIT_S if wait_s is None else wait_s):
-        return {"skipped": "the background agent is busy; try again in a few minutes"}
+    try:
+        if not lock.acquire_wait(LOCK_WAIT_S if wait_s is None else wait_s):
+            return {"skipped": "the background agent is busy; try again in a few minutes"}
+    except LockUnavailable as e:
+        return {"skipped": str(e)}
     agent = None
     try:
         agent = Agent(force=True)
@@ -2028,6 +2109,7 @@ def cmd_worklog(cmd, args):
     a = None
     try:
         a = Agent(force=True)
+        a.lock = lock
         if cmd == "worklog-send":
             sh = a.jwl.run_day(pos[0], "correction" if "--correction" in args else "resend")
             print(json.dumps({k: sh.get(k) for k in ("status", "slack_ts", "last_error", "attempts")}, indent=1))
@@ -2063,6 +2145,10 @@ def cmd_worklog(cmd, args):
     except mcpjobs.JobError as e:
         print("skipped: %s" % e)
         return 3
+    except LockLost as e:
+        a = None  # another run owns the state now
+        print("stopped: %s" % e)
+        return 1
     finally:
         if a:
             save_state(a)
@@ -2109,6 +2195,15 @@ def cmd_loop(max_ticks=None, interval=None, sleep=time.sleep):
 
 
 def main(argv):
+    try:
+        return _main(argv)
+    except LockUnavailable as e:  # every command that takes a lock: a plain reason instead of a traceback
+        common.log("agent", "%s not run: %s" % (argv[0] if argv else "tick", e))
+        print("not run: %s" % e, file=sys.stderr)
+        return 1
+
+
+def _main(argv):
     cmd = argv[0] if argv else "tick"
     if cmd in ("worklog-show", "worklog-send", "slack-discover", "jira-card", "schema-card", "qa-trace", "link-map",
                "mcp-ensure"):

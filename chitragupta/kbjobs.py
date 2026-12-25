@@ -167,10 +167,20 @@ class KBJobs:
         t = common.parse_ts((self.h.get("probe") or {}).get(role))
         return not (t and (common.now() - t).total_seconds() < OFFLINE_PROBE_S)
 
+    def _stopped(self):
+        """Why this run may start no more jobs, else "": it was paused meanwhile, another run took its lock over, or its
+        time is used."""
+        lock = getattr(self.a, "lock", None)
+        if os.path.exists(common.wl("PAUSED")):
+            return "the recorder is paused"
+        if lock is not None and not lock.held():
+            return "another run took over"
+        return "this run's time is used" if getattr(self.a, "time_up", lambda: False)() else ""
+
     def _job(self, role, fn, *args, **kw):
-        """Run one job function when _may_run allows it. A job that tried (did work or recorded a skip) while the
-        server was known offline was that interval's probe."""
-        if not self._may_run(role):
+        """Run one job function when _may_run allows it and this run was not stopped (_stopped). A job that tried (did
+        work or recorded a skip) while the server was known offline was that interval's probe."""
+        if self._stopped() or not self._may_run(role):
             return 0
         down, before = self._down(role), (self.h.get("skip") or {}).get(role)
         r = fn(*args, **kw)
@@ -200,12 +210,14 @@ class KBJobs:
             return
         def left():  # re-read after every job: only runs that made an MCP call spend a unit
             return mcpjobs.budget_left(self.a.health, self.cfg, today)
+        from . import worklogattr
+        if mcpjobs.enabled(self.cfg, "jira") and worklogattr.active(self.cfg):
+            self.worklog_refresh(today, st, left)  # first: the evening message depends on it
+        # A due-only job that is less urgent than the worklog's own read and more than the enrichment below goes here
+        # (Home's assignments), as `if ... and left() > EVENING_RESERVE: self._job("jira", ...)`.
         if mcpjobs.enabled(self.cfg, "jira") and configstore.on(self.cfg, "mcp.jira.cards") and left() > EVENING_RESERVE:
             self._job("jira", lambda: self.jira_cards(today, limit=min(2, left() - EVENING_RESERVE)))
             self.jira_completion_batch(today, st, left)
-        from . import worklogattr
-        if mcpjobs.enabled(self.cfg, "jira") and worklogattr.active(self.cfg) and left() > EVENING_RESERVE:
-            self._job("jira", self.worklog_tickets, today, st)
         from . import release
         if mcpjobs.enabled(self.cfg, "jira") and release.enabled(self.cfg) and left() > EVENING_RESERVE:
             self._job("jira", lambda: self.release_jobs(st, limit=min(2, left() - EVENING_RESERVE)))
@@ -222,64 +234,67 @@ class KBJobs:
                     st["linkmap_day"] = today
 
     # ------------------------------------------------------------------ Jira-aware worklog attribution
-    def _latest_activity(self, today):
-        latest = None
-        for d in (today, (_dt.date.fromisoformat(today) - _dt.timedelta(days=1)).isoformat()):
-            dp = common.wl("raw", d)
-            for fn in os.listdir(dp) if os.path.isdir(dp) else []:
-                try:
-                    t = _dt.datetime.fromtimestamp(os.path.getmtime(os.path.join(dp, fn))).astimezone()
-                except OSError:
-                    continue
-                latest = t if latest is None or t > latest else latest
-        return latest
+    def _read_state(self, plan, state, **over):
+        """health.jira_worklog.jira_read: what the attribution read waits for, when it is next due, and the last good
+        one (worklogrefresh.status). Due work that the budget or an offline server holds back stays visible here."""
+        from . import worklogattr as W, worklogrefresh as R
+        row = dict(state=state, code=plan["code"], reason=plan["reason"], next_at=plan["next_at"],
+                   revision=plan["revision"])
+        row.update(over)
+        self.a.health.setdefault("jira_worklog", {})["jira_read"] = R.status(
+            plan["cursor"], common.read_json(W.tickets_path(), {}), **row)
 
-    def worklog_tickets(self, today, st, pre_send=False):
-        """The attribution read (mcpjobs.jira_worklog_tickets) when it is due: no read yet; a ticket of yours whose
-        changelog wasn't read yet (10 minutes after the last try); or work newer than the last read, at most every
-        attribution.refresh_minutes. At most attribution.reads_per_day a work day. `pre_send`: the read right before
-        the evening message is built (pre_send_read): the same due check, but outside refresh_minutes and
-        reads_per_day (it is not counted there). After a good read, a day already messaged whose pending time it
-        settled gets a corrected update (JiraWorklog.check_settled). -> jobs run (0 or 1)."""
-        from . import worklogattr as W
-        s = W.settings(self.cfg)
-        rec = common.read_json(W.tickets_path(), {}) or {}
-        rec = rec if isinstance(rec, dict) else {}
-        ws = st.get("worklog_tickets") if isinstance(st.get("worklog_tickets"), dict) else {}
-        pre = ws.get("pre_send") if isinstance(ws.get("pre_send"), dict) else {}
-        extra = int(pre.get(today) or 0)  # this work day's pre-send reads: not counted against reads_per_day
-        now = common.now()
-        if not pre_send and int((rec.get("reads") or {}).get(today) or 0) - extra >= s["reads_per_day"]:
-            return 0
-        issues = rec.get("issues") if isinstance(rec.get("issues"), dict) else {}
-        read_at = common.parse_ts(rec.get("read_at"))
-        no_history = any(r.get("match") and not r.get("history") for r in issues.values() if isinstance(r, dict))
-        latest = self._latest_activity(today)
-        if not (read_at is None or no_history or (latest and latest > read_at)):
-            return 0
-        last = common.parse_ts(ws.get("at"))
-        gap = 600 if (no_history and read_at) else s["refresh_minutes"] * 60
-        if not pre_send and last and (now - last).total_seconds() < gap:
-            return 0
-        keys = {k for k, r in issues.items() if isinstance(r, dict) and r.get("match")}
-        for d in (today, (_dt.date.fromisoformat(today) - _dt.timedelta(days=1)).isoformat()):
-            try:
-                keys |= set(self.a.jwl.attribution_tickets(d))
-            except Exception:  # noqa: the read still covers your tickets
-                common.log("agent", "attribution tickets of %s: %s" % (d, traceback.format_exc()))
-        st["worklog_tickets"] = {"at": now.isoformat(timespec="seconds")}
-        if extra:
-            st["worklog_tickets"]["pre_send"] = {today: extra}  # only this work day's count is kept
+    def worklog_refresh(self, today, st, left):
+        """The regular attribution read of a tick, when it is due and the budget beyond the evening's part allows it.
+        -> jobs run (0 or 1)."""
+        from . import worklogrefresh as R
         try:
-            mcpjobs.jira_worklog_tickets(self.cfg, self.a.health, sorted(keys))
+            plan = R.plan(self.a, today, st)
+        except Exception:  # noqa: the other jobs still run; the next tick decides again
+            common.log("agent", "attribution read could not be planned: " + traceback.format_exc())
+            self.a.health.setdefault("jira_worklog", {})["jira_read"] = {
+                "state": "failed", "code": "error", "reason": "it could not be planned; see agent.log"}
+            return 0
+        if not plan["due"]:
+            return self.worklog_tickets(today, st, plan=plan)
+        why = self._stopped() or ("only the evening's part of today's MCP budget is left" if left() <= EVENING_RESERVE
+                                  else "" if self._may_run("jira") else "the Jira server was not reachable")
+        if why:
+            self._read_state(plan, "blocked", reason="%s (%s)" % (why, plan["reason"]))
+            return 0
+        return self._job("jira", self.worklog_tickets, today, st, plan=plan)
+
+    def worklog_tickets(self, today, st, pre_send=False, plan=None):
+        """The attribution read (mcpjobs.jira_worklog_tickets) when worklogrefresh.plan says it is due, for the at most
+        40 tickets it picked. At most attribution.reads_per_day a work day. `pre_send`: the read right before the
+        evening message is built (pre_send_read): outside refresh_minutes and reads_per_day (it is not counted there).
+        What it asked for and the rotation are kept in `st["worklog_tickets"]`. After a good read, a day already
+        messaged whose pending time it settled gets a corrected update (JiraWorklog.check_settled). -> jobs run (0 or 1)."""
+        from . import jiraevidence, worklogrefresh as R
+        plan = plan or R.plan(self.a, today, st, pre_send)
+        if not plan["due"]:
+            self._read_state(plan, "blocked" if plan["code"] == "reads_used" else "waiting" if plan["code"] else "idle")
+            return 0
+        cur = plan["cursor"]
+        cur["at"] = common.now_iso()
+        extra = int((cur.get("pre_send") or {}).get(today) or 0)  # only this work day's counts are kept
+        cur["pre_send"] = {today: extra} if extra else {}
+        again = int((cur.get("retries") or {}).get(today) or 0) + (1 if plan["retry_only"] and not pre_send else 0)
+        cur["retries"] = {today: again} if again else {}
+        try:
+            rec = mcpjobs.jira_worklog_tickets(self.cfg, self.a.health, plan["keys"], priority=plan["priority"])
         except mcpjobs.JobError as ex:
             self._skipped("jira", ex)
+            self._read_state(plan, "failed", error=str(ex)[:200])
             return 0
         if pre_send:  # a good read (it counted in the record's reads): kept apart from reads_per_day
-            st["worklog_tickets"]["pre_send"] = {today: extra + 1}
+            cur["pre_send"] = {today: extra + 1}
+        rec = rec if isinstance(rec, dict) else {}
+        plan["cursor"] = R.cursor(st, rec, jiraevidence.load(self.cfg, rec), self.cfg)
+        self._read_state(plan, "read")
         try:
             self.a.jwl.check_settled()
-        except Exception:  # noqa: the read is saved; the next read checks again
+        except Exception:  # noqa: the read is saved; the next tick checks again
             common.log("agent", "settled-time check failed: " + traceback.format_exc())
         return 1
 
@@ -287,12 +302,11 @@ class KBJobs:
         """One attribution read right before the evening message is built (JiraWorklog.tick), when work is newer than
         the last read, so the message does not leave the afternoon "waiting for a Jira read". It is spent from the
         evening reserve (EVENING_RESERVE counts it), never against reads_per_day, and only while the reserve's other
-        units (the evening Jira facts call and its retry) stay free. Skipped when the tick's time budget is used: the
-        message goes out without it. -> jobs run (0 or 1)."""
+        units (the evening Jira facts call and its retry) stay free. Skipped when the tick's time budget is used, it was
+        paused or it lost its lock (_job): a message this run may still send then goes out without it.
+        -> jobs run (0 or 1)."""
         from . import worklogattr
         if common.env("NO_MCP_JOBS") or not mcpjobs.enabled(self.cfg, "jira") or not worklogattr.active(self.cfg):
-            return 0
-        if getattr(self.a, "time_up", lambda: False)():
             return 0
         today = common.workday(common.now(), self.cfg)
         keep = EVENING_RESERVE - 1 if configstore.on(self.cfg, "mcp.jira.evening") else 0  # the facts call and retry

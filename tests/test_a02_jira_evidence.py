@@ -636,8 +636,9 @@ class Scheduled(Reader):
         self.turn("s1", 10, 0, 30, BRANCH)
         got = []
 
-        def job(cfg, health, keys):
-            got.append(list(keys))
+        def job(cfg, health, keys, priority=()):
+            keys = [*priority, *keys]
+            got.append(keys)
             with patch.object(mcpjobs, "jira_worklog_tickets", real):
                 return self.read(keys, [issue(A)], [history(A)], isLast=False)
         st = {}
