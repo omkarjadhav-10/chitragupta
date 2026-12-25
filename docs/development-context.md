@@ -279,3 +279,12 @@ unchanged, else it loads the checkpoint. Reads never write it; `write_summaries(
 background run (each file read once, the writer lock only for a file that lacks something). Raise
 `workflowstore.SUMMARY` when `slim()` changes. Benchmark: `tests.test_companion_views.Scale`; work counts, invalidation
 and access: `tests/test_a09_planner_performance.py`. See [the change note](changes/A09.md).
+
+<!-- A11 --> Unreleased (worklog speed): `JiraWorklog.snapshot` is one request on one set of inputs: calendar, evidence and
+folder listings are read once in it, and `_decided` shares what a day makes of one folder's carried selection. Nothing decided
+outlives it. `worklogcache.py` stores a day's timeline (`_read_timeline`: turns and checkouts, before any ticket, evidence or
+calendar decision), used only when its raw files, the configuration, home, clock and reading code are the same by content.
+Whatever `_read_timeline` or `Agent.day_events` comes to read from elsewhere must join `worklogcache.key` or `load`. Only
+`jirapost.ensure_range` stores entries, never a view; `_reviewed` passes `stored=False`, so a post never stands on one.
+`scripts/bench_worklog.py` checks its drafts against `EXPECTED` (update it only with a rule change) and measures two checkouts
+with `--against`. Tests: `tests/test_a11_worklog_performance.py`; the contract: [changes/A11.md](changes/A11.md).
