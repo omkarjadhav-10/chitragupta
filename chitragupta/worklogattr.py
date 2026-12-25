@@ -13,8 +13,8 @@ Inputs
              (mcpjobs.jira_worklog_tickets): the tickets assigned to your confirmed Jira accounts in the configured
              statuses, plus the tickets observed in your work, each with its status and assignee at read time and
              their dated changelogs. Only the record bound to the Jira accounts and statuses configured now counts.
-  Git host   data/activity/<repo>.json (activity.collect_prs): PRs authored by your confirmed provider account,
-             rechecked when collected, with their creation time, source branch and title.
+  Git host   data/activity/<repo>.json (activity.collect_prs) through activity.pr_evidence: PRs authored by your confirmed
+             provider account, with their creation time and the one ticket each is for, or why none.
   controls   JiraWorklog.controls(day): checkouts and the tickets you named, with their instants and no minutes, also of
              turns that only moved between branches. worktimeline.steps gives the order everything applies in: a turn is
              decided in parts, and what you typed or picked counts once, at its time.
@@ -44,16 +44,21 @@ Rules (docs/worklog-planning.md, "Jira-aware attribution")
      active, a comparison, a checkout, a URL or pasted text never switches it, and a mention of the selected ticket
      follows these rules like any other turn; a plain mention stays pending until you confirm. Work you name on
      someone else's ticket without saying it is for yours stays pending.
-  3  Work you name on your Development Completed ticket, or do on its verified branch, counts only with a PR of yours
-     for that exact ticket (its source branch, or a title naming only it) opened the same workday; until a complete
-     read of your PRs shows one it is pending, and once the day is over and a complete later read of the repositories
-     where the ticket has branches or commits still shows none it is held. A partial read never proves there was no
-     PR; a repository without a Git host never holds the proof up (when none of yours has one, no PR can be shown and
-     the time is held once a read after the day finds that); one whose account isn't confirmed waits with the fix.
-  4  Status and assignment are taken at the time of the work, from dated history; work after the last Jira read, or
-     without history, is pending with a short reason and settled on a later refresh. A history read before stays
-     valid up to that read when a later changelog fails, and a ticket whose history is missing only holds up the
-     decisions that need it.
+  3  The ticket is chosen first, by rule 2; whether its time counts is decided once after that (Resolver._eligible) and
+     never changes the ticket. It counts with a PR of yours for that exact ticket (prlink: its source branch and title
+     name it and no other) opened the same workday: always for a Development Completed ticket (work you name on it, or
+     do on its verified branch), and for an In Development one too under the strict rule (worklogpolicy: pr_policy
+     authored_same_workday), where the PR must also be in a repository the ticket has work in. Until a complete read of
+     your PRs shows one it is pending, and once the day is over and a complete later read of the repositories where the
+     ticket has branches or commits still shows none it is held. A partial read never proves there was no PR; a
+     repository without a Git host never holds the proof up (when none of yours has one, no PR can be shown and the time
+     is held once a read after the day finds that); one whose account isn't confirmed waits with the fix.
+  4  Status and assignment are taken at the time of the work, from dated history (jiraevidence); work after the last
+     Jira read, or without history, is pending with a short reason and settled on a later refresh. Nothing counts before
+     the ticket was created. A history read before stays valid up to that read when a later changelog fails, and a ticket
+     whose history is missing only holds up the decisions that need it. A ticket you name, pick or work on the branch of
+     counts on its own verified history, also after an incomplete search; "your only In Development ticket" needs a
+     complete one.
   5  Each interval is allocated, held or pending; only allocated minutes reach a Jira entry. When attribution is on
      but cannot run (no confirmed Jira account), every interval is pending with that reason: the worklog never falls
      back to per-turn tickets or a padded day for Jira. Each row kept out carries a reason code: the closing note
@@ -411,7 +416,7 @@ class PRIndex:
         sig = profile.signature(cfg or {})
         prefixes = (cfg or {}).get("ticket_prefixes") or []
         self.by_ticket, self.near, self.branches = {}, {}, set()
-        self.locations = {}
+        self.locations, self._folders = {}, {}
         for path in pol.p["repos"]:
             self._location(path)
         self.reads = {}  # repository key -> (status, read time when complete else None, name)
@@ -553,7 +558,10 @@ class PRIndex:
         from . import activity, gittrack
         ids, vague = set(), False
         if where:
-            for folder in {activity.location_id(where), activity.location_id(gittrack.main_worktree(where) or where)}:
+            if where not in self._folders:
+                self._folders[where] = {activity.location_id(where),
+                                        activity.location_id(gittrack.main_worktree(where) or where)}
+            for folder in self._folders[where]:
                 ids |= {i for i, _ in self.aliases.get(folder, ()) if i}
         for alias in repos or ():
             got = {i for i, _ in self._idents([alias]) if i}
@@ -951,17 +959,15 @@ class Resolver:
 
     def _proof(self, ticket, where):
         """pr_proof for `ticket` on this day, once per ticket (with the strict rule, per repository worked in)."""
-        repos, strict = self._repos_of(ticket), self.policy["value"] != P.COMPLETED_ONLY
-        related = None
-        if strict and hasattr(self.prs, "related"):
-            k = ("*related*", ticket, where)
+        strict = self.policy["value"] != P.COMPLETED_ONLY and hasattr(self.prs, "related")
+        here = (ticket, where if strict else None)
+        if here not in self._proofs:
+            repos = self._repos_of(ticket)
+            k = (ticket, "related", self.prs.related(where, repos) if strict else None)
             if k not in self._proofs:
-                self._proofs[k] = self.prs.related(where, repos)
-            related = self._proofs[k]
-        k = (ticket, related)
-        if k not in self._proofs:
-            self._proofs[k] = pr_proof(self.cfg, ticket, self.day, index=self.prs, repos=repos, related=related)
-        return self._proofs[k]
+                self._proofs[k] = pr_proof(self.cfg, ticket, self.day, index=self.prs, repos=repos, related=k[2])
+            self._proofs[here] = self._proofs[k]
+        return self._proofs[here]
 
     def _eligible(self, row):
         """The one place a chosen ticket's time is let into a Jira entry or kept out (worklogpolicy). It changes the

@@ -242,5 +242,18 @@ list (`prs.generation`) and stamps the rows it returns (`last_seen_at`, `observe
 leaves out keep theirs, and `_verify_missing` reads at most `VERIFY_MAX` of them by branch in a later due read.
 `progress.Ctx.prs` folds the copies of several checkouts and `_pr_action` says "merge it" only from a current sighting.
 `activity.pr_evidence` gives the rows that prove you opened a PR, with a material revision that ignores fetch times,
-review, head and merge state. `worklogattr.PRIndex` still has its own link rule until it calls the mapper (A07).
-Tests: `tests/test_a04_pull_requests.py`.
+review, head and merge state. Tests: `tests/test_a04_pull_requests.py`.
+
+<!-- A07 --> Unreleased (eligibility): `worklogattr.Resolver` first chooses each part's ticket (`_chosen`, with the kind of
+status it was in), then `_eligible`, called only from `resolve`, applies the pull request rule once: it changes the state,
+reason and code, never the ticket, and leaves `proof` on the row. Never let a choice depend on whether a PR exists.
+`worklogpolicy.py` is pure: the setting `jira_worklog.attribution.pr_policy` and its safe reading (`effective`),
+`needs_pr`, and `day_match` / `day_edges` / `day_end` for this machine's clock against the profile's zone. Setup writes the
+strict value into a new profile only (`setup.new_profile`); `migrate._policy_step` writes `completed_only` and its marker
+in one locked write. `Evidence` reads `jiraevidence.load`: `state(key)` is decided by that ticket's own verified history,
+`covers` / `dev_tickets` by a complete search. `PRIndex` takes ownership, link and unlinks from `activity.pr_evidence`;
+`near` keeps the PRs that name a ticket and don't count, for the reason only. `jirapost.rules(cfg)` puts `RULES_V` and the
+policy into the review basis; `_without_estimates` keeps the estimate of a switched-off resolver out of the draft unless the
+rule is `completed_only`. Memos live on one resolver or index: never keep a decision across builds. Tests that need a
+Jira record write it with `tests.test_worklog_attribution.jira_record`; the old suites state `PR_POLICY = "completed_only"`,
+the strict ones are in `tests/test_a07_eligibility.py`. Contract: [changes/A07.md](changes/A07.md).
