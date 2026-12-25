@@ -49,6 +49,8 @@ POST_BUDGET_S = 8 * 60  # one typed command starts no job after this (the skill 
 _clock = time.monotonic  # the post's time budget; tests move it
 TOPUP_MIN = 5  # a follow-up entry needs at least this many minutes
 TIME_SPENT = re.compile(r"^(?:(\d{1,2})h)?\s*(?:(\d{1,3})m)?$")
+JIRA_SPENT = re.compile(r"(?:(\d{1,3})w)?\s*(?:(\d{1,2})d)?\s*(?:(\d{1,2})h)?\s*(?:(\d{1,3})m)?")
+DAY_H, WEEK_D = 8, 5  # Jira's own default time tracking: "1d" is 8 hours, "1w" 5 days
 HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 # what the privacy pass leaves where it masked a value (redact: digits as X, [GITHUB-TOKEN]-style placeholders, a query
 # or payload "kept locally"): a line with one is never a Jira comment
@@ -112,6 +114,19 @@ def parse_minutes(s):
     if not m or not (m.group(1) or m.group(2)):
         return None
     return int(m.group(1) or 0) * 60 + int(m.group(2) or 0)
+
+
+def _length_agrees(row, key, seconds):
+    """Does Jira's text in row[key] say `seconds`? Jira writes 8 hours as "1d" and 5 such days as "1w", but a site can
+    set other lengths: a text with days or weeks counts only beside Jira's own seconds, and only when they agree."""
+    minutes = parse_minutes(row[key])
+    if minutes is not None:
+        return minutes * 60 == seconds
+    m = JIRA_SPENT.fullmatch(str(row[key] or "").strip())
+    if not m or not any(m.groups()) or not any(k in row for k in ("time_spent_seconds", "timeSpentSeconds")):
+        return False
+    w, d, h, mins = (int(x or 0) for x in m.groups())
+    return (((w * WEEK_D + d) * DAY_H + h) * 60 + mins) * 60 == seconds
 
 
 def started(day, hhmm, cfg=None):
@@ -1568,10 +1583,8 @@ def _row_problem(w, row):
         if key in w and (_count(w[key]) is None or w[key] != row["seconds"]):
             return "a worklog has invalid or conflicting seconds"
     for key in ("time_spent", "timeSpent"):
-        if key in w:
-            minutes = parse_minutes(w[key])
-            if minutes is None or minutes * 60 != row["seconds"]:
-                return "a worklog has invalid or conflicting durations"
+        if key in w and not _length_agrees(w, key, row["seconds"]):
+            return "a worklog has invalid or conflicting durations"
     if row["seconds"] is None:
         return "a worklog has no time that can be read"
     if row["seconds"] <= 0:
@@ -1835,7 +1848,7 @@ def receipt_outcome(raw, args):
             if key in obj and (_count(obj[key]) != seconds):
                 return unknown
         for key in ("timeSpent", "time_spent"):
-            if key in obj and parse_minutes(obj[key]) != seconds // 60:
+            if key in obj and not _length_agrees(obj, key, seconds):
                 return unknown
     if not isinstance(nested, dict):
         # A direct Jira worklog must identify itself by its matching start and duration.
