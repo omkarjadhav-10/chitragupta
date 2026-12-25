@@ -1299,12 +1299,57 @@ def _instance(cfg, workflows):
     return configured[0] if len(configured) == 1 else ""
 
 
-def _workflow_records(key, tk, cfg, read=None):
+class Shared:
+    """What the tickets of one pass have in common, looked up once: the personal scope, the workflow checks, the
+    profile and configuration digests, and the repository and ledger files many tickets read. A ticket's own files
+    (its record, card and workflow heads) are never kept here.
+    It may only tell that a ticket is unchanged since its rows were built: a file that moves during the pass is found
+    by the next one. Whatever looks changed is checked again without it before anything is built or deleted."""
+
+    def __init__(self, cfg=None):
+        self.files = {}     # path -> `_stat`
+        self.repos = {}     # repository key -> (its record files, the folder its record names or None)
+        self.ledgers = {}   # folder -> its ledger paths
+        self.scope, self.ok, self.profile, self.config = {}, None, None, None
+        if cfg is not None:
+            from . import companionviews
+            from .dashboard import api
+            self.scope, self.ok = api.scope_index(cfg), companionviews.visibility(cfg)
+            self.profile, self.config = profile.signature(cfg), _config_digest(cfg)
+
+    def visible(self, key):
+        return bool((self.scope.get(key) or {}).get("visible"))
+
+    def stat(self, path, into=None):
+        if path not in self.files:
+            self.files[path] = _stat(path, into)
+        return self.files[path]
+
+    def repo(self, rkey):
+        if rkey not in self.repos:
+            body = []
+            self.stat(_git_file(rkey, "repo.json"), body)
+            try:
+                meta = json.loads(b"".join(body).decode("utf-8")) if body else {}
+            except ValueError:
+                meta = {}
+            self.repos[rkey] = ([_git_file(rkey, name) for name in GIT_FILES],
+                                str(meta["path"]) if isinstance(meta, dict) and meta.get("path") else None)
+        return self.repos[rkey]
+
+    def ledger_files(self, place):
+        if place not in self.ledgers:
+            self.ledgers[place] = _ledger_files([place])
+        return self.ledgers[place]
+
+
+def _workflow_records(key, tk, cfg, read=None, ok=None):
     """The ticket's workflows that pass `companion.authorize`'s checks, sorted by id. Anything missing, unreadable,
     waiting for recovery or not authorized is simply not part of the graph. `read`: a graph read's scope; what it
-    loaded and authorized for the same answer (`graphviews._authorized`) is not loaded and authorized again."""
+    loaded and authorized for the same answer (`graphviews._authorized`) is not loaded and authorized again. `ok`: the
+    checks of one pass (`Shared.ok`)."""
     from . import companionviews, workflowstore
-    known, out, ok = (read or {}).get("records") or {}, [], None
+    known, out = (read or {}).get("records") or {}, []
     for wid in sorted({str(w) for w in ((tk.get("workflows") or {}).get("ids") or [])}):
         try:
             rec = known[wid] if wid in known else workflowstore.load(wid)
@@ -1381,35 +1426,30 @@ def _config_digest(cfg):
     return digest({name: configstore.get(cfg or {}, name, None) for name in CONFIG_KEYS})
 
 
-def input_signature(key, cfg, read=None):
+def input_signature(key, cfg, read=None, shared=None):
     """What a ticket's graph depends on, as one digest: content and stat of every file the loader reads (ticket, card,
     visible workflow heads, `data/git/<repo>/{prs,branches,repo}.json`, activity ledgers), the authorized workflow
     ids, the profile signature, the store's SCHEMA and BUILDER and the configuration the builder reads. Not the
-    history file (this module's own output) and not the clock. `read`: see `_workflow_records`."""
+    history file (this module's own output) and not the clock. `read`: see `_workflow_records`. `shared`: a pass over
+    many tickets (`Shared`)."""
     from . import graphstore, store, workflowstore
     from .dashboard import api
     tk = api.read_json_cached(store.ticket_path(key), {})
     tk = tk if isinstance(tk, dict) else {}
-    records = _workflow_records(key, tk, cfg, read)
+    shared = shared or Shared()
+    records = _workflow_records(key, tk, cfg, read, shared.ok)
     names, places = _reads(tk, records)
-    files = [store.ticket_path(key), common.hp("data", "jira", key + ".json")]
-    files += [os.path.join(workflowstore.root(r["id"]), "head.json") for r in records]
-    seen = {}
-    for rkey in names:
-        files += [_git_file(rkey, name) for name in GIT_FILES]
-        path, body = _git_file(rkey, "repo.json"), []
-        seen[path] = _stat(path, body)
-        try:
-            meta = json.loads(b"".join(body).decode("utf-8")) if body else {}
-        except ValueError:
-            meta = {}
-        if isinstance(meta, dict) and meta.get("path"):
-            places.append(str(meta["path"]))
-    files += _ledger_files(places)
-    return digest({"files": [[path, seen[path] if path in seen else _stat(path)] for path in sorted(set(files))],
+    own = {store.ticket_path(key), common.hp("data", "jira", key + ".json")}
+    own |= {os.path.join(workflowstore.root(r["id"]), "head.json") for r in records}
+    repos = [shared.repo(rkey) for rkey in names]
+    files = {path for paths, _ in repos for path in paths}
+    for place in places + [folder for _, folder in repos if folder]:
+        files.update(shared.ledger_files(place))
+    return digest({"files": [[path, _stat(path) if path in own else shared.stat(path)] for path in sorted(own | files)],
                    "workflows": [r["id"] for r in records],
-                   "profile": read["generation"] if read else profile.signature(cfg),
-                   "schema": graphstore.SCHEMA, "builder": graphstore.BUILDER, "config": _config_digest(cfg)})[:32]
+                   "profile": read["generation"] if read else shared.profile or profile.signature(cfg),
+                   "schema": graphstore.SCHEMA, "builder": graphstore.BUILDER,
+                   "config": shared.config or _config_digest(cfg)})[:32]
 
 
 def load_inputs(key, cfg, history=None):

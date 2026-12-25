@@ -689,13 +689,11 @@ def recover(con, key, rebuild):
 def _behind(cfg, stored, profile_ok):
     """Visible tickets whose rows are missing or older than their inputs (reads only, as the sync's own check)."""
     from . import graphbuild
-    from .dashboard import api
-    scope = api.scope_index(cfg)
-    count = 0
+    shared, count = graphbuild.Shared(cfg), 0
     for key in _ticket_keys():
-        if not (scope.get(key) or {}).get("visible"):
+        if not shared.visible(key):
             continue
-        if not profile_ok or key not in stored or stored[key] != graphbuild.input_signature(key, cfg):
+        if not profile_ok or key not in stored or stored[key] != graphbuild.input_signature(key, cfg, shared=shared):
             count += 1
     return count
 
@@ -781,6 +779,15 @@ def _note(con, text):
             set_meta(con, last_error=text)
 
 
+def _settled(key, cfg, old_sig, shared):
+    """Nothing to do for a ticket nobody touched: hidden and not indexed, or its inputs are what its rows were built
+    from. A False only means `_one` has to look."""
+    from . import graphbuild
+    if not shared.visible(key):
+        return old_sig is None
+    return old_sig is not None and graphbuild.input_signature(key, cfg, shared=shared) == old_sig
+
+
 def _one(con, cfg, key, profile_generation, dirty, old_sig):
     """One ticket: → None (nothing to do), 'deleted', 'recovered', 'unchanged' (signature updated only) or 'built'."""
     from . import graphbuild
@@ -854,7 +861,7 @@ def sync(cfg, keys=None, limit=LIMIT, budget_s=BUDGET_S):
 
 
 def _sync_run(con, cfg, keys, limit, budget_s, began, report):
-    from . import profile
+    from . import graphbuild, profile
     try:
         generation = profile.signature(cfg)
         if meta(con).get("profile_generation") != generation:
@@ -864,7 +871,7 @@ def _sync_run(con, cfg, keys, limit, budget_s, began, report):
         first = sorted({str(k).upper() for k in keys or () if _KEY.match(str(k).upper())})
         everyone = sorted(set(_ticket_keys()) | set(stored) | set(first))
         cursor = meta(con).get("cursor") or ""
-        done, last = 0, ""
+        done, last, shared = 0, "", None
         for key in _order(everyone, first, cursor):
             # A slow index open or purge must not starve the first ticket on every tick.
             if done >= limit or budget_s <= 0 or (last and time.monotonic() - began >= budget_s):
@@ -872,6 +879,10 @@ def _sync_run(con, cfg, keys, limit, budget_s, began, report):
                 break
             last = key
             try:
+                if key not in first:
+                    shared = shared or graphbuild.Shared(cfg)
+                    if _settled(key, cfg, stored.get(key), shared):
+                        continue
                 outcome = _one(con, cfg, key, generation, key in first, stored.get(key))
             except Exception:   # one ticket never stops the others; the next run tries it again
                 common.log(CALLER, "evidence graph %s failed: %s" % (key, traceback.format_exc()))

@@ -252,9 +252,15 @@ requirement linked to all 1,500 commits took 72 / 99 ms (674 / 711 ms before) an
 read in a new process took 59-126 ms (219-743 ms before). Small tickets (200 tickets, 14,520 nodes) stayed below 36 ms
 at p95.
 
-The background run was not the subject of this work: a complete no-change scan of 200 tickets takes 1.2-1.4 s
-(1.5-1.9 s before; target 100 ms, open), most of it in listing the ticket records again for each ticket. The index
-grew by 8 KiB.
+The index grew by 8 KiB.
+
+The background run looks up once per pass what its tickets share: your personal scope, the task checks, the profile,
+and the hashes of repository and activity files. Each ticket's own record, card and tasks are still read for itself,
+and a ticket that looks changed goes through the full checks again before anything is built or deleted. Measured on
+2026-12-25 on the same machine while a test run shared it, with 200 tickets and five calls each: a complete scan with
+nothing changed took 115-167 ms (1.9-2.4 s before; target 100 ms), and a run that rebuilds one changed ticket
+190-266 ms, once 539 ms (1.9-4.3 s before; target 200 ms). A shared file that changes during a pass is picked up by
+the next one.
 
 ### Measurement of 2026-11-26
 
