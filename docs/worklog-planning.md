@@ -77,8 +77,10 @@ branch or title. Hooks stay offline and fast: they record nothing new.
      repository is named `in session:<id>`, as the note's ready line gives it. A pick written without `in` (what
      `/cg:log` writes outside a repository, and says so) applies to every context of the day but holds on no branch,
      so your own ticket's branch still decides in a worktree on it. A pick applies once, at its time: to the sessions
-     running in that context then and to later sessions there. A checkout in any of those sessions ends the hold
-     for the entire worktree. Returning to the old branch does not restore it. If your selected ticket leaves
+     running in that context then and to later sessions there. Two picks for the same folder and time that name
+     different tickets of yours wait for you. A checkout in any of those sessions ends the hold for the entire
+     worktree. It does so even when you did no work on the other branch. A failed switch or a listing is no checkout.
+     Returning to the old branch does not restore it. If your selected ticket leaves
      In Development, its minutes stay with it even when you selected it on an earlier workday. Development
      Completed follows rule 3. In another status, time is *held* on the ticket. Reassignment ends the pick.
    - **Your own ticket's branch.** The branch's ticket is your `/cg:branch link` for it, else the key in its name, else
@@ -144,8 +146,10 @@ branch or title. Hooks stay offline and fast: they record nothing new.
    A turn whose only tool calls check out, switch or list branches (`git checkout`, `switch`, `branch --list`,
    `status`, `fetch`) adds no minutes, and an open window with nothing happening is idle as before. Transcript events
    recovered after a restart that the hooks also captured are dropped, so they never add a second turn.
-5. *Moments inside a turn.* A turn that runs across a status or assignee change, past the last Jira read, or past your
-   `active:` pick is decided in parts, each by the state at that moment. Times before `day_starts_at` (a turn after
+5. *Moments inside a turn.* A turn that runs across a status or assignee change, past the last Jira read, past your
+   `active:` pick, or across a checkout after which it went on working is decided in parts, each by the state at that
+   moment. What you typed at its start counts once: a later pick or checkout is not undone by it. At one moment a
+   checkout comes first, then your prompt, then a pick for every folder, then a pick for this one. Times before `day_starts_at` (a turn after
    midnight, a pick or a `time:` start such as `00:10`) belong to the same work day.
 
 Each interval keeps a short reason ("ABC-1001 was active while ABC-1002 was inspected", "waiting for authored PR
