@@ -225,9 +225,16 @@ def read_lines(path, start, end=None):
             data = f.read() if end is None else f.read(max(0, end - start))
     except OSError:
         return [], start
+    evs, n = parse_lines(data, base)
+    return evs, start + n
+
+
+def parse_lines(data, base=0):
+    """The complete JSON lines of a raw file's bytes, tagged as read_lines does (`base`: lines before them).
+    -> (events, bytes up to the last complete line)."""
     cut = data.rfind(b"\n")
     if cut < 0:
-        return [], start
+        return [], 0
     evs = []
     for n, raw in enumerate(data[: cut + 1].split(b"\n")[:-1], base + 1):
         if not raw.strip():
@@ -239,7 +246,7 @@ def read_lines(path, start, end=None):
                 evs.append(ev)
         except ValueError:
             continue
-    return evs, start + cut + 1
+    return evs, cut + 1
 
 
 def raw_files():
@@ -475,10 +482,15 @@ def prev_day_seed(day, sid):
         size = os.path.getsize(path)
     except OSError:
         return []
+    return _seed(size, lambda start: _tail_events(path, start, size))
+
+
+def _seed(size, tail):
+    """prev_day_seed's search in a file of `size` bytes; tail(start) -> its events from that byte on."""
     n = 0
     while n < min(size, SEED_BYTES_MAX):
         n = min(size, SEED_BYTES_MAX, n * 4 if n else SEED_BLOCK)
-        evs = _tail_events(path, size - n, size)
+        evs = tail(size - n)
         first = next((i for i, e in enumerate(evs) if e.get("event") == "user-prompt"), None)
         if first is not None:
             return evs[first:]
@@ -493,6 +505,11 @@ def _tail_events(path, start, end):
             data = f.read(end - max(0, start - 1))
     except OSError:
         return []
+    return _tail_lines(data, start)
+
+
+def _tail_lines(data, start):
+    """_tail_events of bytes that begin one before `start` (or at it, when that is the file's first)."""
     if start > 0:  # begin after the first newline at or after start - 1: a line cut in half is never read
         cut = data.find(b"\n")
         data = data[cut + 1:] if cut >= 0 else b""
@@ -820,7 +837,6 @@ class Agent:
         whose folder is now ignored or out of scope are dropped; events from a now time-only folder keep only the
         timestamp and the ticket their prompt named (keep_time=False drops them too, for extraction and fallbacks).
         Rules only ever narrow what was written, so a removed marker simply lets the events back in."""
-        memo = self.__dict__.setdefault("_capture_memo", {})
         out, modes = [], {}  # modes: by folder as written, so a file's thousand events look one folder up once
         for ev in evs:
             where = ev.get("cwd") or ev.get("repo_root")
@@ -829,10 +845,7 @@ class Agent:
                     out.append(ev)
                 continue
             if where not in modes:
-                key = common.norm_path(where)
-                if key not in memo:
-                    memo[key] = common.capture_mode(where, self.cfg)
-                modes[where] = memo[key]
+                modes[where] = self.capture_rule(where)
             mode = modes[where]
             if mode == "full":
                 out.append(ev)
@@ -851,6 +864,14 @@ class Agent:
                 out.append(row)
         return out
 
+    def capture_rule(self, where):
+        """common.capture_mode of a folder, memoized for this run."""
+        memo = self.__dict__.setdefault("_capture_memo", {})
+        key = common.norm_path(where)
+        if key not in memo:
+            memo[key] = common.capture_mode(where, self.cfg)
+        return memo[key]
+
     def _learnable(self, path):
         memo = self.__dict__.setdefault("_learnable_memo", {})
         key = common.norm_path(path)
@@ -866,20 +887,29 @@ class Agent:
                 dd["carried_todos"] = carry.get("todos") or []
             self.state.pop("carry_todos", None)
 
-    def day_events(self, day):
+    def day_events(self, day, files=None, note=None):
         """The work day's captured raw events with their turn's ticket. Each session's previous work-day tail
-        (prev_day_seed) is attribution context only: a turn that crossed day_starts_at keeps its ticket."""
+        (prev_day_seed) is attribution context only: a turn that crossed day_starts_at keeps its ticket.
+        `files`: their content read already (worklogcache.raw). `note`: called with the raw events, before any rule."""
         evs, seed = [], []
-        dp = common.wl("raw", day)
-        try:
-            names = os.listdir(dp)
-        except OSError:
-            return evs
-        for fn in names:
-            if fn.endswith(".jsonl"):
-                e, _ = read_lines(os.path.join(dp, fn), 0)
-                evs += e
-                seed += prev_day_seed(day, fn[:-6])
+        if files is not None:
+            for fn, data in files["day"].items():
+                evs += parse_lines(data or b"")[0]
+                old = files["before"].get(fn) or b""
+                seed += _seed(len(old), lambda start, old=old: _tail_lines(old[max(0, start - 1):], start))
+        else:
+            dp = common.wl("raw", day)
+            try:
+                names = os.listdir(dp)
+            except OSError:
+                return evs
+            for fn in names:
+                if fn.endswith(".jsonl"):
+                    e, _ = read_lines(os.path.join(dp, fn), 0)
+                    evs += e
+                    seed += prev_day_seed(day, fn[:-6])
+        if note:
+            note(evs + seed)
         return attribute(self._captured(dedupe_recovered(evs)), self.prefixes, self.cfg,
                          seed=self._captured(dedupe_recovered(seed)))
 
@@ -1787,6 +1817,8 @@ class Agent:
         self.prune_tmp()
         from . import jiraworklog
         jiraworklog.prune_condense_cache(common.workday(common.now(), self.cfg))  # condensed lines keep 14 days
+        from . import worklogcache
+        worklogcache.prune(before=cutoff)  # a stored timeline never outlives its raw events
 
     @staticmethod
     def prune_tmp(max_age_s=2 * 86400):

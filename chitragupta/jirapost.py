@@ -172,10 +172,11 @@ def entry_hash(day, e):
     return _h(obj)
 
 
-def rehash(d):
+def rehash(d, cfg=None):
     """Recompute every hash from the content (never trusted from the file). The entries' order is the first parts in
-    their order, then the follow-up entries in theirs (the order a saved draft reads back in: see save)."""
-    cfg = {"day_starts_at": common.load_config().get("day_starts_at")} if d.get("entries") else {}
+    their order, then the follow-up entries in theirs (the order a saved draft reads back in: see save). `cfg`: the
+    configuration of the running request (default: as it is now)."""
+    cfg = {"day_starts_at": (cfg or common.load_config()).get("day_starts_at")} if d.get("entries") else {}
     ents = list(d.get("entries") or [])
     d["entries"] = [e for e in ents if _part(e) <= 1] + [e for e in ents if _part(e) > 1]
     for e in d.get("entries") or []:
@@ -449,8 +450,9 @@ def _legacy_rows(day, pv=None):
     return "preview", _rows_of(pv)
 
 
-def build(day, cfg, rows=None, source=None, info=None):
+def build(day, cfg, rows=None, source=None, info=None, led=None):
     """A new draft for `day` (not saved). rows: [{ticket, minutes, start "HH:MM", desc}] (default: source_info).
+    `led`: the posted ledger the running request read (load_ledger; default: read now).
     With attribution the draft also lists `held`: the time kept out of its entries and why (never hashed or posted).
     An entry whose evidence can't describe it gets an empty comment and `needs_comment` ("Add a description" in the
     review): it is never posted until you give it a comment."""
@@ -530,11 +532,11 @@ def build(day, cfg, rows=None, source=None, info=None):
         d["estimate_note"] = ("Jira-aware attribution is off (%s): these entries are the evening estimate, "
                               "stretched to the daily target, not measured time" % why)
     if info:
-        d["basis"] = _review_basis(day, entries, ledger_groups(day), info, cfg)
-    return rehash(d)
+        d["basis"] = _review_basis(day, entries, ledger_groups(day, led), info, cfg)
+    return rehash(d, cfg)
 
 
-def load(day):
+def load(day, cfg=None):
     """The saved draft of `day` (its follow-up entries merged back after the first parts), or None."""
     d = common.read_json(draft_path(day), None)
     if not isinstance(d, dict) or d.get("day") != day or not isinstance(d.get("entries"), list):
@@ -543,7 +545,7 @@ def load(day):
     if isinstance(fu, list):
         d["entries"] = d["entries"] + [e for e in fu if isinstance(e, dict)]
     try:
-        return rehash(d)
+        return rehash(d, cfg)
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -562,37 +564,38 @@ def _on_disk(d):
     return x
 
 
-def save(d):
-    common.write_json(draft_path(d["day"]), _on_disk(rehash(d)))
+def save(d, cfg=None):
+    common.write_json(draft_path(d["day"]), _on_disk(rehash(d, cfg)))
     return d
 
 
-def ensure(day, cfg, rebuild=False, pv=None, source=None):
+def ensure(day, cfg, rebuild=False, pv=None, source=None, led=None):
     """The saved draft of `day`, built (and saved) when there is none; `rebuild` builds it again from the worklog
     (the previous draft is kept as <day>.prev.json) and keeps your explicit edits and drops (reconcile). With Jira-aware
     attribution (mode on or blocked), a saved draft is reconciled with a fresh build every time: it can't keep entries
     the rules no longer allow, and when its postable entries change so does its hash. With attribution off it is
     reconciled when it may be out of date (_legacy_stale: built from a preview, for today, or older than the evening
     message, or reviewed under another scope or other worklogs of yours). `pv`: a preview of this day already built (no
-    second build); `source`: jira_source(cfg) when already read."""
+    second build); `source`: jira_source(cfg) when already read; `led`: load_ledger(), read after `pv` was built."""
     from . import worklogattr
-    old = load(day)
+    old = load(day, cfg)
     if old and not rebuild and not worklogattr.measured(cfg) and not _legacy_stale(day, old, cfg) and \
             B.token(old.get("basis")) == legacy_basis(day, old, cfg, source)["token"]:
         return old
     info = source_info(day, cfg, pv, source)
-    fresh = build(day, cfg, info=info)
-    new = reconcile(old or {"day": day, "entries": []}, fresh, info)
+    led = load_ledger() if led is None else led
+    fresh = build(day, cfg, info=info, led=led)
+    new = reconcile(old or {"day": day, "entries": []}, fresh, info, cfg, led)
     _note_scope(old, new)
     if old and not rebuild and new["hash"] == old["hash"]:
         keep = ("held", "rules", "blocked", "kept_edits", "estimate_note", "edits", "posted_notes", "source",
                 "lines_held_back", "jira_notes", "scope_change")
         if any(new.get(k) != old.get(k) for k in keep) or _basis(new) != _basis(old):
-            return save(new)  # only what was kept out (or what a post would record) changed: the same hash
+            return save(new, cfg)  # only what was kept out (or what a post would record) changed: the same hash
         return old
     if old:
         common.write_json(common.hp("data", "jira", "worklog-drafts", day + ".prev.json"), _on_disk(old))
-    return save(new)
+    return save(new, cfg)
 
 
 def _basis(d):
@@ -630,14 +633,17 @@ def _legacy_stale(day, old, cfg):
     return built is None or _dt.datetime.fromtimestamp(mt).astimezone() > built
 
 
-def ensure_range(days, cfg, rebuild=False):
+def ensure_range(days, cfg, rebuild=False, stored=True):
     """ensure() for each day of a range (/cg:worklog --from --to, the post): with Jira-aware attribution the fresh
-    previews come from one Agent (jiraworklog.previews), so the range reads its shared inputs once. -> [draft]."""
+    previews come from one Agent (jiraworklog.previews), so the range reads its shared inputs once. `stored`: use and
+    keep the timelines of unchanged days (worklogcache); the post passes False and reads every day from its raw files.
+    -> [draft]."""
     from . import jiraworklog
     from . import worklogattr
-    pvs = jiraworklog.previews(days) if worklogattr.measured(cfg) and len(days) > 1 else {}
+    pvs = jiraworklog.previews(days, stored=stored, keep=stored) if worklogattr.measured(cfg) else {}
     src = jira_source(cfg)
-    return [ensure(day, cfg, rebuild=rebuild, pv=pvs.get(day), source=src) for day in days]
+    led = load_ledger()  # once, after the previews: what was posted until now
+    return [ensure(day, cfg, rebuild=rebuild, pv=pvs.get(day), source=src, led=led) for day in days]
 
 
 FROZEN = ("posted", "skipped-duplicate", "pending", "unknown", "failed")  # statuses that may be in Jira
@@ -743,7 +749,7 @@ def _when(day, hhmm, cfg):
         return None
 
 
-def reconcile(old, fresh, info=None):
+def reconcile(old, fresh, info=None, cfg=None, led=None):
     """The saved draft `old` brought in line with a fresh build. Each ticket's minutes, start and comment come from
     the fresh build, except what you edited (`worklog edit`: your time, start or comment stays, marked edited); an
     entry you dropped stays dropped; an entry already posted (or whose post may have reached Jira: the ledger per
@@ -764,9 +770,9 @@ def reconcile(old, fresh, info=None):
     -> a new draft (hashes recomputed)."""
     info = info or {}
     day = fresh["day"]
-    groups = ledger_groups(day)
+    groups = ledger_groups(day, led)
     attributed = "rules" in fresh
-    cfg = common.load_config()
+    cfg = cfg or common.load_config()
     from . import profile
     pol = profile.Policy(cfg)
     old_entries = list(old.get("entries") or [])
@@ -855,7 +861,7 @@ def reconcile(old, fresh, info=None):
         d["kept_edits"] = kept
     if notes:
         d["posted_notes"] = notes
-    return rehash(d)
+    return rehash(d, cfg)
 
 
 def _review_basis(day, entries, groups, info, cfg):
@@ -1956,7 +1962,7 @@ def _reviewed(args, cfg):
         return None, ("this draft was reviewed before Chitragupta kept what a review counted: show it again with "
                       "/cg:worklog and review it before posting")
     if worklogattr.measured(cfg):  # the rules apply at post time too: a stale draft is brought in line first
-        drafts = ensure_range([d["day"] for d in drafts], cfg)
+        drafts = ensure_range([d["day"] for d in drafts], cfg, stored=False)  # from the sources, no stored timeline
     elif any(legacy_basis(d["day"], d, cfg, src)["token"] != d["basis"]["token"] for d in drafts):
         return None, ("your worklogs in Jira changed since you reviewed the draft: show it again with /cg:worklog and "
                       "review it before posting")
