@@ -452,12 +452,11 @@ class AC06StatusChangesAndRefresh(Pipeline):
         self.assertEqual(len(fj.posts), 1)
 
     def test_an_assignment_transfer(self):
-        from chitragupta import common
-        rec = common.read_json(common.hp("data", "jira", "_worklog", "tickets.json"))
+        rec = self.jira_rec
         rec["issues"][A] = {"status": "In Development", "status_id": "", "assignee_me": False, "history": True,
                             "status_history": [],
                             "assignee_history": [{"at": iso(D, 13, 0), "from_id": ME, "to_id": OTHER}]}
-        common.write_json(common.hp("data", "jira", "_worklog", "tickets.json"), rec)
+        self.put_jira(rec)
         self.turn("s2", 11, 0, 30, "feature/ABC-1001-validation", "Work on ABC-1001: the validation.")
         self.turn("s2", 15, 0, 30, "feature/ABC-1001-validation", "Continue ABC-1001.")
         self.prs([], status="partial")
@@ -469,10 +468,9 @@ class AC06StatusChangesAndRefresh(Pipeline):
 
 class AC06WorkdayCrossingMidnight(Pipeline):
     def test_after_midnight_is_the_same_workday_and_status_at_the_time_counts(self):
-        from chitragupta import common
         self.clock(NEXT, 7, 30)  # the work day (07:00 to 07:00) is over
-        common.write_json(common.hp("data", "jira", "_worklog", "tickets.json"), {
-            "v": 1, "read_at": iso(NEXT, 7, 10), "binding": ME, "complete": True, "error": None, "issues": {
+        self.put_jira({
+            "read_at": iso(NEXT, 7, 10), "error": None, "issues": {
                 A: {"status": "Development Completed", "status_id": "", "assignee_me": True, "history": True,
                     "assignee_history": [], "status_history": [
                         {"at": iso(D, 9, 0), "from": "To Do", "to": "In Development"},
@@ -525,6 +523,8 @@ class AC07UnconfirmedOrStale(Pipeline):
         self.assertEqual(r["results"], [])
         self.set_cfg(lambda c: c["profile"].update(accounts=[{"provider": "jira", "instance": "acme.test", "id": ME},
                                                              GH_ME]))
+        self.assertEqual(self.draft_minutes(self.draft()), {})  # a read made for no account proves nothing for you
+        self.jira({A: ("In Development", True, []), B: ("In Development", False, [])})
         self.assertEqual(self.draft_minutes(self.draft()), {A: 90})  # fresh evidence resolves it
 
     def test_stale_evidence_keeps_everything_pending(self):

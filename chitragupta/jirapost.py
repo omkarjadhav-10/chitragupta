@@ -221,17 +221,18 @@ def _rows_of(pv):
             for e in pv.get("entries") or []]
 
 
-def rules():
-    """The version of the rules a review is made under (worklogbalance.rule_version)."""
-    from . import worklogattr
-    return B.rule_version(attribution=worklogattr.RULES_V)
+def rules(cfg):
+    """The version of the rules a review is made under (worklogbalance.rule_version), the pull request rule in effect
+    included: another choice asks for a new review of every open draft and leaves what was posted alone."""
+    from . import worklogattr, worklogpolicy
+    return B.rule_version(attribution=worklogattr.RULES_V, pr_policy=worklogpolicy.effective(cfg)["value"] or "none")
 
 
 def scope(day, cfg, source=None):
     """What a review of `day` is made for, part by part (worklogbalance.scope_parts). `source`: the Jira server's
     identity when it was already resolved (a range reads Claude Code's definitions once)."""
     from . import worklogattr
-    return B.scope_parts(cfg, jira_source(cfg) if source is None else source, worklogattr.mode(cfg)[0], rules(),
+    return B.scope_parts(cfg, jira_source(cfg) if source is None else source, worklogattr.mode(cfg)[0], rules(cfg),
                          str(_bounds(day, cfg)[0].utcoffset()))
 
 
@@ -280,7 +281,24 @@ def source_info(day, cfg, pv=None, source=None):
         info["rows"] = _balanced(info, day, cfg)
         return info
     src, rows = _legacy_rows(day, pv)
-    return dict(_legacy_jira(day, cfg, source, src), source=src, rows=rows, held=[], attributed=False, mode=m, why=why)
+    rows, held = _without_estimates(rows, cfg)
+    return dict(_legacy_jira(day, cfg, source, src), source=src, rows=rows, held=held, attributed=False, mode=m, why=why)
+
+
+ESTIMATE = ("an estimate, not measured time: with Jira-aware attribution off, the pull request rule of your profile "
+            "can't be checked, so only your `time:` lines and leave go to Jira")
+
+
+def _without_estimates(rows, cfg):
+    """The rows with attribution off -> (rows, held). Unless the pull request rule is completed_only, the evening estimate
+    never becomes an entry while Jira is on (worklogpolicy.estimates_held): only what you logged yourself stays. With
+    the Jira MCP off nothing can be posted, and the estimate is shown as before."""
+    from . import worklogpolicy
+    if not mcpjobs.enabled(cfg or {}, "jira") or not worklogpolicy.estimates_held(cfg):
+        return rows, []
+    return [r for r in rows if r.get("manual")], [
+        {"state": "held", "ticket": r["ticket"], "minutes": int(r["minutes"]), "reason": ESTIMATE, "code": "estimate"}
+        for r in rows if not r.get("manual") and r.get("ticket") and int(r.get("minutes") or 0) > 0]
 
 
 def _legacy_jira(day, cfg, source=None, src=None):
@@ -424,7 +442,8 @@ def _legacy_rows(day, pv=None):
     sh = jiraworklog.load_sheet(day)
     if sh.get("entries"):
         return "evening message", [{"ticket": e.get("ticket"), "minutes": e.get("minutes"), "start": e.get("start_hhmm"),
-                                    "desc": e.get("desc"), "needs_description": bool(e.get("needs_description"))}
+                                    "desc": e.get("desc"), "needs_description": bool(e.get("needs_description")),
+                                    "manual": bool(e.get("manual"))}
                                    for e in sh["entries"]]
     pv = pv or jiraworklog.preview(day)
     return "preview", _rows_of(pv)
@@ -505,6 +524,8 @@ def build(day, cfg, rows=None, source=None, info=None):
         d.update(rules=RULES_V, held=held)
         if m == "blocked":
             d["blocked"] = why
+    elif any(h.get("code") == "estimate" for h in held):
+        d["estimate_note"] = "Jira-aware attribution is off (%s), so the evening estimate is not offered for Jira" % why
     elif m == "off" and why:  # attribution off by choice, or no Jira MCP: say these are estimates
         d["estimate_note"] = ("Jira-aware attribution is off (%s): these entries are the evening estimate, "
                               "stretched to the daily target, not measured time" % why)

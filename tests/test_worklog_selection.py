@@ -246,10 +246,8 @@ class MissingHistory(Selection):
     """attribution#7: one ticket without history doesn't block the others; a kept history holds up to its read."""
 
     def edit(self, key, **fields):
-        from chitragupta import common
-        rec = common.read_json(common.hp("data", "jira", "_worklog", "tickets.json"))
-        rec["issues"][key].update(fields)
-        common.write_json(common.hp("data", "jira", "_worklog", "tickets.json"), rec)
+        self.jira_rec["issues"][key].update(fields)
+        self.put_jira(self.jira_rec)
 
     def test_a_ticket_found_just_now_does_not_block_your_branch(self):
         self.jira({A: ("In Development", True, []), C: ("In Development", True, []),

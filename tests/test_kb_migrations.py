@@ -111,7 +111,7 @@ class StepTests(Isolated, unittest.TestCase):
         common.write_json(common.wl("config.json"), {"chitragupta_migrations": ["database-mcp-rename", "branch-tracking"]})
         migrate.KB_STEPS[:] = [("kb-test-ok", "tests.test_kb_migrations:step_ok")]
         dry = migrate.run(dry_run=True)
-        self.assertEqual(dry["applied"], ["inbox-counts", "kb-test-ok"])
+        self.assertEqual(dry["applied"], ["inbox-counts", "worklog-pr-policy", "kb-test-ok"])
         self.assertEqual(CALLS, [("ok", True)])
         self.assertEqual(common.read_json(common.hp("data", "x.json"), {}), {"v": 1})
         self.assertEqual(self.cfg()["chitragupta_migrations"], ["database-mcp-rename", "branch-tracking"])
