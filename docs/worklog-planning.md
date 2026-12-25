@@ -219,7 +219,7 @@ it needs the Jira MCP (`mcp.jira.enabled`).
 3. **Post.** Type the command yourself: `/cg:worklog-post 2026-12-01 3fa9c1d2e4b5` (or
    `/cg:worklog-post --from 2026-12-01 --to 2026-12-05 <hash>`). Telling Claude "ok, post it" does nothing: the safety
    guard accepts the post only in the turn of the command you typed, with exactly the arguments you typed. It refuses
-   when the draft changed since its hash was shown.
+   when the draft, or what its review counted ([below](#what-the-review-counted)), changed since its hash was shown.
 
 **What a post stands for.** With attribution on, an entry already posted stays exactly as it was sent, and the
 ledger also keeps what the rules measured for it then and the minutes of the day it stood for. A post stands for the
@@ -260,9 +260,49 @@ posted entries and the minutes they stood for, else right after the posted entry
 start). Your own time edits are cut too; the edit is kept as you gave it and counts again once that time is no longer
 in Jira, and `worklog edit` shows the draft as the post will see it.
 
+### What the review counted
+
+Besides its entries, the hash you type covers what the review stood on: its **scope** (the Jira server, your confirmed
+Jira accounts, your projects and included tickets, the worklog statuses, the work-day boundary and time zone, the
+attribution mode and the version of the rules) and, for each ticket in the draft, **the worklogs of yours in Jira that
+day** that Chitragupta did not add itself. The draft keeps both under `basis` (the scope as digests only). The entries'
+own hashes, and so the receipts in the ledger, are what they were.
+
+**Amount.** Your own worklogs on a ticket that day come off its measured time first, then off its `time:` lines, summed
+in seconds and rounded up once. A colleague's never count.
+
+**Start.** What is left starts at the ticket's first uncovered minute that has room for it: with an hour measured at
+10:00 and 30 minutes of yours at 10:00 in Jira, the draft offers 30 minutes at 10:30. Pieces of work less than
+`idle_minutes` apart are one block. When the rest lies in separate pieces around your worklogs, the entry is marked **set
+its start first** and is not posted until you say when it was (`/cg:worklog edit <day> <KEY> --start HH:MM`, with
+`--time` for less). When your worklogs lie outside the ticket's measured time, an entry whose time is scattered over the
+day keeps its earliest start, as entries always have. A start you set yourself stays; the draft says when it runs into a
+worklog of yours.
+
+**At the post.** Everything is read again under the agent lock, your approval included, and once more right before each
+add:
+
+- The scope changed (a project removed, another account, another Jira server): nothing is added, for any entry. Tickets
+  outside your projects also leave the draft, unless you included them in your profile.
+- Jira holds a worklog of yours that the review did not count, or one it counted is gone: that ticket's entries of that
+  day are not sent. The other tickets are.
+- A worklog that day has an author Chitragupta can't compare with your account (some Jira servers send only a display
+  name): the entry waits too, unless the evening read knows whose worklog it is.
+- An entry changed in another window meanwhile is not sent.
+
+A complete read is kept in `data/jira/_preflight/<day>.json` (your worklogs of that day only, and those without a
+comparable author, never a name). Until a newer evening read replaces it, the next `/cg:worklog` builds on it: the draft
+shows the remainder, says what is in Jira already, and gives a new hash to approve. With attribution off an entry is an
+estimate, so nothing is subtracted from it: the draft shows your worklog and the entry waits for a time or start of
+yours. A draft saved by an earlier version has no `basis`: show it once more before posting.
+
+Jira has no "add only if absent". A worklog someone adds in the seconds between the last read and the add is not seen,
+and both stay: the next review shows it.
+
 For each entry the post first reads the issue's existing worklogs: an entry already posted by Chitragupta
 (`data/jira/worklog-posted.json`, looked up by day, ticket and part, so neither a new comment nor a rebuild posts it
-again) or already in Jira with the same start and time is skipped (a colleague's worklog is never your duplicate).
+again) or already in Jira with the same start and time is skipped (a colleague's worklog is never your duplicate, and
+neither is one the review already took off the ticket's time).
 Every other entry is one Jira call that can add exactly that entry and nothing else. Only a read that is both
 readable and provably whole lets an entry through, and it decides that issue alone ([When the read is
 incomplete](#when-the-read-is-incomplete)). An entry without a comment is not
@@ -273,7 +313,7 @@ of adding it twice. When nothing was sent (the issue's worklogs couldn't be read
 started or made no call, or the safety guard stopped the call) the report says *not sent*: nothing reached Jira, the
 entry stays as editable as before, and retyping the command tries it again. Two posts at once run one after the other, so an entry is
 added once. The report says, per entry, *posted* (with the Jira worklog id), *skipped* (posted before, or already in
-Jira), *needs a description*, *unknown*, *not sent* or *failed* and why; retyping the command retries only the entries
+Jira), *needs a description*, *set its start*, *unknown*, *not sent* or *failed* and why; retyping the command retries only the entries
 not yet in Jira. A typed post counts with the other runs you ask for, apart from `mcp.daily_call_budget`, so it neither
 fails because the background budget is used up nor takes the 20:00 reserve. One command posts at most 30 entries:
 when a range has more, it is refused before anything is sent, and you post fewer days at a time. It also starts no

@@ -7,12 +7,16 @@ Draft  data/jira/worklog-drafts/<day>.json, built deterministically from the day
        entry is already in Jira gets a follow-up entry (`part` 2, 3 …, shown as KEY#2) for the time measured on it
        since; the time already in Jira is never offered again on any ticket (reconcile). Every entry carries a content
        hash over (day, issue_key, time_spent, started, comment, and part when it is 2 or more); the draft hash covers
-       its entries, and a range's hash covers its days' drafts. Hashes are always recomputed from the content, so any
-       edit, by `worklog edit` or by hand, changes them. Building, showing and editing a draft never call Jira.
+       its entries and its review basis (worklogbalance.review_basis: the scope it was made under and the worklogs of
+       yours it took off), and a range's hash covers its days' drafts. Hashes are always recomputed from the content, so
+       any edit, by `worklog edit` or by hand, changes them. Building, showing and editing a draft never call Jira.
 Post   only with the typed command's approval (safety.approval.consume), only when mcp.jira.worklog_post is true and
-       Jira is on, and only when the hash you typed is the draft's hash now. Then, under the agent lock: one read-only
-       job reads the issues' existing worklogs (jira_get_worklog); an entry already in the posted ledger, or already in
-       Jira (same start to the minute and the same time spent), is skipped; every other entry is one job of its own
+       Jira is on, and only when the hash you typed is the draft's hash now, all read under the agent lock. Then one
+       read-only job reads the issues' existing worklogs (jira_get_worklog); an entry already in the posted ledger, or
+       already in Jira (same start to the minute and the same time spent), is skipped; an entry whose review did not
+       count what Jira holds now is held, and the read is kept for the next review (data/jira/_preflight/<day>.json);
+       right before each add the configuration, the scope and the saved entry are read again; every other entry is one
+       job of its own
        (`mcpjobs.run(post_pin=…)`, guard profile jira-worklog-post): the post pin names exactly that entry's
        issue_key, time_spent, started and comment, and the guard allows nothing else. The returned worklog id goes to
        the ledger data/jira/worklog-posted.json, so an entry is never posted twice. The ledger is read per (day,
@@ -21,7 +25,6 @@ Post   only with the typed command's approval (safety.approval.consume), only wh
        runs at most MAX_POSTS post jobs.
 """
 import datetime as _dt
-import hashlib
 import json
 import os
 import re
@@ -32,6 +35,7 @@ from . import common
 from . import configstore
 from . import mcpjobs
 from . import timesheet as T
+from . import worklogbalance as B
 
 SETTING = "mcp.jira.worklog_post"
 POST_TOOL = "jira_add_worklog"
@@ -49,11 +53,18 @@ HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 # what the privacy pass leaves where it masked a value (redact: digits as X, [GITHUB-TOKEN]-style placeholders, a query
 # or payload "kept locally"): a line with one is never a Jira comment
 MASKED = re.compile(r"X{4,}|\[[A-Z][A-Z-]{2,}\]|kept locally\)")
+OUTSIDE = "%s isn't one of your profile's Jira projects (/cg:setup)"
 DONE_SCHEMA = {"type": "object", "properties": {"done": {"type": "boolean"}}, "required": ["done"],
                "additionalProperties": False}
 OFF = {"off": "posting worklogs to Jira is off (mcp.jira.worklog_post); turn it on with /cg:setup "
               "(`setup jira-worklog-post on`)",
        "jira-off": "the Jira MCP is off (mcp.jira.enabled)"}
+
+
+NEEDS_YOU = ("needs-description", "needs-timing")
+SCOPE_CHANGED = ("your Jira scope changed since you reviewed the draft (%s): nothing more is added; show it again with "
+                 "/cg:worklog and review it before posting")
+REVIEW = "; show the draft again with /cg:worklog and review it before posting"
 
 
 class DraftError(Exception):
@@ -110,9 +121,7 @@ def started(day, hhmm, cfg=None):
     return dt.strftime("%Y-%m-%dT%H:%M:%S.000%z")
 
 
-def _h(obj):
-    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-                          .encode("utf-8")).hexdigest()[:12]
+_h = B.digest
 
 
 def _part(x):
@@ -158,7 +167,11 @@ def rehash(d):
         e["time_spent"] = T.jira_dur(int(e["minutes"]))
         e["started"] = started(d["day"], e["start"], cfg)
         e["hash"] = entry_hash(d["day"], e)
-    d["hash"] = _h({"day": d["day"], "entries": [e["hash"] for e in d.get("entries") or []]})
+    whole = {"day": d["day"], "entries": [e["hash"] for e in d.get("entries") or []]}
+    tok = B.token(d.get("basis"))
+    if tok:  # what the review stood on is approved with the entries; an entry's own hash (its receipt) stays apart
+        d["basis"]["token"] = whole["basis"] = tok
+    d["hash"] = _h(whole)
     return d
 
 
@@ -193,12 +206,37 @@ def _rows_of(pv):
             for e in pv.get("entries") or []]
 
 
-def source_info(day, cfg, pv=None):
+def rules():
+    """The version of the rules a review is made under (worklogbalance.rule_version)."""
+    from . import worklogattr
+    return B.rule_version(attribution=worklogattr.RULES_V)
+
+
+def scope(day, cfg, source=None):
+    """What a review of `day` is made for, part by part (worklogbalance.scope_parts). `source`: the Jira server's
+    identity when it was already resolved (a range reads Claude Code's definitions once)."""
+    from . import worklogattr
+    return B.scope_parts(cfg, jira_source(cfg) if source is None else source, worklogattr.mode(cfg)[0], rules(),
+                         str(_bounds(day, cfg)[0].utcoffset()))
+
+
+def jira_source(cfg):
+    from . import jiraserver
+    return jiraserver.resolve(cfg).get("source") or ""
+
+
+def _bounds(day, cfg):
+    """[start, end) of the work day at this machine's own offset on each date: 23 or 25 hours when the clock moves."""
+    d, off = _dt.date.fromisoformat(day), common.day_offset(cfg or {})
+    return tuple((_dt.datetime.combine(x, _dt.time()) + off).astimezone() for x in (d, d + _dt.timedelta(days=1)))
+
+
+def source_info(day, cfg, pv=None, source=None):
     """{"source", "rows", "held", "attributed", "mode", "why"} for `day` (see source_rows). With attribution also
     "gross" (each ticket's minutes before your Jira time is taken off), "windows" (each ticket's allocated windows),
     "kept_out" (the windows of pending and held time), "jira_worklogs" (your worklogs in the evening facts) and
-    "jira_now" (_jira_now): what reconcile measures posted entries against. `pv`: a preview already built for this
-    day (jiraworklog.preview_view)."""
+    "jira_now" (_jira_view: the evening read, or a newer pre-flight's): what reconcile measures posted entries against.
+    `pv`: a preview already built for this day (jiraworklog.preview_view). "scope": see scope()."""
     from . import jiraworklog
     from . import worklogattr
     m, why = worklogattr.mode(cfg)
@@ -220,13 +258,124 @@ def source_info(day, cfg, pv=None):
                 if k:
                     gross[k] = gross.get(k, 0) + int(v or 0)
         rec = jiraworklog.evening_cache(day) if pv.get("facts") else {}
-        return {"source": "attributed worklog", "rows": _rows_of(pv), "attributed": True, "mode": m, "why": why,
+        info = {"source": "attributed worklog", "rows": _rows_of(pv), "attributed": True, "mode": m, "why": why,
                 "held": list(att.get("held") or []), "gross": gross, "windows": wins, "kept_out": kept_out,
-                "manual_windows": pv.get("manual_windows"),
-                "jira_worklogs": [w for w in ((rec.get("facts") or {}).get("worklogs") or []) if isinstance(w, dict)],
-                "jira_now": _jira_now(rec, cfg)}
-    source, rows = _legacy_rows(day, pv)
-    return {"source": source, "rows": rows, "held": [], "attributed": False, "mode": m, "why": why}
+                "manual_windows": pv.get("manual_windows"), "scope": scope(day, cfg, source)}
+        info.update(_jira_view(day, cfg, rec, info["scope"]))
+        info["rows"] = _balanced(info, day, cfg)
+        return info
+    src, rows = _legacy_rows(day, pv)
+    return dict(_legacy_jira(day, cfg, source, src), source=src, rows=rows, held=[], attributed=False, mode=m, why=why)
+
+
+def _legacy_jira(day, cfg, source=None, src=None):
+    """The Jira side of source_info with attribution off. "counted": your worklogs per ticket that the estimate has in
+    it already: those of the evening read the message (or the preview) took off the day's target."""
+    from . import jiraworklog
+    on = mcpjobs.enabled(cfg, "jira") and configstore.on(cfg, "mcp.jira.evening")
+    rec = jiraworklog.evening_cache(day) if on else {}
+    same = True
+    if src != "preview":
+        vs = jiraworklog.load_sheet(day).get("versions") or []
+        used = common.parse_ts(vs[-1].get("jira_facts_at")) if vs and isinstance(vs[-1], dict) else None
+        read = common.parse_ts(rec.get("fetched_at"))
+        same = bool(used and read and read <= used)
+    sc = scope(day, cfg, source)
+    return dict(_jira_view(day, cfg, rec, sc), scope=sc, counted=_jira_view(day, cfg, rec, None) if same else None)
+
+
+def _balanced(info, day, cfg):
+    """The preview's rows, with each ticket's minutes taken from what Jira holds now (_jira_view) when that is not what
+    the preview subtracted: a pre-flight newer than the evening read, or the same worklog listed twice."""
+    took = {}
+    for w in info["jira_worklogs"]:
+        k = common.ticket_key(w.get("ticket"))
+        took[k] = took.get(k, 0) + int(w.get("minutes") or 0)
+    rows = info["rows"]
+    for key, gross in (info["gross"] or {}).items():
+        mine = [r for r in _rows(key, info, day, cfg)[0] if r["today"] and r["mine"] is True]
+        used = B.minutes_of(B.unique(mine)[0])
+        if min(used, gross) == min(took.get(key, 0), gross):
+            continue
+        own = [r for r in rows if common.ticket_key(r["ticket"]) == key]
+        at = rows.index(own[0]) if own else len(rows)
+        first = _iso_wins(info["windows"].get(key))
+        new = B.deduct(own, max(0, gross - used))
+        for r in new:
+            r.setdefault("ticket", key)
+            r["start"] = r["start"] or (common.hhmm(first[0][0].astimezone()) if first else "")
+        rows = rows[:at] + new + [r for r in rows[at:] if common.ticket_key(r["ticket"]) != key]
+    return rows
+
+
+# --------------------------------------------------------------------------- what Jira holds, as last read
+
+def observed_path(day):
+    return common.hp("data", "jira", "_preflight", day + ".json")
+
+
+def _observed_scope(sc):
+    """A pre-flight read answers for one server, your accounts there and one work-day boundary."""
+    return _h([sc.get(k) for k in ("source", "accounts", "workday")])
+
+
+def _observed(day, sc):
+    """The complete pre-flight reads kept for `day` under the scope `sc`: {key: {"at", "rows"}} (keep_observed)."""
+    rec = common.read_json(observed_path(day), None)
+    if not isinstance(rec, dict) or rec.get("v") != 1 or rec.get("scope") != _observed_scope(sc) or \
+            not isinstance(rec.get("issues"), dict):
+        return {}
+    out = {}
+    for k, x in rec["issues"].items():
+        at = common.parse_ts(x.get("at")) if isinstance(x, dict) else None
+        rows = [{"id": str(r.get("id") or ""), "started": common.parse_ts(r.get("started")), "mine": r.get("mine"),
+                 "seconds": r.get("seconds")} for r in x.get("rows") or [] if isinstance(r, dict)] if at else []
+        if at and all(r["started"] and _count(r["seconds"]) is not None for r in rows):
+            out[k] = {"at": at, "rows": rows}
+    return out
+
+
+def keep_observed(day, sc, existing, cfg):
+    """Keep a post's complete reads for the next review of `day`: your worklogs of that day (and those whose author
+    can't be compared, without a name). A colleague's worklog is never kept."""
+    rec = common.read_json(observed_path(day), None)
+    if not isinstance(rec, dict) or rec.get("v") != 1 or rec.get("scope") != _observed_scope(sc) or \
+            not isinstance(rec.get("issues"), dict):
+        rec = {"v": 1, "day": day, "scope": _observed_scope(sc), "issues": {}}
+    lo, hi = _bounds(day, cfg)
+    known = known_authors(day, cfg)
+    for k, got in existing.items():
+        if got["coverage"] != COMPLETE:
+            continue
+        rows = [dict(r, mine=_author(k, r, known)) for r in got["rows"] if lo <= r["started"] < hi]
+        rec["issues"][k] = {"at": common.now_iso(), "rows": [
+            {"id": r["id"], "started": r["started"].isoformat(timespec="seconds"), "seconds": r["seconds"],
+             "mine": r["mine"]} for r in rows if r["mine"] is not False]}
+    common.write_json(observed_path(day), rec)
+
+
+def known_authors(day, cfg):
+    """{(key, worklog id): True | False} from the evening read, for an answer that names an author only by a display
+    name: the same worklog id is the same worklog."""
+    from . import jiraworklog
+    issues = _jira_now(jiraworklog.evening_cache(day), cfg)["issues"]
+    return {(k, r["id"]): r["mine"] for k, x in issues.items() for r in x["rows"] if r["id"] and r["mine"] is not None}
+
+
+def _author(key, r, known):
+    return known.get((key, r["id"])) if r["mine"] is None and r["id"] else r["mine"]
+
+
+def _jira_view(day, cfg, rec, sc):
+    """{"jira_worklogs", "jira_now"}: your worklogs as the evening read `rec` has them, and the raw rows per issue with
+    every issue a later pre-flight read completely (_observed) in its place."""
+    now = _jira_now(rec, cfg)
+    for k, ob in (_observed(day, sc) if sc else {}).items():
+        if now["fetched"] is None or ob["at"] >= now["fetched"] or (now["issues"] and k not in now["issues"]):
+            now["issues"][k] = {"complete": True, "at": ob["at"],
+                                "rows": [dict(r, minutes=int(round(r["seconds"] / 60))) for r in ob["rows"]]}
+    return {"jira_worklogs": [w for w in ((rec.get("facts") or {}).get("worklogs") or []) if isinstance(w, dict)],
+            "jira_now": now}
 
 
 def _jira_now(rec, cfg):
@@ -277,12 +426,17 @@ def build(day, cfg, rows=None, source=None, info=None):
         info = info or source_info(day, cfg)
         source, rows, held, attributed = info["source"], info["rows"], info["held"], info["attributed"]
         m, why = info.get("mode") or "off", info.get("why") or ""
+    from . import profile
+    pol = profile.Policy(cfg)
     first = T.settings(cfg).get("day_start") or "10:30"
-    by, order, lines_held = {}, [], 0
+    by, order, lines_held, outside = {}, [], 0, {}
     for r in rows or []:
         key = common.ticket_key(r.get("ticket"))
         mins = int(r.get("minutes") or 0)
         if not key or common.is_placeholder(key) or mins <= 0:
+            continue
+        if not B.in_scope(pol, key):
+            outside[key] = outside.get(key, 0) + mins
             continue
         if key not in by:
             by[key] = {"issue_key": key, "minutes": 0, "start": None, "at": None, "shown": None, "lines": [],
@@ -327,6 +481,10 @@ def build(day, cfg, rows=None, source=None, info=None):
         entries.append(x)
     d = {"day": day, "source": source or "given", "built_at": common.now_iso(), "entries": entries, "dropped": [],
          "lines_held_back": lines_held}
+    held = held + [{"state": "held", "ticket": k, "minutes": n, "reason": OUTSIDE % k.split("-")[0]}
+                   for k, n in outside.items()]
+    if held:
+        d["held"] = held
     if attributed:
         from .worklogattr import RULES_V
         d.update(rules=RULES_V, held=held)
@@ -335,6 +493,8 @@ def build(day, cfg, rows=None, source=None, info=None):
     elif m == "off" and why:  # attribution off by choice, or no Jira MCP: say these are estimates
         d["estimate_note"] = ("Jira-aware attribution is off (%s): these entries are the evening estimate, "
                               "stretched to the daily target, not measured time" % why)
+    if info:
+        d["basis"] = _review_basis(day, entries, ledger_groups(day), info, cfg)
     return rehash(d)
 
 
@@ -371,23 +531,26 @@ def save(d):
     return d
 
 
-def ensure(day, cfg, rebuild=False, pv=None):
+def ensure(day, cfg, rebuild=False, pv=None, source=None):
     """The saved draft of `day`, built (and saved) when there is none; `rebuild` builds it again from the worklog
     (the previous draft is kept as <day>.prev.json) and keeps your explicit edits and drops (reconcile). With Jira-aware
     attribution (mode on or blocked), a saved draft is reconciled with a fresh build every time: it can't keep entries
     the rules no longer allow, and when its postable entries change so does its hash. With attribution off it is
     reconciled when it may be out of date (_legacy_stale: built from a preview, for today, or older than the evening
-    message). `pv`: a preview of this day already built (no second build)."""
+    message, or reviewed under another scope or other worklogs of yours). `pv`: a preview of this day already built (no
+    second build); `source`: jira_source(cfg) when already read."""
     from . import worklogattr
     old = load(day)
-    if old and not rebuild and not worklogattr.measured(cfg) and not _legacy_stale(day, old, cfg):
+    if old and not rebuild and not worklogattr.measured(cfg) and not _legacy_stale(day, old, cfg) and \
+            B.token(old.get("basis")) == legacy_basis(day, old, cfg, source)["token"]:
         return old
-    info = source_info(day, cfg, pv)
+    info = source_info(day, cfg, pv, source)
     fresh = build(day, cfg, info=info)
     new = reconcile(old or {"day": day, "entries": []}, fresh, info)
+    _note_scope(old, new)
     if old and not rebuild and new["hash"] == old["hash"]:
         keep = ("held", "rules", "blocked", "kept_edits", "estimate_note", "edits", "posted_notes", "source",
-                "lines_held_back")
+                "lines_held_back", "jira_notes", "scope_change")
         if any(new.get(k) != old.get(k) for k in keep) or _basis(new) != _basis(old):
             return save(new)  # only what was kept out (or what a post would record) changed: the same hash
         return old
@@ -397,7 +560,24 @@ def ensure(day, cfg, rebuild=False, pv=None):
 
 
 def _basis(d):
-    return [(entry_id(e), [e.get(f) for f in BASIS]) for e in d.get("entries") or []]
+    return [(entry_id(e), [e.get(f) for f in BASIS + ("needs_timing",)]) for e in d.get("entries") or []]
+
+
+def _note_scope(old, new):
+    """Keep on the draft which earlier hashes a change of scope replaced ("scope_change", never hashed), so typing one
+    of them is answered with that reason."""
+    was = (old or {}).get("scope_change")
+    what = B.scope_changes(old["basis"]["scope"], new["basis"]["scope"]) if old and B.token(old.get("basis")) else []
+    if what:
+        new["scope_change"] = {"from": (list((was or {}).get("from") or []) + [old["hash"]])[-5:], "what": what}
+    elif was:
+        new["scope_change"] = was
+
+
+def legacy_basis(day, d, cfg, source=None):
+    """The review basis of the saved draft `d` as it would be now, with attribution off (no rebuild needed)."""
+    info = _legacy_jira(day, cfg, source, d.get("source"))
+    return _review_basis(day, d.get("entries") or [], ledger_groups(day), info, cfg)
 
 
 def _legacy_stale(day, old, cfg):
@@ -420,7 +600,8 @@ def ensure_range(days, cfg, rebuild=False):
     from . import jiraworklog
     from . import worklogattr
     pvs = jiraworklog.previews(days) if worklogattr.measured(cfg) and len(days) > 1 else {}
-    return [ensure(day, cfg, rebuild=rebuild, pv=pvs.get(day)) for day in days]
+    src = jira_source(cfg)
+    return [ensure(day, cfg, rebuild=rebuild, pv=pvs.get(day), source=src) for day in days]
 
 
 FROZEN = ("posted", "skipped-duplicate", "pending", "unknown", "failed")  # statuses that may be in Jira
@@ -542,12 +723,16 @@ def reconcile(old, fresh, info=None):
       `posted_notes` says so; time that left it for no other ticket is only noted;
     - each postable entry keeps what a post of it would stand for (BASIS), and the post records it.
     With attribution off a ticket gets one entry a day; time measured after it was posted is only noted.
+    Your own worklogs in Jira that no post of Chitragupta's made decide where a remainder starts (_place), and the
+    draft keeps them, with the scope, as its review basis (_review_basis).
     -> a new draft (hashes recomputed)."""
     info = info or {}
     day = fresh["day"]
     groups = ledger_groups(day)
     attributed = "rules" in fresh
-    cfg = {"day_starts_at": common.load_config().get("day_starts_at")}
+    cfg = common.load_config()
+    from . import profile
+    pol = profile.Policy(cfg)
     old_entries = list(old.get("entries") or [])
     old_by = {entry_id(e): e for e in old_entries}
     fresh_by = {e["issue_key"]: e for e in fresh.get("entries") or []}
@@ -581,6 +766,8 @@ def reconcile(old, fresh, info=None):
                     out.append(dict(o))
                 elif entry_id(key, p) not in dropped and g.get("started") and g.get("last_minutes"):
                     out.append(_from_ledger(key, p, g))  # not in the saved draft: as the ledger has it
+            if not B.in_scope(pol, key):
+                continue  # what is in Jira stays listed; nothing more is offered there
             if attributed and pk["sized"]:
                 t = _follow_up(day, key, max(pk["parts"]) + 1, f, pk, [old_by.get(entry_id(key, p)) for p in pk["parts"]],
                                gross, windows, edits, dropped, covered)
@@ -610,8 +797,10 @@ def reconcile(old, fresh, info=None):
         if ed:
             e["edited"] = sorted(ed)
         out.append(e)
+    cut = set()
     if attributed and posts:
-        _cap(out, posts, gross, fresh_by, groups, day, notes, windows, destinations, cfg, covered)
+        cut = _cap(out, posts, gross, fresh_by, groups, day, notes, windows, destinations, cfg, covered)
+    jira_notes = _place(out, old, groups, info, day, cfg, windows, covered, cut, attributed)
     for e in out:
         r = e.pop("_rules", None)
         if r is not None:
@@ -621,6 +810,9 @@ def reconcile(old, fresh, info=None):
     d.pop("edits", None)
     d.pop("kept_edits", None)
     d.pop("posted_notes", None)
+    d["basis"] = _review_basis(day, out, groups, info, cfg)
+    if jira_notes:
+        d["jira_notes"] = jira_notes
     if edits:
         d["edits"] = edits
     if kept:
@@ -628,6 +820,78 @@ def reconcile(old, fresh, info=None):
     if notes:
         d["posted_notes"] = notes
     return rehash(d)
+
+
+def _review_basis(day, entries, groups, info, cfg):
+    """worklogbalance.review_basis of a draft: its scope, and for each ticket in it your worklogs of that day that no
+    post of Chitragupta's made. A posted entry keeps its ticket in, so posting a draft never changes its hash."""
+    keys = sorted({e["issue_key"] for e in entries})
+    return B.review_basis(info.get("scope") or scope(day, cfg),
+                          {k: [r for r in _others(k, groups, info, day, cfg) if r["mine"]] for k in keys})
+
+
+def _place(out, old, groups, info, day, cfg, windows, covered, cut, attributed):
+    """Give each postable entry of a ticket with worklogs of your own in Jira a start outside them
+    (worklogbalance.place), unless you set its start; `needs_timing` when only you can say when its time was. With
+    attribution off the entry is an estimate nothing can be subtracted from: a worklog it doesn't have in it
+    (_legacy_jira's `counted`, or an earlier review's) asks for a time or start of yours.
+    -> the lines saying what is in Jira already."""
+    notes, seen, end = [], set(), _bounds(day, cfg)[1]
+    before = {entry_id(e): e for e in old.get("entries") or []}
+    for e in out:
+        key = e["issue_key"]
+        if frozen_entry(day, e, groups):
+            continue
+        rows = _others(key, groups, info, day, cfg)
+        mine, ed = [r for r in rows if r["mine"]], e.get("edited") or []
+        if key not in seen:
+            seen.add(key)
+            notes += _jira_lines(key, mine, [r for r in rows if not r["mine"]], attributed)
+        if not mine or "start" in ed or (not attributed and "time" in ed):
+            if mine and B.overlaps(_when(day, e["start"], cfg), e["minutes"], mine):
+                notes.append("%s: %s from %s, as you set it, runs into that time: check it before you post" % (
+                    entry_id(e), T.jira_dur(e["minutes"]), e["start"]))
+            continue
+        if not attributed:
+            o, known = before.get(entry_id(e)), []
+            if info.get("counted"):
+                known = B.signature(r for r in _others(key, groups, info["counted"], day, cfg) if r["mine"])
+            if o and B.token(old.get("basis")) and not o.get("needs_timing"):
+                known += [x for x in old["basis"]["rows"].get(key) or [] if x not in known]
+            if B.compare(known, mine)["new"]:
+                e["needs_timing"] = True
+            continue
+        loose = sum(int(r["minutes"]) for r in info.get("rows") or [] if common.ticket_key(r.get("ticket")) == key and
+                    r.get("manual") and r.get("start_known", True) is False)
+        at, sure = B.place(windows.get(key, []), mine, min(e["minutes"], e.get("_rules", e["minutes"])),
+                           _when(day, e["start"], cfg), covered if _part(e) > 1 or id(e) in cut else (), loose,
+                           T.time_params(cfg)[1])
+        e["start"] = common.hhmm(at.astimezone())
+        if not sure or at + _dt.timedelta(minutes=e["minutes"]) > end:
+            e["needs_timing"] = True
+    for key, gross in sorted((info.get("gross") or {}).items()):
+        if gross > 0 and key not in {e["issue_key"] for e in out}:
+            mine = [r for r in _others(key, groups, info, day, cfg) if r["mine"]]
+            if B.minutes_of(mine) >= gross:
+                notes.append("%s: all of its %s is in Jira already (%s)" % (key, T.jira_dur(gross), _spans(mine)))
+    return notes
+
+
+def _spans(rows):
+    return ", ".join("%s from %s" % (T.jira_dur(B.minutes_of([r])), common.hhmm(r["at"].astimezone())) for r in rows)
+
+
+def _jira_lines(key, mine, unknown, attributed):
+    out = []
+    if mine:
+        out.append("%s: %s of yours is in Jira already that day (%s)%s" % (
+            key, T.jira_dur(B.minutes_of(mine)), _spans(mine), "" if attributed else
+            ". Its entry is an estimate: check that it doesn't include that time"))
+    if unknown:
+        out.append("%s: Jira has %s that day by an author Chitragupta can't compare with your Jira account (%s). "
+                   "Nothing more is posted on this ticket until an evening Jira read says whose it is, or you add the rest in "
+                   "Jira yourself" % (key, T.jira_dur(B.minutes_of(unknown)), _spans(unknown)))
+    return out
 
 
 def _from_ledger(key, part, g):
@@ -839,46 +1103,14 @@ def _in_jira(key, groups, info, day, cfg):
     -> {"other": minutes of the rest (your own other worklogs that day), "parts": {part: its minutes in Jira now, or
     None when the facts can't say}}. A posted part none of whose worklogs is found counts 0 only when the issue's
     list is complete and has ids; an unresolved part is never read from the facts (it stays as it may be)."""
-    jn = info.get("jira_now") or {}
-    fetched, iss = jn.get("fetched"), (jn.get("issues") or {}).get(key)
-    if iss is not None:
-        lo, hi = common.day_bounds(day, cfg or {})
-        rows = [{"id": r.get("id") or "", "at": r.get("started"), "m": r["minutes"], "mine": r.get("mine") is not False,
-                 "today": r.get("mine") is True and r.get("started") is not None and lo <= r["started"] < hi}
-                for r in iss["rows"]]
-    else:
-        rows = [{"id": "", "at": common.parse_ts(w.get("started")), "m": int(w.get("minutes") or 0), "mine": True,
-                 "today": True} for w in info.get("jira_worklogs") or [] if common.ticket_key(w.get("ticket")) == key]
-    recs = []
-    for (k, p), g in sorted(groups.items()):
-        if k == key:
-            recs += [{"p": p, "state": g["state"], "st": common.parse_ts(r.get("started")), "m": _rec_minutes(r),
-                      "id": str(r.get("worklog_id") or ""), "at": common.parse_ts(r.get("at")),
-                      "posted": _confirmed(r), "row": None} for r in g.get("recs") or []]
-    claimed = set()
-
-    def fresh(rc):
-        return bool(fetched and rc["at"] and fetched >= rc["at"] + FACTS_LAG)
-
-    def same(rc, w, minutes):
-        return w["mine"] and rc["st"] and w["at"] and abs((rc["st"] - w["at"]).total_seconds()) < 60 and \
-            (not minutes or rc["m"] == w["m"])
-
-    for rc in recs:  # by worklog id (several records may name one worklog)
-        rc["row"] = next((i for i, w in enumerate(rows) if rc["id"] and w["id"] == rc["id"]), None)
-        if rc["row"] is not None:
-            claimed.add(rc["row"])
-    for minutes, ok in ((True, lambda rc: True), (False, lambda rc: rc["posted"] and fresh(rc))):
-        for rc in recs:
-            if rc["row"] is None and ok(rc):
-                rc["row"] = next((i for i, w in enumerate(rows) if i not in claimed and same(rc, w, minutes)), None)
-                if rc["row"] is not None:
-                    claimed.add(rc["row"])
+    rows, fetched, iss = _rows(key, info, day, cfg)
+    recs = _recs(key, groups)
+    claimed = _claim(recs, rows, fetched)
     parts = {}
     has_ids = bool(iss) and (not iss["rows"] or any(w["id"] for w in rows))
     for p in sorted({rc["p"] for rc in recs}):
         prs = [rc for rc in recs if rc["p"] == p]
-        if prs[0]["state"] != "posted" or not all(fresh(rc) for rc in prs):
+        if prs[0]["state"] != "posted" or not all(_fresh(rc, fetched) for rc in prs):
             parts[p] = None
             continue
         tot, seen = 0, set()
@@ -893,7 +1125,75 @@ def _in_jira(key, groups, info, day, cfg):
             seen.add(rc["row"])
             tot += rows[rc["row"]]["m"]
         parts[p] = tot
-    return {"other": sum(w["m"] for i, w in enumerate(rows) if i not in claimed and w["today"]), "parts": parts}
+    return {"other": B.minutes_of([w for i, w in enumerate(rows) if i not in claimed and w["today"] and
+                                   w["mine"] is True]), "parts": parts}
+
+
+def _rows(key, info, day, cfg):
+    """`key`'s worklogs as info["jira_now"] has them, else the evening facts' (yours only, no ids): ([worklogbalance's
+    row plus "started", "m" (rounded minutes) and "today"], when they were read, the issue's record or None)."""
+    jn = info.get("jira_now") or {}
+    iss = (jn.get("issues") or {}).get(key)
+    if iss is not None:
+        rows = [_as_row(r.get("id"), r.get("started"), r.get("seconds"), r["minutes"], r.get("mine"))
+                for r in iss["rows"]]
+    else:
+        rows = [_as_row("", common.parse_ts(w.get("started")), None, int(w.get("minutes") or 0), True)
+                for w in info.get("jira_worklogs") or [] if common.ticket_key(w.get("ticket")) == key]
+    return _today(rows, day, cfg), (iss or {}).get("at") or jn.get("fetched"), iss
+
+
+def _as_row(wid, at, seconds, minutes, mine):
+    return {"id": wid or "", "at": at, "started": at, "seconds": minutes * 60 if seconds is None else seconds,
+            "m": minutes, "mine": mine}
+
+
+def _today(rows, day, cfg):
+    lo, hi = _bounds(day, cfg)
+    for r in rows:
+        r["today"] = r["at"] is not None and lo <= r["at"] < hi
+    return rows
+
+
+def _recs(key, groups):
+    """`key`'s ledger records of the day, part by part, for _claim."""
+    return [{"p": p, "state": g["state"], "st": common.parse_ts(r.get("started")), "m": _rec_minutes(r), "row": None,
+             "id": str(r.get("worklog_id") or ""), "at": common.parse_ts(r.get("at")), "posted": _confirmed(r)}
+            for (k, p), g in sorted(groups.items()) if k == key for r in g.get("recs") or []]
+
+
+def _fresh(rc, fetched):
+    return bool(fetched and rc["at"] and fetched >= rc["at"] + FACTS_LAG)
+
+
+def _claim(recs, rows, fetched):
+    """Match Chitragupta's posts (`recs`: _recs; each gets its "row") to the worklogs they made, as _in_jira describes.
+    -> {row index: part}."""
+    claimed = {}
+
+    def same(rc, w, minutes):
+        return w["mine"] is not False and rc["st"] and w["at"] and abs((rc["st"] - w["at"]).total_seconds()) < 60 and \
+            (not minutes or rc["m"] == w["m"])
+
+    for rc in recs:  # by worklog id (several records may name one worklog)
+        rc["row"] = next((i for i, w in enumerate(rows) if rc["id"] and w["id"] == rc["id"]), None)
+        if rc["row"] is not None:
+            claimed[rc["row"]] = rc["p"]
+    for minutes, ok in ((True, lambda rc: True), (False, lambda rc: rc["posted"] and _fresh(rc, fetched))):
+        for rc in recs:
+            if rc["row"] is None and ok(rc):
+                rc["row"] = next((i for i, w in enumerate(rows) if i not in claimed and same(rc, w, minutes)), None)
+                if rc["row"] is not None:
+                    claimed[rc["row"]] = rc["p"]
+    return claimed
+
+
+def _others(key, groups, info, day, cfg):
+    """The worklogs on `key` that day that no post of Chitragupta's made: yours, and those whose author can't be
+    compared (mine None). A colleague's never count."""
+    rows, fetched, _ = _rows(key, info, day, cfg)
+    claimed = _claim(_recs(key, groups), rows, fetched)
+    return B.unique([r for i, r in enumerate(rows) if i not in claimed and r["today"] and r["mine"] is not False])[0]
 
 
 def _cap(out, posts, gross, fresh_by, groups, day, notes, windows, destinations, cfg, covered):
@@ -912,7 +1212,8 @@ def _cap(out, posts, gross, fresh_by, groups, day, notes, windows, destinations,
       back from that ticket, up to your raise.
     An entry cut this way keeps its `measured` less the cut (your edit stays as you gave it, and counts again once
     the surplus is gone) and starts at its first minute outside `covered` (the posted worklogs and the windows they
-    stood for), else right after the posted window its start falls in, unless you set its start."""
+    stood for), else right after the posted window its start falls in, unless you set its start.
+    -> the id() of each entry it cut."""
     pool = [e for e in out if not frozen_entry(day, e, groups)]
     mine = {}
     for e in pool:
@@ -1017,6 +1318,7 @@ def _cap(out, posts, gross, fresh_by, groups, day, notes, windows, destinations,
             at = next((bz for bs, bz in covered if t and bs <= t < bz), None)
         if at is not None:
             e["start"] = common.hhmm(at.astimezone())
+    return {id(e) for e in cut}
 
 
 def _taken(d):
@@ -1095,6 +1397,8 @@ def edit(day, key, cfg, time_spent=None, start=None, comment=None, drop=False, r
             raise DraftError("start %r: use HH:MM" % start)
         e["start"] = start
         changed.add("start")
+    if changed:  # you said when it was (with attribution on, the next build checks an unset start again)
+        e.pop("needs_timing", None)
     if comment is not None:
         lines = [ln.strip() for ln in str(comment).replace("\r", "").split("\n") if ln.strip()]
         if not lines:
@@ -1170,6 +1474,9 @@ def table(drafts, cfg):
                    "not-sent": "not posted (nothing sent)"}.get(st, "to post")
             if e.get("needs_comment") and g.get("state") != "posted":
                 tag = (tag + ", add a description first") if g.get("state") == "unresolved" else "add a description first"
+            timing = e.get("needs_timing") and g.get("state") not in ("posted", "unresolved")
+            if timing:
+                tag += ", set its start first"
             if _part(e) > 1:
                 tag += ", follow-up entry"
             if e.get("edited"):
@@ -1179,6 +1486,10 @@ def table(drafts, cfg):
             if e.get("needs_comment") and g.get("state") != "posted":
                 out.append("       Add a description: /cg:worklog edit %s %s --comment \"<what you did>\"" % (
                     d["day"], entry_id(e)))
+            if timing:
+                out.append("       Set its start: worklogs you already have in Jira leave no one place for it: "
+                           "/cg:worklog edit %s %s --start HH:MM (add --time \"<duration>\" for less)" % (
+                               d["day"], entry_id(e)))
             for ln in e["comment"].split("\n") if e["comment"] else []:
                 out.append("       %s" % ln)
         if d.get("dropped"):
@@ -1191,7 +1502,7 @@ def table(drafts, cfg):
                                                         T.jira_dur(int(h.get("minutes") or 0)), h.get("reason")))
         for n in d.get("kept_edits") or []:
             out.append("  %s" % n)
-        for n in d.get("posted_notes") or []:
+        for n in (d.get("jira_notes") or []) + (d.get("posted_notes") or []):
             out.append("  %s" % n)
         out.append("")
     h = range_hash(drafts)
@@ -1204,6 +1515,8 @@ def table(drafts, cfg):
         out.append("To add exactly these entries to Jira, type it yourself: %s" % cmd)
         if any(e.get("needs_comment") for d in drafts for e in d["entries"]):
             out.append("An entry marked \"add a description first\" is not posted until you give it a comment.")
+        if any(e.get("needs_timing") for d in drafts for e in d["entries"]):
+            out.append("An entry marked \"set its start first\" is not posted until you say when it was.")
     else:
         out.append("Posting is not available: %s. (The command would be: %s)" % (OFF[st], cmd))
     out.append("Times are approximate (from Claude Code activity); edit an entry before posting if it is wrong.")
@@ -1589,20 +1902,107 @@ def _tries(g):
     return {(r.get("hash"), r.get("status"), r.get("at")) for r in (g or {}).get("recs") or []}
 
 
+def _reviewed(args, cfg):
+    """The drafts the typed hash approves, read under the agent lock. -> (drafts, None) or (None, why not)."""
+    from . import worklogattr
+    drafts = []
+    for day in days_of(args["from"], args["to"], cfg):
+        d = load(day)
+        if not d:
+            return None, "no draft for %s: review it with /cg:worklog first" % day
+        drafts.append(d)
+    src = jira_source(cfg)
+    what = []
+    for d in drafts:
+        if B.token(d.get("basis")):
+            what += [w for w in B.scope_changes(d["basis"]["scope"], scope(d["day"], cfg, src)) if w not in what]
+    if what:
+        return None, SCOPE_CHANGED % ", ".join(what)
+    if any(not B.token(d.get("basis")) for d in drafts):
+        return None, ("this draft was reviewed before Chitragupta kept what a review counted: show it again with "
+                      "/cg:worklog and review it before posting")
+    if worklogattr.measured(cfg):  # the rules apply at post time too: a stale draft is brought in line first
+        drafts = ensure_range([d["day"] for d in drafts], cfg)
+    elif any(legacy_basis(d["day"], d, cfg, src)["token"] != d["basis"]["token"] for d in drafts):
+        return None, ("your worklogs in Jira changed since you reviewed the draft: show it again with /cg:worklog and "
+                      "review it before posting")
+    now_h = range_hash(drafts)
+    if now_h == args["hash"]:
+        return drafts, None
+    for n in range(1, 6):  # the hash you typed was shown before the scope changed: say so
+        froms = [(d.get("scope_change") or {}).get("from") or [] for d in drafts]
+        if any(len(f) >= n for f in froms) and args["hash"] == range_hash(
+                [dict(d, hash=f[-n] if len(f) >= n else d["hash"]) for d, f in zip(drafts, froms)]):
+            return None, SCOPE_CHANGED % ", ".join(dict.fromkeys(
+                w for d in drafts for w in (d.get("scope_change") or {}).get("what") or []))
+    return None, ("the draft changed since you reviewed it (its hash is now %s, you typed %s): show it again with "
+                  "/cg:worklog and review it before posting" % (now_h, args["hash"]))
+
+
+def _boundary(day, e, basis):
+    """The last look before an add: posting still on, the reviewed scope still the scope, the ticket still in it, and
+    the saved draft still holding this very entry. -> (why not, True when nothing else of this command may start
+    either), or (None, False)."""
+    from . import profile
+    cfg = common.load_config()
+    if state(cfg) != "on":
+        return OFF[state(cfg)], True
+    what = B.scope_changes(basis["scope"], scope(day, cfg))
+    if what:
+        return SCOPE_CHANGED % ", ".join(what), True
+    if not B.in_scope(profile.Policy(cfg), e["issue_key"]):
+        return OUTSIDE % e["issue_key"].split("-")[0], False
+    saved = next((x for x in (load(day) or {}).get("entries") or [] if entry_id(x) == entry_id(e)), None)
+    if not saved or saved["hash"] != e["hash"]:
+        return "the draft's entry changed while this command ran" + REVIEW, False
+    return None, False
+
+
+def _against_review(e, day, rows, basis, groups, known, cfg, attributed):
+    """A complete read of the entry's issue (`rows`) against what its review counted (`basis`).
+    -> {"dup": the id of a worklog that is this entry, else None, "matches": how many worklogs look like it,
+    "hold": why it must not be added, else None}. A worklog the review took off the ticket's time, or one another part
+    of the entry's ticket made, is never this entry's own (with attribution off nothing was taken off an entry)."""
+    key, part = e["issue_key"], _part(e)
+    rs = _today([_as_row(r["id"], r["started"], r["seconds"], int(round(r["seconds"] / 60)), _author(key, r, known))
+                 for r in rows], day, cfg)
+    claims = _claim(_recs(key, groups), rs, common.now())
+    got = B.compare(basis["rows"].get(key), [r for i, r in enumerate(rs) if i not in claims and r["today"] and
+                                             r["mine"] is not False])
+    spent = [id(r) for r in got["counted"]] if attributed else []
+    own = [r for i, r in enumerate(rs) if claims.get(i, part) == part and id(r) not in spent]
+    out = {"dup": duplicate_of(e, own), "matches": sum(1 for r in own if duplicate_of(e, [r])), "hold": None}
+    if out["dup"]:
+        return out
+    if duplicate_of(e, [r for r in rs if not any(r is x for x in own)]):
+        out["hold"] = "a worklog with this start and time is already taken off this entry; give it another start"
+    elif got["new"]:
+        out["hold"] = "Jira has %s of yours on this ticket that your review did not count" % (
+            T.jira_dur(B.minutes_of(got["new"])))
+    elif got["gone"]:
+        out["hold"] = "a worklog of yours that your review counted is no longer in Jira"
+    elif got["unknown"]:
+        out["hold"] = "Jira has a worklog that day whose author can't be compared with your Jira account"
+    return out
+
+
 def post(args, gate=None, wait_s=60):
     """`cli worklog post`: args {"from", "to", "hash"} exactly as typed (safety.approval.parse_post_args).
     -> {"ok", "error", "results": [{day, issue_key, entry, time_spent, started, status, worklog_id, why}]}.
     status: posted | skipped-already-posted (ledger) | skipped-duplicate (already in Jira) | needs-description (no
-    comment yet: nothing sent) | unknown (sent, Jira's answer lost: unresolved) | failed (its `why` starts "not sent"
-    when nothing reached Jira). More than MAX_POSTS entries to post: refused before any job. No job starts once
-    POST_BUDGET_S has passed since the command started or another run has taken over the agent lock; the entries not
-    started get no ledger record (an unresolved one stays unknown), and each entry's ledger records are read again
-    right before its post, so one another run posted or tried meanwhile is not sent."""
+    comment yet: nothing sent) | needs-timing (no start yet: nothing sent) | unknown (sent, Jira's answer lost:
+    unresolved) | failed (its `why` starts "not sent" when nothing reached Jira). More than MAX_POSTS entries to post:
+    refused before any job. No job starts once POST_BUDGET_S has passed since the command started or another run has
+    taken over the agent lock; the entries not started get no ledger record (an unresolved one stays unknown), and each
+    entry's ledger records are read again right before its post, so one another run posted or tried meanwhile is not
+    sent. The approval, the configuration and the drafts are read under the lock (_reviewed). An entry is added only
+    when its issue's complete read says what its review counted (_against_review) and nothing it was approved for has
+    moved since (_boundary); the add itself is never priced again."""
     from . import jiraworklog
+    from . import worklogattr
     from .safety import approval
     t0 = _clock()
-    cfg = common.load_config()
-    st = state(cfg)
+    st = state(common.load_config())
     if st != "on":
         return {"ok": False, "error": OFF[st], "results": []}
     if gate is None:  # the Bash tool's session id (Claude Code sets it): only this session's approval counts
@@ -1610,29 +2010,21 @@ def post(args, gate=None, wait_s=60):
 
         def gate(a):
             return approval.consume(a, session_id=sid)
-    why, _ = gate(args)
-    if why:
-        return {"ok": False, "error": why, "results": []}
-    try:
-        days = days_of(args["from"], args["to"], cfg)
-    except DraftError as ex:
-        return {"ok": False, "error": str(ex), "results": []}
-    from . import worklogattr
-    drafts = []
-    for day in days:
-        d = load(day)
-        if not d:
-            return {"ok": False, "error": "no draft for %s: review it with /cg:worklog first" % day, "results": []}
-        drafts.append(d)
-    if worklogattr.measured(cfg):  # the rules apply at post time too: a stale draft is brought in line first
-        drafts = ensure_range(days, cfg)
-    now_h = range_hash(drafts)
-    if now_h != args["hash"]:
-        return {"ok": False, "error": "the draft changed since you reviewed it (its hash is now %s, you typed %s): show "
-                                      "it again with /cg:worklog and review it before posting" % (now_h, args["hash"]),
-                "results": []}
 
     def go(a):
+        cfg = common.load_config()
+        why = OFF.get(state(cfg)) or gate(args)[0]
+        if why:
+            return {"ok": False, "error": why, "results": []}
+        try:
+            drafts, why = _reviewed(args, cfg)
+        except DraftError as ex:
+            why = str(ex)
+        if why:
+            return {"ok": False, "error": why, "results": []}
+        days = [d["day"] for d in drafts]
+        basis = {d["day"]: d["basis"] for d in drafts}
+        attributed = worklogattr.measured(cfg)
         groups = {d["day"]: ledger_groups(d["day"]) for d in drafts}
         results, todo = [], []
         for d in drafts:
@@ -1647,11 +2039,14 @@ def post(args, gate=None, wait_s=60):
                     r.update(status="needs-description",
                              why="add a description first: /cg:worklog edit %s %s --comment \"...\"" % (
                                  d["day"], entry_id(e)))
+                elif e.get("needs_timing") and g.get("state") != "unresolved":
+                    r.update(status="needs-timing", why="say when it was: /cg:worklog edit %s %s --start HH:MM" % (
+                        d["day"], entry_id(e)))
                 else:
                     todo.append((r, e, d["day"]))
                 results.append(r)
         if not todo:
-            return {"ok": all(r["status"] != "needs-description" for r in results), "error": "", "results": results}
+            return {"ok": all(r["status"] not in NEEDS_YOU for r in results), "error": "", "results": results}
         if len(todo) > MAX_POSTS:
             return {"ok": False, "results": [], "error": "this command would post %d entries and one command posts at "
                                                          "most %d: review fewer days with /cg:worklog --from <day> --to "
@@ -1677,6 +2072,14 @@ def post(args, gate=None, wait_s=60):
                 # Never repeat the job's own message: it carries the tail of the MCP subprocess's output,
                 # which can hold a token or an internal address. The detail is on the Health page and in the log.
                 err = "the read job did not finish"
+        known, moved = {}, None
+        for day in sorted({day for _, _, day in todo}) if existing else []:
+            known[day] = known_authors(day, cfg)
+            try:  # what this read proved reaches the next review, whatever happens to the entries now
+                if a.lock is None or jiraworklog._held(a.lock):
+                    keep_observed(day, basis[day]["scope"], existing, cfg)
+            except OSError:
+                common.log("agent", "the pre-flight read of %s could not be kept" % day)
         for r, e, day in todo:
             gk = (e["issue_key"], _part(e))
             g = groups[day].get(gk) or {}
@@ -1690,10 +2093,13 @@ def post(args, gate=None, wait_s=60):
                 why = stop or _held(got["reason"], duplicate_of(e, rows))
                 if unresolved:  # includes failed calls unless the ledger proves they were never sent
                     r.update(status="unknown", why=why)
+                elif stop and stop == moved:
+                    r.update(status="failed", why="not sent: " + why)
                 else:
                     r.update(status="failed", why="not sent: %s; nothing reached Jira, type the command again later" % why)
                 continue
-            now = ledger_groups(day).get(gk) or {}  # read again: another run may have posted or tried it meanwhile
+            fresh = ledger_groups(day)  # read again: another run may have posted or tried it meanwhile
+            now = fresh.get(gk) or {}
             if now.get("state") == "posted":
                 r.update(status="skipped-already-posted", worklog_id=now.get("worklog_id") or "")
                 continue
@@ -1704,14 +2110,14 @@ def post(args, gate=None, wait_s=60):
                     or g["last_minutes"] != e["minutes"]):
                 r.update(status="unknown", why="reviewed timing differs from unresolved attempt; check Jira")
                 continue
-            dup = duplicate_of(e, rows)
+            seen = _against_review(e, day, rows, basis[day], fresh, known[day], cfg, attributed)
+            dup = seen["dup"]
             base = {"day": day, "issue_key": e["issue_key"], "time_spent": e["time_spent"], "started": e["started"]}
             if _part(e) > 1:
                 base["part"] = _part(e)
             base.update((f, e[f]) for f in BASIS if e.get(f) is not None)  # what this post stands for (reconcile)
             if dup:
-                matches = [w for w in rows if duplicate_of(e, [w])]
-                if unresolved and (len(matches) != 1 or not _receipt_id(dup)):
+                if unresolved and (seen["matches"] != 1 or not _receipt_id(dup)):
                     r.update(status="unknown", why="possible duplicate without an unambiguous worklog ID; check Jira")
                     continue
                 try:
@@ -1720,6 +2126,14 @@ def post(args, gate=None, wait_s=60):
                     r.update(status="unknown", why="could not save the reconciled receipt; check Jira")
                     continue
                 r.update(status="skipped-duplicate", worklog_id=dup)
+                continue
+            why = seen["hold"] and seen["hold"] + REVIEW
+            if not why:
+                why, everything = _boundary(day, e, basis[day])
+                if everything:
+                    stop = moved = why
+            if why:
+                r.update(status="unknown", why=why) if unresolved else r.update(status="failed", why="not sent: " + why)
                 continue
             try:
                 _ledger_put(e["hash"], dict(base, status="pending", comment=e["comment"]))
@@ -1749,7 +2163,7 @@ def post(args, gate=None, wait_s=60):
         a.health.setdefault("jira_worklog", {})["last_post"] = {
             "at": common.now_iso(), "days": days, "posted": sum(1 for r in results if r["status"] == "posted"),
             "failed": sum(1 for r in results if r["status"] in ("failed", "unknown"))}
-        return {"ok": all(r["status"] not in ("failed", "unknown", "needs-description") for r in results), "error": "",
+        return {"ok": all(r["status"] not in ("failed", "unknown") + NEEDS_YOU for r in results), "error": "",
                 "results": results}
 
     res = jiraworklog._locked(wait_s, go)
@@ -1764,6 +2178,7 @@ def report(res):
     lines = []
     words = {"posted": "posted", "skipped-already-posted": "skipped (posted before)",
              "skipped-duplicate": "skipped (already in Jira)", "needs-description": "not posted (add a description)",
+             "needs-timing": "not posted (set its start)",
              "unknown": "OUTCOME UNKNOWN (may be in Jira; check Jira and retype the reviewed command)", "failed": "FAILED"}
     for r in res.get("results") or []:
         lines.append("%s %s %s %s: %s%s%s" % (r["day"], r.get("entry") or r["issue_key"], r["started"][11:16],

@@ -144,6 +144,20 @@ without windows and start-less time keep the largest-first rule. Typed posts cou
 `POST_BUDGET_S`, leaves the entries it didn't start without a ledger record, and reads `ledger_groups` again right
 before each `pending` record (`_tries`). Tests: `tests/test_worklog_post_topup.py`, `tests/test_worklog_post_long.py`.
 
+Unreleased (A01, the approval and the last read): `worklogbalance.py` is pure: `deduct` and `place` decide what is left
+of a ticket after your own worklogs and where it starts, `review_basis` records what a review stood on (`scope_parts` as
+digests, and per ticket the `signature` of your worklogs no post of Chitragupta's made), `compare` checks a later read
+against it. `jirapost.rehash` hashes the basis into the draft (`d["basis"]`), never into an entry, so ledger keys are
+unchanged; a draft without a basis is refused at the post. `rule_version(**parts)` is the hook for another decision that
+belongs in the approval: `jirapost.rules()` passes the attribution version, and raising any part asks for a new review.
+`post` runs the gate, `_reviewed` (configuration, scope, `ensure_range`, hash) and everything after it under the agent
+lock; `_against_review` decides duplicate, held or free per entry from the complete read, `_boundary` rereads the
+configuration, scope, membership and saved entry before each add. `keep_observed` writes the complete reads to
+`data/jira/_preflight/<day>.json` (bound to server, accounts and work day); `_jira_view` puts an issue read there in
+place of an older evening read, and `_balanced` corrects the preview's rows with it. `_place` sets `needs_timing` when no
+uncovered block holds the remainder. The evening message and the dashboard preview still subtract only the evening read
+(`jiraworklog.build`). Tests: `tests/test_a01_jira_posting.py`.
+
 Unreleased (the pre-flight read): `jirapost.read_existing` starts every requested issue as unreadable. It
 binds each result to the configured tool and the captured `issue_key`. Conflicting answers stay unreadable.
 Preflight uses `worklog_check=True` in `mcpjobs.parse_stream` and `unwrap` to validate a single inline text
