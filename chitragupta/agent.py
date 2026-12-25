@@ -52,6 +52,7 @@ LOCK_RETRY_S = (0.01, 0.02, 0.04, 0.08, 0.1)  # waits while Windows refuses a lo
 LOCK_WAIT_S = 300  # how long CLI commands that change state wait for a running tick
 LOCK_POLL_S = 10
 LOOP_INTERVAL_S = 300
+SUMMARY_BATCH = 50  # missing planner summaries one run writes
 BLOCK_GAP_MIN = 20  # the old block model (blocks_minutes), kept for reference
 time_params = timesheet.time_params  # (turn tail, idle) minutes of the time model
 
@@ -1858,6 +1859,8 @@ class Agent:
             self._guarded("dbingest", "db ingest", lambda: _mod("dbingest").tick(self.cfg, self.state))
             # workflow evidence checkpoints from saved tickets: no model, no git
             self._guarded("companion", "companion checkpoint", lambda: _mod("companionevidence").tick(self.cfg, set(self.store.dirty_tickets)))
+            # the planner's stored summaries of tasks saved before an upgrade: about a second for 50, then nothing to do
+            self._guarded("planner_summaries", "planner summaries", lambda: _mod("workflowstore").write_summaries(limit=SUMMARY_BATCH))
             # the Evidence Graph index from cached records: no process, network or model
             self._guarded("evidence_graph", "evidence graph", lambda: _graph_tick(self.cfg, set(self.store.dirty_tickets)))
         self._timed("health",self.update_health)

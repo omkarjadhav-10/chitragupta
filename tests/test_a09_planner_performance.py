@@ -573,6 +573,36 @@ class SharedDecisions(A09Base):
             self.assertIn(card["why"], buf.getvalue())
 
 
+from tests.test_v010 import Case as _V010  # noqa: E402  (agent fixture: isolated home, stubbed model and Slack)
+
+
+class TickStep(_V010):
+    def test_a_background_run_fills_in_what_an_upgrade_left_missing(self):
+        """Bounded, in a step of its own: a failure shows in Health and never fails the run; nothing while paused."""
+        from chitragupta import agent, gitsync
+        self.clock("2026-10-16", 10, 0)
+        a = self.agent()
+        calls = []
+
+        def write(limit=200):
+            calls.append(limit)
+            if len(calls) == 1:
+                raise RuntimeError("synthetic summary failure")
+            return 0
+        with mock.patch.object(workflowstore, "write_summaries", write), \
+                mock.patch.object(gitsync, "commit", return_value=False), mock.patch.object(gitsync, "ensure_repo"), \
+                mock.patch.object(gitsync, "check_privacy"), mock.patch.object(gitsync, "unpushed", return_value=0):
+            a.tick()
+            self.assertEqual(calls, [agent.SUMMARY_BATCH])
+            self.assertIn("planner_summaries", a.health.get("step_errors") or {})
+            self.assertTrue(a.health.get("last_tick_ok"))
+            a.tick()
+            self.assertNotIn("planner_summaries", a.health.get("step_errors") or {})
+            common.write_text(common.wl("PAUSED"), "paused")
+            a.tick()
+            self.assertEqual(len(calls), 2, "skipped while capture is paused")
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

@@ -172,7 +172,8 @@ The planner and the Companion summary list many tasks, so a save also leaves the
 folder, blockers; no plan text) in `data/workflows/.summaries/`. It is a shortcut, not a record: a list uses it only while
 it matches the saved task and otherwise reads the task itself, and opening a page never writes it. You can delete that
 folder at any time; lists then open slower until each task is saved again. What you may see is checked again for every
-answer. After an upgrade, a first list of many tasks is as slow as before until these facts exist for them.
+answer. After an upgrade the background run writes them for up to 50 tasks at a time; until then a first list of many
+tasks is as slow as before.
 
 ## Browser page: tabs, deep links and recovery
 
