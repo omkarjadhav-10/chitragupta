@@ -45,6 +45,18 @@ _TABLES = (
     "CREATE INDEX edges_src ON edges(ticket, src)",
     "CREATE INDEX edges_dst ON edges(ticket, dst)",
 )
+# The few rows that can count as ambiguous or stale evidence, for `graphquery.Reader.flagged`: superset filters over the
+# attributes as `_dump` stores them (compact, sorted keys). The reader decides on the decoded value.
+FLAGGED_NODES = (
+    "(type = 'ticket' OR lifecycle = 'source_missing' OR (type = 'test_run' AND (lifecycle = 'historical' "
+    "OR instr(attrs, '\"different commit\"') OR instr(attrs, '\"ambiguous\"'))) "
+    "OR instr(attrs, '\"identity_basis\":\"folder-name\"') OR instr(attrs, '\"identity_basis\":\"ambiguous\"'))")
+FLAGGED_EDGES = ("(basis = 'inferred' OR instr(attrs, '\"ambiguous\":') "
+                 "OR (type = 'SUPPORTED_BY' AND instr(attrs, '\"historical\"')))")
+# Read indexes, added to an index file that lacks them without a rebuild (`_add_indexes`). Reads answer the same without
+# them, slower, so an older file stays readable until the next sync.
+_INDEXES = {"nodes_flagged": "CREATE INDEX nodes_flagged ON nodes(ticket) WHERE " + FLAGGED_NODES,
+            "edges_flagged": "CREATE INDEX edges_flagged ON edges(ticket) WHERE " + FLAGGED_EDGES}
 # Per thread: db path -> that thread's cached read-only connection. Never shared between threads: the dashboard serves
 # requests on several threads at once, and one thread closing a connection another is still reading from deadlocks the
 # whole process (the closer waits for SQLite's connection mutex while holding the GIL; the reader holds the mutex and
@@ -84,10 +96,23 @@ def _create(con):
     for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table' "
                                "AND name NOT LIKE 'sqlite%'").fetchall():
         con.execute('DROP TABLE IF EXISTS "%s"' % name.replace('"', '""'))
-    for sql in _TABLES:
+    for sql in _TABLES + tuple(_INDEXES.values()):
         con.execute(sql)
     con.executemany("INSERT INTO meta(k, v) VALUES (?, ?)", [("schema", str(SCHEMA)), ("builder", str(BUILDER)),
                                                             ("generation", "0"), ("built_at", common.now_iso())])
+
+
+def _add_indexes(con):
+    """Bring an index file from before `_INDEXES` (or with another definition) up to date, in one transaction."""
+    have = dict(con.execute("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL").fetchall())
+    stale = [name for name in _INDEXES if have.get(name) != _INDEXES[name]]
+    if not stale:
+        return
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        for name in stale:
+            con.execute("DROP INDEX IF EXISTS " + name)
+            con.execute(_INDEXES[name])
 
 
 def meta(con):
@@ -117,6 +142,7 @@ def open_write(timeout=2.0):
                 reset()
                 with con:
                     _create(con)
+            _add_indexes(con)
             return con
         except sqlite3.OperationalError:   # locked or busy: another process holds it; never forced
             con.close()
@@ -243,6 +269,16 @@ def delete_ticket(con, key):
     return removed
 
 
+def source_row(con, key):
+    """One ticket's source row (what its index rows were built from), or None."""
+    found = con.execute("SELECT %s FROM sources WHERE ticket = ?" % ", ".join(SOURCE_COLS), (key,)).fetchone()
+    if not found:
+        return None
+    source = dict(zip(SOURCE_COLS, found), ticket=key)
+    source["coverage"] = json.loads(source["coverage"] or "{}")
+    return source
+
+
 def ticket_rows(con, key):
     """→ (nodes, edges, statuses, source row or None) for one ticket, each sorted by id."""
     nodes = []
@@ -260,12 +296,7 @@ def ticket_rows(con, key):
         row = dict(zip(STATUS_COLS, values))
         row["detail"] = json.loads(row["detail"] or "{}")
         statuses.append(row)
-    found = con.execute("SELECT %s FROM sources WHERE ticket = ?" % ", ".join(SOURCE_COLS), (key,)).fetchone()
-    source = None
-    if found:
-        source = dict(zip(SOURCE_COLS, found), ticket=key)
-        source["coverage"] = json.loads(source["coverage"] or "{}")
-    return nodes, edges, statuses, source
+    return nodes, edges, statuses, source_row(con, key)
 
 
 # --- canonical history: <home>/data/graph/<KEY>.json (design section 8.2) ---
@@ -339,16 +370,52 @@ def _valid(data, key):
 
 def load_history(key):
     """Read a bounded canonical file; future schemas are never treated as corruption."""
+    found, raw = _history_bytes(key)
+    return _parsed_history(raw, key) if found == "ok" else (found, None)
+
+
+# Readers' parsed history: path -> (the file's bytes, state, content). The file is read and compared every time, so a
+# replacement of equal size and time is noticed; only decoding the same bytes again is saved. It holds what the file
+# holds, never what a caller may see: `graphviews` scopes it on every read.
+_HISTORY = {}
+HISTORY_FILES, HISTORY_BYTES = 2, 1024 * 1024
+
+
+def read_history(key):
+    """`load_history` for a reader that must not change the result: the same bytes are decoded once."""
+    found, raw = _history_bytes(key)
+    if found != "ok":
+        return found, None
+    if len(raw) > HISTORY_BYTES:
+        return _parsed_history(raw, key)
+    path = history_path(key)
+    hit = _HISTORY.get(path)
+    if hit is None or hit[0] != raw:
+        hit = (raw,) + _parsed_history(raw, key)
+        _HISTORY.pop(path, None)
+        for old in list(_HISTORY)[:max(0, len(_HISTORY) - HISTORY_FILES + 1)]:
+            _HISTORY.pop(old, None)
+        _HISTORY[path] = hit
+    return hit[1:]
+
+
+def _history_bytes(key):
+    """→ ("ok", bytes) or (missing | oversized | corrupt, None); at most MAX_BYTES are kept."""
     p = history_path(key)
     if not os.path.lexists(p):
         return "missing", None
     try:
         with open(p, "rb") as stream:
             raw = stream.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
-            return "oversized", None
+    except OSError:
+        return "corrupt", None
+    return ("oversized", None) if len(raw) > MAX_BYTES else ("ok", raw)
+
+
+def _parsed_history(raw, key):
+    try:
         data = json.loads(raw.decode("utf-8"))
-    except (OSError, ValueError, UnicodeError, RecursionError):   # unreadable or malformed
+    except (ValueError, UnicodeError, RecursionError):   # malformed
         data = None
     if isinstance(data, dict) and isinstance(data.get("schema_version"), int) and \
             data["schema_version"] > HISTORY_SCHEMA:
@@ -869,6 +936,8 @@ def rebuild(cfg, wait_s=None):
                     return report
                 current = paths.sqlite_connect(db_path(), caller=CALLER, timeout=10.0)
                 try:
+                    if _schema_ok(current):
+                        _add_indexes(current)
                     with current:
                         before = _generation(current) if _schema_ok(current) else 0
                         if not _schema_ok(current):
