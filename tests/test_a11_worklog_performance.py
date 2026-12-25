@@ -17,7 +17,7 @@ from unittest import mock
 
 from tests.support import rmtree
 from tests.test_a07_eligibility import COMPAT, DEV, DONE, STRICT, Strict, pr
-from tests.test_worklog_attribution import A, B, C, D, ME, REPO, WT2, at, iso
+from tests.test_worklog_attribution import A, B, C, D, ME, REPO, WT2, iso
 
 DAYS = ["2026-11-01", "2026-11-02", "2026-11-03", D]
 BRANCH_A, BRANCH_C = "feature/ABC-1001-cache", "feature/ABC-1003-retry"
@@ -418,8 +418,6 @@ class AC04SameAnswers(Speed):
                     got = self.agree(self.counted(lambda: self.range(stored=False))[1])  # nothing stored fits this home
                     minutes += sum(e["minutes"] for d in got for e in d["entries"])
                     kept += sum(h["minutes"] for d in got for h in d["held"])
-                    with self.agent().jwl.snapshot() as _:
-                        pass
                     for day in DAYS:
                         jwl = self.agent().jwl
                         res = jwl.attribution(day, common.now() if day == D else None)
@@ -436,6 +434,21 @@ class AC04SameAnswers(Speed):
                         self.agree([])
         self.assertGreater(minutes, 1000)
         self.assertGreater(kept, 1000)
+
+    def test_a_folder_is_decided_again_for_another_carried_selection(self):
+        """_decided shares an answer only for a selection the resolver can't tell apart."""
+        from chitragupta import jiraworklog as J, worklogattr as W
+        sel = {"ticket": A, "since": iso(DAYS[0], 10, 0), "source": "confirmed", "branch": BRANCH_A, "bind": False}
+
+        def key(**kw):
+            return J._selection_key(dict(sel, **kw), W)
+        for other in ({"ticket": C}, {"since": iso(DAYS[1], 10, 0)}, {"branch": BRANCH_C}, {"branch": None}, {"bind": True},
+                      {"source": "only"}):
+            self.assertNotEqual(key(**other), key(), other)
+        for same in ({"source": "switch"}, {"source": "carried", "hold": True}, {"by": "s1|0"}):  # how it was made
+            self.assertEqual(key(**same), key(), same)
+        self.assertEqual(key(source="only", branch=BRANCH_C), key(source="branch", branch=None))  # holds on no branch
+        self.assertIsNone(J._selection_key(None, W))
 
     def test_stored_rows_are_the_rows(self):
         from chitragupta import worklogcache as W
@@ -597,20 +610,20 @@ class AC05RecoveryAndPosting(Speed):
     def test_a_receipt_written_while_the_days_were_worked_out_shows(self):
         """The ledger is read after the previews: a post that ended meanwhile is never shown as still to do."""
         from chitragupta import jirapost, jiraworklog
-        d = self.range()[-1]
-        e = d["entries"][0]
+        e = next(x for x in self.range()[-1]["entries"] if x["issue_key"] == A)
+        self.turn("s1", 16, 0, 30, BRANCH_A)
         real = jiraworklog.previews
 
         def meanwhile(*a, **k):
             out = real(*a, **k)
-            jirapost._ledger_put(e["hash"], {"day": D, "issue_key": e["issue_key"], "time_spent": e["time_spent"],
-                                             "started": e["started"], "status": "posted", "worklog_id": "70009",
-                                             "measured": e["measured"], "windows": e["windows"]})
+            jirapost._ledger_put(e["hash"], {"day": D, "issue_key": A, "time_spent": e["time_spent"], "started": e["started"],
+                                             "status": "posted", "worklog_id": "70009", "measured": e["measured"],
+                                             "windows": e["windows"]})
             return out
         with mock.patch.object(jiraworklog, "previews", meanwhile):
-            got = self.range(rebuild=True)[-1]
-        self.assertTrue(jirapost.frozen_entry(D, next(x for x in got["entries"] if x["issue_key"] == e["issue_key"])))
-        self.assertEqual(jirapost.ledger_groups(D)[(e["issue_key"], 1)]["state"], "posted")
+            got = self.range()[-1]
+        self.assertEqual([(jirapost.entry_id(x), x["minutes"]) for x in got["entries"] if x["issue_key"] == A],
+                         [(A, e["minutes"]), (A + "#2", 30)])  # posted as it was, and only the new half hour is offered
 
 
 # =============================================================================== the benchmark
