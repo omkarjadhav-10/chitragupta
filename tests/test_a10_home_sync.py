@@ -294,6 +294,21 @@ class Schedule(Home):
         self.tick(12, 10)
         self.assertEqual(self.jira.at(), ["09:00", "12:00", "12:05"])
 
+    def test_a_killed_run_is_not_shown_as_running_for_long(self):
+        from chitragupta import common
+        self.tick(9)
+        self.jira.page = {"errorMessages": ["unavailable"]}
+        self.tick(12)
+        self.tick(12, 5)
+        rec = common.read_json(common.wl("cache", "jira-active.json"))
+        rec["attempt"]["state"] = "running"  # as the run that was killed at 12:05 left it
+        common.write_json(common.wl("cache", "jira-active.json"), rec)
+        self.clock(12, 14)
+        self.assertEqual((self.view()["reason"], self.view()["refresh_in"]), ("running", 61))
+        self.clock(12, 15)
+        v = self.view()
+        self.assertEqual((v["state"], v["reason"], v["next_due_at"]), ("stale", "failed", iso(D, 12, 20)))
+
     def test_a_verified_zero_clears_the_list(self):
         self.tick(9)
         self.jira.rows = []

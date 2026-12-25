@@ -43,6 +43,7 @@ IMPORT_TRIES = 3
 IMPORT_TTL_S = 24 * 3600    # a request nothing could answer by then lapses
 IMPORTS_WAITING = 10
 FINISHED_KEEP_S = 7 * 86400
+RUN_S = 600                 # a search still marked as running after this was killed
 OPEN_STATES = ("fresh", "partial")  # the states whose own rows can be added to the planner
 _QUEUE = threading.Lock()
 
@@ -186,7 +187,10 @@ def plan(cfg, now, health):
     if lst["at"] and not elapsed(lst["at"], now):
         return dict(out, code="fresh", next_at=lst["at"] + _dt.timedelta(seconds=EVERY_S))
     if lst["state"] and lst["next_at"] and now < lst["next_at"] and not (lst["tried_at"] and now < lst["tried_at"]):
-        return dict(out, code=lst["state"], next_at=lst["next_at"])
+        ends = lst["tried_at"] + _dt.timedelta(seconds=RUN_S) if lst["tried_at"] else now
+        if lst["state"] == "running" and now < ends:
+            return dict(out, code="running", next_at=min(ends, lst["next_at"]))
+        return dict(out, code="failed", next_at=lst["next_at"])
     code, until = held_back(cfg, now, health)
     return dict(out, code=code or "due", next_at=until)
 
@@ -292,7 +296,7 @@ def view(cfg, now, health=None, read=common.read_json):
            "refresh_in": max(1, int((p["next_at"] - now).total_seconds()) + 1) if p["next_at"] else None}
     if code == "setup":
         return out
-    failed = lst["failures"] > (1 if lst["state"] == "running" else 0)
+    failed = lst["failures"] > (1 if code == "running" else 0)
     if code == "budget":
         state = "budget"
     elif not lst["at"]:
