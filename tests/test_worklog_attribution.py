@@ -27,7 +27,48 @@ def iso(day, hh, mm):
     return at(day, hh, mm).isoformat(timespec="seconds")
 
 
+def jira_record(cfg, rec):
+    """The record one complete background read leaves today (jiraevidence, version 2) from the short form the tests
+    write: {"read_at", "issues": {KEY: {"status", "assignee_me", "history" (its changelog was read), "history_at",
+    "status_history", "assignee_history", "created"}}}. The tickets exist since a month before unless `created` says."""
+    from chitragupta import jiraevidence as J, profile, worklogattr as W
+    pol, sc, s = profile.Policy(cfg), J.scope(cfg), W.settings(cfg)
+    read = rec["read_at"]
+
+    def kinds(name, sid):
+        return W.status_kind(name, sid, s)
+    out = {}
+    for k, r in rec["issues"].items():
+        mine = r.get("assignee_me")
+        sts = [dict({"from_id": "", "to_id": ""}, **h) for h in r.get("status_history") or []]
+        own = [dict(h) for h in r.get("assignee_history") or []]
+        through = r.get("history_at") or (read if r.get("history") else None)
+        owner = {"id": {True: sorted(sc["ids"])[0] if sc["ids"] else None, False: "jira-other"}.get(mine),
+                 "state": "unknown" if mine is None else "assigned", "mine": mine}
+        was = {"id": own[-1]["to_id"], "state": "assigned" if own[-1]["to_id"] else "unassigned",
+               "mine": own[-1]["to_id"] in sc["ids"]} if own else owner
+        st = {"name": r["status"], "id": r.get("status_id") or ""}
+        ev = {"issue_id": k.split("-")[1], "scope_key": sc["scope_key"], "source_key": sc["source_key"],
+              "first_observed_at": read, "observed_at": read, "status": st, "owner": owner,
+              "created_at": r.get("created") or "2026-10-01T09:00:00+00:00", "created_state": "verified",
+              "last_verified_at": through, "verified_from": "changelog" if through else None,
+              "verified_status": st if through else None, "verified_owner": was if through else None,
+              "status_history": sts, "assignee_history": own,
+              "history_state": ("verified" if sts or own else "verified_empty") if r.get("history") else "omitted",
+              "history_reason": None if r.get("history") else "omitted", "history_checked_at": read}
+        out[k] = J.legacy_issue(ev, read, bool(mine) and kinds(r["status"], "") != "other", kinds)
+    keys = sorted(out)
+    return {"v": J.V, "scope_key": sc["scope_key"], "source_key": sc["source_key"], "binding": pol.jira_binding(),
+            "statuses": {"dev": s["dev_statuses"], "completed": s["completed_statuses"]}, "read_at": read,
+            "last_attempt_at": read, "last_complete_at": read, "error": rec.get("error"), "selected_keys": keys,
+            "coverage": J.coverage("complete", read, proof="total", rows=len(out), total=len(out), limit=50),
+            "histories": {"requested": keys, "verified": [k for k in keys if out[k]["history"]], "missing": [],
+                          "deferred": []}, "issues": out, "retained": {}}
+
+
 class Base(Isolated, unittest.TestCase):
+    PR_POLICY = "completed_only"  # the rule this suite was written for; the strict one: tests/test_a07_eligibility.py
+
     def setUp(self):
         self.isolate()
         write_config(self.home, {
@@ -36,7 +77,7 @@ class Base(Isolated, unittest.TestCase):
             "mcp": {"daily_call_budget": 10, "jira": {"enabled": True, "worklog_post": True}},
             "profile": {"accounts": [{"provider": "jira", "instance": "acme.test", "id": ME}, GH_ME],
                         "jira_projects": ["ABC"]},
-            "jira_worklog": {"attribution": {"dev_statuses": ["In Development"],
+            "jira_worklog": {"attribution": {"pr_policy": self.PR_POLICY, "dev_statuses": ["In Development"],
                                              "completed_statuses": ["Development Completed"]}}})
         from chitragupta import common, extract
         self._now, self._call = common.now, extract.call_claude
@@ -71,17 +112,18 @@ class Base(Isolated, unittest.TestCase):
             for r in rows:
                 f.write(json.dumps(r) + "\n")
 
-    def jira(self, issues, read_at=None, complete=True, error=None):
+    def jira(self, issues, read_at=None, error=None):
         """The background job's record: issues {KEY: (status, mine, [(hh, mm, from, to)])}."""
+        self.put_jira({"read_at": read_at or iso(D, 19, 0), "error": error, "issues": {
+            k: {"status": status, "assignee_me": mine, "history": True, "assignee_history": [],
+                "status_history": [{"at": iso(D, h, m), "from": f, "to": t} for h, m, f, t in hist]}
+            for k, (status, mine, hist) in issues.items()}})
+
+    def put_jira(self, rec):
+        """Write jira_record(rec); `self.jira_rec` keeps the short form, for a test that changes one ticket."""
         from chitragupta import common
-        out = {}
-        for k, (status, mine, hist) in issues.items():
-            out[k] = {"status": status, "status_id": "", "assignee_me": mine, "history": True,
-                      "status_history": [{"at": iso(D, h, m), "from": f, "to": t} for h, m, f, t in hist],
-                      "assignee_history": []}
-        common.write_json(common.hp("data", "jira", "_worklog", "tickets.json"),
-                          {"v": 1, "read_at": read_at or iso(D, 19, 0), "binding": ME, "complete": complete,
-                           "error": error, "issues": out})
+        self.jira_rec = rec
+        common.write_json(common.hp("data", "jira", "_worklog", "tickets.json"), jira_record(common.load_config(), rec))
 
     def prs(self, items, status="ok", fetched_at=None, repo="shop-api"):
         """The activity step's ledger: PRs authored by the confirmed account (`by`), as collect_prs keeps them."""

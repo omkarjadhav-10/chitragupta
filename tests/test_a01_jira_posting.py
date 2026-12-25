@@ -192,13 +192,9 @@ class AC03ScopeChanged(Flow):
              ("the source", lambda c: c["mcp"]["jira"].update(server="other-jira"), "server"))
 
     def test_a_removed_project_refuses_the_old_review(self):
-        from chitragupta import common
         d = self.approve()
         self.change(self.CASES[0][1])
-        common.write_json(common.hp("data", "jira", "_worklog", "tickets.json"),
-                          {"v": 1, "read_at": iso(D, 19, 20), "binding": ME, "error": None, "issues": {
-                              A: {"status": "In Development", "assignee_me": True, "history": True, "match": False,
-                                  "status_history": [], "assignee_history": [], "seen_at": iso(D, 19, 0)}}})
+        self.jira({A: ("In Development", True, [])}, read_at=iso(D, 19, 20))
         fj = self.remote()
         res = self.post(d["hash"])
         self.assertEqual((fj.posts, fj.jobs), ([], []))
@@ -287,6 +283,7 @@ class AC03ScopeChanged(Flow):
 
     def test_a_ticket_you_included_stays_yours_outside_the_projects(self):
         self.change(lambda c: c["profile"].update(jira_projects=["XYZ"], include_tickets={A: "still mine"}))
+        self.pick("time: 10:00 1h %s %s" % (A, LINE))  # the background read never covers it: time you log yourself
         d = self.approve()
         self.assertEqual(shown(d), [(A, 60, "10:00")])
         fj = self.remote()
@@ -776,6 +773,8 @@ class AC05ContendersCrashesAndLostAnswers(Flow):
             self.assertNotIn(private, text)
         self.assertEqual(shown(self.approve()), [(A, 30, "10:30")])
         self.set_cfg(lambda c: c["mcp"]["jira"].update(server="other-jira"))  # another Jira: that read says nothing
+        self.assertEqual(shown(self.approve()), [])  # nor does what the first one said about your tickets
+        self.jira({A: ("In Development", True, [])})
         self.assertEqual(shown(self.approve()), [(A, 60, "10:00")])
 
     def test_an_unreadable_check_keeps_an_unknown_entry_unknown(self):

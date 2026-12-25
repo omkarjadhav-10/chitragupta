@@ -647,7 +647,9 @@ class Scheduled(Reader):
         self.assertEqual(got, [[A]])
         from chitragupta import common, worklogattr
         self.assertEqual(common.read_json(worklogattr.tickets_path())["reads"], {D: 1})
-        self.assertEqual(self.minutes(), {})
+        self.assertEqual(self.minutes(), {A: 30})  # the branch names it and its own history is complete (A07)
+        self.turn("s2", 11, 0, 30, "main", repo="C:/work/other")  # nothing names a ticket there: not "your only one"
+        self.assertEqual(self.minutes(), {A: 30})
 
 
 class LegacyRecord(Reader):

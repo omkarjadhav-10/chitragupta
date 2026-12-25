@@ -62,9 +62,12 @@ Rules (docs/worklog-planning.md, "Jira-aware attribution")
 import datetime as _dt
 import os
 
-from . import common
+from bisect import bisect_right
 
-RULES_V = 3
+from . import common
+from . import worklogpolicy as P
+
+RULES_V = 4
 DEFAULTS = {"enabled": True, "dev_statuses": ["In Development"], "completed_statuses": ["Development Completed"],
             "refresh_minutes": 60, "reads_per_day": 6, "carry_days": 3}
 INSPECTED_LINE = "Compared a related implementation on another branch."
@@ -88,6 +91,7 @@ def settings(cfg):
             s[k] = max(0, int(s[k]))
         except (TypeError, ValueError):
             s[k] = DEFAULTS[k]
+    s["pr_policy"] = P.effective(cfg)["value"]  # None: no usable value, so mode() blocks
     return s
 
 
@@ -95,8 +99,9 @@ def mode(cfg):
     """("on" | "blocked" | "off", why).
     on       every prerequisite is there: the resolver decides from the cached evidence.
     blocked  attribution is enabled and the Jira MCP is on, but a prerequisite is missing (no Jira account confirmed
-             in your profile, no development status configured): the worklog stays measured and every interval is
-             pending with `why`. It never falls back to per-turn tickets or a padded day.
+             in your profile, no development status configured, no usable pull request rule: worklogpolicy): the
+             worklog stays measured and every interval is pending with `why`. It never falls back to per-turn tickets or
+             a padded day.
     off      jira_worklog.attribution.enabled is false (your choice), or the Jira MCP is off (nothing can be posted):
              the worklog keeps its earlier per-turn estimate."""
     from . import mcpjobs, profile
@@ -109,7 +114,8 @@ def mode(cfg):
         return "blocked", "no Jira account is confirmed in your profile (confirm it in /cg:setup)"
     if not s["dev_statuses"]:
         return "blocked", "no development status is configured (jira_worklog.attribution.dev_statuses)"
-    return "on", ""
+    why = P.effective(cfg)["why"]
+    return ("blocked", why) if why else ("on", "")
 
 
 def state(cfg):
@@ -163,130 +169,178 @@ class Reason(str):
 
 # What settles the time a row keeps out of Jira (its reason code): a later read (SETTLES), or a line or setting of
 # yours (NEEDS_YOU). Any other code (and a held row) is kept out as decided.
-SETTLES = ("jira_read", "jira_missing", "history", "assignee", "pr_wait")
-NEEDS_YOU = ("choose", "named", "not_yours_named", "pr_partial", "branch_unverified", "blocked")
+SETTLES = ("jira_read", "jira_partial", "jira_missing", "history", "assignee",
+           "pr_wait", "pr_stale", "pr_other_day", "pr_author", "pr_repo")
+NEEDS_YOU = ("choose", "named", "not_yours_named", "pr_partial", "pr_link", "pr_day", "branch_unverified", "created",
+             "blocked")
+
+
+def _dated_v1(rec):
+    """A version-1 record whose rows all say when they were read: a row without its own time was written by the read of
+    `read_at`. (What such a record proves is decided by jiraevidence: dated changes only.)"""
+    at = rec.get("read_at")
+    if rec.get("v") not in (None, 1) or not isinstance(rec.get("issues"), dict) or not at:
+        return rec
+    rows = {k: dict(r, seen_at=r.get("seen_at") or at, history_at=r.get("history_at") or (at if r.get("history") else None))
+            for k, r in rec["issues"].items() if isinstance(r, dict)}
+    return dict(rec, issues=rows)
 
 
 class Evidence:
-    """The latest good read of your tickets (tickets_path), bound to the Jira accounts confirmed now and the statuses
-    configured now. `blocked`: a reason attribution can't run at all (mode "blocked"): nothing is known."""
+    """What the background read proves about your tickets, as it counts under the configuration now (jiraevidence.load):
+    a record read for other accounts, another server, other projects or statuses says nothing until the next read.
+    `blocked`: a reason attribution can't run at all (mode "blocked"): nothing is known.
+
+    Two questions with two answers:
+      state(key, t0, t1)   one ticket: decided by that ticket's own verified history, creation time included, whether or
+                           not the search that returned it was complete
+      covers(t1)           whether the listed tickets are all of yours for work up to t1: needs a complete search. Only
+                           then does "your only In Development ticket" (dev_tickets) or "not one of your tickets" hold
+
+    read_at: the last complete search in this scope, or None. issues: {KEY: evidence} (jiraevidence)."""
 
     def __init__(self, cfg, rec=None, blocked=None):
-        from . import profile
+        from . import jiraevidence, profile
         self.s = settings(cfg)
-        pol = profile.Policy(cfg or {})
+        pol = self.pol = profile.Policy(cfg or {})
         self.ids = pol.jira_ids()
-        self._memo = {}
+        self._memo, self._facts, self._keycuts, self._cuts = {}, {}, {}, None
+        self.snap = None
+        self.last_try, self.partial = None, False
         if blocked:
             self.read_at, self.issues, self.missing = None, {}, Reason(blocked, "blocked")
             return
         rec = rec if rec is not None else (common.read_json(tickets_path(), {}) or {})
-        rec = rec if isinstance(rec, dict) else {}
-        bound = bool(self.ids) and rec.get("binding") == pol.jira_binding()
+        rec = _dated_v1(rec) if isinstance(rec, dict) else {}
+        snap = self.snap = jiraevidence.load(cfg, rec)
         st = rec.get("statuses") if isinstance(rec.get("statuses"), dict) else None
         same = st is None or (sorted(st.get("dev") or []) == sorted(self.s["dev_statuses"]) and
                               sorted(st.get("completed") or []) == sorted(self.s["completed_statuses"]))
-        ok = bound and same
-        self.read_at = _at(rec.get("read_at")) if ok else None
-        self.issues = rec.get("issues") if ok and isinstance(rec.get("issues"), dict) else {}
+        ok = snap.eligible and same and bool(self.ids)
+        self.read_at = snap.last_complete_at if ok else None
+        self.issues = snap.issues if ok else {}
+        self.last_try = snap.last_attempt_at if ok else None
+        self.partial = bool(ok and self.last_try and snap.coverage.get("state") == "partial")
         if not rec:
             missing = "Jira has not been read for your tickets yet"
-        elif not bound:
+        elif not ok and rec.get("binding") != pol.jira_binding():
             missing = "the Jira read was for other accounts than the ones confirmed now"
         elif not same:
             missing = "the configured statuses changed since the last Jira read (the next read settles it)"
-        elif not self.read_at:
-            missing = "the Jira read failed (%s)" % common.truncate(str(rec.get("error") or "no result"), 80)
-        else:
+        elif not ok:
+            missing = "your Jira projects or server changed since the last Jira read (the next read settles it)"
+        elif self.read_at:
             missing = ""
+        elif snap.legacy and rec.get("read_at"):
+            missing = "waiting for the first complete Jira read since the upgrade"
+        elif self.partial:
+            missing = "the Jira search was incomplete, so your other tickets aren't known yet"
+        else:
+            missing = "the Jira read failed (%s)" % common.truncate(str(rec.get("error") or "no result"), 80)
         self.missing = Reason(missing, "jira_missing") if missing else ""
 
+    def _cuts_of(self, key):
+        if key not in self._keycuts:
+            self._keycuts[key] = self.snap.cuts(key) if self.snap else []
+        return self._keycuts[key]
+
     def cut_points(self):
-        """The instants where what this read says about the work can change: every status and assignee change it
-        recorded, the time a kept history was read (a ticket whose changelog failed later: known up to then), and the
-        read's own time (work after it waits for the next read). An interval spanning one is decided in parts, so a
-        turn that ran across a status move or past the read is judged by the state at each moment."""
-        if getattr(self, "_cuts", None) is None:
-            pts = set()
-            for r in self.issues.values():
-                if isinstance(r, dict):
-                    for rows in (r.get("status_history"), r.get("assignee_history")):
-                        pts.update(at for at, _ in self._history(rows))
-                    if not r.get("history") and _at(r.get("history_at")):
-                        pts.add(_at(r.get("history_at")))
-            if self.read_at:
-                pts.add(self.read_at)
-            self._cuts = sorted(pts)
+        """The instants where what this read says about the work can change: each ticket's creation, status and assignee
+        changes, the end of its verified history, the last time it was listed, and the last complete search (work after
+        it waits for the next read). An interval spanning one is decided in parts, so a turn that ran across a status
+        move or past the read is judged by the state at each moment."""
+        if self._cuts is None:
+            pts = {self.read_at} if self.read_at else set()
+            for k, e in self.issues.items():
+                pts.update(self._cuts_of(k))
+                pts.add(_at(e["observed_at"]))
+            self._cuts = sorted(pts - {None})
         return self._cuts
 
     def covers(self, t1):
+        """(True, "") when a complete search lists all your tickets for work up to `t1`, else (False, why)."""
         if self.read_at is None:
             return False, self.missing
-        if t1 > self.read_at:
-            return False, Reason("waiting for a Jira read after %s (last read %s)" % (_hhmm(t1), _hhmm(self.read_at)),
-                                 "jira_read", last=_hhmm(self.read_at))
-        return True, ""
+        if t1 <= self.read_at:
+            return True, ""
+        if self.partial and self.last_try >= t1:
+            return False, Reason("the last Jira search (%s) was incomplete, so your other tickets aren't known after %s" % (
+                _hhmm(self.last_try), _hhmm(self.read_at)), "jira_partial", last=_hhmm(self.read_at))
+        return False, self._later(t1, self.read_at)
 
     @staticmethod
-    def _history(rows):
-        out = [(_at(r.get("at")), r) for r in rows or [] if isinstance(r, dict) and _at(r.get("at"))]
-        return sorted(out, key=lambda p: p[0])
+    def _later(t1, last):
+        return Reason("waiting for a Jira read after %s (last read %s)" % (_hhmm(t1), _hhmm(last)), "jira_read",
+                      last=_hhmm(last))
 
-    def _mine_at(self, r, t):
-        hist = self._history(r.get("assignee_history"))
-        if hist:
-            before = [h for at, h in hist if at <= t]
-            holder = before[-1].get("to_id") if before else hist[0][1].get("from_id")
-            return bool(holder) and str(holder) in self.ids
-        mine = r.get("assignee_me")
-        return mine if isinstance(mine, bool) else None
-
-    def _status_at(self, r, t):
-        hist = self._history(r.get("status_history"))
-        if not r.get("history"):  # this read's changelog failed (or isn't read yet): a kept history still holds up to
-            hat = _at(r.get("history_at"))  # the read it came from (Jira's history before then doesn't change)
-            if not (hist and hat and t <= hat):
-                return None, None
-        if hist:
-            before = [h for at, h in hist if at <= t]
-            if before:
-                return before[-1].get("to"), before[-1].get("to_id")
-            return hist[0][1].get("from"), hist[0][1].get("from_id")
-        return r.get("status"), r.get("status_id")
+    def _fact(self, key, t, through):
+        """snap.facts_at(key, t), looked up once per stretch between the ticket's cut points."""
+        k = key, bisect_right(self._cuts_of(key), t), bool(through and t <= through)
+        if k not in self._facts:
+            self._facts[k] = self.snap.facts_at(key, t)
+        return self._facts[k]
 
     def state(self, key, t0, t1):
-        """(kind, detail) of ticket `key` for work from t0 to t1. kind: dev | completed | other (yours, another status)
-        | not-mine | outside (not in the read: not yours in a development status) | None (unknown: detail says why).
-        Memoized: a read's answer for a past moment does not change."""
+        """(kind, detail) of ticket `key` for work from t0 to t1. kind: dev | completed | other (yours, another status,
+        or not created yet) | not-mine | outside (a complete search does not list it: not yours in a development status)
+        | None (unknown: detail says why). Memoized: a read's answer for a past moment does not change."""
         mk = (key, t0, t1)
         if mk not in self._memo:
             self._memo[mk] = self._state(key, t0, t1)
         return self._memo[mk]
 
     def _state(self, key, t0, t1):
-        ok, why = self.covers(t1)
-        if not ok:
-            return None, why
-        r = self.issues.get(key)
-        seen = _at((r or {}).get("seen_at")) if isinstance(r, dict) else None
-        if not isinstance(r, dict) or (seen and seen < self.read_at and t1 > seen):
-            # not in the read at all, or not in the latest one and the work is after it was last seen
-            return "outside", Reason("%s is not assigned to you in a development status" % key, "outside", ticket=key)
-        mine = self._mine_at(r, t0)
-        if mine is None:
-            return None, Reason("no assignee history for %s yet" % key, "assignee", ticket=key)
-        if not mine:
-            return "not-mine", Reason("%s is not assigned to you" % key, "not_mine", ticket=key)
-        st, sid = self._status_at(r, t0)
-        if st is None and sid is None:
-            return None, Reason("waiting for the status history of %s" % key, "history", ticket=key)
-        return status_kind(st, sid, self.s), str(st or sid)
+        e = self.issues.get(key)
+        outside = Reason("%s is not assigned to you in a development status" % key, "outside", ticket=key)
+        if e is None:
+            ok, why = self.covers(t1)
+            if ok and not self.pol.project_in_scope(key):
+                outside = Reason("%s isn't one of your profile's Jira projects (/cg:setup)" % key.split("-")[0],
+                                 "project", ticket=key)
+            return ("outside", outside) if ok else (None, why)
+        seen, through = _at(e["observed_at"]), _at(e["last_verified_at"])
+        f = self._fact(key, t0, through)
+        if f["state"] == "before_creation":
+            first = self.snap.facts_at(key, _at(e["created_at"]))
+            if first["mine"] is False or first["state"] != "known" and e["owner"]["mine"] is False:
+                return "not-mine", self._not_mine(key)
+            return "other", "not created yet"
+        if f["state"] == "known" and t1 <= through:
+            if f["mine"] is None:
+                return None, Reason("no assignee history for %s yet" % key, "assignee", ticket=key)
+            if not f["mine"]:
+                return "not-mine", self._not_mine(key)
+            return status_kind(f["status"], f["status_id"], self.s), str(f["status"] or f["status_id"])
+        # beyond what its own history proves
+        if t1 > seen:
+            if self.read_at and seen < self.read_at and t1 <= self.read_at:
+                return "outside", outside  # a complete search after it was last seen no longer lists it
+            return None, self._later(t1, max(seen, self.read_at or seen))
+        if e["owner"]["mine"] is False:
+            return "not-mine", self._not_mine(key)
+        unborn = f["state"] == "unknown" and str(f["reason"]).startswith("created_")
+        if unborn:  # it may not have existed yet: no difference when its first status doesn't count either
+            first = e["status_history"][0] if e["status_history"] else None
+            st, sid = (first["from"], first["from_id"]) if first else (e["verified_status"]["name"],
+                                                                       e["verified_status"]["id"])
+            if status_kind(st, sid, self.s) == "other":
+                return "other", str(st or sid)
+        if unborn and f["reason"] != "created_missing":
+            first = min(c for c in [_at(e["first_observed_at"])] + self._cuts_of(key) if c)
+            return None, Reason("Jira's creation time of %s can't be read, so work before %s can't be checked: if it was "
+                                "for %s, log it with a `time:` line in /cg:log" % (key, _hhmm(first), key),
+                                "created", ticket=key)
+        return None, Reason("waiting for the status history of %s" % key, "history", ticket=key)
+
+    @staticmethod
+    def _not_mine(key):
+        return Reason("%s is not assigned to you" % key, "not_mine", ticket=key)
 
     def dev_tickets(self, t0, t1):
-        """([keys] In Development and yours at t0, why) or (None, why) when the read doesn't cover the work. A ticket
-        whose state isn't known yet (its history wasn't read) is left out of the keys and named in `why`, so it never
-        blocks a decision that doesn't need it; a caller that needs the complete list (the only In Development ticket,
-        none at all) waits while `why` is set."""
+        """([keys] In Development and yours at t0, why) or (None, why) when no complete search covers the work: an
+        incomplete list never says which ticket is your only one. A ticket whose state isn't known yet (its history
+        wasn't read) is left out of the keys and named in `why`, so it never blocks a decision that doesn't need it; a
+        caller that needs the complete list (the only In Development ticket, none at all) waits while `why` is set."""
         mk = ("*dev*", t0, t1)
         if mk in self._memo:
             return self._memo[mk]
@@ -341,20 +395,27 @@ FIXABLE_READS = ("unavailable", "partial", "unconfigured")
 
 class PRIndex:
     """Your authored PRs from every ledger kept under the profile signature now, read and indexed once (per draft
-    build): by ticket and by repository and source branch. Keep each repository's last PR read (complete or
-    not, and when: needed to prove that no PR was opened). `hostless`: the latest read of a repository with no Git
-    host (no PR can be opened there), which proves no PR when no repository has a Git host at all."""
+    build): by ticket and by repository and source branch. Which ticket a PR is for, and whether it is yours in that
+    repository, is activity.pr_evidence's decision (your unlinks included), the one Today and My progress show. Keep
+    each repository's last PR read (complete or not, and when: needed to prove that no PR was opened). `hostless`: the
+    latest read of a repository with no Git host (no PR can be opened there), which proves no PR when no repository has
+    a Git host at all.
+
+      by_ticket  {KEY: [(created, evidence row, repository name)]}: your PRs for exactly that ticket
+      near       {KEY: [(created, evidence row, repository name, code)]}: PRs that name it and don't count: `pr_link` (the
+                 link isn't unique, or you unlinked it) or `pr_author` (not by an account confirmed as yours)"""
 
     def __init__(self, cfg, leds=None):
-        from . import activity, gitcmd, profile
+        from . import activity, gitcmd, prlink, profile
         pol = profile.Policy(cfg or {})
         sig = profile.signature(cfg or {})
         prefixes = (cfg or {}).get("ticket_prefixes") or []
-        self.by_ticket, self.branches = {}, set()
+        self.by_ticket, self.near, self.branches = {}, {}, set()
         self.locations = {}
         for path in pol.p["repos"]:
             self._location(path)
         self.reads = {}  # repository key -> (status, read time when complete else None, name)
+        self.whole = {}  # repository key -> its last complete read, also when a later one failed
         self.hostless = None
         self.aliases = {}
         self.uncertain = set()
@@ -382,27 +443,28 @@ class PRIndex:
             if led.get("identity_unknown"):
                 self.uncertain.add(location)
                 status, read = "identity unknown", None
-            self.reads[ident] = (status or "not read", read, repo.get("name") or rk or "a repository")
+            name = repo.get("name") or rk or "a repository"
+            self.reads[ident] = (status or "not read", read, name)
+            whole = None if led.get("identity_unknown") else read or _at(prs.get("last_complete_at"))
+            if whole:
+                self.whole[ident] = whole
             if not repo.get("id") or status in ("unconfigured", "identity unknown"):
                 continue
-            for it in (prs.get("items") or {}).values():
-                if not isinstance(it, dict) or not self._mine(pol, it.get("by")):
-                    continue
-                c = _at(it.get("created_at"))
-                if not c:
-                    continue
-                br = _norm_branch(it.get("branch"))
-                bt = common.ticket_from_branch(br, prefixes) if br else None
-                if bt:
-                    key = bt  # the source branch names the ticket: the link
+            unlinks = activity.unlinked(cfg or {}, repo.get("path"))
+            for row in activity.pr_evidence(cfg or {}, led, pol, sig, unlinks)["rows"]:
+                got = (_at(row["created_at"]), row, repo.get("name") or "")
+                if row["ticket"]:
+                    self.by_ticket.setdefault(row["ticket"], []).append(got)
+                    if row["branch"] and location:
+                        self.branches.add((location, row["branch"], row["ticket"]))
                 else:
-                    tt = set(common.find_tickets(str(it.get("title") or ""), prefixes))
-                    key = tt.pop() if len(tt) == 1 else None  # a title naming only that ticket; never the target
-                row = (c, it, repo.get("name") or "")
-                if key:
-                    self.by_ticket.setdefault(key, []).append(row)
-                    if br and location:
-                        self.branches.add((location, br, key))
+                    self._near(row["link"]["candidates"], got, "pr_link")
+            for it in (prs.get("items") or {}).values():
+                if isinstance(it, dict) and _at(it.get("created_at")) and activity.pr_owned(pol, led, it) is not True:
+                    link = prlink.of_item(it, prefixes, unlinks.get(prlink.source_ref(it.get("branch"))) or ())
+                    self._near(link["candidates"], (_at(it["created_at"]), {
+                        "number": it.get("number"), "repo_id": repo["id"], "link": link}, repo.get("name") or ""),
+                        "pr_author")
         if leds is None:
             for path in pol.p["repos"]:
                 loc = activity.location_id(path)
@@ -413,6 +475,10 @@ class PRIndex:
                     for alias in (name, path, loc):
                         self.aliases.setdefault(alias, set()).add(identity)
         self.complete_at, self.incomplete, self.fixable = self.completeness()
+
+    def _near(self, keys, got, code):
+        for k in keys:
+            self.near.setdefault(k, []).append(got + (code,))
 
     def _location(self, path):
         """Remember the full location behind a folder name. Linked worktrees share their main repository."""
@@ -445,13 +511,7 @@ class PRIndex:
         repositories `repos` (keys: where a ticket has branches or recorded commits) when any of them was read, else
         over every repository with a Git host. complete_at is the oldest complete read among them. With no repository
         with a Git host but one without (`hostless`), its latest read is complete: no PR can exist anywhere."""
-        from . import activity
-        keys = set()
-        for alias in repos or ():
-            keys.update(self.aliases.get(alias, ()))
-            if "/" in alias or "\\" in alias:
-                keys.update(self.aliases.get(activity.location_id(alias), ()))
-        keys = keys or set(self.reads)
+        keys = self._idents(repos) or set(self.reads)
         at, bad, fix = None, [], []
         for k in sorted(keys):
             status, read, name = self.reads[k]
@@ -470,45 +530,116 @@ class PRIndex:
             bad.append("no repository with a Git host has been read")
         return at, bad, fix
 
-    @staticmethod
-    def _mine(pol, by):
-        """The PR's stored author key (provider, instance, id or "login:<login>": profile.account_key) is one of your
-        confirmed accounts now."""
-        from . import profile
-        if not (isinstance(by, (list, tuple)) and len(by) >= 3 and by[2]):
-            return False
-        want = [str(x) for x in by[:3]]
-        return any(list(profile.account_key(a)) == want for a in pol.accounts(by[0], by[1]))
+    def _idents(self, repos):
+        from . import activity
+        keys = set()
+        for alias in repos or ():
+            keys.update(self.aliases.get(alias, ()))
+            if "/" in alias or "\\" in alias:
+                keys.update(self.aliases.get(activity.location_id(alias), ()))
+        return keys
+
+    def closed(self, end, repos=None):
+        """Every repository of `repos` (as in completeness) was read completely at or after `end`."""
+        keys = self._idents(repos) or set(self.reads)
+        if not keys:
+            return bool(self.hostless and self.hostless >= end)
+        return all(self.whole.get(k) and self.whole[k] >= end for k in keys)
+
+    def related(self, where=None, repos=None):
+        """The identities of the repositories a ticket's work belongs to: the one worked in (`where`, a folder) and those
+        with its branches or commits (`repos`). None when none of them is known. A folder name that several known
+        repositories share identifies none of them."""
+        from . import activity, gittrack
+        ids, vague = set(), False
+        if where:
+            for folder in {activity.location_id(where), activity.location_id(gittrack.main_worktree(where) or where)}:
+                ids |= {i for i, _ in self.aliases.get(folder, ()) if i}
+        for alias in repos or ():
+            got = {i for i, _ in self._idents([alias]) if i}
+            vague = vague or len(got) > 1
+            ids |= got if len(got) == 1 else set()
+        return frozenset(ids) if ids or vague else None
 
 
-def pr_proof(cfg, key, day, leds=None, index=None, repos=None):
-    """("verified" | "missing" | "waiting", reason, pr) for work on your Development Completed ticket `key` on `day`.
-    verified: a PR authored by a confirmed account, linked to exactly this ticket by its source branch or a title naming
-    only it (never the target branch), created on the same configured workday; any target branch counts. missing:
-    the day is over and a complete read of the PRs after it shows none, in the repositories `repos` where the ticket
-    has branches or recorded commits (every repository with a Git host when none of those was read). waiting: anything
-    else (a partial or failed read, offline, not read since, or the day still running); its reason says which read was
-    incomplete, and how to settle one that only a setting of yours can complete."""
+def pr_proof(cfg, key, day, leds=None, index=None, repos=None, related=None):
+    """("verified" | "missing" | "waiting", reason, pr) for time on ticket `key` on `day`.
+
+    verified: a PR authored by a confirmed account of yours, linked to exactly this ticket by its source branch and title
+    (prlink; never the target branch), created on the same configured work day; any target branch counts, and what became
+    of the PR since does not matter. `related`: the repositories the PR may be in (PRIndex.related), or None for any of
+    yours.
+    missing: the day is over and a complete read of the PRs after it shows none, in the repositories `repos` where the
+    ticket has branches or recorded commits (every repository with a Git host when none of those was read).
+    waiting: anything else. The reason's code says what for:
+      pr_link       a PR of that day names the ticket, but not only it, or you unlinked it (you settle it)
+      pr_day        a PR was opened on this day by one clock and on another day by the other (you settle it)
+      pr_partial    a repository's PR read stays incomplete until you change a setting (you settle it)
+      pr_repo       your PR of that day is in a repository without work of this ticket
+      pr_author     a PR of that day is by an account not confirmed as yours
+      pr_other_day  your PR for the ticket was opened on another work day
+      pr_stale      a PR read failed or is missing
+      pr_wait       no PR of yours has been seen yet"""
     idx = index or PRIndex(cfg, leds)
-    end = common.day_bounds(day, cfg or {})[1]
-    found = [f for f in idx.by_ticket.get(key) or [] if common.workday(f[0], cfg or {}) == day]
-    if found:
-        c, it, repo = min(found, key=lambda f: f[0])
-        return "verified", "your PR #%s for %s (%s) was opened at %s" % (it.get("number"), key, repo, _hhmm(c)), it
-    at, bad, fix = idx.completeness(repos) if hasattr(idx, "completeness") else (idx.complete_at, idx.incomplete, [])
-    if not bad and at and at >= end:
+    lead = "waiting for authored PR evidence for %s" % key
+    away, unclear, other = None, None, None
+    for f in sorted(idx.by_ticket.get(key) or [], key=lambda f: f[0]):
+        when = P.day_match(f[0], day, cfg)
+        if when == "other":
+            other = f
+        elif related is not None and f[1].get("repo_id") not in related:
+            away = away or f
+        elif when == "unclear":
+            unclear = unclear or f
+        else:
+            return "verified", "your PR #%s for %s (%s) was opened at %s" % (f[1].get("number"), key, f[2], _hhmm(f[0])), f[1]
+    near = {}
+    for f in sorted(getattr(idx, "near", {}).get(key) or [], key=lambda f: f[0]):
+        if P.day_match(f[0], day, cfg) == "same":
+            near.setdefault(f[3], f)
+
+    def wait(code, text, **kw):
+        return "waiting", Reason("%s: %s" % (lead, text), code, ticket=key, **kw), None
+
+    if "pr_link" in near:
+        _, row, name, _ = near["pr_link"]
+        fix = ("Link the branch again with /cg:branch link if it is" if row["link"]["code"] == "excluded" else
+               "Name only %s in its branch and title if it is" % key)
+        return wait("pr_link", "PR #%s (%s) doesn't count for it. %s %s" % (
+            row.get("number"), name, row["link"]["reason"], fix))
+    if unclear:
+        return wait("pr_day", "your PR #%s was opened at %s, which is this work day by only one of this computer's clock "
+                    "and your profile's time zone: make the two match in /cg:setup" % (
+                        unclear[1].get("number"), _hhmm(unclear[0])))
+    end = P.day_end(day, cfg)
+    if idx.closed(end, repos) if hasattr(idx, "closed") else not idx.incomplete and idx.complete_at and idx.complete_at >= end:
         why = "no PR of yours for %s was opened that day" % key
         if getattr(idx, "hostless", None) and not getattr(idx, "reads", None):
             why += " (none of your repositories has a Git host to open one on)"
+        elif away:
+            why += " in a repository with work of it (#%s is in %s)" % (away[1].get("number"), away[2])
         return "missing", Reason(why, "pr_missing", ticket=key), None
-    why = "waiting for authored PR evidence for %s" % key
-    if bad:
-        why += " (incomplete PR read: %s)" % common.truncate(", ".join(bad), 80)
+    at, bad, fix = idx.completeness(repos) if hasattr(idx, "completeness") else (idx.complete_at, idx.incomplete, [])
+    if away:
+        return wait("pr_repo", "your PR #%s is in %s, where %s has no branch or commit of yours yet" % (
+            away[1].get("number"), away[2], key))
+    unread = "incomplete PR read: %s" % common.truncate(", ".join(bad), 80)
     if fix:
         hint = ("to read the PRs of %s completely, install the Git host's CLI and confirm your account in /cg:setup, "
                 "or take it out of your profile's repositories" % common.truncate(", ".join(fix), 60))
-        return "waiting", Reason("%s: %s" % (why, hint), "pr_partial", ticket=key, hint=hint), None
-    return "waiting", Reason(why, "pr_wait", ticket=key), None
+        return "waiting", Reason("%s (%s): %s" % (lead, unread, hint), "pr_partial", ticket=key, hint=hint), None
+    need = "open your own PR that names only %s that day" % key
+    if "pr_author" in near:
+        _, row, name, _ = near["pr_author"]
+        return wait("pr_author", "PR #%s (%s) isn't by an account confirmed as yours; %s" % (row.get("number"), name, need))
+    if other:
+        return wait("pr_other_day", "your PR #%s was opened on %s, another work day; %s" % (
+            other[1].get("number"), common.workday(other[0], cfg or {}), need))
+    if bad:
+        code = "pr_stale" if getattr(idx, "reads", None) else "pr_wait"
+        return "waiting", Reason("%s (%s); a later read settles it" % (lead, unread), code, ticket=key), None
+    seen = _hhmm(at) if common.workday(at, cfg or {}) == day else "%s %s" % (at.astimezone().date(), _hhmm(at))
+    return wait("pr_wait", "none seen by the last PR read (%s); %s" % (seen, need))
 
 
 # --------------------------------------------------------------------------- picks
@@ -635,6 +766,9 @@ class Resolver:
         self.verify = verify  # callable(ticket, branch, repo) -> bool | None (no branch is verified)
         self.link = link  # callable(branch, repo) -> (ticket, how, mine) | None: branch tracking's link (gittrack)
         self.scope = scope  # callable(ticket) -> {repository keys with its branches or commits} | None
+        self.policy = P.effective(self.cfg)
+        self._edges = P.day_edges(day, self.cfg)  # the work day in a time zone of the profile's own, else None
+        self._proofs, self._repos = {}, {}  # this resolver only: one day, one build
 
     @property
     def prs(self):
@@ -685,7 +819,9 @@ class Resolver:
         return bool(sel and _explicit(sel) and sel.get("branch") and sel["branch"] == _ctx_branch(iv))
 
     def _active(self, iv, sel):
-        """The active ticket of the interval's context: (row, sel). In this order (docs/worklog-planning.md, rule 2):
+        """The active ticket of the interval's context: (row, sel). A row "allocated" here and in every method below
+        only says whose the time is; whether it may count is decided once afterwards (_eligible). In this order
+        (docs/worklog-planning.md, rule 2):
         1. a pick or a switch in your own words holds on the branch it was made on, whatever that branch's ticket;
         2. else your own ticket's branch decides: In Development, it becomes the active ticket (with or without a
            commit); Development Completed, the PR rule when the branch is verified as yours (else pending); another
@@ -696,7 +832,7 @@ class Resolver:
         one (_left): Development Completed, the PR rule; another status of yours, held on it."""
         t0, t1 = iv["start"], iv["end"]
         sel = self._moved(iv, sel)
-        bt = self._branch_ticket(iv)
+        bt, none = self._branch_ticket(iv), Reason("no ticket assigned to you is In Development", "no_dev")
         if self._held(iv, sel):
             if sel.get("choose"):
                 return self._ask(iv, sel), sel
@@ -716,7 +852,7 @@ class Resolver:
                 return self._allocate_active(iv, sel), sel
             if kind == "completed":
                 if self._verified(iv, bt):
-                    return self._completed(iv, bt, sel)
+                    return self._chosen(iv, bt), sel
                 from .gittrack import link_repo_name
                 hint = "if it is your branch, link it: /cg:branch link %s %s %s" % (
                     link_repo_name(iv.get("repo"), self.cfg) if iv.get("repo") else "<repo>", iv.get("branch"), bt)
@@ -730,6 +866,7 @@ class Resolver:
             if kind is None:
                 return _row(iv, None, "pending", detail), sel
             # not yours (a colleague's ticket, or not in a development status): inspected for the active ticket
+            none = detail if getattr(detail, "code", "") == "project" else none
         if sel and sel.get("choose"):
             return self._ask(iv, sel), sel
         if sel:
@@ -752,7 +889,7 @@ class Resolver:
         if len(dev) == 1:
             sel = _sel(dev[0], t0, "only", iv)
         elif not dev:
-            return _row(iv, None, "held", Reason("no ticket assigned to you is In Development", "no_dev")), None
+            return _row(iv, None, "held", none), None
         else:
             folder = pick_folder(iv)
             return _row(iv, None, "pending", Reason(
@@ -797,19 +934,60 @@ class Resolver:
             why = "worked on %s" % t
         else:
             why = "%s was the active ticket (%s)" % (t, src)
-        return dict(_row(iv, t, "allocated", why), inspected=elsewhere, inspect_of=others)
+        return dict(self._chosen(iv, t, why, "dev"), inspected=elsewhere, inspect_of=others)
 
-    def _completed(self, iv, x, sel):
-        repos = None
-        if self.scope:
+    @staticmethod
+    def _chosen(iv, t, why=None, kind="completed"):
+        """The interval is ticket `t`'s, which was in a status of `kind` (dev | completed) then: _eligible's input."""
+        return dict(_row(iv, t, "allocated", why or "worked on %s" % t), inspected=False, _kind=kind)
+
+    def _repos_of(self, ticket):
+        if ticket not in self._repos:
             try:
-                repos = self.scope(x)
+                self._repos[ticket] = self.scope(ticket) if self.scope else None
             except Exception:  # noqa: without the ticket's repositories every repository's read counts
-                repos = None
-        st, why, _ = pr_proof(self.cfg, x, self.day, index=self.prs, repos=repos)
-        if st == "verified":
-            return dict(_row(iv, x, "allocated", why), inspected=False), sel
-        return _row(iv, x, "held" if st == "missing" else "pending", why), sel
+                self._repos[ticket] = None
+        return self._repos[ticket]
+
+    def _proof(self, ticket, where):
+        """pr_proof for `ticket` on this day, once per ticket (with the strict rule, per repository worked in)."""
+        repos, strict = self._repos_of(ticket), self.policy["value"] != P.COMPLETED_ONLY
+        related = None
+        if strict and hasattr(self.prs, "related"):
+            k = ("*related*", ticket, where)
+            if k not in self._proofs:
+                self._proofs[k] = self.prs.related(where, repos)
+            related = self._proofs[k]
+        k = (ticket, related)
+        if k not in self._proofs:
+            self._proofs[k] = pr_proof(self.cfg, ticket, self.day, index=self.prs, repos=repos, related=related)
+        return self._proofs[k]
+
+    def _eligible(self, row):
+        """The one place a chosen ticket's time is let into a Jira entry or kept out (worklogpolicy). It changes the
+        row's state, reason and code, never its ticket: time that lacks a PR stays that ticket's, pending or held.
+        `proof` on the row: {"policy", "kind", "state" (not_needed | verified | waiting | missing), and of a verified
+        PR "number", "repo_id", "revision"}, the observations the decision stands on."""
+        if row["state"] != "allocated":
+            return row
+        row = dict(row)
+        kind, t = row.pop("_kind", "dev"), row["ticket"]
+        proof = {"policy": self.policy["value"], "kind": kind, "state": "not_needed"}
+        if self.policy["why"]:
+            return dict(_row(row, t, "pending", Reason(self.policy["why"], "blocked")), proof=dict(proof, state="waiting"))
+        if not P.needs_pr(self.policy["value"], kind):
+            return dict(row, proof=proof)
+        if self._edges and not (self._edges[0] <= row["start"] and row["end"] <= self._edges[1]):
+            return dict(_row(row, t, "pending", Reason(
+                "waiting for authored PR evidence for %s: this computer's clock and your profile's time zone put the work "
+                "on different work days: make the two match in /cg:setup" % t, "pr_day", ticket=t)),
+                proof=dict(proof, state="waiting"))
+        st, why, pr = self._proof(t, row.get("repo") or None)
+        proof["state"] = st
+        if st != "verified":
+            return dict(_row(row, t, "held" if st == "missing" else "pending", why), proof=proof)
+        proof.update({k: pr.get(k) for k in ("number", "repo_id", "revision")})
+        return dict(row, proof=proof, reason=why if kind != "dev" else "%s; %s" % (row["reason"], why))
 
     def _left(self, iv, sel, kind, detail):
         """The ticket your pick or your words selected is no longer In Development at the interval, but still yours:
@@ -817,7 +995,7 @@ class Resolver:
         another status: held on it, with the `time:` line to add if the work was for another ticket."""
         t = sel["ticket"]
         if kind == "completed":
-            return self._completed(iv, t, sel)
+            return self._chosen(iv, t), sel
         return _row(iv, t, "held", Reason("%s was %s, not In Development or Development Completed (%s)" % (
             t, detail, SOURCES.get(sel.get("source"), "selected")), "status_other", ticket=t, day=self.day)), sel
 
@@ -867,11 +1045,11 @@ class Resolver:
             if sel and sel.get("by") not in (None, turn):
                 if after:
                     return self._overruled(iv, _sel(x, iv["start"], "switch"))[0], sel
-                return dict(_row(iv, x, "allocated", "worked on %s" % x), inspected=False), sel
+                return self._chosen(iv, x, kind="dev"), sel
             if sel and after:
                 return self._overruled(iv, sel)
             if sel and sel["ticket"] != x:
-                return dict(_row(iv, x, "allocated", "worked on %s" % x), inspected=False), sel
+                return self._chosen(iv, x, kind="dev"), sel
         row, new = self.decide(iv, sel)
         if row["state"] == "allocated" and new and new["ticket"] == x and (
                 intent != "named" or (not sel and new["source"] == "named")):
@@ -880,6 +1058,7 @@ class Resolver:
         return row, new
 
     def decide(self, iv, sel):
+        """Whose the interval's time is: (row, selection). Not yet whether it counts: _eligible."""
         t0, t1 = iv["start"], iv["end"]
         x = iv.get("explicit")
         intent = iv.get("intent")
@@ -890,9 +1069,9 @@ class Resolver:
             if kind is None:
                 return _row(iv, None, "pending", detail), sel
             if kind == "dev":
-                return dict(_row(iv, x, "allocated", "worked on %s" % x), inspected=False), sel
+                return self._chosen(iv, x, kind="dev"), sel
             if kind == "completed":
-                return self._completed(iv, x, sel)
+                return self._chosen(iv, x), sel
             if kind == "other":
                 return _row(iv, x, "held", Reason("%s was %s, not In Development or Development Completed" % (
                     x, detail), "status_other", ticket=x, day=self.day)), sel
@@ -907,16 +1086,16 @@ class Resolver:
             if intent == "switch" or intent is None:
                 # your words: the active ticket from now on, held on this branch until you check out another (a
                 # switch typed in another repository of the session keeps the context's branch it had)
-                return dict(_row(iv, x, "allocated", "worked on %s" % x), inspected=False), self._switched(iv, sel, t0)
+                return self._chosen(iv, x, kind="dev"), self._switched(iv, sel, t0)
             # a plain mention (or its continuation), of the active ticket or another: allocated when the rules select
             # it, or when nothing is active in this context (your words select it); otherwise confirm it. It never
             # makes a selection yours or pins it to this branch.
             row, nsel = self._active(iv, sel)
             if row["state"] == "allocated" and row["ticket"] == x:
                 return row, nsel
-            if row["state"] != "allocated" and not nsel:
+            if not nsel:  # nothing is active, whatever became of the time on the branch you are on
                 nsel = _sel(x, t0, "named", iv)
-                return dict(_row(iv, x, "allocated", "worked on %s" % x), inspected=False), nsel
+                return self._chosen(iv, x, kind="dev"), nsel
             cur = (nsel or sel or {}).get("ticket")
             if cur == x:  # the selected ticket, named where the rules keep the time elsewhere: as they decided
                 return row, nsel
@@ -926,7 +1105,7 @@ class Resolver:
                 _confirm_hint(x, t0, self.day, folder, cur)), "named", ticket=x, prev=cur, day=self.day,
                 folder=folder)), nsel
         if kind == "completed":
-            return self._completed(iv, x, sel)
+            return self._chosen(iv, x), sel
         if kind == "other":
             return _row(iv, x, "held", Reason("%s was %s, not In Development or Development Completed" % (x, detail),
                                               "status_other", ticket=x, day=self.day)), sel
@@ -954,11 +1133,12 @@ class Resolver:
         named = {p["ctx"] for p in self.picks if p["ctx"]}
         rows, final = [], {}
         cuts = self.ev.cut_points() if hasattr(self.ev, "cut_points") else []
+        cuts = sorted(set(cuts) | set(self._edges or ()))
         seen = sorted(set(by) | set(moves) | {c for c in contexts if ctx_key(c) in named}, key=lambda c: c or "")
         for ctx in seen:
             if ctx is None:  # lead-up windows outside any session: their own ticket or nothing
                 for iv in split_at(by[ctx], cuts):
-                    rows.append(self.decide(iv, None)[0])
+                    rows.append(self._eligible(self.decide(iv, None)[0]))
                 continue
             mine = [p for p in self.picks if p["ctx"] is None or p["ctx"] == ctx_key(ctx)]
             ctx_sel = self._carried(ctx)
@@ -983,7 +1163,7 @@ class Resolver:
                     ctx_sel, picked = self._picked(x, rank == L.PICK_HERE), x["at"]
                 else:
                     row, ctx_sel = self._part(x, ctx_sel, said, moved, picked)
-                    rows.append(row)
+                    rows.append(self._eligible(row))
             if ctx_sel and ctx_sel["ticket"]:
                 final[ctx] = ctx_sel
         rows.sort(key=lambda r: (r["start"], r.get("id") or ""))

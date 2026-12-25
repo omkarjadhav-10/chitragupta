@@ -5,6 +5,7 @@
         collections (from Claude Code session folders); MCP status; what is installed.
     python -m chitragupta setup apply --home DIR [--prefixes A,B] [--repos P,…] [--bruno P,…] [--no-task]
                                        [--github-remote URL] [--json]
+                                       [--pr-policy authored_same_workday|completed_only]
         Pointer, home layout, config merge (keeps every key you have), migrate, runtime, scheduled task,
         recall skill, CLAUDE.md block; ends with doctor.
     python -m chitragupta setup mcp-status [--json] [--cached]
@@ -16,6 +17,10 @@
     python -m chitragupta setup jira-worklog-post on|off
         mcp.jira.worklog_post: whether /cg:worklog-post may add reviewed worklog entries to Jira (off by default;
         the one Jira write, safety rule 6).
+    python -m chitragupta setup pr-policy [authored_same_workday|completed_only]
+        jira_worklog.attribution.pr_policy: which automatic Jira worklog time needs your own PR of the same work day.
+        Without a value: the rule in effect. A new profile gets authored_same_workday; an existing one keeps its rule
+        until you choose here or on the settings page.
     python -m chitragupta setup scheduler [--repair] [--json]
         The background job for this OS (Task Scheduler, launchd, systemd timer or cron): its status, or register it
         again when it is missing or differs from what setup would write.
@@ -631,6 +636,33 @@ def merged_config(existing, home, prefixes=(), repos=(), bruno=(), github_remote
     return cfg
 
 
+def new_profile(existing, home):
+    """No configuration and no earlier records in `home`: setup is creating this profile. Records without a config are
+    a profile whose config was lost: it keeps the older rules."""
+    traces = ((".worklog", "config.json"), (".worklog", "state.json"), (".worklog", "health.json"), (".worklog", "raw"),
+              ("data", "meta.json"), ("data", "tickets"), ("data", "days"))
+    return not existing and not any(os.path.exists(os.path.join(home, *p)) for p in traces)
+
+
+def policy_line(cfg):
+    """What setup says about the pull request rule: the one in effect, and the strict one when it isn't that."""
+    from . import worklogpolicy as W
+    line = "PR rule for Jira time: " + W.describe(cfg)
+    if W.effective(cfg)["value"] == W.COMPLETED_ONLY:
+        line += ". Stricter: `setup pr-policy %s` (%s)" % (W.STRICT, W.LABELS[W.STRICT])
+    return line
+
+
+def set_policy(value):
+    """Your choice of the pull request rule, through the settings validation. -> {"ok", "detail"}."""
+    from . import configstore, settings
+    from . import worklogpolicy as W
+    if settings.check_locked(W.KEY, value, common.load_config()):
+        return {"ok": False, "detail": "%s isn't one of the rules: use %s" % (value, " or ".join(W.POLICIES))}
+    configstore.update({W.KEY: value}, "setup")
+    return {"ok": True, "detail": policy_line(common.load_config())}
+
+
 def read_raw_config():
     """(cfg or None, error). Missing file -> ({}, None)."""
     from . import configstore
@@ -655,7 +687,7 @@ MIGRATE_WAIT_S = 120  # how long setup waits for a running tick to release the a
 LAYOUT = (".worklog", os.path.join(".worklog", "logs"), os.path.join(".worklog", "cache"), "_drop")
 
 
-def apply(home, prefixes=(), repos=(), bruno=(), task=True, github_remote=None, run_doctor=True):
+def apply(home, prefixes=(), repos=(), bruno=(), task=True, github_remote=None, run_doctor=True, pr_policy=None):
     """-> {ok, home, steps: [{step, ok, detail}], doctor: [...]}. Validates first; stops before writing anything when
     config.json or the CLAUDE.md markers are unreadable."""
     home = os.path.abspath(os.path.expanduser(home))
@@ -682,7 +714,12 @@ def apply(home, prefixes=(), repos=(), bruno=(), task=True, github_remote=None, 
         if err or problem:
             step("validate", False, err or "%s: %s" % (plugin.claude_md_path(), problem))
             return res
+        from . import configstore, worklogpolicy
+        if pr_policy is not None and pr_policy not in worklogpolicy.POLICIES:
+            step("validate", False, "--pr-policy: use %s" % " or ".join(worklogpolicy.POLICIES))
+            return res
         step("validate", True, "config.json and CLAUDE.md readable")
+        fresh = new_profile(before, home)
 
         common.write_text(common.home_pointer(), home + "\n")
         step("pointer", True, "%s -> %s%s" % (common.home_pointer(), home, env_note))
@@ -692,6 +729,8 @@ def apply(home, prefixes=(), repos=(), bruno=(), task=True, github_remote=None, 
         step("layout", True, "%s (+ .worklog, _drop)" % home)
 
         cfg = merged_config(before, home, prefixes, repos, bruno, github_remote)
+        if pr_policy or fresh:  # your answer, else the strict rule for a new profile; an existing one is never changed
+            configstore.set_key(cfg, worklogpolicy.KEY, pr_policy or worklogpolicy.STRICT)
         b = write_raw_config(cfg, before)
         step("config", True, "config.json %s" % ("unchanged" if b is None else "created" if b == "new"
                                                  else "updated (backup %s)" % b))
@@ -703,6 +742,8 @@ def apply(home, prefixes=(), repos=(), bruno=(), task=True, github_remote=None, 
         else:
             step("migrate", not m.get("error"), m.get("error") or ("already done" if m.get("already") else
                                                                     "; ".join(m.get("changes") or [])))
+        now = common.load_config()
+        step("pr-policy", worklogpolicy.effective(now)["value"], policy_line(now))
 
         from . import runtime
         try:
@@ -886,9 +927,10 @@ def use_git_host(server, provider=None, force=False):
 # --------------------------------------------------------------------------- CLI
 
 def check(probe_mcp=True):
+    from . import worklogpolicy
     cfg = common.load_config()
     out = {"version": __version__, "environment": environment(cfg), "home": home_state(), "detected": detect(cfg),
-           "installed": installed(cfg)}
+           "installed": installed(cfg), "pr_policy": dict(worklogpolicy.effective(cfg), line=policy_line(cfg))}
     out["mcp"] = mcp_status(cfg, probe=probe_mcp) if probe_mcp else cached_mcp_status()
     return out
 
@@ -921,6 +963,8 @@ def _human_check(c):
     print("repos: %s" % (", ".join(r["path"] for r in d["repos"]) or "none found"))
     print("ticket prefixes: %s" % (", ".join("%s (%d)" % (p["prefix"], p["tickets"]) for p in d["prefixes"]) or "none"))
     print("bruno collections: %s" % (", ".join(d["bruno"]) or "none"))
+    if h["set_up"]:
+        print(c["pr_policy"]["line"])
     for k, v in (c.get("mcp") or {}).items():
         if isinstance(v, dict):
             print("mcp %-8s %s: %s" % (k, v.get("status"), v.get("detail")))
@@ -941,7 +985,7 @@ def main(argv):
             return 2
         res = apply(home, prefixes=_split(_opt(rest, "--prefixes", True)), repos=_split(_opt(rest, "--repos", True)),
                     bruno=_split(_opt(rest, "--bruno", True)), task="--no-task" not in rest,
-                    github_remote=_opt(rest, "--github-remote"))
+                    github_remote=_opt(rest, "--github-remote"), pr_policy=_opt(rest, "--pr-policy"))
         if as_json:
             print(json.dumps(res, indent=1))
         else:
@@ -1025,6 +1069,14 @@ def main(argv):
             print("Only a /cg:worklog-post <day> <hash> command you type posts, and only the draft with that hash; "
                   "everything else in Jira stays read-only.")
         return 0
+    if cmd == "pr-policy":
+        pos = [a for a in rest if not a.startswith("--")]
+        if not os.path.isfile(common.wl("config.json")):
+            print("Chitragupta isn't set up yet (no %s)" % common.wl("config.json"), file=sys.stderr)
+            return 1
+        res = set_policy(pos[0]) if pos else {"ok": True, "detail": policy_line(common.load_config())}
+        print(res["detail"], file=sys.stdout if res["ok"] else sys.stderr)
+        return 0 if res["ok"] else 2
     if cmd == "reminders":
         pos = [a for a in rest if not a.startswith("--")]
         if not pos or pos[0] not in ("on", "off"):

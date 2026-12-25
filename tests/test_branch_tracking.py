@@ -538,7 +538,8 @@ class Migration(TrackingCase):
                                                       "ticket": T, "envs": {"qa": {"status": "not merged"}}, "v": 2}}}
         common.write_json(common.hp("data", "branches.json"), legacy)
         dry = migrate.run(dry_run=True)
-        self.assertEqual([m for m in dry["applied"] if m in migrate.MIGRATIONS], ["branch-tracking", "inbox-counts"])
+        self.assertEqual([m for m in dry["applied"] if m in migrate.MIGRATIONS],
+                         ["branch-tracking", "inbox-counts", "worklog-pr-policy"])
         self.assertFalse(os.path.exists(gittrack.gdir("shop-api", "branches.json")))
         res = migrate.run(wait_s=0)
         self.assertTrue(os.path.isfile(os.path.join(res["backup"], "branches.json")))
