@@ -413,8 +413,11 @@ class TheBackgroundRead(Base):
             changes = [{"issue_id": "1", "changelogs": [{"created": iso(D, 9, 0), "items": [
                 {"field": "status", "from_string": "To Do", "to_string": "In Development", "from_id": "1",
                  "to_id": "3"}]}]}]
-            return {"calls": [{"name": "mcp__jira__jira_search", "input": {}, "result": json.dumps(search)},
-                              {"name": "mcp__jira__jira_batch_get_changelogs", "input": {},
+            jql = json.JSONDecoder().raw_decode(task[task.index("jql=") + 4:])[0]  # the calls the task asks for
+            return {"calls": [{"name": reads[0], "input": {"jql": jql, "fields": "status,assignee,created", "limit": 50},
+                               "result": json.dumps(search)},
+                              {"name": reads[1], "input": {"issue_ids_or_keys": "%s,%s" % (A, B),
+                                                           "fields": "assignee,status"},
                                "result": json.dumps(changes)}]}
         real = mcpjobs.run
         mcpjobs.run = fake_run

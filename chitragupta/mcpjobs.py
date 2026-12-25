@@ -1034,7 +1034,6 @@ def jira_completions(keys, cfg, health):
     return out
 
 
-WORKLOG_FIELDS = "status,assignee"
 WORKLOG_LIMIT = 50  # one jira_search page
 WORKLOG_KEYS = 40   # tickets whose changelog one read asks for
 
@@ -1103,13 +1102,14 @@ def jira_active(cfg, health, binding):
     return list(rows.values()), partial
 
 
-def worklog_tickets_query(cfg, keys=()):
+def worklog_tickets_query(cfg, keys=(), ids=None):
     """(jql, why) of the attribution read: tickets assigned to your confirmed Jira accounts in the configured
     development statuses (names or ids; never a status category) within your profile's Jira projects, OR the given keys
-    (the tickets your work touched, so a colleague's ticket is known to be someone else's). None without an account."""
+    (the tickets your work touched, so a colleague's ticket is known to be someone else's). None without an account.
+    ids: the accounts to ask for, when only some of yours are on the Jira instance read (jiraevidence.scope)."""
     from . import profile, worklogattr
     pol = profile.Policy(cfg)
-    ids = sorted(pol.jira_ids())
+    ids = sorted(pol.jira_ids()) if ids is None else list(ids)
     s = worklogattr.settings(cfg)
     statuses = s["dev_statuses"] + s["completed_statuses"]
     if not ids:
@@ -1125,38 +1125,61 @@ def worklog_tickets_query(cfg, keys=()):
     return jql + " ORDER BY key ASC", ""
 
 
-def jira_worklog_tickets(cfg, health, keys=()):
+def _agent_lock():
+    """Who holds the agent lock now (its token), or ""."""
+    return common.read_text(common.wl("locks", "agent.lock"))
+
+
+def _asked_calls(res, srv, tool, want, listed):
+    """The results of `tool` on this server for exactly the arguments asked for (jiraevidence.call_matches), and
+    whether any other call of it was made (an error, another query, another server)."""
+    from . import jiraevidence
+    calls = [c for c in res["calls"] if str(c.get("name") or "").endswith("__" + tool)]
+    ours = {"calls": [c for c in calls if c["name"] == mcp_tool(srv, tool)]}
+    good = [unwrap(v) for inp, v in tool_results(ours, tool) if jiraevidence.call_matches(inp, want, listed)]
+    return good, len(calls) > len(good)
+
+
+def jira_worklog_tickets(cfg, health, keys=(), priority=()):
     """One read-only job for Jira-aware worklog attribution (worklogattr): one jira_search (worklog_tickets_query,
-    fields status and assignee) and, for the tickets already known (`keys`: the earlier read's and your work's), one
-    jira_batch_get_changelogs (fields status and assignee). Code, not the model, takes the values from the raw
-    results. Writes data/jira/_worklog/tickets.json: {"read_at" (this read; kept from the last good read when this one
-    fails), "binding", "jql", "error", "issues": {KEY: {"status", "status_id", "assignee_me", "match" (yours in a
-    configured status now), "history" (its changelog was read), "status_history", "assignee_history", "seen_at"}}}.
-    A ticket found for the first time has no history yet: its status is unknown to attribution until the next read
-    asks for its changelog. Account ids only; no names or emails are kept. -> the record."""
-    from . import profile, worklogattr
-    path = worklogattr.tickets_path()
-    old = common.read_json(path, {}) or {}
-    old = old if isinstance(old, dict) else {}
-    pol = profile.Policy(cfg)
-    keys = sorted({str(k).upper() for k in keys if k})[:WORKLOG_KEYS]
-    jql, why = worklog_tickets_query(cfg, keys)
+    fields status, assignee and created) and one jira_batch_get_changelogs (fields status and assignee) for at most
+    WORKLOG_KEYS tickets: `priority` first, then `keys`, in the order given (jiraevidence.select_keys; a set is
+    sorted). Code, not the model, takes the values from the raw results, and only from the calls it asked for.
+    jiraevidence decides what they prove and merges them into data/jira/_worklog/tickets.json (its docstring has the
+    record); a version-1 record is copied to .worklog/backups/jira-evidence/ first. Account ids only; no names or
+    emails are kept.
+    An incomplete search is recorded as partial (its rows are kept, `read_at` stays the last complete one). A search
+    that can't be used raises JobError with everything kept as it was; so does a result that arrives after your
+    accounts, source, projects or statuses changed, or (nothing is written then) after another run took the agent
+    lock. -> the record."""
+    from . import jiraevidence, profile, worklogattr
+    path, pol = worklogattr.tickets_path(), profile.Policy(cfg)
+    sc = jiraevidence.scope(cfg)
+    if pol.jira_ids() and not sc["ids"]:
+        raise JobError("no Jira account confirmed in your profile is on the Jira instance the jobs use", skip=True)
+    sel = jiraevidence.select_keys(priority, keys, WORKLOG_KEYS, pol.project_in_scope)
+    keys = sel["selected"]
+    jql, why = worklog_tickets_query(cfg, keys, sc["ids"])
     if not jql:
         raise JobError(why, skip=True)
     srv = server_name(cfg, "jira")
     task = "Call jira_search exactly once with jql=%s, fields=\"%s\", limit=%d and no other arguments. " % (
-        json.dumps(jql), WORKLOG_FIELDS, WORKLOG_LIMIT)
+        json.dumps(jql), jiraevidence.SEARCH_FIELDS, WORKLOG_LIMIT)
     tools = ["jira_search"]
     if keys:
         task += "Then call jira_batch_get_changelogs exactly once with issue_ids_or_keys=\"%s\" and fields=\"%s\". " % (
             ",".join(keys), HISTORY_FIELDS)
         tools.append("jira_batch_get_changelogs")
     task += "Results may be saved to files: that is expected, do not retry or read them. Then return {\"done\": true}."
-    now = common.now_iso()
+    since, lock = common.now(), _agent_lock()
+    now = since.isoformat(timespec="seconds")
 
     def fail(msg):
-        rec = dict(old, error=str(msg)[:300], failed_at=now)
-        common.write_json(path, rec)
+        if _agent_lock() == lock:
+            old = common.read_json(path, {})
+            common.write_json(path, dict(old if isinstance(old, dict) else {}, error=str(msg)[:300], failed_at=now,
+                                         last_attempt_at=now, selected_keys=keys, coverage=jiraevidence.coverage(
+                                             "failed", now, detail=msg, limit=WORKLOG_LIMIT)))
         job_error(health, "jira-worklog-tickets", msg)
         return JobError(str(msg)[:300], skip=True)
     try:
@@ -1165,60 +1188,53 @@ def jira_worklog_tickets(cfg, health, keys=()):
     except JobError as e:
         fail(e)
         raise
-    got = [unwrap(v) for _, v in tool_results(res, "jira_search")]
-    if not got or not isinstance(got[0], dict) or not isinstance(got[0].get("issues"), list):
+    if _agent_lock() != lock:
+        raise fail("another run took over while Jira was read; this result was not saved")
+    if jiraevidence.scope(common.load_config())["scope_key"] != sc["scope_key"]:
+        raise fail("your Jira accounts, source, projects or statuses changed while Jira was read; this result was not "
+                   "used")
+    pages, other = _asked_calls(res, srv, "jira_search", {"jql": jql, "fields": jiraevidence.SEARCH_FIELDS,
+                                                          "limit": WORKLOG_LIMIT}, ("fields",))
+    got = jiraevidence.read_search(pages[0], WORKLOG_LIMIT) if pages else None
+    if got is None:
+        if not pages and tool_results(res, "jira_search"):
+            raise fail("jira_search was not called with the query asked for")
         raise fail(lost_result(res, "jira_search") or "jira_search returned nothing usable: %s" %
                    str(why_empty(res, "jira_search"))[:200])
-    issues = [i for i in got[0]["issues"] if isinstance(i, dict)]
-    total = got[0].get("total")
-    if isinstance(total, int) and total > len(issues):
-        raise fail("%d tickets match, more than one page (%d): narrow the statuses or projects" % (total, len(issues)))
-    changes = None
-    if keys:
-        ch = [unwrap(v) for _, v in tool_results(res, "jira_batch_get_changelogs")]
-        changes = ch[0] if ch and isinstance(ch[0], list) else None
-    hist = changelog_history(changes, {str(i.get("id")): str(i.get("key") or "").upper() for i in issues}) \
-        if changes is not None else {}
+    rows, reasons, proof = got
+    if other:
+        reasons.append("provider_error")
+    if len(pages) > 1:
+        reasons.append("repeated")
+    if keys and not pages[0]["issues"]:
+        reasons.append("requested_absent")
+    cov = jiraevidence.coverage("partial" if reasons else "complete", now, dict.fromkeys(reasons),
+                                None if reasons else proof, len(rows), pages[0].get("total"), WORKLOG_LIMIT)
+    batches = _asked_calls(res, srv, "jira_batch_get_changelogs", {
+        "issue_ids_or_keys": ",".join(keys), "fields": HISTORY_FIELDS}, ("issue_ids_or_keys", "fields"))[0] if keys else []
+    changes = batches[0] if batches and all(b == batches[0] for b in batches) else None
+    hists = jiraevidence.read_histories(changes, keys, {r["id"]: r["key"] for r in rows if r["id"]}, common.now())
+    old = common.read_json(path, {})
+    old = old if isinstance(old, dict) else {}
     s = worklogattr.settings(cfg)
-    olds = old.get("issues") if old.get("binding") == pol.jira_binding() and isinstance(old.get("issues"), dict) else {}
-    out = {}
-    from . import release
-    for iss in issues:
-        key = str(iss.get("key") or "").upper()
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,19}-\d{1,7}", key) or not pol.project_in_scope(key):
-            continue
-        get, has = release._getter(iss)
-        st = field_value(get("status"))
-        name = str((st.get("name") if isinstance(st, dict) else st) or "")
-        sid = str((st.get("id") if isinstance(st, dict) else "") or "")
-        mine = pol.person_mine(get("assignee")) if get("assignee") else False
-        r = {"status": name, "status_id": sid, "assignee_me": mine,
-             "match": bool(mine) and worklogattr.status_kind(name, sid, s) in ("dev", "completed"), "seen_at": now}
-        if changes is not None and key in keys:
-            h = hist.get(key) or {"assignee": [], "status": []}
-            r.update(history=True, status_history=h["status"], assignee_history=h["assignee"], history_at=now)
-        elif (olds.get(key) or {}).get("history"):  # read before: kept (Jira's history before then doesn't change)
-            r.update({k: olds[key][k] for k in ("history", "status_history", "assignee_history", "history_at")
-                      if k in olds[key]})
-            r["history"] = False if changes is None and key in keys else r.get("history", False)
-            if r["history"] is False:
-                r["history_error"] = "the changelog of this read failed"
-        else:
-            r["history"] = False
-        out[key] = r
-    cutoff = (common.now() - _dt.timedelta(days=30)).isoformat(timespec="seconds")
-    for key, r in olds.items():  # not in this read: kept (with its history) for the days it was seen, then dropped
-        if key not in out and isinstance(r, dict) and str(r.get("seen_at") or "") >= cutoff:
-            out[key] = dict(r, match=False)
-    rec = {"v": 1, "read_at": now, "binding": pol.jira_binding(), "jql": jql, "error": None,
-           "statuses": {"dev": s["dev_statuses"], "completed": s["completed_statuses"]}, "issues": out,
-           "reads": dict((old.get("reads") or {}) if isinstance(old.get("reads"), dict) else {})}
-    if keys and changes is None:
-        rec["changelog_error"] = str(why_empty(res, "jira_batch_get_changelogs"))[:300]
+    rec = jiraevidence.merge(old, rows, cov, hists, sel, since, common.now(), sc, cfg)
+    rec.update(binding=pol.jira_binding(), jql=jql, error=None,
+               statuses={"dev": s["dev_statuses"], "completed": s["completed_statuses"]},
+               reads=dict(old["reads"]) if isinstance(old.get("reads"), dict) else {})
+    if reasons:
+        rec["error"] = "the search was incomplete (%d tickets%s): %s" % (
+            len(rows), " of %d" % cov["total"] if cov["total"] else "", cov["detail"])
+        more = {"continuation", "not_last", "capped", "total_mismatch"} & set(reasons)
+        job_error(health, "jira-worklog-tickets", rec["error"] + (": narrow the statuses or projects" if more else ""))
+    if keys and not rec["histories"]["verified"]:
+        rec["changelog_error"] = str(why_empty(res, "jira_batch_get_changelogs"))[:300] if changes is None else \
+            "no usable changelog for the %d tickets asked for (%s)" % (len(keys), ", ".join(
+                sorted({h["state"] for h in hists.values()})))
         job_error(health, "jira-worklog-tickets", "jira_batch_get_changelogs: " + rec["changelog_error"])
     day = common.workday(common.now(), cfg)
     rec["reads"] = {d: n for d, n in rec["reads"].items() if d >= day} if day else {}
     rec["reads"][day] = int(rec["reads"].get(day) or 0) + 1
+    jiraevidence.backup(path, old)
     common.write_json(path, rec)
     return rec
 

@@ -193,3 +193,14 @@ owes the evening message (`due_days` gives it as `first`, `_stuck` skips it). `r
 The `/cg:trace` command applies the same ticket visibility check as `/cg:ticket` and `/cg:branches` before reading saved database evidence.
 
 `/cg:check` rejects malformed ticket arguments before invoking the branch-check engine, preventing a mistyped ticket from becoming an all-ticket check.
+
+Unreleased (A02, per-ticket Jira evidence): `jiraevidence.py` validates one `jira-worklog-tickets` read and merges it
+into `data/jira/_worklog/tickets.json` (version 2; its docstring is the record's reference). `search_coverage` calls a
+page complete only on the provider's own evidence. `read_histories` and `observe` verify each ticket's changelog on its
+own: `last_verified_at` never moves on an omitted, failed, truncated or contradictory answer. `created` is read with
+status and assignee; `parse_moment` also reads the server's `YYYY-MM-DD HH:MM:SS <zone name>`. `scope()` gives the
+`source_key` (source, instance, accounts) and `scope_key` (plus projects and statuses).
+`mcpjobs.jira_worklog_tickets` computes the latter again from the saved config, and compares the agent lock's token,
+before it publishes. `select_keys` keeps the caller's order under the 40-key cap. The version-1 fields are a
+conservative view for `worklogattr.Evidence` (`legacy_issue`), kept until that reader uses `jiraevidence.load`. Tests:
+`tests/test_a02_jira_evidence.py`; the contract: [changes/A02.md](changes/A02.md).
