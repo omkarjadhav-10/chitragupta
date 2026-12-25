@@ -216,16 +216,15 @@ def _page(rows, offset, build, limit=PAGE_SIZE):
 
 # ---------------------------------------------------------------- cached, authorized workflow index
 
-def visibility(cfg, any_generation=False, scope=None):
+def visibility(cfg, any_generation=False, read=None):
     """companion.authorize's four checks (profile generation, ticket in the personal projection, repository in scope,
     authorized Jira instance) against one scope index built once per read, instead of once per workflow.
     tests/test_companion_views.BatchAuthorization keeps it equal to companion.authorize. `any_generation` drops the
-    generation check only, to count what an explicit reconciliation would re-bind. `scope`: this read's scope index.
-    A location is resolved once per read, not once per workflow in it."""
+    generation check only, to count what an explicit reconciliation would re-bind. `read`: this answer's _Read, whose
+    scope index, policy and generation are used. A location is resolved once per read, not once per workflow in it."""
     from .dashboard import api
-    sig = profile.signature(cfg)
-    scope = api.scope_index(cfg) if scope is None else scope
-    pol = profile.Policy(cfg)
+    sig, pol = (read.generation, read.policy) if read else (profile.signature(cfg), profile.Policy(cfg))
+    scope = read.scope if read else api.scope_index(cfg)
     instances = {a.get("instance", "") for a in pol.p["jira_accounts"]}
     places = {}
 
@@ -327,9 +326,10 @@ class _Read:
 
     def __init__(self, cfg):
         from .dashboard import api
-        self.cfg, self.records = cfg, _records()
+        self.cfg, self.generation, self.policy = cfg, profile.signature(cfg), profile.Policy(cfg)
+        self.records = _records()
         self.scope = api.scope_index(cfg, self.records)
-        self.tasks = _tasks(visibility(cfg, scope=self.scope))
+        self.tasks = _tasks(visibility(cfg, read=self))
 
     def index(self, hidden=None):
         out = {}
@@ -342,10 +342,9 @@ class _Read:
         return out
 
     def reconcilable(self):
-        sig = profile.signature(self.cfg)
-        fits = visibility(self.cfg, any_generation=True, scope=self.scope)
-        return sum(1 for _, s in self.tasks if s["binding"].get("profile_generation") != sig and not s.get("archived")
-                   and fits(s["binding"]))
+        fits = visibility(self.cfg, any_generation=True, read=self)
+        return sum(1 for shown, s in self.tasks if not shown and not s.get("archived")
+                   and s["binding"].get("profile_generation") != self.generation and fits(s["binding"]))
 
     def rows(self):
         """api.tickets' rows, newest activity first, with the parts of `ownership` and `scope` these views read."""
@@ -526,10 +525,11 @@ def task_link(key, task):
     return "#/tickets/%s?tab=plan&w=%s&view=%s&section=%s" % (key, task["workflow"], task["view"], task["section"])
 
 
-def _attention_items(rows, idx, records):
+def _attention_items(cfg, rows, idx):
     """(items, left out): one item per stable source ID, with the generation of its material evidence (FLOW-07), from
     the same ticket alerts/reminders get_alerts reads plus workflow overlays. A delivery reminder about UAT carries
     the UAT revision it refers to, so a new commit reopening UAT is a new generation. Repeated reads never multiply."""
+    from .dashboard import api
     listed = [t for t in rows if t["alerts"] or t.get("reminders")]
     yours = [t for t in listed if t["ownership"]["state"] not in ("reassigned", "other", "outside")
              and (t.get("scope") or {}).get("basis") != "context"]
@@ -554,7 +554,7 @@ def _attention_items(rows, idx, records):
         for r in t.get("reminders") or []:
             label = REMINDER_LABEL.get(r["kind"], "Review delivery reminder")
             grouped.setdefault(label, []).append(r)
-        rel = (records.get(t["key"]) or {}).get("release")
+        rel = api.read_json_cached(common.hp("data", "tickets", t["key"] + ".json")).get("release") if grouped else None
         uat = rel.get("uat") if isinstance(rel, dict) and isinstance(rel.get("uat"), dict) else {}
         for label, rs in sorted(grouped.items()):
             repos = sorted({r["repo"] for r in rs if r.get("repo")})
@@ -586,14 +586,14 @@ def attention_items(cfg):
     """The attention items recorded for your profile now (an acknowledge/snooze action checks its item against
     these, so an item outside your scope or one that changed since it was shown cannot be acted on)."""
     data = _Read(cfg)
-    return _attention_items(data.rows(), data.index(), data.records)[0]
+    return _attention_items(cfg, data.rows(), data.index())[0]
 
 
-def _attention(rows, idx, records, pid):
+def _attention(cfg, rows, idx, pid):
     """Bounded attention summary honouring your acknowledgements and snoozes (presentation only): active items
     first (required ones first), then hidden required items, labelled; hidden optional items are only counted."""
     from . import companionattention as att
-    raw, left = _attention_items(rows, idx, records)
+    raw, left = _attention_items(cfg, rows, idx)
     shown = att.present(raw, pid)
     active = sorted((i for i in shown if i["presentation"]["state"] == "active"), key=lambda i: not i["required"])
     hidden = [i for i in shown if i["presentation"]["state"] != "active"]
@@ -624,7 +624,7 @@ def attention(args):
     status = args.get("status") or "active"
     key = args.get("ticket") or None
     data = _Read(cfg)
-    raw, left = _attention_items(data.rows(), data.index(), data.records)
+    raw, left = _attention_items(cfg, data.rows(), data.index())
     shown = att.present(raw, out["profile_id"])
     order = lambda i: (not i["required"], i["ticket"] or "", i["id"])  # noqa: E731
     active = sorted((i for i in shown if i["presentation"]["state"] == "active"), key=order)
@@ -861,7 +861,7 @@ def snapshot(args=None):
     out["items"], n = _page([_card_view(c, privacy) for c in cards[:20]], 0, lambda rs: dict(out, items=rs), 20)
     out["more"] = n < len(cards)
     out["cursor"] = make_cursor("planner:all", "", n, out["profile_generation"], gen) if out["more"] else None
-    out["attention_summary"] = _attention(rows, idx, data.records, out["profile_id"])
+    out["attention_summary"] = _attention(cfg, rows, idx, out["profile_id"])
     sel = _select(args, data.scope, idx)
     out["context"] = sel
     res = None

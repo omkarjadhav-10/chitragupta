@@ -244,3 +244,12 @@ leaves out keep theirs, and `_verify_missing` reads at most `VERIFY_MAX` of them
 `activity.pr_evidence` gives the rows that prove you opened a PR, with a material revision that ignores fetch times,
 review, head and merge state. `worklogattr.PRIndex` still has its own link rule until it calls the mapper (A07).
 Tests: `tests/test_a04_pull_requests.py`.
+
+<!-- A09 --> Unreleased (planner reads): `companionviews._Read` collects one answer's ticket records, scope index and
+authorized tasks once; `_cards` reuses a card only when every input object is the same one, and `companionplanning.arrange`
+orders them per answer. The module caches hold file content, never a permission, and drop what the current profile no
+longer needs. `workflowstore.save` leaves `slim()` of each published checkpoint in sixteen files under
+`data/workflows/.summaries/`; `summaries()` uses an entry only when it names the published head and the checkpoint file is
+unchanged, else it loads the checkpoint. Reads never write it; `write_summaries` is the maintenance entry. Raise
+`workflowstore.SUMMARY` when `slim()` changes. Benchmark: `tests.test_companion_views.Scale`; work counts, invalidation
+and access: `tests/test_a09_planner_performance.py`. See [the change note](changes/A09.md).
