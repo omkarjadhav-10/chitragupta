@@ -35,6 +35,88 @@ const cases = {
         'a fresh empty result removes previous assignments without extra searches');
     } finally { await page.close(); }
   },
+  async busyTickets(browser, base, check) {
+    const page = await browser.newPage();
+    try {
+      let locked = true, snapshot = { state: 'due' };
+      const calls = [];
+      await page.route('**/api/home?view=tickets', r =>
+        r.fulfill({ json: { ...snapshot, agent_busy: locked } }));
+      await page.route('**/api/actions/active-tickets-refresh', r => {
+        calls.push(r.request().postDataJSON().force);
+        if (calls.length === 2) return r.fulfill({ json: { ok: false, busy: true } });
+        snapshot = activePreview(calls.length === 1 ? 'In Review' : 'Ready for QA');
+        return r.fulfill({ json: { ok: true } });
+      });
+      await page.goto(base + '#/today');
+      const toggle = page.locator('#quick-tickets');
+      const waiting = page.getByText(/Waiting for background sync/);
+      const refresh = page.getByRole('button', { name: 'Refresh Jira' });
+      await toggle.click();
+      await waiting.waitFor({ timeout: 3000 });
+      check(!calls.length && await refresh.isDisabled(), 'a busy tick waits locally without a Jira POST');
+      locked = false;
+      await page.getByText('In Review', { exact: true }).waitFor({ timeout: 5000 });
+      await refresh.click();
+      await waiting.waitFor({ timeout: 3000 });
+      check(!await page.locator('.daily-stage').count(), 'a lock race keeps the old snapshot hidden');
+      await page.getByText('Ready for QA', { exact: true }).waitFor({ timeout: 5000 });
+      check(JSON.stringify(calls) === '[false,true,true]', 'a manual refresh recovers from contention and keeps force');
+      await toggle.click();
+      locked = true;
+      await toggle.click();
+      await waiting.waitFor({ timeout: 3000 });
+      await toggle.click();
+      locked = false;
+      await page.waitForTimeout(2300);
+      check(calls.length === 3, 'closing Active tickets cancels a pending retry');
+    } finally { await page.close(); }
+  },
+  async busyTimeout(browser, base, check) {
+    const page = await browser.newPage();
+    try {
+      await page.clock.install();
+      let locked = true, calls = 0;
+      await page.route('**/api/home?view=tickets', r => r.fulfill({ json: !calls
+        ? { state: 'due', agent_busy: locked } : activePreview() }));
+      await page.route('**/api/actions/active-tickets-refresh', r => {
+        calls++;
+        return r.fulfill({ json: { ok: true } });
+      });
+      await page.goto(base + '#/today');
+      await page.locator('#quick-tickets').click();
+      await page.getByText(/Waiting for background sync/).waitFor({ timeout: 3000 });
+      await page.clock.fastForward(301000);
+      await page.getByText(/Select Refresh Jira to retry/).waitFor({ timeout: 3000 });
+      const refresh = page.getByRole('button', { name: 'Refresh Jira' });
+      check(await refresh.isEnabled() && calls === 0, 'five minutes of contention stops waiting without spending a search');
+      locked = false;
+      await refresh.click();
+      await page.getByText('In Review', { exact: true }).waitFor({ timeout: 5000 });
+      check(calls === 1, 'a manual retry after the deadline performs one search');
+    } finally { await page.close(); }
+  },
+  async concurrentTickets(browser, base, check) {
+    const page = await browser.newPage();
+    try {
+      let snapshot = { state: 'due', agent_busy: true }, calls = 0;
+      await page.route('**/api/home?view=tickets', r => r.fulfill({ json: snapshot }));
+      await page.route('**/api/actions/active-tickets-refresh', r => {
+        calls++;
+        return r.fulfill({ json: { ok: false, skipped: 'Daily budget reached' } });
+      });
+      await page.goto(base + '#/today');
+      await page.locator('#quick-tickets').click();
+      await page.getByText(/Waiting for background sync/).waitFor({ timeout: 3000 });
+      snapshot = activePreview('In Review');
+      await page.getByText('In Review', { exact: true }).waitFor({ timeout: 5000 });
+      check(calls === 0, 'another tab can supply the verified result without a second search');
+      await page.getByRole('button', { name: 'Refresh Jira' }).click();
+      await page.getByText('Daily budget reached').waitFor({ timeout: 3000 });
+      await page.waitForTimeout(2300);
+      check(calls === 1, 'a budget failure is never retried automatically');
+    } finally { await page.close(); }
+  },
   async reopenTickets(browser, base, check) {
     const page = await browser.newPage();
     try {

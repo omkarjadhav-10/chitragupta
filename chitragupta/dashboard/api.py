@@ -1734,7 +1734,10 @@ def home(view="", cfg=None, now=None):
     now = now or common.now()
     if view == "tickets":
         from . import assignments
-        return _scrub(assignments.view(cfg, now), _ident_needles(cfg))
+        from ..agent import Lock
+        snapshot = assignments.view(cfg, now)
+        snapshot["agent_busy"] = Lock().busy()
+        return _scrub(snapshot, _ident_needles(cfg))
 
     ctx = P.Ctx(cfg, now, with_history=False)
     na = P.next_actions(ctx)

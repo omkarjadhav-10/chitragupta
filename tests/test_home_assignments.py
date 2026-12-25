@@ -1,6 +1,8 @@
 """Active tickets must follow Jira, independent of branch and worklog activity."""
 import datetime as dt
 import json
+import os
+import time
 import unittest
 from unittest import mock
 
@@ -118,6 +120,38 @@ class ActiveTickets(Isolated, unittest.TestCase):
         self.assertEqual([(t["key"], t["status"]) for t in data["current"]],
                          [("ABC-1003", "Ready for QA"), ("ABC-1004", "To Do"), ("ABC-1005", "In Development")])
         self.assertEqual(self.job.call_count, 2)
+
+    def test_busy_agent_defers_without_a_search_or_cache_write(self):
+        from chitragupta import agent
+        lock = agent.Lock()
+        self.assertTrue(lock.acquire())
+        try:
+            code, result = actions.active_tickets_refresh({"force": True})
+            self.assertEqual(code, 200)
+            self.assertFalse(result["ok"])
+            self.assertTrue(result.get("busy"), result)
+            self.assertTrue(api.home("tickets")["agent_busy"])
+            self.assertTrue(lock.held())
+            self.assertFalse(common.read_json(assignments.path()))
+            self.job.assert_not_called()
+        finally:
+            lock.release()
+        self.assertFalse(api.home("tickets")["agent_busy"])
+        self.assertEqual(self.refresh(force=True)["count"], 1)
+        self.job.assert_called_once()
+
+    def test_read_only_busy_hint_does_not_block_reclaiming_a_stale_lock(self):
+        from chitragupta import agent
+        lock = agent.Lock()
+        self.assertTrue(lock.acquire())
+        self.addCleanup(lock.release)
+        old = time.time() - lock.stale_s - 1
+        os.utime(lock.path, (old, old))
+        self.assertFalse(api.home("tickets")["agent_busy"])
+        self.assertTrue(lock.held())
+        self.job.assert_not_called()
+        self.assertEqual(self.refresh()["count"], 1)
+        self.assertFalse(lock.held())
 
     def test_no_search_when_preview_is_disabled(self):
         self.cfg["dashboard"] = {"preview_buttons": False}
