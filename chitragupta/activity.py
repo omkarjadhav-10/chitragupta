@@ -15,6 +15,8 @@ rechecked exactly before it is stored.
   prs       authored by your confirmed account on the repo's host instance; one identity per (instance, repo,
             number), so a reopen or a draft turning ready is the same PR. MCP-only hosts give only the PRs of tracked
             branches (partial); merge commits carry no author (unavailable, never zero).
+            Each keeps when it was last seen (last_seen_at) and by which list (observed_generation), so a PR a later
+            list leaves out stays as history and is never read as current; its ticket is prlink's decision.
 
 The ledger carries profile.signature: after an identity or scope change it is rebuilt from scratch, and readers
 ignore a ledger whose signature differs. History is bounded by profile.window_start. Re-running a scan rewrites the
@@ -30,6 +32,7 @@ import re
 
 from . import common
 from . import gitro
+from . import prlink
 from . import profile
 from .redact import redact
 
@@ -37,10 +40,12 @@ V = 1
 INCREMENTAL_S = 15 * 60  # new commits
 FULL_S = 3600            # a full-window rescan: what is still reachable
 PR_S = 3600              # your PR list
+VERIFY_MAX = 2           # open PRs earlier lists left out, read again by branch: at most this many calls per PR read
 FUTURE_SLACK = _dt.timedelta(hours=1)
 _RS, _US, _TS = "\x1e", "\x1f", "\x1d"
 _FMT = ("--format=" + _RS + "%H" + _US + "%ae" + _US + "%aI" + _US + "%cI" + _US + "%S" + _US +
         "%(trailers:key=Co-authored-by,valueonly,separator=%x1d)" + _US + "%s" + _US)
+_NEVER = _dt.datetime.min.replace(tzinfo=_dt.timezone.utc)
 _ADDR = re.compile(r"<\s*([^<>\s]+@[^<>\s]+)\s*>")
 
 
@@ -90,7 +95,7 @@ def new_ledger(repo=None):
             "commits": {"status": "unconfigured", "why": "", "scanned_at": "", "full_at": "", "since": "", "error": "",
                         "items": {}},
             "prs": {"status": "unconfigured", "why": "", "source": "", "account": "", "fetched_at": "", "error": "",
-                    "capped": False, "items": {}}}
+                    "capped": False, "generation": 0, "last_ok_at": "", "last_complete_at": "", "items": {}}}
 
 
 def load(path_or_key):
@@ -328,13 +333,56 @@ def _patch_ids(cfg, path, items):
 
 # --------------------------------------------------------------------------- PRs
 
-def _pr_item(p, prefixes):
-    tickets = common.find_tickets("%s %s" % (p.get("source") or "", p.get("title") or ""), prefixes)
-    return {"number": p.get("number"), "title": redact(str(p.get("title") or ""))[:200], "url": p.get("url") or "",
-            "state": p.get("state") or "", "draft": p.get("state") == "draft", "review": p.get("review") or "",
+def _pr_item(p, prefixes, by=(), old=None, seen_at="", generation=0, observed=True):
+    """A host row as the ledger keeps it. `observed`: read from the host just now (its review included), not from a
+    cache; `old`: the row it replaces. Tickets are read from the whole title, before it is masked and cut."""
+    raw = str(p.get("title") or "")
+    title = redact(raw)[:prlink.TITLE_MAX]
+    link = prlink.stored_link(p.get("source"), raw, title, prefixes)
+    state, review, head = p.get("state") or "", p.get("review") or "", p.get("head") or ""
+    return {"number": p.get("number"), "title": title, "url": p.get("url") or "",
+            "state": state, "draft": state == "draft", "review": review,
             "created_at": p.get("created_at") or "", "merged_at": p.get("merged_at") or "", "target": p.get("target") or "",
-            "branch": p.get("source") or "", "ticket": tickets[0] if tickets else None,
-            "merge_commit": p.get("merge_commit") or "", "head": p.get("head") or ""}
+            "branch": p.get("source") or "", "ticket": link["ticket"], "link": link,
+            "merge_commit": p.get("merge_commit") or "", "head": head, "by": list(by),
+            "last_seen_at": seen_at, "observed_generation": generation, "review_observed": bool(observed),
+            "approved_head": prlink.approved_head(old, state, review, head)}
+
+
+def _by(pol, accts, author):
+    """Which of your accounts (profile.account_key) wrote a PR, [] when none matches for certain."""
+    a = author if isinstance(author, dict) else {}
+    return next((list(profile.account_key(x)) for x in accts
+                 if pol._pr_match(x, str(a.get("id") or ""), str(a.get("node_id") or ""),
+                                  str(a.get("login") or "")) is True), [])
+
+
+def _verify_missing(cfg, pol, repo, src, accts, prs, items, missing, at, generation, run):
+    """Read again, by source branch, open PRs that an earlier list already left out: at most VERIFY_MAX calls, as part
+    of a due PR read. Only a row with the same number and one of your accounts as its author is taken, so a PR merged
+    or closed out of the list's sight settles; one that isn't found stays unverified."""
+    from . import hosts
+    due = sorted((k for k in missing if hosts.SAFE_ARG.match(items[k].get("branch") or "")),
+                 key=lambda k: (items[k].get("verify_at") or "", items[k].get("review") != "approved", k))
+    res = {"at": at, "asked": 0, "confirmed": 0, "error": ""}
+    for branch in list(dict.fromkeys(items[k]["branch"] for k in due))[:VERIFY_MAX]:
+        want = [k for k in due if items[k]["branch"] == branch]
+        for k in want:
+            items[k] = dict(items[k], verify_at=at)
+        res["asked"] += 1
+        try:
+            rows = hosts.prs_for_branch(cfg, dict(repo.get("remote") or {}), src, branch, run=run or hosts._run)
+        except Exception as e:  # noqa: BLE001 - the list itself was read; these PRs just stay unverified
+            res["error"] = str(e)[:200]
+            break
+        for p in rows:
+            k = str(p.get("number"))
+            if k in want and pol.pr_mine(p.get("author"), repo.get("provider"), repo.get("instance")) is True:
+                items[k] = _pr_item(p, cfg.get("ticket_prefixes") or [], _by(pol, accts, p.get("author")), items[k],
+                                    at, generation)
+                res["confirmed"] += 1
+    if res["asked"]:
+        prs["verify"] = res
 
 
 def collect_prs(cfg, pol, repo, prs, window, run=None, now=None):
@@ -390,14 +438,24 @@ def collect_prs(cfg, pol, repo, prs, window, run=None, now=None):
         prs.update(status="error", error=str(e)[:300], why="The last PR read failed; earlier PRs are kept.", fetched_at=prev)
         return
     items = dict(prs.get("items") or {})
+    # this list's generation: a PR it returns is confirmed by it; one it leaves out keeps its earlier sighting
+    before = prs.get("generation") or 0
+    generation = before + 1
+    direct = src in ("gh", "glab", "az")
     for p in rows:
         if pol.pr_mine(p.get("author"), prov, inst) is not True or p.get("number") is None:
             continue  # rechecked: a PR the host returned that isn't by your confirmed account is never stored
-        by = p.get("_by") or next((list(profile.account_key(a)) for a in accts
-                                   if pol._pr_match(a, str((p.get("author") or {}).get("id") or ""),
-                                                    str((p.get("author") or {}).get("node_id") or ""),
-                                                    str((p.get("author") or {}).get("login") or "")) is True), [])
-        items[str(p["number"])] = dict(_pr_item(p, prefixes), by=by)  # which of your accounts it is attributed to
+        k = str(p["number"])
+        old = items.get(k) or {}
+        seen = at if direct else str(p.get("checked_at") or "")  # a cached MCP row was seen when branch tracking read it
+        if not direct and (common.parse_ts(old.get("last_seen_at")) or _NEVER) > (common.parse_ts(seen) or _NEVER):
+            continue  # an older sighting never replaces a newer one
+        by = p.get("_by") or _by(pol, accts, p.get("author"))  # which of your accounts it is attributed to
+        items[k] = _pr_item(p, prefixes, by, old, seen, generation, observed=direct)
+    if direct and before:
+        missing = [k for k, v in items.items() if v.get("state") in ("open", "draft")
+                   and v.get("observed_generation") not in (generation, before)]
+        _verify_missing(cfg, pol, repo, src, accts, prs, items, missing, at, generation, run)
     start = profile.day_bounds(window, cfg)[0] if window else None
     if start is not None:
         items = {k: v for k, v in items.items()
@@ -405,13 +463,79 @@ def collect_prs(cfg, pol, repo, prs, window, run=None, now=None):
                  or v.get("state") in ("open", "draft")}
     prs["items"] = items
     prs["capped"] = bool(capped)
-    prs["last_ok_at"] = at
+    prs["generation"] = generation
+    prs["fetched_at"] = prs["last_ok_at"] = at
     if capped:
         prs.update(status="partial", why="The host returned its maximum page; older PRs may be missing.", error="")
     elif why:
         prs.update(status="partial", why=why, error="")
     else:
-        prs.update(status="ok", why="", error="")
+        prs.update(status="ok", why="", error="", last_complete_at=at)
+
+
+# ---- what your stored PRs prove (progress reads it; the worklog's PR index and the background jobs build on it)
+
+def pr_owned(pol, led, item):
+    """Is a stored PR yours in this ledger's repository: True / False, None for an older row that doesn't record its
+    account. The account must be one of those confirmed now, on the same provider and instance as the repository."""
+    repo = (led or {}).get("repo") or {}
+    by = item.get("by")
+    if not by:
+        return None
+    if not isinstance(by, (list, tuple)) or len(by) < 3 or not by[2]:
+        return False
+    if repo.get("provider") and (str(by[0]), str(by[1])) != (repo["provider"], repo.get("instance") or ""):
+        return False
+    want = [str(x) for x in by[:3]]
+    return any(list(profile.account_key(a)) == want for a in pol.accounts(by[0], by[1]))
+
+
+def unlinked(cfg, path):
+    """{source branch: {tickets you unlinked from it}} of a repository folder, from branch tracking's cached decisions
+    (/cg:branch unlink). A linked worktree shares its repository's; another repository with the same folder name
+    doesn't. Local files only."""
+    from . import gittrack
+    if not path:
+        return {}
+    here = {location_id(p) for p in (path, gittrack.main_worktree(path)) if p}
+    out = {}
+    for key in gittrack.repo_keys(path, cfg or {}):
+        meta = common.read_json(gittrack.gdir(key, "repo.json"), None)
+        meta = meta if isinstance(meta, dict) else {}
+        if isinstance(meta.get("path"), str) and meta["path"] and location_id(meta["path"]) not in here:
+            continue
+        for branch, keys in ((meta.get("manual") or {}).get("unlinks") or {}).items():
+            out.setdefault(prlink.source_ref(branch), set()).update(k for k in keys or [] if isinstance(k, str))
+    return out
+
+
+def pr_evidence(cfg, led, pol=None, sig=None, unlinks=None):
+    """Your PRs of one ledger as evidence that you opened them, saying nothing about their state now.
+    -> {"state": ok | missing | profile_changed | identity_unknown | no_host, "coverage": prlink.coverage(),
+        "revision", "rows": [{"number", "repo_id", "provider", "instance", "created_at", "branch", "ticket", "link",
+        "revision"}]}
+    A PR merged or closed since, or left out of a later list, still proves the day it was opened. A row whose account
+    or repository isn't confirmed is left out. `ticket` is set only for a unique link; `link` says why it isn't."""
+    pol = pol or profile.Policy(cfg)
+    led = led if isinstance(led, dict) else {}
+    repo, prs = led.get("repo") or {}, led.get("prs") or {}
+    state = "missing" if not led else "profile_changed" if led.get("profile_sig") != (sig or profile.signature(cfg)) \
+        else "identity_unknown" if led.get("identity_unknown") \
+        else "ok" if repo.get("id") and repo.get("provider") and repo.get("instance") else "no_host"
+    rows = []
+    if state == "ok":
+        prefixes = (cfg or {}).get("ticket_prefixes") or []
+        unlinks = unlinks if unlinks is not None else unlinked(cfg, repo.get("path"))
+        for it in (prs.get("items") or {}).values():
+            if not isinstance(it, dict) or pr_owned(pol, led, it) is not True or not common.parse_ts(it.get("created_at")):
+                continue
+            branch = prlink.source_ref(it.get("branch"))
+            link = prlink.of_item(it, prefixes, unlinks.get(branch) or ())
+            rows.append({"number": it.get("number"), "repo_id": repo["id"], "provider": repo["provider"],
+                         "instance": repo["instance"], "created_at": it["created_at"], "branch": branch,
+                         "ticket": link["ticket"], "link": link, "revision": prlink.revision(repo, it, link)})
+    return {"state": state, "coverage": prlink.coverage(prs), "rows": rows,
+            "revision": prlink.revision_of(r["revision"] for r in rows)}
 
 
 # --------------------------------------------------------------------------- the step

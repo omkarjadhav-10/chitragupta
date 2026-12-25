@@ -193,3 +193,13 @@ owes the evening message (`due_days` gives it as `first`, `_stuck` skips it). `r
 The `/cg:trace` command applies the same ticket visibility check as `/cg:ticket` and `/cg:branches` before reading saved database evidence.
 
 `/cg:check` rejects malformed ticket arguments before invoking the branch-check engine, preventing a mistyped ticket from becoming an all-ticket check.
+
+<!-- A04 --> Unreleased (PR links and observations): `prlink.py` is the one pure decision which ticket a PR is for (`resolve`
+over the source ref, the whole title, the configured prefixes and unlinked keys; `of_item` for stored rows, legacy
+included) and what its last sighting proves (`standing`, `approval`, `coverage`). `activity.collect_prs` numbers each good
+list (`prs.generation`) and stamps the rows it returns (`last_seen_at`, `observed_generation`, `approved_head`); rows it
+leaves out keep theirs, and `_verify_missing` reads at most `VERIFY_MAX` of them by branch in a later due read.
+`progress.Ctx.prs` folds the copies of several checkouts and `_pr_action` says "merge it" only from a current sighting.
+`activity.pr_evidence` gives the rows that prove you opened a PR, with a material revision that ignores fetch times,
+review, head and merge state. `worklogattr.PRIndex` still has its own link rule until it calls the mapper (A07).
+Tests: `tests/test_a04_pull_requests.py`.

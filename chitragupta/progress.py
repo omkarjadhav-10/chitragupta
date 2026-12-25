@@ -25,6 +25,7 @@ import re
 
 from . import activity
 from . import common
+from . import prlink
 from . import profile
 from .redact import redact
 
@@ -75,9 +76,12 @@ class Ctx:
         self.not_counted = {}
         # events already taken, by canonical repository identity: two clones or worktrees of one repository are two
         # locations of the same events and count once; two different repositories never share an identity
-        self._seen_commits, self._seen_prs = set(), set()
+        self._seen_commits = set()
+        self._prs, self._unlinks = None, {}
         for path in self.pol.p["repos"]:
             self._add_repo(path)
+        if self.with_history:
+            self._add_prs()
         self._evening, self._tickets, self._cal = {}, None, None
 
     def day(self, ts):
@@ -129,19 +133,53 @@ class Ctx:
                     self.commits.setdefault(d, []).append(rec)
                 else:
                     self.not_counted.setdefault(d, []).append(rec)
-        if r["prs"]["status"] in ("ok", "partial", "error") and led:
-            for k, p in ((led.get("prs") or {}).get("items") or {}).items():
-                ident = (r["id"], str(p.get("number")))  # the canonical id carries the host instance and repository
-                if ident in self._seen_prs:
+
+    def _add_prs(self):
+        """Your PRs by the day they were opened and merged. When a PR was last seen doesn't matter here: one that a
+        later list left out was still opened that day."""
+        for rec in self.prs():
+            if rec.get("created_at") and not self._future(rec["created_at"]):
+                self.raised.setdefault(self.day(rec["created_at"]), []).append(rec)
+            elif rec.get("created_at"):
+                self.future.append(dict(rec, kind="pr"))
+            if rec.get("merged_at") and rec.get("state") == "merged" and not self._future(rec["merged_at"]):
+                self.merged.setdefault(self.day(rec["merged_at"]), []).append(rec)
+
+    def prs(self):
+        """Each PR of yours once, by canonical repository identity (it carries the host instance) and number. Several
+        folders of one repository keep a copy each: a merge seen by any of them settles it, else the latest sighting
+        counts, and it isn't current when another folder's later list left it out."""
+        if self._prs is None:
+            copies = {}
+            for r in self.repos:
+                led = r["ledger"]
+                if not led or r["prs"]["status"] not in ("ok", "partial", "error"):
                     continue
-                self._seen_prs.add(ident)
-                rec = dict(p, repo=name, repo_id=r["id"])
-                if p.get("created_at") and not self._future(p["created_at"]):
-                    self.raised.setdefault(self.day(p["created_at"]), []).append(rec)
-                elif p.get("created_at"):
-                    self.future.append(dict(rec, kind="pr"))
-                if p.get("merged_at") and p.get("state") == "merged" and not self._future(p["merged_at"]):
-                    self.merged.setdefault(self.day(p["merged_at"]), []).append(rec)
+                for p in ((led.get("prs") or {}).get("items") or {}).values():
+                    if isinstance(p, dict) and activity.pr_owned(self.pol, led, p) is not False:
+                        copies.setdefault((r["id"], str(p.get("number"))), []).append((r, led["prs"], p))
+            self._prs = [self._pr(c) for c in copies.values()]
+        return self._prs
+
+    def _pr(self, copies):
+        def seen(c):
+            t = common.parse_ts(c[2].get("last_seen_at"))
+            return (c[2].get("state") == "merged", t.timestamp() if t else 0.0)
+        r, section, p = max(copies, key=seen)  # the first folder on a tie
+        left_out = [common.parse_ts(sec.get("last_ok_at")) for _, sec, it in copies if sec.get("generation")
+                    and it.get("observed_generation") != sec["generation"]]
+        st = prlink.standing(p, section, self.now, STALE_S, max((t for t in left_out if t), default=None))
+        return dict(p, repo=copies[0][0]["name"], repo_id=r["id"], _standing=st, _paths=[c[0]["path"] for c in copies])
+
+    def pr_link(self, p):
+        """The one decision which ticket a PR is for (prlink), under today's prefixes and your unlinks."""
+        branch, out = prlink.source_ref(p.get("branch")), set()
+        for path in p.get("_paths") or ():
+            if path not in self._unlinks:
+                self._unlinks[path] = activity.unlinked(self.cfg, path)
+            out |= self._unlinks[path].get(branch) or set()
+        d = prlink.of_item(p, self.cfg.get("ticket_prefixes") or [], out)
+        return {k: d[k] for k in ("state", "ticket", "candidates", "reason")}
 
     def _future(self, ts):
         t = common.parse_ts(ts)
@@ -413,8 +451,8 @@ def day_metrics(ctx, day, evidence=False):
         out["evidence"] = {
             "commits": [_commit_ev(c) for c in sorted(com, key=lambda c: str(c.get("author_date")))],
             "not_counted": [_commit_ev(c) for c in sorted(ctx.not_counted.get(day) or [], key=lambda c: str(c.get("author_date")))],
-            "prs_raised": [_pr_ev(p) for p in sorted(raised, key=lambda p: str(p.get("created_at")))],
-            "prs_merged": [_pr_ev(p) for p in sorted(merged, key=lambda p: str(p.get("merged_at")))],
+            "prs_raised": [_pr_ev(ctx, p) for p in sorted(raised, key=lambda p: str(p.get("created_at")))],
+            "prs_merged": [_pr_ev(ctx, p) for p in sorted(merged, key=lambda p: str(p.get("merged_at")))],
             "tickets_completed": t_ev,
         }
         if day == ctx.today:
@@ -454,11 +492,14 @@ def _commit_ev(c):
             "state": c.get("state"), "why": why, "excluded": c.get("excluded") or {}, "binary_files": c.get("binary_files", 0)}
 
 
-def _pr_ev(p):
+def _pr_ev(ctx, p):
+    """`state` and `review` are what was last recorded; `current` says whether the latest read confirmed them."""
+    link, st = ctx.pr_link(p), p.get("_standing") or {}
     return {"repo": p.get("repo"), "number": p.get("number"), "title": p.get("title") or "", "url": p.get("url") or "",
             "state": p.get("state"), "draft": bool(p.get("draft")), "review": p.get("review") or "",
-            "created_at": p.get("created_at"), "merged_at": p.get("merged_at"), "ticket": p.get("ticket"),
-            "target": p.get("target")}
+            "created_at": p.get("created_at"), "merged_at": p.get("merged_at"), "ticket": link["ticket"],
+            "target": p.get("target"), "link": link, "current": bool(st.get("current")),
+            "seen_at": st.get("seen_at") or "", "seen": st.get("reason") or ""}
 
 
 # --------------------------------------------------------------------------- records
@@ -582,44 +623,10 @@ def next_actions(ctx, day=None):
                 "note": "A day off (%s): nothing is suggested today." % timesheet.TAGS.get(kind, kind)}
     acts = recovery_actions(ctx)
     order = {"approved": 0, "changes_requested": 1, "": 2}
-    open_prs, seen = [], set()
-    for r in ctx.repos:
-        led = r.get("ledger") or {}
-        if r["prs"]["status"] not in ("ok", "partial", "error"):
-            continue
-        fresh = r["prs"]["status"] in ("ok", "partial") and _recent(r["prs"].get("at"), ctx.now)
-        for p in ((led.get("prs") or {}).get("items") or {}).values():
-            ident = (r["id"], str(p.get("number")))
-            if p.get("state") in ("open", "draft") and ident not in seen:
-                seen.add(ident)
-                open_prs.append(dict(p, repo=r["name"], _fresh=fresh, _src=r["prs"]))
-    for p in sorted(open_prs, key=lambda p: (p.get("state") == "draft", order.get(p.get("review") or "", 2),
-                                             str(p.get("created_at")))):
-        name = "%s PR #%s" % (p["repo"], p.get("number"))
-        since = str(p.get("created_at") or "")[:10]
-        if not p["_fresh"]:
-            # a disconnected or stale PR source: what was recorded is history, not the PR's state now
-            src = p["_src"]
-            last = str(src.get("at") or "")[:16].replace("T", " ") or "never"
-            was = {"approved": "was approved", "changes_requested": "had changes requested", "": "was open"}.get(
-                p.get("review") or "", "was open") if p.get("state") != "draft" else "was a draft"
-            text = "%s %s when last read (%s); the PR source is %s (%s): check its current state on the Git host." % (
-                name, was, last, "not current" if src.get("status") == "ok" else src.get("status"),
-                src.get("why") or "no recent read")
-            acts.append({"kind": "check", "text": text, "url": p.get("url") or "", "ticket": p.get("ticket"),
-                         "why": "a PR you authored; its recorded state may be out of date", "stale": True})
-            continue
-        if p.get("state") == "draft":
-            text = "%s is a draft (opened %s): mark it ready for review when it is." % (name, since)
-        elif p.get("review") == "approved":
-            text = "%s is approved: merge it when you're ready." % name
-        elif p.get("review") == "changes_requested":
-            text = "%s has changes requested." % name
-        else:
-            text = "%s is open, awaiting review since %s." % (name, since)
-        acts.append({"kind": "pr", "text": text, "url": p.get("url") or "", "ticket": p.get("ticket"),
-                     "why": "a PR you authored (%s, read %s)" % (p.get("review") or p.get("state"),
-                                                                 str(p["_src"].get("at") or "")[:16].replace("T", " "))})
+    open_prs = [p for p in ctx.prs() if p.get("state") in ("open", "draft")]
+    for p in sorted(open_prs, key=lambda p: (not p["_standing"]["current"], p.get("state") == "draft",
+                                             order.get(p.get("review") or "", 2), str(p.get("created_at")))):
+        acts.append(_pr_action(ctx, p))
     for t in ctx.tickets():
         own = t.get("ownership") or {}
         if not own.get("current"):
@@ -641,9 +648,38 @@ def next_actions(ctx, day=None):
             "note": note, "verified": not gaps and bool(ctx.repos) and all(r["prs"]["status"] == "ok" for r in ctx.repos)}
 
 
-def _recent(ts, now, hours=STALE_S / 3600.0):
-    t = common.parse_ts(ts)
-    return t is not None and (now - t).total_seconds() <= hours * 3600
+def _pr_action(ctx, p):
+    """The next step for one of your open PRs. "Merge it" is said only when the latest read of the host returned this
+    PR open, not a draft, and approved on the commit it has now; anything recorded earlier is history to check."""
+    name, st, link = "%s PR #%s" % (p["repo"], p.get("number")), p["_standing"], ctx.pr_link(p)
+    since, seen = str(p.get("created_at") or "")[:10], st["seen_at"][:16].replace("T", " ") or "time not recorded"
+    draft, review = p.get("state") == "draft", p.get("review") or ""
+    untied = "" if link["ticket"] else ". Not tied to a ticket: " + link["reason"]
+    if len(link["candidates"]) > 1:
+        untied += " It could be %s." % " or ".join(link["candidates"])
+    kind, why = "pr", "a PR you authored (%s, read %s)" % (review or p.get("state"), seen)
+    approved, doubt = prlink.approval(p)
+    if approved and not p.get("by"):  # an account that isn't yours never gets here (Ctx.prs)
+        approved, doubt = False, "its author's account isn't recorded"
+    if not st["current"]:
+        was = "was a draft" if draft else {"approved": "was approved", "changes_requested": "had changes requested"}.get(
+            review, "was open")
+        kind, why = "check", "a PR you authored; its recorded state may be out of date"
+        text = "%s %s when last read (%s); %s: check its current state on the Git host." % (name, was, seen, st["reason"])
+    elif draft:
+        text = "%s is a draft (opened %s): mark it ready for review when it is." % (name, since)
+    elif approved:
+        text = "%s is approved: merge it when you're ready." % name
+    elif review == "approved":
+        kind = "check"
+        text = "%s has an approval, but %s, so verification is pending: check on the Git host that it covers the latest " \
+               "commit." % (name, doubt)
+    elif review == "changes_requested":
+        text = "%s has changes requested." % name
+    else:
+        text = "%s is open, awaiting review since %s." % (name, since)
+    act = {"kind": kind, "text": text, "url": p.get("url") or "", "ticket": link["ticket"], "link": link, "why": why + untied}
+    return dict(act, stale=True) if kind == "check" else act
 
 
 def recovery_actions(ctx):
@@ -918,7 +954,7 @@ def weekly_wins(cfg=None, date=None, now=None):
         L.append("Nothing is recorded for this week yet. Work that leaves no commit or PR still counts: add a note.")
     md = "\n".join(L).rstrip() + "\n"
     return {"start": a, "end": b, "markdown": md, "copy_text": redact(md, mode="public"), "totals": t,
-            "merged": [_pr_ev(p) for p in merged], "raised": [_pr_ev(p) for p in raised], "tickets_completed": sorted(set(done)),
+            "merged": [_pr_ev(ctx, p) for p in merged], "raised": [_pr_ev(ctx, p) for p in raised], "tickets_completed": sorted(set(done)),
             "records": recs, "notes": notes, "coverage": ctx.cov}
 
 
