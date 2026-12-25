@@ -4,14 +4,19 @@ Every read: the ticket must be visible (else `PermissionError`); the index must 
 (else `state: "rebuilding"` and nothing else); the authorized scope set is computed once (the ticket level, each
 workflow that passes `companionviews.visibility`, the locations the profile includes); every row, alias, count,
 reason and next action is derived from what survives that filter, never from a stored aggregate. All lookups are on
-`(ticket, id)`: `graphstore.ticket_rows` reads one ticket's rows only. No write, build, process, network or model
-call. Envelopes reuse the Companion's (`companionviews._envelope` / `_finish`, 64 KiB, HMAC cursors).
+`(ticket, id)`. No write, build, process, network or model call. Envelopes reuse the Companion's
+(`companionviews._envelope` / `_finish`, 64 KiB, HMAC cursors).
+
+The three views ask `graphquery.Reader` for the visible rows they need, inside one read transaction, and format only
+the page they return. `CHITRAGUPTA_GRAPH_READS=full` answers the same views from the whole filtered ticket instead
+(`_scope` + `_filtered`, which `resume` always uses): slower, same scope, same output.
 """
-import json
+import os
 import re
+from contextlib import contextmanager
 from functools import cache
 
-from . import common, graphmodel, graphstore, profile, workflowstore
+from . import common, graphmodel, graphquery, graphstore, profile, workflowstore
 from . import companionviews as cv
 
 VIEWS = ("summary", "trace", "changes")
@@ -21,7 +26,7 @@ PAGE_SIZE = cv.PAGE_SIZE
 TEXT = 200
 CAP = 50   # ids listed beside a total
 HIDDEN = "hidden (privacy mode)"
-LOCAL = "local baseline"
+READS_ENV = "CHITRAGUPTA_GRAPH_READS"   # "full": the unpaged read path
 _KEY = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
 _REQ = re.compile(r"^(?:gr_[0-9a-f]{24}|ac\d{1,4}|R\d{1,6})$")
 _SINCE = re.compile(r"^\d{1,9}$")
@@ -64,21 +69,32 @@ def _validate(args):
 
 # ---------------------------------------------------------------- access
 
-def _workflow_ok(cfg, wids):
-    """The workflows (by id) that pass companion.authorize's checks now; an unreadable one does not."""
-    ok, out = cv.visibility(cfg), set()
+def _authorized(scope, cfg, wids, places, locations):
+    """Complete `scope` with what the caller may see now: the workflows (by id) that pass companion.authorize's checks
+    (an unreadable one does not), the profile's locations, and `bound`: when anything is left out, a digest of what is
+    not, so a cursor issued for another visible set asks for a reload."""
+    from .graphbuild import _place
+    ok, allowed, records, proven = cv.visibility(cfg), set(), {}, set()
+    wids = wids | set((scope["source"].get("coverage") or {}).get("workflows") or [])
     for wid in sorted(wids):
         try:
-            rec = workflowstore.load(wid)
+            rec = records[wid] = workflowstore.load(wid)
         except Exception:
             continue
         if rec and ok(rec.get("binding") or {}):
-            out.add(wid)
-    return out
+            allowed.add(wid)
+            proven.add(_place(rec["binding"]["location"]))   # in scope is one of the checks it just passed
+    policy = profile.Policy(cfg)
+    located = cache(lambda place: place in proven or policy.repo_in_scope(place))
+    inside = {p for p in locations if located(p)}
+    scope.update(workflows=allowed, location_ok=located, places=places, records=records,
+                 bound=None if allowed == wids and inside == locations
+                 else cv.model.digest([sorted(allowed), sorted(inside)])[:16])
+    return scope
 
 
-def _scope(key, cfg):
-    """→ the ticket's rows and its authorized scope set, or {state} when there is nothing to show yet.
+def _begin(key, cfg):
+    """→ (connection inside one read transaction, the scope so far), or (None, {state}) when there is nothing to show.
 
     Raises PermissionError when the ticket is outside the personal projection: a hidden ticket reads as unknown."""
     from .dashboard import api
@@ -87,98 +103,118 @@ def _scope(key, cfg):
     generation = profile.signature(cfg)
     con = graphstore.open_read()
     if con is None:
-        return {"state": "not_built", "generation": generation}
+        return None, {"state": "not_built", "generation": generation}
     # Keep metadata and all four ticket tables on one committed SQLite generation.
-    # The cached read connection is thread-local; always end the transaction here.
+    # The cached read connection is thread-local; whoever gets it back ends the transaction.
     con.execute("BEGIN")
     try:
         m = graphstore.meta(con)
-        if m.get("profile_generation") != generation:
-            return {"state": "rebuilding", "generation": generation}
-        nodes, edges, statuses, source = graphstore.ticket_rows(con, key)
+        current = m.get("profile_generation") == generation
+        source = graphstore.source_row(con, key) if current else None
+    except BaseException:
+        con.rollback()
+        raise
+    if source is not None and source.get("profile_generation") == generation:
+        return con, {"state": "ok", "generation": generation, "ticket": key, "meta": m, "source": source}
+    con.rollback()
+    return None, {"state": "not_built" if current and source is None else "rebuilding", "generation": generation}
+
+
+def _scope(key, cfg):
+    """→ all of the ticket's rows and its authorized scope set, or {state} when there is nothing to show yet."""
+    con, scope = _begin(key, cfg)
+    if con is None:
+        return scope
+    try:
+        nodes, edges, statuses, _ = graphstore.ticket_rows(con, key)
     finally:
         con.rollback()
-    if source is None:
-        return {"state": "not_built", "generation": generation}
-    if source.get("profile_generation") != generation:
-        return {"state": "rebuilding", "generation": generation}
-    wids = {r.get("workflow") for r in nodes + edges + statuses if r.get("workflow")}
-    wids |= set((source.get("coverage") or {}).get("workflows") or [])
-    pol = profile.Policy(cfg)
     places = {}
     for row in nodes:
         if row.get("repo_id") and row.get("location"):
             places.setdefault(row["repo_id"], set()).add(row["location"])
-    return {"state": "ok", "generation": generation, "ticket": key, "meta": m, "source": source,
-            "rows": (nodes, edges, statuses), "workflows": _workflow_ok(cfg, wids),
-            "location_ok": cache(pol.repo_in_scope), "places": places}
+    scope["rows"] = (nodes, edges, statuses)
+    return _authorized(scope, cfg, {r.get("workflow") for r in nodes + edges + statuses if r.get("workflow")}, places,
+                       {row["location"] for row in nodes if row.get("location")})
 
 
 def _filtered(rows, scope):
     """The rows the caller may see: nodes first, then edges whose endpoints both survived, status rows of authorized
     scopes, aliases and baseline references of authorized workflows only. → {nodes: {id: node}, edges, statuses}."""
     nodes, edges, statuses = rows
-    allowed, located, places = scope["workflows"], scope["location_ok"], scope["places"]
-
-    def visible(row):
-        if row.get("workflow") and row["workflow"] not in allowed:
-            return False
-        if row.get("location"):
-            return located(row["location"])
-        known = places.get(row.get("repo_id") or "")
-        return not known or any(located(p) for p in known)
-
-    kept = {}
+    allowed, kept = scope["workflows"], {}
     for row in nodes:
-        if not visible(row):
+        if not graphquery.row_visible(row.get("workflow"), row.get("repo_id"), row.get("location"), scope):
             continue
-        row = json.loads(json.dumps(row))   # never hand out the stored row itself
-        attrs = row.get("attrs") or {}
-        if row["type"] == "requirement":
-            aliases = {w: a for w, a in (attrs.get("aliases") or {}).items() if w in allowed}
-            if attrs.get("source") == LOCAL and not aliases:
-                continue   # wording only a hidden workflow's baseline introduced
-            attrs["aliases"] = aliases
-            attrs["alias"] = aliases[sorted(aliases)[0]] if aliases else (
-                "R%d" % attrs["ordinal"] if attrs.get("ordinal") else "")
-            if attrs.get("status") != "removed":
-                attrs["status"] = "current" if aliases else "unconfirmed"
-            if attrs.get("ambiguity") and len(set(aliases)) < 2:
-                attrs["ambiguity"] = None
-        elif row["type"] == "requirement_revision":
-            attrs["confirmed_in"] = [c for c in attrs.get("confirmed_in") or [] if c.get("workflow") in allowed]
+        row = dict(row, attrs=dict(row.get("attrs") or {}))   # the stored row itself is never cut or handed out
+        if row["type"] == "requirement" and not graphquery.scope_requirement(row["attrs"], allowed):
+            continue
+        if row["type"] == "requirement_revision":
+            graphquery.scope_revision(row["attrs"], allowed)
         kept[row["id"]] = row
     for row in list(kept.values()):   # a revision whose requirement is hidden goes with it
-        if row["type"] == "requirement_revision" and (row.get("attrs") or {}).get("requirement") not in kept:
+        if row["type"] == "requirement_revision" and row["attrs"].get("requirement") not in kept:
             del kept[row["id"]]
-    out_edges = [json.loads(json.dumps(e)) for e in edges
+    out_edges = [dict(e) for e in edges
                  if e["src"] in kept and e["dst"] in kept and (not e.get("workflow") or e["workflow"] in allowed)]
-    out_statuses = [json.loads(json.dumps(s)) for s in statuses
+    out_statuses = [dict(s) for s in statuses
                     if s["requirement"] in kept and (not s.get("workflow") or s["workflow"] in allowed)]
     return {"nodes": kept, "edges": out_edges, "statuses": out_statuses}
 
 
-def _stale(key, cfg, source):
-    """The inputs moved since the rows were built (a stat pass; nothing is rebuilt)."""
+@contextmanager
+def _reading(key, cfg):
+    """One view's read: the scope, with `read` answering for the visible rows until the block ends (`_begin`'s states
+    and errors apply). The transaction covers the block only: the rows and their page, never the input files."""
+    if os.environ.get(READS_ENV) == "full":
+        scope = _scope(key, cfg)
+        if scope["state"] == "ok":
+            scope["read"] = graphquery.Whole(_filtered(scope["rows"], scope), {n["id"] for n in scope["rows"][0]})
+        yield scope
+        return
+    con, scope = _begin(key, cfg)
+    if con is None:
+        yield scope
+        return
+    read = graphquery.Reader(con, key)
+    try:
+        wids, places, found = read.scopes((scope["source"].get("coverage") or {}).get("workflows"))
+        read.restrict(_authorized(scope, cfg, wids, places, {place for _, _, place in found if place}), found)
+        scope["read"] = read
+        yield scope
+    finally:
+        con.rollback()
+        read.close()
+
+
+def _stale(key, cfg, scope):
+    """The inputs moved since the rows were built (every input file is hashed; nothing is rebuilt)."""
     from . import graphbuild
     try:
-        return graphbuild.input_signature(key, cfg) != source.get("sig")
+        return graphbuild.input_signature(key, cfg, scope) != scope["source"].get("sig")
     except Exception:
         return True
 
 
-def _graph_block(scope, key, cfg):
+def _published(scope):
+    """What the index says it holds; `state` and `stale` are settled by `_checked`."""
     if scope["state"] != "ok":
         return {"generation": None, "snapshot": None, "built_at": None, "state": scope["state"], "stale": None}
     source, m = scope["source"], scope["meta"]
-    stale = _stale(key, cfg, source)
     try:
         snapshot = int(source.get("snapshot") or 0)
     except ValueError:
         snapshot = None
     return {"generation": int(m.get("generation") or 0), "snapshot": snapshot, "content": source.get("content"),
-            "built_at": source.get("built_at"),
-            "state": "behind" if stale else "ok", "stale": stale}
+            "built_at": source.get("built_at"), "state": "ok", "stale": None}
+
+
+def _checked(graph, scope, key, cfg):
+    """Compare the inputs with the rows, after the rows were read: a build in between can only read as behind."""
+    if scope["state"] == "ok":
+        stale = _stale(key, cfg, scope)
+        graph.update(state="behind" if stale else "ok", stale=stale)
+    return graph
 
 
 def _envelope(view, cfg, privacy, key, graph):
@@ -197,9 +233,14 @@ def _publication(graph):
     return [graph["snapshot"], graph.get("content")]
 
 
+def _bound(scope, graph):
+    """What this view's cursors are bound to: the publication and, when some scopes are left out, which are not."""
+    return _publication(graph) + ([scope["bound"]] if scope["bound"] else [])
+
+
 def _published_history(key, graph):
     """Only the journal range whose head is the index publication may be used by a read."""
-    found, data = graphstore.load_history(key)
+    found, data = graphstore.read_history(key)
     if found != "ok" or not data.get("journal"):
         return None
     seq, content = graph.get("snapshot"), graph.get("content")
@@ -221,14 +262,27 @@ def _plain(dim, revision, has_changes):
     return graphmodel.verification(None, None, revision)
 
 
-def _brief(status):
-    return {"state": status.get("state"), "basis": status.get("basis"), "reason": cv.safe(status.get("reason"), 300)}
+def _once(seen, fn, value, limit):
+    """`fn(value, limit)`, run once per distinct text of this read (`seen`): rows repeat reasons, branches and dates.
+    Every text is still made safe before it is returned; nothing outlives the read."""
+    if seen is None or not isinstance(value, str):
+        return fn(value, limit)
+    at = (fn, value, limit)
+    if at not in seen:
+        seen[at] = fn(value, limit)
+    return seen[at]
 
 
-def _requirements(view):
+def _brief(status, seen=None):
+    return {"state": status.get("state"), "basis": status.get("basis"),
+            "reason": _once(seen, cv.safe, status.get("reason"), 300)}
+
+
+def _requirements(view, seen=None):
     """Each visible requirement with its scope rows and its combined statuses (authorized scopes only)."""
     nodes = view["nodes"]
-    has_changes = any(n["type"] in ("commit", "code_change") for n in nodes.values())
+    has_changes = view["has_changes"] if "has_changes" in view else \
+        any(n["type"] in ("commit", "code_change") for n in nodes.values())
     scoped = {}
     for row in view["statuses"]:
         if row.get("workflow"):
@@ -246,9 +300,9 @@ def _requirements(view):
             if counted:
                 states = [r["detail"][dim] for r in counted]
                 state = graphmodel.combine(dim, [s["state"] for s in states])
-                combined[dim] = _brief(next(s for s in states if s["state"] == state))
+                combined[dim] = _brief(next(s for s in states if s["state"] == state), seen)
             else:
-                combined[dim] = _brief(_plain(dim, (revision.get("attrs") or {}).get("digest"), has_changes))
+                combined[dim] = _brief(_plain(dim, (revision.get("attrs") or {}).get("digest"), has_changes), seen)
         out.append({"id": rid, "node": node, "revision": revision, "rows": rows, "combined": combined,
                     "excluded": bool(rows) and not counted, "removed": attrs.get("status") == "removed"})
     return out
@@ -385,12 +439,16 @@ def _stale_evidence(view):
     return {"total": len(ids), "ids": sorted(ids)[:CAP]}
 
 
-def _row(req, view, out_edges, privacy):
+def _repository(location, _limit):
+    return cv._repo(location)
+
+
+def _row(req, view, out_edges, privacy, seen=None):
     attrs, rev = req["node"]["attrs"], req["revision"].get("attrs") or {}
     text = _text(rev.get("text"), privacy, TEXT)
-    scopes = [{"workflow": r["workflow"], "repository": cv._repo(r.get("location")), "alias": r.get("alias") or None,
-               "excluded": bool(r["detail"].get("excluded")),
-               **{dim: _brief(r["detail"][dim]) for dim in DIMENSIONS}} for r in req["rows"]]
+    scopes = [{"workflow": r["workflow"], "repository": _once(seen, _repository, r.get("location"), 0),
+               "alias": r.get("alias") or None, "excluded": bool(r["detail"].get("excluded")),
+               **{dim: _brief(r["detail"][dim], seen) for dim in DIMENSIONS}} for r in req["rows"]]
     return {"id": req["id"], "alias": attrs.get("alias") or None, "aliases": dict(attrs.get("aliases") or {}),
             "ordinal": attrs.get("ordinal"), "status": attrs.get("status"), "source": attrs.get("source"),
             "text": text, "excluded": req["excluded"],
@@ -399,14 +457,16 @@ def _row(req, view, out_edges, privacy):
 
 
 def _requirement_source(key, coverage, privacy, graph):
-    """The current requirement snapshot as the history file records it (read only)."""
-    found, data = graphstore.load_history(key)
-    coherent = found == "ok" and (data.get("head") or {}).get("seq") == graph.get("snapshot") and \
-        (data.get("head") or {}).get("content") == graph.get("content")
-    src = ((data or {}).get("requirements") or {}).get("source") or {} if coherent else {}
+    """The current requirement snapshot as the index row records it, completed from the history file (read only)."""
     from . import graphbuild
     req = coverage.get("requirements") or {}
     fresh = req.get("reason") in graphbuild.REASONS   # built with reasons: the row's copy is the current one
+    src = {}
+    if not (fresh and req.get("state") and req.get("completeness") and req.get("fetched_at")):
+        found, data = graphstore.read_history(key)
+        head = (data or {}).get("head") or {}
+        if found == "ok" and (head.get("seq"), head.get("content")) == (graph.get("snapshot"), graph.get("content")):
+            src = (data.get("requirements") or {}).get("source") or {}
     gaps = [cv.safe(g, 300) for g in (req.get("gaps") if fresh else src.get("gaps")) or []][:CAP]
     state = req.get("state") or src.get("state") or "unknown"
     reason = req["reason"] if fresh else graphbuild.source_reason(dict(src, state=state)) if state != "unknown" else None
@@ -628,7 +688,7 @@ def _distinct_commits(rows):
                                      n["lifecycle"] != "current", n["id"]))[0] for g in groups.values()]
 
 
-def _test_run_label(node):
+def _test_run_label(node, seen=None):
     """(label, is_test) for a recorded test run: its status and the part of the command that runs the test runner,
     not the `cd` / `git` / redirection around it. Commands are kept cut to a couple of hundred characters, so a runner
     past the cut can't be shown; a complete command with no test runner in it (`mvn test-compile`, recorded before
@@ -641,10 +701,10 @@ def _test_run_label(node):
     runner = testruns.runner_part(command.rstrip()[:-len(_CUT)].rstrip(" …") if cut else command)
     if runner:
         whole = not cut or not command.rstrip()[:-len(_CUT)].rstrip(" …").endswith(runner)
-        return "%s: %s%s" % (status, _text(runner, False, 160), "" if whole else " …"), True
+        return "%s: %s%s" % (status, _text(runner, False, 160, seen), "" if whole else " …"), True
     if cut:
         return "%s: a test command (its runner is past the part of the command that was recorded)" % status, True
-    return "%s: %s" % (status, _text(command, False, 160)), False
+    return "%s: %s" % (status, _text(command, False, 160, seen)), False
 
 
 def _counts_text(counts):
@@ -655,11 +715,13 @@ def _counts_text(counts):
     return ", ".join(parts)
 
 
-def _inventory(view, privacy):
+def _inventory(view, privacy, hydrate=None):
     """Bounded ticket-level evidence when no requirement is read: counts and the most recent few of each kind, from the
     filtered view only (profile, workflow and location already applied). Never linked to a requirement. A commit
     recorded under its full SHA and its short prefix counts once; a recorded command that turns out not to run a test
-    runner is left out of the test runs and counted under `not_tests`."""
+    runner is left out of the test runs and counted under `not_tests`. `hydrate` (ids → nodes) completes the few
+    listed when the view's rows came without their attributes."""
+    seen = {}
     out, any_ = {"note": NO_LINK, "totals": {}, "recent": {}}, False
     for name, kind in INVENTORY:
         rows = [n for n in view["nodes"].values() if n["type"] == kind]
@@ -669,7 +731,7 @@ def _inventory(view, privacy):
         elif kind == "test_run":
             kept = []
             for n in rows:
-                labels[n["id"]], is_test = _test_run_label(n)
+                labels[n["id"]], is_test = _test_run_label(n, seen)
                 if is_test:
                     kept.append(n)
                 else:
@@ -682,6 +744,9 @@ def _inventory(view, privacy):
         any_ = any_ or bool(rows)
         recent = sorted(rows, key=lambda n: (n["lifecycle"] == "current", str(n.get("observed_at") or ""), n["id"]),
                         reverse=True)[:INVENTORY_CAP]
+        if hydrate:
+            full = hydrate([n["id"] for n in recent])
+            recent = [full[n["id"]] for n in recent]
         items = []
         for n in recent:
             item = _node(n, privacy)
@@ -700,7 +765,7 @@ def _inventory(view, privacy):
     return out if any_ else None
 
 
-def _diagnostic(key, cfg, src, graph, view, live, privacy):
+def _diagnostic(key, cfg, src, graph, live):
     """The `source_diagnostic` block. The Jira part (resolution, jobs, back-off, budget, queue) is read only when no
     requirement is read or the source isn't current; a healthy source costs nothing extra."""
     card = _card_now(key)
@@ -724,39 +789,47 @@ def _diagnostic(key, cfg, src, graph, view, live, privacy):
     return out
 
 
+def _ordinal(req):
+    n = req["node"]["attrs"].get("ordinal")
+    return n is None, n or 0, req["id"]
+
+
 def summary(args, cfg=None):
     cfg = cfg if cfg is not None else common.load_config()
     key = args["ticket"]
     privacy = cv._privacy(args, cfg)
-    scope = _scope(key, cfg)
-    graph = _graph_block(scope, key, cfg)
-    out = _envelope("summary", cfg, privacy, key, graph)
+    with _reading(key, cfg) as scope:
+        graph = _published(scope)
+        if scope["state"] == "ok":
+            read, seen = scope["read"], {}
+            reqs = _requirements(read.core(), seen)
+            live = [r for r in reqs if not r["removed"]]
+            counted = [r for r in live if not r["excluded"]]
+            critical = sorted(r["id"] for r in counted if _critical(r))
+            first = set(critical)
+            order = sorted(reqs, key=lambda r: (r["id"] not in first, r["removed"]) + _ordinal(r))
+            prs = [{"number": n["attrs"].get("number"), "state": n["attrs"].get("state")}
+                   for n in read.pull_requests() if not n["attrs"].get("shared")]
+            flagged = read.flagged()
+            ambiguous, stale_evidence = _ambiguous(flagged), _stale_evidence(flagged)
+            evidence = None if live else _inventory(read.inventory(), privacy, read.nodes)
+            offset = _offset("summary", args, scope, graph)
+            window = order[offset:offset + PAGE_SIZE]
+            near, out_edges = read.around(window)
+            rows = [_row(r, near, out_edges, privacy, seen) for r in window]
+    out = _envelope("summary", cfg, privacy, key, _checked(graph, scope, key, cfg))
     if scope["state"] != "ok":
         return cv._finish(out)
-    view = _filtered(scope["rows"], scope)
-    view["by_id"] = {e["id"]: e for e in view["edges"]}
-    out_edges = {}
-    for e in view["edges"]:
-        out_edges.setdefault(e["src"], []).append(e)
-    reqs = _requirements(view)
-    live = [r for r in reqs if not r["removed"]]
-    counted = [r for r in live if not r["excluded"]]
     states = {dim: {} for dim in DIMENSIONS}
     for r in counted:
         for dim in DIMENSIONS:
             states[dim][r["combined"][dim]["state"]] = states[dim].get(r["combined"][dim]["state"], 0) + 1
-    critical = sorted(r["id"] for r in counted if _critical(r))
-    order = sorted(reqs, key=lambda r: (r["id"] not in critical, r["removed"], r["node"]["attrs"].get("ordinal") is None,
-                                        r["node"]["attrs"].get("ordinal") or 0, r["id"]))
-    prs = [{"number": n["attrs"].get("number"), "state": n["attrs"].get("state")}
-           for n in view["nodes"].values() if n["type"] == "pull_request" and not n["attrs"].get("shared")]
     coverage = scope["source"].get("coverage") or {}
     req_source = _requirement_source(key, coverage, privacy, graph)
     action_rows = [{"id": r["id"], "aliases": [r["node"]["attrs"].get("alias") or r["id"]], "excluded": r["excluded"],
-                    "statuses": r["combined"]} for r in sorted(live, key=lambda r: (
-                        r["node"]["attrs"].get("ordinal") is None, r["node"]["attrs"].get("ordinal") or 0, r["id"]))]
+                    "statuses": r["combined"]} for r in sorted(live, key=_ordinal)]
     allowed = scope["workflows"]
-    diagnostic = _diagnostic(key, cfg, req_source, graph, view, live, privacy)
+    diagnostic = _diagnostic(key, cfg, req_source, graph, live)
     out.update({
         "snapshot": dict(req_source, seq=graph["snapshot"], at=graph["built_at"]),
         "requirements": {"total": len(reqs), "current": sum(1 for r in live if r["node"]["attrs"]["status"] == "current"),
@@ -764,8 +837,8 @@ def summary(args, cfg=None):
                          "removed": len(reqs) - len(live), "excluded": sum(1 for r in live if r["excluded"])},
         "counts": states,
         "critical": {"total": len(critical), "ids": critical[:CAP]},
-        "ambiguous": _ambiguous(view),
-        "stale_evidence": _stale_evidence(view),
+        "ambiguous": ambiguous,
+        "stale_evidence": stale_evidence,
         "source_coverage": {"requirements": {k: req_source[k] for k in ("state", "reason", "completeness",
                                                                         "fetched_at")},
                             "workflows": len(allowed & set(coverage.get("workflows") or [])),
@@ -775,21 +848,9 @@ def summary(args, cfg=None):
         "next_action": graphmodel.next_action(action_rows, prs, req_source["state"]) if live
         else diagnostic["actions"][0]["text"],
         "source_diagnostic": diagnostic,
-        "evidence": None if live else _inventory(view, privacy),
+        "evidence": evidence,
     })
-    ref = _cursor_ref("summary", args)
-    offset = cv.read_cursor(args.get("cursor"), "summary", ref, scope["generation"], _publication(graph))
-    rows = [_row(r, view, out_edges, privacy) for r in order]
-
-    def build(page):
-        return dict(out, rows=page, total=len(rows), offset=offset, next_cursor="x" * 120)
-
-    page, n = cv._page(rows, offset, build)
-    nxt = offset + n
-    out.update(rows=page, total=len(rows), offset=offset,
-               next_cursor=cv.make_cursor("summary", ref, nxt, scope["generation"], _publication(graph))
-               if nxt < len(rows) else None)
-    return cv._finish(out)
+    return cv._finish(_paged(out, "summary", args, scope, graph, rows, len(order), offset, "rows"))
 
 
 # ---------------------------------------------------------------- shared text and item helpers
@@ -804,70 +865,74 @@ KEY_ATTRS = {"plan_step": ("step", "kind", "plan"), "code_change": ("path", "sta
 ATTR_BYTES = 1024
 
 
-def _text(value, privacy, limit=300):
-    """Untrusted text made inert: redacted, control characters gone, no link of any scheme, no absolute path."""
-    if privacy:
-        return HIDDEN
+def _inert(value, limit):
     return _SCHEME.sub("[link]", cv.scrub(value, 2 * limit))[:limit]
 
 
-def _label(node, privacy):
+def _text(value, privacy, limit=300, seen=None):
+    """Untrusted text made inert: redacted, control characters gone, no link of any scheme, no absolute path."""
+    return HIDDEN if privacy else _once(seen, _inert, value, limit)
+
+
+def _label(node, privacy, seen=None):
     if privacy and node["type"] in PRIVATE:
         a = node.get("attrs") or {}
         return {"commit": a.get("short") or "commit", "pull_request": "#%s" % a.get("number"),
                 "plan_step": "step %s" % a.get("step")}.get(node["type"], HIDDEN)
-    return _text(node.get("label"), False)
+    return _text(node.get("label"), False, seen=seen)
 
 
-def _key_attrs(node):
+def _key_attrs(node, seen=None):
     a = node.get("attrs") or {}
     out = {}
     for name in KEY_ATTRS.get(node["type"], ()):
         value = a.get(name)
-        out[name] = _text(value, False, 120) if isinstance(value, str) else value
+        out[name] = _text(value, False, 120, seen) if isinstance(value, str) else value
     if node["type"] == "test_run":
         app = a.get("applicability") or {}
         out["applicability"] = app if isinstance(app, str) else {"state": app.get("state"),
-                                                                  "text": _text(app.get("text"), False)}
+                                                                  "text": _text(app.get("text"), False, seen=seen)}
     if node["type"] == "pull_request":
         out["ci"] = (a.get("ci") or {}).get("state")
     if a.get("pinned"):
-        out.update(pinned=True, note=_text(a.get("note"), False))
+        out.update(pinned=True, note=_text(a.get("note"), False, seen=seen))
     return out if cv._size(out) <= ATTR_BYTES else {"truncated": True}
 
 
-def _node(node, privacy):
-    return {"id": node["id"], "type": node["type"], "label": _label(node, privacy), "lifecycle": node["lifecycle"],
-            "attrs": _key_attrs(node), "source_ref": _text(node.get("source_ref"), False)}
+def _node(node, privacy, seen=None):
+    return {"id": node["id"], "type": node["type"], "label": _label(node, privacy, seen), "lifecycle": node["lifecycle"],
+            "attrs": _key_attrs(node, seen), "source_ref": _text(node.get("source_ref"), False, seen=seen)}
 
 
-def _edge(edge):
+def _edge(edge, seen=None):
     if edge is None:
         return None
     a = edge.get("attrs") or {}
     out = {"id": edge["id"], "type": edge["type"], "basis": edge["basis"], "confidence": edge.get("confidence"),
            "scope": edge.get("scope") or "", "lifecycle": edge["lifecycle"],
-           "evidence_ref": _text(edge.get("evidence_ref"), False),
-           "declarations": [{"by": _text(d.get("by"), False, 80), "at": d.get("at"), "ref": _text(d.get("ref"), False)}
-                            for d in a.get("declarations") or []][:10]}
+           "evidence_ref": _text(edge.get("evidence_ref"), False, seen=seen),
+           "declarations": [{"by": _text(d.get("by"), False, 80, seen), "at": d.get("at"),
+                             "ref": _text(d.get("ref"), False, seen=seen)} for d in (a.get("declarations") or [])[:10]]}
     for name in ("applicability", "reason", "coverage", "outcome", "criterion", "ambiguous", "plan_binding"):
         if a.get(name) not in (None, ""):
-            out[name] = _text(a[name], False) if isinstance(a[name], str) else a[name]
+            out[name] = _text(a[name], False, seen=seen) if isinstance(a[name], str) else a[name]
     return out
 
 
-def _paged(out, view_name, args, scope, graph, items, name="items"):
-    ref = _cursor_ref(view_name, args)
-    offset = cv.read_cursor(args.get("cursor"), view_name, ref, scope["generation"], _publication(graph))
+def _offset(view, args, scope, graph):
+    return cv.read_cursor(args.get("cursor"), view, _cursor_ref(view, args), scope["generation"], _bound(scope, graph))
 
+
+def _paged(out, view, args, scope, graph, window, total, offset, name="items"):
+    """Put as much of `window` (the formatted items from `offset` on, at most one page) into `out` as fits, with a
+    cursor at the first item left out. A page is measured with the cursor it really carries."""
     def build(page):
-        return dict(out, **{name: page, "total": len(items), "offset": offset, "next_cursor": "x" * 120})
+        nxt = offset + len(page)
+        return dict(out, **{name: page, "total": total, "offset": offset, "next_cursor": cv.make_cursor(
+            view, _cursor_ref(view, args), nxt, scope["generation"], _bound(scope, graph)) if nxt < total else None})
 
-    page, n = cv._page(items, offset, build)
-    nxt = offset + n
-    out.update({name: page, "total": len(items), "offset": offset,
-                "next_cursor": cv.make_cursor(view_name, ref, nxt, scope["generation"], _publication(graph))
-                if nxt < len(items) else None})
+    page, _ = cv._page(window, 0, build)
+    out.update(build(page))
     return out
 
 
@@ -881,16 +946,42 @@ LINKS = ("ADDRESSED_BY", "IMPLEMENTED_BY", "COVERED_BY_TEST", "SUPPORTED_BY")
 WALK = {"requirement_revision": LINKS, "plan_step": ("IMPLEMENTED_BY",), "code_change": ("PART_OF_COMMIT",),
         "test_case": ("EXECUTED_IN",), "pull_request": ("CHECKED_BY",),
         "commit": ("INCLUDED_IN_PR", "HAS_RELEASE_EVIDENCE", "EQUIVALENT_TO", "CHERRY_PICKED_FROM", "SQUASHED_INTO")}
+WALKED = {t for types in WALK.values() for t in types}
+LOOSE = ("commit", "pull_request", "test_run")
 OLD = ("superseded", "historical", "removed")
 TICKET_LEVEL = "ticket-level evidence; not linked to this requirement"
 
 
-def _occurrences(key, rid):
-    found, data = graphstore.load_history(key)
+def _occurrences(key, rid, snapshot):
+    """The requirement's recorded occurrences up to the index's published sequence: a history file ahead of the index
+    (an interrupted publication) never shows through."""
+    found, data = graphstore.read_history(key)
     entry = (((data or {}).get("requirements") or {}).get("logical") or {}).get(rid) if found == "ok" else None
     from .graphbuild import revision_id
     return [{"seq": h.get("seq"), "at": h.get("at"), "event": h.get("event"), "revision": revision_id(rid, h["revision"])}
-            for h in (entry or {}).get("history") or [] if isinstance(h, dict) and h.get("revision")][-CAP:]
+            for h in (entry or {}).get("history") or [] if isinstance(h, dict) and h.get("revision")
+            and not (isinstance(h.get("seq"), int) and snapshot is not None and h["seq"] > snapshot)][-CAP:]
+
+
+def _walk(read, starts, kinds, edge_ok, node_ok):
+    """Breadth first from `starts` over the layered links: {node id: (its type, the edge that first reached it)}. One
+    step's edges and nodes are read together; both ends of each are visible, so nothing hidden is reached."""
+    reached, frontier, kinds = {}, list(starts), dict(kinds)
+    while frontier:
+        out = read.out_edges(frontier, WALKED)
+        near = read.slim([e["dst"] for edges in out.values() for e in edges])
+        step = []
+        for src in frontier:
+            for e in out.get(src, []):
+                dst = near.get(e["dst"])
+                if e["type"] not in WALK.get(kinds[src], ()) or not edge_ok(e) or dst is None \
+                        or dst["id"] in reached or dst["type"] not in LAYER_OF or not node_ok(dst):
+                    continue
+                reached[dst["id"]] = (dst["type"], e)
+                kinds[dst["id"]] = dst["type"]
+                step.append(dst["id"])
+        frontier = step
+    return reached
 
 
 def trace(args, cfg=None):
@@ -899,25 +990,7 @@ def trace(args, cfg=None):
     cfg = cfg if cfg is not None else common.load_config()
     key = args["ticket"]
     privacy = cv._privacy(args, cfg)
-    scope = _scope(key, cfg)
-    graph = _graph_block(scope, key, cfg)
-    out = _envelope("trace", cfg, privacy, key, graph)
-    if scope["state"] != "ok":
-        return cv._finish(out)
-    if not args.get("requirement"):
-        raise ValueError("trace needs a requirement (gr_ id, alias or R<n>)")
-    view = _filtered(scope["rows"], scope)
-    nodes = view["nodes"]
-    rid = resolve_requirement(key, args["requirement"], args.get("workflow"), view)
     history, basis = bool(args.get("history")), args.get("basis")
-    out_edges = {}
-    for e in sorted(view["edges"], key=lambda e: e["id"]):
-        out_edges.setdefault(e["src"], []).append(e)
-    req = nodes[rid]
-    revisions = sorted((n for n in nodes.values() if n["type"] == "requirement_revision"
-                        and n["attrs"].get("requirement") == rid),
-                       key=lambda n: (n["id"] != req["attrs"].get("revision"), n["id"]))
-    starts = [n["id"] for n in revisions if history or n["id"] == req["attrs"].get("revision")]
 
     def edge_ok(e):
         return (history or e["lifecycle"] not in OLD) and not (basis and e["type"] in LINKS and e["basis"] != basis)
@@ -925,37 +998,53 @@ def trace(args, cfg=None):
     def node_ok(n):
         return history or n["lifecycle"] not in OLD
 
-    reached, queue = {}, list(starts)
-    while queue:
-        src = queue.pop(0)
-        for e in out_edges.get(src, []):
-            dst = nodes.get(e["dst"])
-            if e["type"] not in WALK.get(nodes[src]["type"], ()) or not edge_ok(e) or dst is None \
-                    or dst["id"] in reached or dst["type"] not in LAYER_OF or not node_ok(dst):
-                continue
-            reached[dst["id"]] = e   # both ends are in the filtered view: no edge to a hidden endpoint
-            queue.append(dst["id"])
-    items = sorted(({"layer": LAYER_OF[nodes[n]["type"]], "node": _node(nodes[n], privacy), "edge": _edge(e)}
-                    for n, e in reached.items()), key=lambda i: (LAYERS.index(i["layer"]), i["node"]["id"]))
-    loose = sorted((n for n in nodes.values() if n["type"] in ("commit", "test_run", "pull_request")
-                    and n["id"] not in reached and node_ok(n)), key=lambda n: (n["type"], n["id"]))
-    items += [{"layer": "ticket evidence", "node": _node(n, privacy), "edge": None, "note": TICKET_LEVEL} for n in loose]
-    totals = {layer: sum(1 for i in items if i["layer"] == layer) for layer in LAYERS + ("ticket evidence",)}
-    a = req["attrs"]
-    supersedes = [_edge(e) for r in revisions for e in out_edges.get(r["id"], [])
-                  if e["type"] == "SUPERSEDES" and edge_ok(e)]
+    with _reading(key, cfg) as scope:
+        graph = _published(scope)
+        if scope["state"] == "ok":
+            if not args.get("requirement"):
+                raise ValueError("trace needs a requirement (gr_ id, alias or R<n>)")
+            read = scope["read"]
+            reqs = read.requirements()
+            rid = resolve_requirement(key, args["requirement"], args.get("workflow"), {"nodes": reqs})
+            a = reqs[rid]["attrs"]
+            current = a.get("revision")
+            revisions = sorted(read.revisions(rid), key=lambda n: (n["id"] != current, n["id"]))
+            shown = [r for r in revisions if history or r["id"] == current]
+            reached = _walk(read, [r["id"] for r in shown], {r["id"]: r["type"] for r in shown}, edge_ok, node_ok)
+            linked = sorted(reached, key=lambda i: (LAYERS.index(LAYER_OF[reached[i][0]]), i))
+            offset = _offset("trace", args, scope, graph)
+            page = linked[offset:offset + PAGE_SIZE]
+            unlinked, loose = read.loose(LOOSE, OLD, history, set(linked), max(0, offset - len(linked)),
+                                         PAGE_SIZE - len(page))
+            newer = read.out_edges([r["id"] for r in revisions], ("SUPERSEDES",))
+            supersedes = [e["id"] for r in revisions for e in newer.get(r["id"], []) if edge_ok(e)][:CAP]
+            nodes = read.nodes(page + loose + [current])
+            edges = read.edges([reached[i][1]["id"] for i in page] + supersedes)
+    out = _envelope("trace", cfg, privacy, key, _checked(graph, scope, key, cfg))
+    if scope["state"] != "ok":
+        return cv._finish(out)
+    seen = {}
+    items = [{"layer": LAYER_OF[reached[i][0]], "node": _node(nodes[i], privacy, seen),
+              "edge": _edge(edges[reached[i][1]["id"]], seen)} for i in page]
+    items += [{"layer": "ticket evidence", "node": _node(nodes[i], privacy, seen), "edge": None, "note": TICKET_LEVEL}
+              for i in loose]
+    totals = dict.fromkeys(LAYERS, 0)
+    for kind, _ in reached.values():
+        totals[LAYER_OF[kind]] += 1
+    totals["ticket evidence"] = unlinked
+    occurrences = _occurrences(key, rid, graph["snapshot"])
     out.update(requirement={
         "id": rid, "alias": a.get("alias") or None, "aliases": dict(a.get("aliases") or {}), "status": a.get("status"),
-        "source": a.get("source"), "text": _text((nodes.get(a.get("revision")) or {}).get("attrs", {}).get("text"),
-                                                privacy, TEXT),
+        "source": a.get("source"), "text": _text((nodes.get(current) or {}).get("attrs", {}).get("text"), privacy, TEXT,
+                                                seen),
         "revisions": [{"id": r["id"], "lifecycle": r["lifecycle"], "digest": r["attrs"].get("digest"),
-                       "text": _text(r["attrs"].get("text"), privacy, TEXT), "first_seen": r["attrs"].get("first_seen"),
-                       "confirmed_in": r["attrs"].get("confirmed_in") or []}
-                      for r in revisions if history or r["id"] == a.get("revision")][:CAP],
-        "occurrences": _occurrences(key, rid) if history else _occurrences(key, rid)[-5:],
-        "supersedes": supersedes[:CAP]},
+                       "text": _text(r["attrs"].get("text"), privacy, TEXT, seen),
+                       "first_seen": r["attrs"].get("first_seen"), "confirmed_in": r["attrs"].get("confirmed_in") or []}
+                      for r in shown[:CAP]],
+        "occurrences": occurrences if history else occurrences[-5:],
+        "supersedes": [_edge(edges[e], seen) for e in supersedes]},
         totals=totals, filters={"basis": basis, "history": history})
-    return cv._finish(_paged(out, "trace", args, scope, graph, items))
+    return cv._finish(_paged(out, "trace", args, scope, graph, items, len(linked) + unlinked, offset))
 
 
 # ---------------------------------------------------------------- changes
@@ -1044,7 +1133,7 @@ def _history_evidence_allowed(rid, evidence, scope, nodes):
 
 
 def _current_state(view):
-    reqs = _requirements(view)
+    reqs = _requirements(view, {})
     live = [r for r in reqs if not r["removed"] and not r["excluded"]]
     counts = {dim: {} for dim in DIMENSIONS}
     for r in live:
@@ -1053,55 +1142,36 @@ def _current_state(view):
     return {"requirements": len(reqs), "counts": counts}
 
 
-def changes(args, cfg=None):
-    """What changed after journal sequence `since` (default: the entry before the head), folded, for authorized
-    scopes only. Any doubt about continuity or the profile generation → `baseline: "unavailable"` with the reason."""
-    cfg = cfg if cfg is not None else common.load_config()
-    key = args["ticket"]
-    privacy = cv._privacy(args, cfg)
-    scope = _scope(key, cfg)
-    graph = _graph_block(scope, key, cfg)
-    out = _envelope("changes", cfg, privacy, key, graph)
-    if scope["state"] != "ok":
-        return cv._finish(out)
-    view = _filtered(scope["rows"], scope)
-    nodes, generation, allowed = view["nodes"], scope["generation"], scope["workflows"]
-
-    def unavailable(reason):
-        out.update(baseline="unavailable", reason=reason, current=_current_state(view), items=[], total=0,
-                   totals={}, offset=0, next_cursor=None)
-        return cv._finish(out)
-
+def _entries(key, graph, since, generation):
+    """→ (from, to, the folded published window after `since`), or (None, None, why there is none)."""
     data = _published_history(key, graph)
     if data is None:
-        return unavailable("history unavailable")
+        return None, None, "history unavailable"
     journal = data["journal"]
-    since, why = _since(journal, args.get("since"))
+    since, why = _since(journal, since)
     if why:
-        return unavailable(why)
+        return None, None, why
     entries, why = _window(journal, since, generation)
     if why:
-        return unavailable(why)
-    reqs, ev, status, source, more, coarse = _fold(entries)
+        return None, None, why
+    *folded, more, coarse = _fold(entries)
     if more or coarse:
-        return unavailable("history delta was truncated; scoped changes are unavailable")
-    stored = {n["id"] for n in scope["rows"][0]}
-    hidden = stored - set(nodes)   # present in the index, not for this caller
-    def label(rid):
-        node = nodes.get(rid)
-        return _label(node, privacy) if node else None
+        return None, None, "history delta was truncated; scoped changes are unavailable"
+    return since, journal[-1]["seq"], folded
 
+
+def _changed(folded, scope, known, hidden):
+    """The folded window as items in order, for authorized scopes only; labels are added to the page. `known`: the
+    visible nodes among the window's ids; `hidden`: those in the index, not for this caller."""
+    reqs, ev, status, source = folded
     items = []
     for rid, (event, seq) in reqs.items():
-        if rid in hidden or rid not in nodes:
-            continue
-        node = nodes.get(rid)
-        items.append({"category": "requirements", "kind": event, "id": rid, "seq": seq,
-                      "label": (node["attrs"].get("alias") or None) if node else None})
+        if rid in known:
+            items.append({"category": "requirements", "kind": event, "id": rid, "seq": seq, "label": None})
     for rid, e in ev.items():
-        if rid in hidden or not _history_evidence_allowed(rid, e, scope, nodes):
+        if rid in hidden or not _history_evidence_allowed(rid, e, scope, known):
             continue
-        node = nodes.get(rid)
+        node = known.get(rid)
         if e["state"] == "removed" or (e["state"] == "changed" and node and node["lifecycle"] in OLD + ("source_missing",)):
             category = "invalidated"
         elif e["type"] in ("pull_request", "release_evidence"):
@@ -1113,14 +1183,12 @@ def changes(args, cfg=None):
         else:
             category = "updated"
         items.append({"category": category, "kind": e["type"], "state": e["state"], "id": rid, "seq": e["seq"],
-                      "label": label(rid)})
+                      "label": None})
     for (rid, workflow, dim), (before, after, seq) in status.items():
         # A ticket-level aggregate has no durable historical workflow scope.
-        if before == after or rid in hidden or not workflow or workflow not in allowed:
+        if before == after or rid in hidden or not workflow or workflow not in scope["workflows"]:
             continue
-        node = nodes.get(rid)
-        row = {"kind": dim, "id": rid, "workflow": workflow or None, "from": before, "to": after, "seq": seq,
-               "label": (node["attrs"].get("alias") or None) if node else None}
+        row = {"kind": dim, "id": rid, "workflow": workflow, "from": before, "to": after, "seq": seq, "label": None}
         items.append(dict(row, category="status"))
         best = _BEST.get(dim)
         if before is not None and after is not None and (after == best) != (before == best):
@@ -1130,12 +1198,44 @@ def changes(args, cfg=None):
                       "seq": s["seq"], "id": None, "label": None})
     items.sort(key=lambda i: (-i["seq"], CATEGORIES.index(i["category"]), str(i.get("id") or ""),
                               str(i.get("kind") or "")))
+    return items
+
+
+def changes(args, cfg=None):
+    """What changed after journal sequence `since` (default: the entry before the head), folded, for authorized
+    scopes only. Any doubt about continuity or the profile generation → `baseline: "unavailable"` with the reason."""
+    cfg = cfg if cfg is not None else common.load_config()
+    key = args["ticket"]
+    privacy = cv._privacy(args, cfg)
+    with _reading(key, cfg) as scope:
+        graph = _published(scope)
+        if scope["state"] == "ok":
+            read = scope["read"]
+            current = _current_state(read.core())
+            since, to, folded = _entries(key, graph, args.get("since"), scope["generation"])
+            if to is not None:
+                ids = list(dict.fromkeys([*folded[0], *folded[1], *(at[0] for at in folded[2])]))
+                items = _changed(folded, scope, read.slim(ids), read.hidden(ids))
+                offset = _offset("changes", args, scope, graph)
+                page = items[offset:offset + PAGE_SIZE]
+                nodes = read.nodes([i["id"] for i in page if i["id"]])
+    out = _envelope("changes", cfg, privacy, key, _checked(graph, scope, key, cfg))
+    if scope["state"] != "ok":
+        return cv._finish(out)
+    if to is None:
+        out.update(baseline="unavailable", reason=folded, current=current, items=[], total=0, totals={}, offset=0,
+                   next_cursor=None)
+        return cv._finish(out)
+    seen = {}
+    for item in page:
+        node = nodes.get(item["id"])
+        if node:
+            named = item["category"] in ("requirements", "status", "gaps")   # about a requirement: by its alias
+            item["label"] = (node["attrs"].get("alias") or None) if named else _label(node, privacy, seen)
     totals = {c: sum(1 for i in items if i["category"] == c) for c in CATEGORIES}
     out.update(baseline="ok", reason=None, entries=len({i["seq"] for i in items}), totals=totals,
-               more=0, coarse=False,
-               current=_current_state(view),
-               **{"from": since, "to": journal[-1]["seq"]})
-    return cv._finish(_paged(out, "changes", args, scope, graph, items))
+               more=0, coarse=False, current=current, **{"from": since, "to": to})
+    return cv._finish(_paged(out, "changes", args, scope, graph, page, len(items), offset))
 
 
 # ---------------------------------------------------------------- resume: called by companionviews.detail and companioncli
@@ -1154,7 +1254,7 @@ def checkpoint(ticket, cfg=None):
     scope = _scope(ticket, cfg)
     if scope["state"] != "ok":
         return None
-    graph = _graph_block(scope, ticket, cfg)
+    graph = _published(scope)
     data = _published_history(ticket, graph)
     if data is None or data["journal"][-1].get("profile_generation") != scope["generation"]:
         return None
@@ -1209,7 +1309,7 @@ def resume(ticket, workflow, since, cfg=None, privacy=False):
         return {"state": "unavailable", "reason": str(exc)}
     if scope["state"] != "ok":
         return {"state": "unavailable", "reason": NOT_YET[scope["state"]]}
-    if _stale(ticket, cfg, scope["source"]):
+    if _stale(ticket, cfg, scope):
         return {"state": "unavailable", "reason": "the evidence graph is behind; it catches up on the next background run"}
     if workflow not in scope["workflows"]:
         return {"state": "unavailable", "reason": "this task is not in the evidence graph yet"}
@@ -1239,9 +1339,9 @@ def resume(ticket, workflow, since, cfg=None, privacy=False):
             outstanding.append({"id": r["id"], "label": alias(r), "statuses": {dim: st[dim]["state"] for dim in DIMENSIONS}})
     prs = [{"number": n["attrs"].get("number"), "state": n["attrs"].get("state")}
            for n in nodes.values() if n["type"] == "pull_request" and not n["attrs"].get("shared")]
-    source_state = _requirement_source(ticket, scope["source"].get("coverage") or {}, privacy,
-                                       _graph_block(scope, ticket, cfg))["state"]
-    data = _published_history(ticket, _graph_block(scope, ticket, cfg))
+    graph = _published(scope)
+    source_state = _requirement_source(ticket, scope["source"].get("coverage") or {}, privacy, graph)["state"]
+    data = _published_history(ticket, graph)
     journal = data.get("journal") if data else None
     entries, why = _since_mark(journal, since, generation)
     if entries is not None and any((e.get("delta") or {}).get("more") or (e.get("delta") or {}).get("coarse")

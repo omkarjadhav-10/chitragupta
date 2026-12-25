@@ -1256,7 +1256,7 @@ def stage(x, role, fresh, pinned_name=None, open_visible=True):
     else:
         out.update(state="partial", detail="%d of %d commits in %s" % (good, n, t.get("name")))
     if checks:
-        out["detail"] += "; %d reached it only with a changed patch (check by hand)" % checks
+        out["detail"] += "; %d need%s a check by hand there" % (checks, "s" if checks == 1 else "")
     if reverted:
         out["detail"] += "; %d reverted there" % reverted
     if opened:

@@ -71,7 +71,7 @@ class Schema(StoreBase):
         self.assertEqual(names, {"meta", "sources", "nodes", "edges", "requirements"})
         indexes = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'index' "
                                              "AND name NOT LIKE 'sqlite%'")}
-        self.assertEqual(indexes, {"nodes_type", "edges_type", "edges_src", "edges_dst"})
+        self.assertEqual(indexes, {"nodes_type", "edges_type", "edges_src", "edges_dst"} | set(gs._INDEXES))
         self.assertEqual(gs.db_path(), os.path.join(self.home, ".worklog", "cache", "evidence-graph.sqlite"))
         m = gs.meta(con)
         self.assertEqual((m["schema"], m["builder"], m["generation"]), (str(gs.SCHEMA), str(gs.BUILDER), "0"))
@@ -897,6 +897,67 @@ class Sync(SyncBase):
         self.assertEqual(report["built"], [A], report)
         self.assertTrue(report["more"])
         self.assertIn(B, self.sync()["built"])
+
+    # ---- one pass looks up what its tickets share once (graphbuild.Shared)
+    def shared_repo(self, name="scratch"):
+        """The branch record of a repository both tickets have a commit in; -> its path."""
+        extra = fx.commit_rec(7, "ABC-1002 Export orders", repo=name, files=["src/orders/export.py"])
+        self.put(B, commits={extra["sha"]: extra})
+        path = common.hp("data", "git", name, "branches.json")
+        common.write_json(path, {"main": {"sha": SHA}})
+        return path
+
+    def test_a_shared_pass_gives_the_same_signatures(self):
+        self.shared_repo()
+        shared = gb.Shared(self.cfg)
+        for key in (A, B):
+            self.assertEqual(gb.input_signature(key, self.cfg, shared=shared), gb.input_signature(key, self.cfg))
+            self.assertTrue(shared.visible(key))
+        self.assertFalse(shared.visible("ABC-1999"))
+
+    def test_a_no_change_pass_lists_and_hashes_shared_inputs_once(self):
+        from chitragupta.dashboard import api
+        path = self.shared_repo()
+        for n in range(3, 9):
+            commit = fx.commit_rec(10 + n, "ABC-100%d Work" % n, repo="scratch")
+            self.put("ABC-100%d" % n, commits={commit["sha"]: commit})
+        self.sync()
+        hashed, listed = [], []
+        stat, records = gb._stat, api._ticket_records
+        with mock.patch.object(gb, "_stat", lambda p, into=None: hashed.append(p) or stat(p, into)), \
+                mock.patch.object(api, "_ticket_records", lambda *a: listed.append(1) or records(*a)):
+            report = self.sync()
+        self.assertEqual((report["built"], report["unchanged"], report["errors"]), ([], [], []))
+        self.assertEqual(hashed.count(path), 1)
+        self.assertEqual(hashed.count(store.ticket_path(A)), 1)   # its own record is read for itself
+        self.assertLessEqual(len(listed), 2)   # the scope and the workflow checks, not once per ticket
+
+    def test_a_shared_file_that_moves_during_the_pass_is_found_by_the_next(self):
+        path = self.shared_repo()
+        self.sync()
+        settled = gs._settled
+
+        def moving(key, *args):
+            out = settled(key, *args)
+            if key == A:
+                common.write_json(path, {"main": {"sha": "b" * 40}})
+            return out
+        with mock.patch.object(gs, "_settled", moving):
+            self.assertEqual(self.sync()["errors"], [])
+        report = self.sync()
+        self.assertEqual(sorted(report["built"] + report["unchanged"]), [A, B])
+        self.assertEqual(self.rows(A)[3]["sig"], gb.input_signature(A, self.cfg))
+
+    def test_the_shared_view_never_decides_what_is_built_or_deleted(self):
+        """Wrong on purpose: it calls a hidden ticket visible and a visible one hidden. `_one` looks for itself."""
+        self.sync()
+        with mock.patch.object(gb.Shared, "visible", lambda self, key: False):
+            report = self.sync()
+        self.assertEqual((report["deleted"], report["built"], report["errors"]), ([], [], []))
+        self.assertTrue(self.rows(A)[0])
+        os.remove(store.ticket_path(B))
+        with mock.patch.object(gb.Shared, "visible", lambda self, key: True):
+            self.assertEqual(self.sync()["deleted"], [B])
 
     def test_the_bound_and_the_rotating_cursor(self):
         report = self.sync(limit=1)

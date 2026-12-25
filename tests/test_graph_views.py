@@ -6,7 +6,7 @@ import unittest
 from contextlib import ExitStack
 from unittest import mock
 
-from chitragupta import common, extract, gitcmd, graphstore as gs, graphviews as gv, hosts, profile, store
+from chitragupta import common, extract, gitcmd, graphquery as gq, graphstore as gs, graphviews as gv, hosts, profile, store
 from tests import graphfixture as fx
 from tests.test_graph_store import EXPORT, FILTER, STEPS, SyncBase, everything
 
@@ -132,10 +132,16 @@ class Summary(ViewBase):
             self.read(cursor=token)
 
     def test_reader_materializes_one_generation_while_writer_publishes(self):
+        """Through the paged read and through the unpaged one."""
+        self.sync()
+        self.one_generation(gq.Reader, "scopes", 1)
+        with mock.patch.dict(os.environ, {gv.READS_ENV: "full"}):
+            self.one_generation(gs, "ticket_rows", 2)
+
+    def one_generation(self, owner, first_rows, snapshot):
         import threading
         import time
-        self.sync()
-        original = gs.ticket_rows
+        original = getattr(owner, first_rows)
         started, finished = threading.Event(), threading.Event()
         errors = []
 
@@ -145,7 +151,7 @@ class Summary(ViewBase):
                 try:
                     started.set()
                     with con:
-                        con.execute("UPDATE sources SET snapshot = ? WHERE ticket = ?", ("2", A))
+                        con.execute("UPDATE sources SET snapshot = ? WHERE ticket = ?", (str(snapshot + 1), A))
                 finally:
                     con.close()
             except Exception as exc:
@@ -155,22 +161,22 @@ class Summary(ViewBase):
 
         thread = None
 
-        def rows(con, key):
+        def rows(reading, *args):
             nonlocal thread
-            self.assertTrue(con.in_transaction)
+            self.assertTrue(getattr(reading, "con", reading).in_transaction)
             thread = threading.Thread(target=writer)
             thread.start()
             self.assertTrue(started.wait(5))
             time.sleep(0.02)
-            return original(con, key)
+            return original(reading, *args)
 
-        with mock.patch.object(gs, "ticket_rows", side_effect=rows):
+        with mock.patch.object(owner, first_rows, rows):
             old = self.read()["graph"]
-        self.assertEqual(old["snapshot"], 1)
+        self.assertEqual(old["snapshot"], snapshot)
         self.assertTrue(finished.wait(5))
         thread.join(5)
         self.assertEqual(errors, [])
-        self.assertEqual(self.read()["graph"]["snapshot"], 2)
+        self.assertEqual(self.read()["graph"]["snapshot"], snapshot + 1)
 
 
 class Access(ViewBase):

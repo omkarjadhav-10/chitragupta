@@ -29,6 +29,8 @@ The [personal ticket map](dashboard.md#my-ticket-map) projects every visible wor
 
 Branch delivery checks read branch tips after the scheduled fetch. The tracker rechecks unresolved gaps on a new fetch even if the tips did not change. Today expires unverified gaps and uses the progress freshness window. A shared QA squash can prove delivery without granting PR ownership. Unresolved alerts that depend on a target branch keep the linked repository eligible for checks after the activity window closes. Activity-derived time is approximate. A versioned stable runtime survives plugin path changes. Runtime code uses Python's standard library; the dashboard uses JavaScript modules and vendored Preact without a frontend build step.
 
+A05: `deliveryhistory.py` decides whether a target still holds a change. `Repo.history(ref)` reads one bounded log per target tip and refresh, shared by every ticket; `History.trace` replays introductions, merges (git's three-way rule) and explicit reverts in graph order to present, absent or undecided; `verify` compares a revert's patch with its target's reversed patch. `delivery.Checker` turns that into cells with a `path` of full commit ids, and undecided reads `check` with a `review` code. Raise `deliveryhistory.ALGO` whenever a verdict rule changes: it is part of the saved signature, and `delivery.unsettled` makes tickets saved by older rules due once. Tests: `tests/test_a05_delivery.py`.
+
 The Knowledge Connections tab builds a one-hop diagram from the local catalog and ticket-scoped endpoint traces. Normal extraction and explicit DB flow blocks record a route registration, handler definition and individually cited table accesses. The first binding on an existing ticket saves the original ticket under `.worklog/backups/endpoint-traces/`. The ticket DB flow and dashboard share the same relevance projection for these traces. Tickets in the map link to the Evidence Graph for requirement-level traces. The Evidence Graph also renders a ticket’s catalog neighborhood when Jira supplies no requirements.
 
 The Horizon dashboard opens on one suggestion from `/api/home`. It uses the same ranking and scope as My progress and skips historical activity bucketing. Companion is checked for a fallback task on workdays with no ranked action. Active tickets, Worklog and Other actions load on demand. Only the selected preview subscribes to updates. Active tickets reads a five-minute, account- and source-specific search cache through `/api/home?view=tickets`. Opening the panel or pressing Refresh Jira requests a guarded `active-tickets-refresh` action. During lock contention the open panel checks local availability for up to five minutes and reuses a newer verified result from another tab. The action still has to acquire the agent lock before it can search Jira. Jira filters by `assignee = currentUser()` and the returned account ID must match a confirmed profile identity for that site. Background cursor changes only reread local data. Newer Jira cards and completions can invalidate results even without a local ticket record. This search leaves worklog eligibility and ticket history unchanged. Other page modules load when their routes open. See [Using the Horizon dashboard](dashboard-navigation.md).
@@ -67,6 +69,10 @@ Version 0.5.0 introduced ticket briefs backed by current evidence. Version 0.5.1
 Version 0.6.0 added the Evidence Graph (`graphmodel`, `graphbuild`, `graphstore`, `graphviews`): each requirement on a ticket's cached Jira card traced to plan steps, code changes, commits, test runs, pull requests and release evidence, every link labelled observed, declared, inferred or unknown, and plan coverage, implementation and verification kept as three statuses. It is derived from records already in the data home with no model, Git or provider call; the SQLite index can always be rebuilt, the per-ticket history file cannot, so it is published first and recovered before anything else. Verification is never more than the Companion's ledger. Unreleased: the summary of a ticket with CI check runs no longer fails.
 
 Unreleased Evidence Graph hardening: only validated full Git object IDs establish direct commit equality; declared pins stay within their repository, and a file path without a unique captured source is non-counting. History schema 2 carries scope provenance and retention metadata, with a backed-up forward migration. Readers materialize one index generation and cap history to its published sequence; full rebuilds stage and activate atomically. Input signatures include content digests so equal-stat replacements are noticed. These changes preserve the cached-only, read-only graph contract.
+
+Unreleased Evidence Graph reads (A06): `graphquery.Reader` selects a ticket's visible rows inside one read transaction, filters before it counts or pages, and decodes and redacts only the page; `graphviews` keeps one assembly per view for it and for `graphquery.Whole`, the unpaged reference (`CHITRAGUPTA_GRAPH_READS=full`, and what Resume uses). Both share one copy of the visibility rules, and `tests/test_a06_graph_performance.py` compares them on random graphs. Two partial indexes are added to an existing index file without a rebuild. Cost per page no longer grows with the ticket's unrelated evidence. See [the change note](changes/A06.md).
+
+Unreleased Evidence Graph sync: `graphbuild.Shared` holds what the tickets of one `graphstore._sync_run` pass have in common (scope index, workflow checks, profile and configuration digests, `_stat` of repository and ledger files). `_settled` uses it only to skip an unchanged ticket; `_one` keeps its own fresh checks for every other one, and dirty tickets never use it. `_behind` (`cli graph status`) reads through it too. Tests: `tests/test_graph_store.py` (`Sync`).
 
 Unreleased: the Jira jobs resolve the existing Claude Code server that runs the `mcp-atlassian` package (`jiraserver.py`: by definition, not name; user scope, or a chosen project's local > project > user scopes; ambiguous, missing, incompatible and scope reported, never guessed) through one path shared by the jobs, the allowlist, setup, doctor and the dashboard; skips and offline records carry the resolved source's identity. The Evidence Graph's requirement source carries a `reason` (`graphbuild.REASONS`, derived for older records by `source_reason`), and `graphviews.summary` adds `source_diagnostic` (gaps, the cached Jira job state from `jiraserver.diagnostic` and `kbjobs.card_queue`, dated observations, condition-specific actions) and a ticket-level `evidence` inventory when no requirement is read — all reads.
 
@@ -125,6 +131,16 @@ cause (`code`, `params`) with a pasteable hint. `JiraWorklog._carried` replays t
 order inside `carry_days` and `CARRY_CAP_DAYS`, reusing cached intervals. Tests:
 `tests/test_worklog_selection.py`.
 
+<!-- A03 --> Unreleased (work timeline): `worktimeline.py` is pure. `JiraWorklog.controls(day)` gives the day's
+zero-minute events beside `intervals(day)`: `branch` (the worktree was seen on another branch, taken from the captured
+events before `nav_turns` drops branch-only turns, so a failed switch or a listing gives none) and `prompt` (a ticket
+you named). `worktimeline.steps` orders them with the `active:` picks and the measured parts: by instant, then
+checkout, prompt, pick for every folder, pick for this folder. `Resolver.resolve(intervals, controls)` applies each
+once; `_part` keeps a turn's words from being replayed on its later parts, `_picked` asks (`choose`) when two picks of
+one scope and instant name different tickets. Intervals carry `asked`, `turn` and `worked`. `_carried` replays
+controls and folder picks too. Rows and the ordering contract: [A03](changes/A03.md); tests:
+`tests/test_a03_work_timeline.py`.
+
 Unreleased (worklog posting): the posted ledger is read per (day, ticket, part) (`jirapost.ledger_groups`), so a
 comment edit never lifts the lock of an entry that may be in Jira, and a try refused before any call is recorded
 `sent: false` and stays editable. With attribution on, each draft entry carries its `BASIS` (`measured`: the rules'
@@ -143,6 +159,20 @@ without windows and start-less time keep the largest-first rule. Typed posts cou
 `_held` says another run took it over; `post` checks it and refreshes it before every job, starts none after
 `POST_BUDGET_S`, leaves the entries it didn't start without a ledger record, and reads `ledger_groups` again right
 before each `pending` record (`_tries`). Tests: `tests/test_worklog_post_topup.py`, `tests/test_worklog_post_long.py`.
+
+Unreleased (A01, the approval and the last read): `worklogbalance.py` is pure: `deduct` and `place` decide what is left
+of a ticket after your own worklogs and where it starts, `review_basis` records what a review stood on (`scope_parts` as
+digests, and per ticket the `signature` of your worklogs no post of Chitragupta's made), `compare` checks a later read
+against it. `jirapost.rehash` hashes the basis into the draft (`d["basis"]`), never into an entry, so ledger keys are
+unchanged; a draft without a basis is refused at the post. `rule_version(**parts)` is the hook for another decision that
+belongs in the approval: `jirapost.rules()` passes the attribution version, and raising any part asks for a new review.
+`post` runs the gate, `_reviewed` (configuration, scope, `ensure_range`, hash) and everything after it under the agent
+lock; `_against_review` decides duplicate, held or free per entry from the complete read, `_boundary` rereads the
+configuration, scope, membership and saved entry before each add. `keep_observed` writes the complete reads to
+`data/jira/_preflight/<day>.json` (bound to server, accounts and work day); `_jira_view` puts an issue read there in
+place of an older evening read, and `_balanced` corrects the preview's rows with it. `_place` sets `needs_timing` when no
+uncovered block holds the remainder. The evening message and the dashboard preview still subtract only the evening read
+(`jiraworklog.build`). Tests: `tests/test_a01_jira_posting.py`.
 
 Unreleased (the pre-flight read): `jirapost.read_existing` starts every requested issue as unreadable. It
 binds each result to the configured tool and the captured `issue_key`. Conflicting answers stay unreadable.
@@ -193,3 +223,24 @@ owes the evening message (`due_days` gives it as `first`, `_stuck` skips it). `r
 The `/cg:trace` command applies the same ticket visibility check as `/cg:ticket` and `/cg:branches` before reading saved database evidence.
 
 `/cg:check` rejects malformed ticket arguments before invoking the branch-check engine, preventing a mistyped ticket from becoming an all-ticket check.
+
+Unreleased (A02, per-ticket Jira evidence): `jiraevidence.py` validates one `jira-worklog-tickets` read and merges it
+into `data/jira/_worklog/tickets.json` (version 2; its docstring is the record's reference). `search_coverage` calls a
+page complete only on the provider's own evidence. `read_histories` and `observe` verify each ticket's changelog on its
+own: `last_verified_at` never moves on an omitted, failed, truncated or contradictory answer. `created` is read with
+status and assignee; `parse_moment` also reads the server's `YYYY-MM-DD HH:MM:SS <zone name>`. `scope()` gives the
+`source_key` (source, instance, accounts) and `scope_key` (plus projects and statuses).
+`mcpjobs.jira_worklog_tickets` computes the latter again from the saved config, and compares the agent lock's token,
+before it publishes. `select_keys` keeps the caller's order under the 40-key cap. The version-1 fields are a
+conservative view for `worklogattr.Evidence` (`legacy_issue`), kept until that reader uses `jiraevidence.load`. Tests:
+`tests/test_a02_jira_evidence.py`; the contract: [changes/A02.md](changes/A02.md).
+
+<!-- A04 --> Unreleased (PR links and observations): `prlink.py` is the one pure decision which ticket a PR is for (`resolve`
+over the source ref, the whole title, the configured prefixes and unlinked keys; `of_item` for stored rows, legacy
+included) and what its last sighting proves (`standing`, `approval`, `coverage`). `activity.collect_prs` numbers each good
+list (`prs.generation`) and stamps the rows it returns (`last_seen_at`, `observed_generation`, `approved_head`); rows it
+leaves out keep theirs, and `_verify_missing` reads at most `VERIFY_MAX` of them by branch in a later due read.
+`progress.Ctx.prs` folds the copies of several checkouts and `_pr_action` says "merge it" only from a current sighting.
+`activity.pr_evidence` gives the rows that prove you opened a PR, with a material revision that ignores fetch times,
+review, head and merge state. `worklogattr.PRIndex` still has its own link rule until it calls the mapper (A07).
+Tests: `tests/test_a04_pull_requests.py`.

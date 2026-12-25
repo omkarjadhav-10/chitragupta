@@ -79,18 +79,23 @@ def add_progress_fixtures(home, days):
     items += [commit(d(10), "%02d:30" % h, "ABC-1002 Checkout timeout %d" % h, 5 * h, 2) for h in (10, 13, 15)]
     items.append(commit((today + _dt.timedelta(days=2)).isoformat(), "09:00", "ABC-1001 Clock skew", 3, 1, state="future"))
 
+    now_iso = common.now().isoformat(timespec="seconds")
+
     def pr(num, title, state, created, merged=None, **kw):
         out = {"number": num, "title": title, "url": "https://github.com/acme-test/service-api/pull/%d" % num,
                "state": state, "draft": state == "draft", "review": "", "created_at": created, "merged_at": merged or "",
-               "target": "main", "branch": "feature/ABC-1001-total", "ticket": "ABC-1001", "merge_commit": "", "head": ""}
+               "target": "main", "branch": "feature/ABC-1001-total", "ticket": "ABC-1001", "merge_commit": "", "head": "",
+               "by": ["github", "github.com", GH_ID], "last_seen_at": now_iso, "observed_generation": 1,
+               "review_observed": True}
         out.update(kw)
         return out
     prs = [pr(12, "ABC-1001 Apply the discount once", "merged", at(yday, "15:00"), at(day, "10:30")),
            pr(14, "ABC-1001 Order total test (draft)", "draft", at(day, "11:00")),
-           pr(15, "ABC-1003 Review notes from " + EMAIL, "open", at(day, "11:45"), review="approved", ticket="ABC-1003"),
+           pr(15, "ABC-1003 Review notes from " + EMAIL, "open", at(day, "11:45"), review="approved", ticket="ABC-1003",
+              branch="feature/ABC-1003-notes", head="1" * 40, approved_head="1" * 40),
            pr(9, "ABC-1001 Order total step", "merged", at(d(4), "10:00"), at(d(3), "12:00")),
-           pr(10, "ABC-1002 Checkout timeout", "merged", at(d(3), "09:40"), at(d(3), "17:00"), ticket="ABC-1002")]
-    now_iso = common.now().isoformat(timespec="seconds")
+           pr(10, "ABC-1002 Checkout timeout", "merged", at(d(3), "09:40"), at(d(3), "17:00"), ticket="ABC-1002",
+              branch="feature/ABC-1002-timeout")]
     ledger = {"v": 1, "profile_sig": sig, "window_start": window,
               "repo": {"id": "github:github.com/acme-test/service-api", "path": REPO, "name": "service-api", "key": "service-api",
                        "provider": "github", "instance": "github.com",
@@ -98,7 +103,7 @@ def add_progress_fixtures(home, days):
               "commits": {"status": "ok", "why": "", "scanned_at": now_iso, "full_at": now_iso, "since": window, "error": "",
                           "items": {it["sha"]: it for it in items}},
               "prs": {"status": "ok", "why": "", "source": "gh", "account": "github:github.com:" + GH_ID,
-                      "fetched_at": now_iso, "error": "", "capped": False, "items": {str(x["number"]): x for x in prs}}}
+                      "fetched_at": now_iso, "error": "", "capped": False, "generation": 1, "items": {str(x["number"]): x for x in prs}}}
     _w(os.path.join(home, "data", "activity", "service-api.json"), ledger)
     # Jira: ABC-1001 assigned to you (and moved to Done today), ABC-1004 reassigned away from you
     _w(os.path.join(home, "data", "jira", "_evening", day + ".json"), {

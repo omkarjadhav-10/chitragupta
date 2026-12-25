@@ -112,3 +112,29 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | python hooks/run.py mcp
   (a test keeps it under 4,100), about **1,000 tokens**. One `get_graph` tool retains the three logical views.
 - **Answers** are capped at 8,000 characters (about 2,000 tokens) per call, well under Claude Code's 10,000-token
   warning for MCP output.
+
+## The Jira read behind worklog attribution
+
+This one runs the other way: Chitragupta reads your existing Jira MCP server. The background job
+`jira-worklog-tickets` makes one `jira_search` (at most 50 rows; fields `status`, `assignee` and `created`) and one
+`jira_batch_get_changelogs` (status and assignee, at most 40 tickets) in one read-only run, and never follows a next
+page. What it may conclude from the answers:
+
+- **Only its own calls count.** A call with another query, other fields, an extra argument or through another server is
+  not used.
+- **A complete search needs the server's word:** a `total` equal to the rows returned, `isLast: true`, or `total: -1`
+  (Jira Cloud gives no total) on a page that isn't full and has no next-page token. A token, `isLast: false`, another
+  total, a full page without proof, an error or warning field, or a row that can't be read makes it *partial*. The rows
+  of a partial search are kept, but tickets missing from it are not taken as absent, so it never makes one ticket your
+  only one In Development. Work after the last complete search waits.
+- **Each ticket's history stands alone.** A ticket the changelog answer leaves out is *omitted*, not "without changes";
+  a failed, truncated or contradictory history is unknown. What was verified before stays valid up to the time it was
+  verified, with the status and assignee of that time.
+- **A ticket counts from its creation.** Without a usable creation time it counts from the first dated change or the
+  first read that returned it.
+- **The answer belongs to the settings it was asked for.** If your accounts, Jira server, projects or statuses change
+  while the job runs, its result is not used. History of a project you removed is kept in the record, for reference
+  only.
+
+The record is `data/jira/_worklog/tickets.json`: account ids, no names or emails. The developer reference is the
+docstring of `chitragupta/jiraevidence.py`.
