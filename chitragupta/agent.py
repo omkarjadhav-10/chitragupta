@@ -347,7 +347,8 @@ def attribute(events, prefixes, cfg=None, seed=()):
     named, explicit, intent = {}, {}, {}
     cg = set()  # sessions whose current turn is a /cg: command
     # For sessionproof only: `_turn` says when and in which repository the turn was asked, and which handoff copy its
-    # prompt was; `_lookup` marks a /cg: turn. A background result continues the turn before it. Decides no ticket.
+    # prompt was; `_lookup` marks a /cg: turn. A background result continues the turn before it. Without a prompt (`asked`
+    # False) the first event stands for the turn's start. Decides no ticket.
     began = {}
     norm, ctx = {}, {}  # a folder's comparable form; a session's working context: each worked out once per call
 
@@ -420,11 +421,11 @@ def attribute(events, prefixes, cfg=None, seed=()):
                              "own_words": result[1] == "prompt" or (recent and bool(prior.get("own_words")))}
         elif kind == "stop" and sid in previous and sid not in cg:  # Claude's answer: the window runs from here
             previous[sid]["answered"] = common.parse_ts(ev.get("ts")) or previous[sid].get("answered")
-        asked = kind == "user-prompt" and not is_cg and not (sid in began and common.is_task_notification(prompt))
+        asked = kind == "user-prompt" and not is_cg and not common.is_task_notification(prompt)
         if asked or sid not in began and kind in sessionproof.ACTIVITY:
-            copies = set(sessionproof.COPY.findall(prompt))
+            copies = set(sessionproof.COPY.findall(prompt)) if asked else ()
             began[sid] = {"at": ev.get("ts"), "root": repo, "copy": copies.pop() if len(copies) == 1 else None,
-                          "naive": bool(ev.get("_naive"))}
+                          "naive": bool(ev.get("_naive")), "asked": asked}
         ev["_turn"], ev["_lookup"] = began.get(sid), sid in cg
         # Tools/stop events keep the decision made at the turn's start, including after the window expires.
         ev["_t"], ev["_src"] = turn[sid] if sid in turn else decide(sid, None, None, carry.get(sid))

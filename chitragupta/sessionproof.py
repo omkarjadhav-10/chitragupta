@@ -399,6 +399,13 @@ class Index:
             self._places[folder] = place(folder)
         return self._places[folder]
 
+    def _goes_on(self, day, sid):
+        """The session was captured the day before too, so a turn without a prompt may have begun then."""
+        key = _key((_dt.date.fromisoformat(day) - _dt.timedelta(days=1)).isoformat(), sid)
+        if key not in self._places:
+            self._places[key] = os.path.isfile(common.wl("raw", *key.split("/")))
+        return self._places[key]
+
     def _note(self, sid, day, ev, scope):
         """One event: the row of its turn, ticket and worktree is started or extended. Nothing for an event that isn't work
         (ACTIVITY, a /cg: lookup), has no repository, or happened in another repository than its turn was asked in."""
@@ -413,7 +420,8 @@ class Index:
         if how == "named" and ev.get("_intent") == "reference":
             how = "compared"
         at = None if ev.get("_naive") else instant(ev.get("ts"))
-        began = None if turn.get("naive") else instant(turn.get("at"))
+        unknown = turn.get("naive") or not turn.get("asked", True) and self._goes_on(day, sid)
+        began = None if unknown else instant(turn.get("at"))
         ident = (self._name(ev.get("_t") or ""), self._name(root), how, self._name(turn.get("copy")), self._name(scope),
                  day, began, at is None)
         s = self.sessions.setdefault(sid, {"rows": [], "cut": {}})

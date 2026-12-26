@@ -204,6 +204,18 @@ class AC01TwoTickets(Captured):
         self.ingest()
         self.refused(rec, "s1", "stale", "other_attempt")
 
+    def test_a_turn_whose_prompt_was_not_captured(self):
+        rec = self.task()
+        self.advance(minutes=1)
+        tool = self.event("post-tool", branch="feature/ABC-1001-filter", tool="Bash", input={})
+        before = (dt.date.fromisoformat(self.day) - dt.timedelta(days=1)).isoformat()
+        self.write("s1", self.event("stop", self.stamp(days=-1), message="ok"), day=before)
+        self.write("s1", tool)  # it may be yesterday's turn, still running
+        self.write("s2", tool)  # nothing of this session is older than the approval
+        self.ingest()
+        self.refused(rec, "s1", "uncertain", "time_unknown")
+        self.starts(rec, "s2")
+
     def test_lookups_administration_and_weak_links_are_not_work(self):
         self.turn("s1", "Work on ABC-1001: add the order filter")
         self.turn("s2", "Work on ABC-1001: add the order filter")
