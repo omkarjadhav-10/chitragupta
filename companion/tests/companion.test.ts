@@ -1,7 +1,7 @@
 // The main pane's lifecycle and selection: Task / Tasks / Updates / More, transactional selection, the reported
 // screenshot, conversation and close/reopen, polling, revocation and coexistence. Synthetic data only.
 import { expect, test } from 'claude-code/testing';
-import { START, W1, W2, W3, clean, controls, drawn, envelope, host, mountPane } from './host.ts';
+import { HANDOFF, START, W1, W2, W3, clean, controls, drawn, envelope, handoffPage, host, mountPane } from './host.ts';
 
 const LEGACY = (args: any, gen: string, base: any) => {
   const out = base(args, gen);
@@ -333,4 +333,90 @@ test('auto-open applies to the companion only, without focus or size, when the p
 test('W1 and W2 are valid synthetic workflow ids', () => {
   expect(/^w_[a-f0-9]{64}$/.test(W1) && /^w_[a-f0-9]{64}$/.test(W2)).toBe(true);
   expect(envelope('snapshot', 'g1').schema_version).toBe(1);
+});
+
+// ---------------------------------------------------------------- Copy approved handoff: whole and current, or nothing
+const READY = { id: 'copy_handoff', label: 'Copy approved plan', ticket: 'ABC-1001', workflow: W1 };
+const LONG = ('नमस्ते \u{1F469}\u200D\u{1F4BB} "quoted" \\ line\n').repeat(40);
+
+async function copyPane($: any, on: any, opts: any = {}) {
+  const h = host(on, opts);
+  const base = h.state.data.snapshot;
+  h.state.data.snapshot = (args: any, gen: string) => (args.workflow === W2 || args.ticket === 'ABC-1003' ? base(args, gen)
+    : { ...base(args, gen), next_action: READY });
+  await $.command.run({ command: 'cg-panel', args: 'ABC-1001' });
+  const ui = await mountPane($, 'cg-companion');
+  return { h, ui, notice: async () => (await ui.find({ key: 'notice-text' }))?.text || '' };
+}
+
+test('Copy: several pages arrive exactly, characters outside the BMP included, with one clipboard call', async ($, on) => {
+  const { h, ui, notice } = await copyPane($, on);
+  h.state.data.handoff = (args: any, gen: string) => handoffPage(args, gen, LONG, 301);
+  const before = h.ops().length;
+  await ui.press({ key: 'primary' });
+  expect(h.calls.copies).toEqual([LONG]);
+  expect(h.ops().slice(before)).toEqual(['handoff', 'handoff', 'handoff', 'handoff', 'handoff']); // four pages, one last check
+  expect(await notice()).toContain('ABC-1001: Copied. Prepared; not submitted');
+  await ui.unmount();
+  clean(h);
+});
+
+test('Copy: a mixed, short, repeated or foreign page, and a longer handoff than the pane holds, copy nothing', async ($, on) => {
+  const { h, ui, notice } = await copyPane($, on);
+  const cases: Record<string, (args: any, gen: string) => any> = {
+    'other attempt': (a, g) => handoffPage(a, g, LONG, 400, a.cursor ? { attempt: 'x_2' } : {}),
+    'other revision': (a, g) => handoffPage(a, g, LONG, 400, a.cursor ? { revision: 5 } : {}),
+    'other text': (a, g) => handoffPage(a, g, LONG, 400, a.cursor ? { text: 'y'.repeat(400) } : {}),
+    'first page again': (a, g) => ({ ...handoffPage({ workflow: a.workflow }, g, LONG, 400) }),
+    'cut off': (a, g) => handoffPage(a, g, LONG, 400, a.cursor ? { cursor: null, next: null } : {}),
+    'wrong digest': (a, g) => handoffPage(a, g, LONG, 400, { packet_digest: '0'.repeat(64) }),
+    'too many pages': (a, g) => handoffPage(a, g, LONG, 200),
+  };
+  for (const [name, page] of Object.entries(cases)) {
+    h.state.data.handoff = page;
+    await ui.press({ key: 'primary' });
+    expect([name, h.calls.copies]).toEqual([name, []]);
+    expect((await notice()).toLowerCase()).toContain('nothing was copied');
+  }
+  await ui.unmount();
+  clean(h);
+});
+
+test('Copy: an approval that ends before the last check copies nothing and offers its review', async ($, on) => {
+  const { h, ui, notice } = await copyPane($, on);
+  let reads = 0;
+  h.state.data.handoff = (args: any, gen: string) => (++reads < 2 ? handoffPage(args, gen)
+    : envelope('handoff', gen, { workflow: args.workflow, state: 'unavailable', code: 'expired', reason: 'approval expired; review current context and approve again', text: null }));
+  await ui.press({ key: 'primary' });
+  expect(h.calls.copies).toEqual([]);
+  expect(await notice()).toContain('approval expired');
+  expect((await ui.find({ key: 'retry' }))?.props.label).toBe('Review handoff (browser)');
+  await ui.unmount();
+  clean(h);
+});
+
+test('Copy: a refused clipboard shows no excerpt to copy by hand; a repeated press joins the copy under way', async ($, on) => {
+  const { h, ui, notice } = await copyPane($, on, { copy: false });
+  await ui.press({ key: 'primary' });
+  expect(h.calls.copies).toEqual([HANDOFF]);
+  expect(await notice()).toContain('Nothing was copied');
+  expect(await drawn(ui)).not.toContain('1. Fix rounding');
+  expect((await ui.find({ key: 'retry' }))?.props.label).toBe('Open Handoff (browser)');
+  await ui.unmount();
+  clean(h);
+});
+
+test('Copy: closing the pane or a changed profile while pages are read leaves the clipboard alone', async ($, on) => {
+  const { h, ui, notice } = await copyPane($, on);
+  h.state.late.handoff = [50];
+  const pressed = ui.press({ key: 'primary' });
+  const again = ui.press({ key: 'primary' });
+  h.state.gen = 'g2';
+  await h.clock.advance(60);
+  await pressed;
+  await again;
+  expect(h.calls.copies).toEqual([]);
+  expect(await notice()).not.toContain('Prepared; not submitted');
+  await ui.unmount();
+  clean(h);
 });

@@ -2,6 +2,7 @@
 // the one navigation action), the pane/clipboard/focus host ops, and tripwires for everything the mod must never do.
 // Synthetic data only.
 import { expect, mock } from 'claude-code/testing';
+import { codePoints, sha256 } from '../hooks/session.js';
 
 export const PLUGIN = 'cg-companion';
 export const SERVER = 'plugin:cg-companion:companion';
@@ -24,6 +25,20 @@ const offsetOf = (c: any) => (typeof c === 'string' && /^o\d+\./.test(c) ? Numbe
 export function envelope(operation: string, gen: string, extra: Record<string, unknown> = {}) {
   return { schema_version: 1, operation, profile_id: 'pr_0001', profile_generation: gen, scope_generation: 'sc1',
     snapshot_id: 's_0001', generated_at: AT, timezone: 'UTC', privacy: false, ...extra };
+}
+
+export const HANDOFF = 'APPROVED PLAN p_aaaa\n1. Fix rounding\n2. Add tests';
+/** One page of an approved handoff as companionviews returns it: `at` characters per page, signed by its cursor. */
+export function handoffPage(args: any, gen: string, text = HANDOFF, at = 1000, over: Record<string, unknown> = {}) {
+  const all = [...text];
+  const off = offsetOf(args.cursor);
+  const end = Math.min(all.length, off + at);
+  const more = end < all.length;
+  return envelope('handoff', gen, { workflow: args.workflow, ticket: 'ABC-1001', revision: 4, stage: 'approved',
+    state: 'prepared_not_submitted', label: 'Prepared; not submitted', plan: P1, plan_digest: 'd'.repeat(64), baseline: 'b_1',
+    context_digest: 'c'.repeat(64), attempt: 'x_1', dispatch: 'prepared', approved_at: AT, expires_at: '2026-11-09T10:47:00Z',
+    packet_digest: sha256(text), length: codePoints(text), length_unit: 'code_points', offset: off, text: all.slice(off, end).join(''),
+    next: more ? end : null, cursor: more ? cursorAt(end) : null, reason: null, code: null, ...over });
 }
 
 const TITLE = 'Correct discount calculation';
@@ -174,8 +189,7 @@ export function backend(): Record<string, (args: any, gen: string) => any> {
       evaluation: { state: 'unavailable', label: 'Evaluation unavailable', percent: null, reason: 'Jev evaluation is unavailable under the current safety policy' },
       assessment: null }),
     jobs: (args, gen) => envelope('jobs', gen, { workflow: args.workflow, active: [], jobs: [] }),
-    handoff: (args, gen) => envelope('handoff', gen, { workflow: args.workflow, state: 'prepared_not_submitted',
-      label: 'Prepared; not submitted', text: 'APPROVED PLAN p_aaaa\n1. Fix rounding\n2. Add tests', cursor: null, plan: P1 }),
+    handoff: (args, gen) => handoffPage(args, gen),
     database: (args, gen) => envelope('database', gen, { database_context: dbContext(args) }),
     graph_summary: (args, gen) => graphSummary(args, gen),
   };

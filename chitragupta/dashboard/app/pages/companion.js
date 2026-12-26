@@ -592,7 +592,27 @@ function GeminiReview({ review, kind, allowed, act, busy }) {
   </section>`;
 }
 
-function ReviewTab({ rev, act, busy, goTab, ack, setAck, assess, setAssess, jev, section }) {
+// The exact text an approval of this version would cover, read before approving. A preview: nothing here copies it.
+function ApprovalText({ rev, gen }) {
+  const [text, setText] = useState(''), [note, setNote] = useState('');
+  const live = useRef(true);
+  useEffect(() => () => { live.current = false; }, []);
+  async function load() {
+    const at = gen.current;
+    setNote('Reading the text…');
+    try {
+      const got = await readHandoff({ state: 'preview', gone: () => (!live.current ? 'closed' : gen.current !== at ? 'profile' : ''),
+        read: (cursor) => api(url('handoff', rev.workflow, rev.execute.plan, cursor)) });
+      if (got.first.packet_digest !== rev.execute.text.digest) throw new CopyStop('mixed', 'The plan changed since this review. Refresh saved data.');
+      setText(got.text); setNote('');
+    } catch (e) { if (live.current) setNote((e.page && e.page.reason) || e.message.replace(/ Nothing was copied\.| Press Copy[^.]*\./g, '')); }
+  }
+  return html`<details class="more" onToggle=${(e) => { if (e.currentTarget.open && !text) load(); }}><summary>Read the exact text this approval covers</summary>
+    ${note ? html`<p class="small">${note}</p>` : null}
+    ${text ? html`<pre class="cmp-pre" tabindex="0" aria-label="Text this approval covers">${text}</pre>` : null}</details>`;
+}
+
+function ReviewTab({ rev, act, busy, goTab, ack, setAck, assess, setAssess, jev, section, gen }) {
   if (!rev) return html`<${Skeleton} lines=${5} />`;
   const ev = rev.evaluation, ex = rev.execute;
   const improve = rev.choices.find((c) => c.action === 'Improve Plan'), execute = rev.choices.find((c) => c.action === 'Execute Plan');
@@ -625,13 +645,15 @@ function ReviewTab({ rev, act, busy, goTab, ack, setAck, assess, setAssess, jev,
         <dt>Requirement baseline</dt><dd>${ex.baseline.slice(0, 14)} (${ex.baseline_completeness})</dd>
         <dt>Target</dt><dd>${ex.target.repository} · <span class="mono">${ex.target.location}</span> · ${ex.target.session}</dd>
         <dt>Evaluation</dt><dd>${ex.findings.evaluation}${ex.findings.reason ? ' — ' + ex.findings.reason : ''}</dd>
-        <dt>Unresolved risks</dt><dd>${ex.risks.length ? html`<ul>${ex.risks.map((r, i) => html`<li key=${i}>${r}</li>`)}</ul>` : 'None recorded'}</dd></dl>
+        <dt>Unresolved risks</dt><dd>${ex.risks.length ? html`<ul>${ex.risks.map((r, i) => html`<li key=${i}>${r}</li>`)}</ul>` : 'None recorded'}</dd>
+        ${ex.text ? html`<dt>Handoff text</dt><dd>${ex.text.state === 'complete' ? ex.text.length.toLocaleString() + ' characters, complete · ' + plural(ex.text.open_gaps, 'open gap') + ' named in it' : ex.text.reason}</dd>` : null}</dl>
+      ${ex.text && ex.text.state === 'complete' ? html`<${ApprovalText} key=${ex.text.digest} rev=${rev} gen=${gen} />` : null}
       <label class="cmp-check"><input type="checkbox" checked=${ack} onChange=${(e) => setAck(e.currentTarget.checked)} disabled=${!execute.available} /><span>${ex.acknowledgement}</span></label>
       <div class="cmp-two">
         <${ChoiceButton} c=${improve} busy=${busy} onClick=${() => goTab('plan')} />
         <${ChoiceButton} c=${Object.assign({}, execute, { available: execute.available && ack, reason: execute.available ? 'Tick the acknowledgement above first' : execute.reason })} busy=${busy}
           label="Prepare coding handoff"
-          onClick=${() => act('approve', { plan_id: ex.plan, context_digest: ex.context_digest, acknowledged_risks: true, session: 'reviewed-copy' }).then((r) => { if (r) goTab('handoff'); })} />
+          onClick=${() => act('approve', { plan_id: ex.plan, context_digest: ex.context_digest, acknowledged_risks: true, session: 'reviewed-copy', text_digest: ex.text ? ex.text.digest : undefined }).then((r) => { if (r) goTab('handoff'); })} />
       </div>
       <p class="small muted">Prepare coding handoff saves an approval of exactly this version and prepares text for you to copy: Prepared; not submitted. ${NOTHING_RUNS}</p>
     </section>
@@ -643,32 +665,165 @@ function ReviewTab({ rev, act, busy, goTab, ack, setAck, assess, setAssess, jev,
   </div>`;
 }
 
+// ------------------------------------------------------------------ the approved handoff: one complete, current copy or none
+// docs/handoff-integrity.md. Each press reads the whole text again from its first page, checks that every page belongs
+// to one approval, checks length and SHA-256, asks once more whether the approval still stands, and only then writes to
+// the clipboard. Any other outcome is a CopyStop with a code and a sentence; nothing partial is ever copied.
+export const COPY_PAGES = 40, COPY_MS = 30000, CLIPBOARD_MS = 10000;
+const SAME = ['workflow', 'ticket', 'revision', 'profile_generation', 'scope_generation', 'plan', 'plan_digest', 'baseline',
+  'context_digest', 'attempt', 'approved_at', 'expires_at', 'packet_digest', 'length', 'length_unit', 'state'];
+export class CopyStop extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}
+const STOPPED = {
+  cancelled: 'Copying stopped. Nothing was copied.', closed: '', selection: '', profile: '',
+  slow: 'Reading the handoff took too long. Nothing was copied. Press Copy to try again.',
+  mixed: 'The handoff changed while it was read. Nothing was copied. Press Copy to read it again.',
+  incomplete: 'The handoff did not arrive whole. Nothing was copied. Press Copy to read it again.',
+  too_long: 'The handoff is longer than one copy holds. Nothing was copied. Save a plan version with fewer steps and approve that.',
+  unverified: 'This browser can’t check that the text is complete, so nothing was copied. Open the dashboard at its 127.0.0.1 address.',
+};
+const stop = (code) => new CopyStop(code, STOPPED[code]);
+/** Characters as the server counts them: Unicode code points, not JavaScript's UTF-16 units. */
+export function codePoints(s) {
+  let n = s.length;
+  for (let i = 0; i < s.length - 1; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) { const d = s.charCodeAt(i + 1); if (d >= 0xdc00 && d <= 0xdfff) { n--; i++; } }
+  }
+  return n;
+}
+async function sha256(text) {
+  if (!globalThis.crypto || !crypto.subtle) throw stop('unverified');
+  const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(raw), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+function within(promise, ms, code) {
+  let t;
+  return Promise.race([promise, new Promise((_, rej) => { t = setTimeout(() => rej(stop(code)), Math.max(0, ms)); })])
+    .finally(() => clearTimeout(t));
+}
+/** The whole text behind `read(cursor)`, or a CopyStop. `gone()` names why this copy no longer matters, else ''. */
+export async function readHandoff({ read, gone, state = 'prepared_not_submitted', now = () => performance.now() }) {
+  const until = now() + COPY_MS;
+  let first = null, text = '', points = 0, cursor = '';
+  const seen = new Set();
+  for (let n = 0; ; n++) {
+    if (n >= COPY_PAGES) throw stop('too_long');
+    const asked = now();
+    const page = await within(read(cursor), until - asked, 'slow');
+    const why = gone();
+    if (why) throw stop(why);
+    if (now() > until) throw stop('slow');
+    if (!page || page.state !== state) throw Object.assign(new CopyStop((page && page.code) || 'unavailable', ''), { page });
+    if (typeof page.text !== 'string' || !page.text || page.length_unit !== 'code_points') throw stop('incomplete');
+    if (!first) first = page;
+    if (SAME.some((k) => page[k] !== first[k])) throw stop('mixed');
+    if (page.offset !== points) throw stop('incomplete');
+    text += page.text; points += codePoints(page.text);
+    if (points > first.length) throw stop('incomplete');
+    if (!page.cursor) break;
+    if (page.next !== points || seen.has(page.cursor)) throw stop('incomplete');
+    seen.add(page.cursor); cursor = page.cursor;
+  }
+  if (points !== first.length || (await sha256(text)) !== first.packet_digest) throw stop('incomplete');
+  return { first, text, pages: seen.size + 1 };
+}
+/** One press of Copy. -> {state: 'copied' | 'staged', text, first, pages, reads}. `held` is a text this same press path
+ *  already verified when the browser asked for a second click; it is checked against a fresh page before it is used. */
+export async function copyHandoff({ read, write, gone, held = null, now = () => performance.now() }) {
+  let reads = 0;
+  const counted = (cursor) => { reads++; return read(cursor); };
+  const got = held || await readHandoff({ read: counted, gone, now });
+  const asked = now();
+  const last = await within(counted(''), COPY_MS, 'slow');
+  const why = gone();
+  if (why) throw stop(why);
+  if (!last || last.state !== got.first.state) throw Object.assign(new CopyStop((last && last.code) || 'unavailable', ''), { page: last });
+  if (SAME.some((k) => last[k] !== got.first[k]) || last.text !== got.first.text) throw stop('mixed');
+  // The approval must still stand at the moment of the write, measured from when that last answer was asked for.
+  if (!(now() - asked < Date.parse(last.expires_at) - Date.parse(last.generated_at))) {
+    throw Object.assign(new CopyStop('expired', ''), { page: { reason: 'approval expired; review current context and approve again' } });
+  }
+  let written;
+  try { written = write(got.text); } catch (e) { written = Promise.reject(e); }
+  try { await within(Promise.resolve(written), CLIPBOARD_MS, 'slow'); } catch (e) {
+    return Object.assign({}, got, { state: e instanceof CopyStop ? 'unknown' : 'staged', reads });
+  }
+  return Object.assign({}, got, { state: 'copied', reads });
+}
+
 // ------------------------------------------------------------------ handoff: copy, outcome, association
-function HandoffTab({ d, ho, act, busy, say, revoke, gen, dr, form, setForm, dbKey, embedded, conflict }) {
-  const [shown, setShown] = useState('');
+let freshRead = 0;  // a read of its own: never the answer of a poll that was already on its way
+function HandoffTab({ d, ho, act, busy, say, revoke, gen, dr, form, setForm, dbKey, embedded, conflict, reload, goTab }) {
+  const [shown, setShown] = useState(null);      // {text, digest}: what this press copied
+  const [held, setHeld] = useState(null);        // verified text the browser wants one more click for
+  const [copying, setCopying] = useState(false);
+  const run = useRef(null);                      // the one copy under way: {w, gen, stop, writing}
+  useEffect(() => () => { if (run.current) run.current.stop = 'closed'; }, []);
+  useEffect(() => {
+    if (!run.current || run.current.w === d.workflow) return;
+    run.current.stop = 'selection'; run.current = null; setCopying(false);
+  }, [d.workflow]);
   const drafts = html`<${DraftsSection} d=${d} dr=${dr} act=${act} busy=${busy} say=${say} revoke=${revoke} gen=${gen} form=${form} setForm=${setForm} dbKey=${dbKey} conflict=${conflict} />`;
   if (!ho) return html`<div class="cmp-handoff"><${Skeleton} lines=${3} />${drafts}</div>`;
+  const current = (x) => x && ho.state === 'prepared_not_submitted' && ho.packet_digest === x.digest;  // else never shown
   async function copy() {
+    if (run.current) return;  // a second click joins the copy under way
+    const me = run.current = { w: d.workflow, gen: gen.current, stop: '' };
+    const gone = () => me.stop || (gen.current !== me.gen ? 'profile' : '');
+    const read = async (cursor) => {
+      const page = await api(url('handoff', me.w, '', cursor) + '&fresh=' + (++freshRead));
+      if (page.profile_generation !== me.gen && !me.stop) { me.stop = 'profile'; if (gen.current === me.gen) revoke(); }
+      return page;
+    };
+    setCopying(true); setShown(null); say('Checking the approval and reading the whole handoff…');
+    let after = false;
     try {
-      let page = ho, text = ho.text || '';
-      for (let i = 0; page.cursor && i < 20; i++) { page = await api(url('handoff', d.workflow, '', page.cursor)); if (page.profile_generation !== gen.current) { revoke(); return; } text += page.text; }
-      await copyText(text); setShown(text);
-      say(embedded ? 'Prompt copied. Paste it yourself into your own Claude Code session in ' + d.repository + '; copying does not start anything.'
-        : 'Approved handoff copied. Prepared; not submitted. Paste it yourself into a separate ordinary Claude turn; copying does not start anything.');
-    } catch (e) { if (e.status === 403) revoke(); say(e.message); }
+      const write = (text) => { me.writing = true; return copyText(text); };  // from here on Stop comes too late
+      const r = await copyHandoff({ read, write, gone, held: current(held) ? held.got : null });
+      if (r.state === 'copied') {
+        if (gen.current === me.gen) {
+          say(embedded ? r.first.ticket + ': Prompt copied. Paste it yourself into your own Claude Code session in ' + d.repository + '; copying does not start anything.'
+            : r.first.ticket + ': Approved handoff copied. Prepared; not submitted. Paste it yourself into a separate ordinary Claude turn; copying does not start anything.');
+        }
+        if (!me.stop) { setHeld(null); setShown({ text: r.text, digest: r.first.packet_digest }); }
+      } else if (r.state === 'unknown') {
+        if (!me.stop) say('The clipboard did not answer. Look at what it holds before you paste, or press Copy again.');
+      } else if (!me.stop) {
+        setHeld({ got: { first: r.first, text: r.text, pages: r.pages }, digest: r.first.packet_digest });
+        say('The browser refused the clipboard. Nothing was copied. Press Copy now, or allow clipboard access for this page.');
+      }
+    } catch (e) {
+      const page = e.page;
+      if (e.status === 403) { if (gen.current === me.gen) revoke(); }
+      else if (!me.stop) {
+        setHeld(null); after = true;
+        say(page || !e.message ? 'Nothing was copied: ' + ((page && page.reason) || 'no approved handoff is ready').replace(/\.?$/, '.')
+          : e instanceof CopyStop ? e.message : e.message.replace(/\.?$/, '.') + ' Nothing was copied.');
+      }
+    } finally {
+      if (run.current === me) { run.current = null; setCopying(false); }
+      if (after && reload) reload();
+    }
   }
+  const cancelCopy = () => { if (run.current && !run.current.writing) { run.current.stop = 'cancelled'; run.current = null; setCopying(false); say(STOPPED.cancelled); } };
   const unsettled = ho.dispatch === 'dispatching' || ho.dispatch === 'unknown' || (d.handoff && (d.handoff.dispatch === 'unknown' || d.handoff.dispatch === 'dispatching'));
   return html`<div class="cmp-handoff">
     ${ho.state === 'prepared_not_submitted' ? html`<section class="sec" aria-labelledby="cmp-ho-h" data-section="copy"><h3 id="cmp-ho-h">Prepared; not submitted</h3>
       <dl class="kv"><dt>Attempt</dt><dd class="mono">${ho.attempt}</dd><dt>Approved version</dt><dd class="mono">${ho.plan}</dd><dt>Digest</dt><dd class="mono">${ho.plan_digest}</dd>
         <dt>Expires</dt><dd>${fmtTs(ho.expires_at)}</dd></dl>
-      <div class="btnline"><button type="button" class="btn primary" data-focus onClick=${copy}>${embedded ? 'Copy prompt for Claude Code' : 'Copy approved handoff'}</button></div>
-      <ol class="small cmp-steps"><li>Copy puts the complete packet on your clipboard. ${NOTHING_RUNS}</li>
+      <div class="btnline"><button type="button" class="btn primary" data-focus aria-disabled=${copying ? 'true' : null} onClick=${copy}>${current(held) ? 'Copy now' : embedded ? 'Copy prompt for Claude Code' : 'Copy approved handoff'}</button>
+        ${copying ? html`<button type="button" class="btn quiet" onClick=${cancelCopy}>Stop copying</button>` : null}</div>
+      <ol class="small cmp-steps"><li>Copy checks the approval again and puts the complete packet on your clipboard, or nothing. ${NOTHING_RUNS}</li>
         <li>Paste it yourself into an ordinary Claude Code turn in ${d.repository}; normal permissions apply.</li>
         <li>After that session's activity is captured, associate it below. A successful copy is not evidence that work started.</li></ol>
       <p class="small muted">${ho.note}</p>
-      ${shown ? html`<details class="more" open><summary>Copied text</summary><pre class="cmp-pre" tabindex="0" aria-label="Approved handoff packet">${shown}</pre></details>` : null}
-    </section>` : html`<section class="sec"><h3>No current approved handoff</h3><p class="small">${ho.reason}</p></section>`}
+      ${current(shown) ? html`<details class="more" open><summary>Copied text</summary><pre class="cmp-pre" tabindex="0" aria-label="Approved handoff packet">${shown.text}</pre></details>`
+        : current(held) ? html`<details class="more"><summary>Ready to copy, not copied yet</summary><pre class="cmp-pre" tabindex="0" aria-label="Handoff ready to copy">${held.got.text}</pre></details>` : null}
+    </section>` : html`<section class="sec" data-section="copy"><h3>No current approved handoff</h3><p class="small">${cap(ho.reason)}</p>
+      ${ho.recovery ? html`<div class="btnline"><button type="button" class="btn primary" data-focus onClick=${() => goTab(ho.recovery.view, ho.recovery.section)}>${ho.recovery.label}</button></div>
+        <p class="small muted">Your plan and every earlier approval are kept. ${NOTHING_RUNS}</p>` : null}</section>`}
     ${ho.attempt ? html`<section class="sec" aria-labelledby="cmp-out-h" data-section="outcome"><h3 id="cmp-out-h">Record handoff outcome</h3>
       <p class="small">Chitragupta never submits or resends anything; record what you did. A recorded outcome is your statement, not observed execution.</p>
       <div class="btnline">${ho.state === 'prepared_not_submitted' ? html`<button type="button" class="btn" disabled=${busy} onClick=${() => act('record_dispatch', { attempt: ho.attempt, outcome: 'copied' })}>Record as copied</button>` : null}
@@ -953,6 +1108,10 @@ function guideOf(d, rev, ho) {
   if (s === 'planned' || s === 'review_incomplete') return { stage: 'Plan drafted · ' + ver, need: 'The version, its proposed steps and assumptions', act: ['Review plan', 'review', 'approval'] };
   if (s === 'plan_reviewed') return { stage: 'Plan reviewed · ' + ver, need: 'The exact version to approve and where it goes', act: ['Prepare coding handoff', 'review', 'approval'] };
   if (s === 'approved' && unsettled) return { stage: 'Handoff outcome unknown', need: 'Whether you pasted the prompt', act: ['Record handoff outcome', 'handoff', 'outcome'] };
+  if (s === 'approved' && ho && ho.state === 'unavailable') {
+    const way = ho.recovery || { label: 'Review handoff', view: 'handoff', section: '' };
+    return { stage: 'Approval needs a new review', need: cap(ho.reason), act: [way.label, way.view, way.section] };
+  }
   if (s === 'approved') {
     return { stage: 'Handoff ready · approved ' + (((d.plan_versions || []).find((v) => v.approved) || {}).number ? 'v' + d.plan_versions.find((v) => v.approved).number : 'version'),
       need: 'Prompt preview and paste destination: your own Claude Code session in ' + d.repository, act: ['Copy prompt for Claude Code', 'handoff', 'copy'] };
@@ -1280,9 +1439,9 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
         ${tab === 'resume' ? html`<${ResumeTab} d=${d} changes=${changes} moreChanges=${moreChanges} act=${act} busy=${busy} goTab=${goTab} form=${form('resume')} setForm=${setForm('resume')} db=${db} section=${section} />` : null}
         ${tab === 'plan' ? html`<${PlanTab} d=${d} jobs=${jobs} rev=${rev} act=${act} busy=${busy} draft=${draft} setDraft=${setDraft} revoke=${revoke} gen=${gen} say=${say}
           goTab=${goTab} form=${form('plan')} setForm=${setForm('plan')} reqForm=${form('requirements')} setReqForm=${setForm('requirements')} section=${section} conflict=${conflict} />` : null}
-        ${tab === 'review' ? html`<${ReviewTab} rev=${rev} act=${act} busy=${busy} goTab=${goTab} ack=${ack} setAck=${setAck} assess=${form('assess') || {}} setAssess=${setForm('assess')} jev=${jev} section=${section} />` : null}
+        ${tab === 'review' ? html`<${ReviewTab} rev=${rev} act=${act} busy=${busy} goTab=${goTab} ack=${ack} setAck=${setAck} assess=${form('assess') || {}} setAssess=${setForm('assess')} jev=${jev} section=${section} gen=${gen} />` : null}
         ${tab === 'verify' ? html`<${VerifyTab} d=${d} ver=${ver} act=${act} busy=${busy} more=${moreLedger} form=${form('observe')} setForm=${setForm('observe')} section=${section} />` : null}
-        ${tab === 'handoff' ? html`<${HandoffTab} d=${d} ho=${ho} act=${act} busy=${busy} say=${say} revoke=${revoke} gen=${gen} embedded=${embedded} conflict=${conflict}
+        ${tab === 'handoff' ? html`<${HandoffTab} d=${d} ho=${ho} act=${act} busy=${busy} say=${say} revoke=${revoke} gen=${gen} embedded=${embedded} conflict=${conflict} reload=${() => load(true)} goTab=${goTab}
           dr=${dr} form=${form('drafts')} setForm=${setForm('drafts')} dbKey=${dbRef.current.flow || dbRef.current.investigation} />` : null}
         `}
       </${TabPanel}></section>` : null}`;
