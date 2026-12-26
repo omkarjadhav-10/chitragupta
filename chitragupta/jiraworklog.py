@@ -1775,8 +1775,8 @@ def _locked(wait_s, fn):
     lock = agentmod.Lock()
     try:
         if not lock.acquire_wait(wait_s):
-            return {"ok": False, "busy": True, "skipped": "the agent is busy; try again in a minute"}
-    except agentmod.LockUnavailable as e:  # not "busy": trying again would not help
+            return {"ok": False, "skipped": "the agent is busy; try again in a minute"}
+    except agentmod.LockUnavailable as e:
         return {"ok": False, "skipped": str(e)}
     a = None
     try:

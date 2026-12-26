@@ -229,6 +229,9 @@ The default data home is `%USERPROFILE%\Chitragupta`. The file formats are stabl
     cache\evidence-graph.sqlite              the Evidence Graph index (derived; rebuilt by `cli graph rebuild`)
     logs\ticks.jsonl                         the last 50 background runs: ok, error, skipped-busy, skipped-upgrade
     cache\condense\YYYY-MM-DD.json           condensed worklog lines (14 days), shared by the sender and the preview
+    cache\worklog-days\YYYY-MM-DD.jsonl      a day's measured turns (derived, at most 45 days, safe to delete)
+    cache\jira-active.json                   Home's assigned tickets as last checked (every three hours)
+    cache\planner-add\<KEY>.json             tickets you asked to add to the planner, until the next run
     resend_requests.json                     ids of recent Resend requests (2-minute double-click window)
     mcp\allow.json  mcp\readonly-settings.json (for inspection)  mcp\slack.json  tmp\ (replay request bodies, 2 days)
     slack-sender\                            Slack's local-scope folder

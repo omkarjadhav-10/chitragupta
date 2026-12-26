@@ -134,13 +134,6 @@ class Lock:
         return LockUnavailable("the lock file %s can't be written (%s): check its folder's permissions and free space"
                                % (os.path.basename(self.path), e.strerror or e.__class__.__name__))
 
-    def busy(self):
-        """Advisory only. Never claim or remove a lock during a dashboard read."""
-        try:
-            return time.time() - os.path.getmtime(self.path) <= self.stale_s
-        except OSError:
-            return False
-
     def acquire_wait(self, wait_s=None, poll_s=None):
         """acquire(), retrying for up to wait_s seconds (default LOCK_WAIT_S) while a tick holds the lock. A lock that
         can't be written raises LockUnavailable at once: there is nothing to wait for."""
