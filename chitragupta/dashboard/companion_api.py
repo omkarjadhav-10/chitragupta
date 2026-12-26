@@ -1,9 +1,11 @@
 """Dashboard adapter for the Companion: GET reads through the shared projections, one protected POST action.
 
 GET /api/companion?operation=&workflow=&ticket=&cursor=&status= — `ticket` is the operation's one target argument: a
-ticket key (snapshot selection, options, proposal, the attention filter; `status` active|quiet is the attention list), a plan ID (plan, diff, editor), a draft version ID (draft_version), a
-planner group, or a database flow or investigation ID (database, drafts). Reads never write, enqueue or acknowledge. POST /api/actions/companion runs the allowlisted
-companion.action under the dashboard's Origin/token checks; the core MCP stays read-only.
+ticket key (snapshot selection, options, proposal, the attention filter; `status` active|quiet is the attention list),
+a plan ID (plan, diff, editor, and handoff for a preview of the text its approval would cover), a draft version ID
+(draft_version), a planner group, or a database flow or investigation ID (database, drafts). Reads never write, enqueue
+or acknowledge. POST /api/actions/companion runs the allowlisted companion.action under the dashboard's Origin/token
+checks; the core MCP stays read-only.
 """
 import re
 
@@ -29,7 +31,7 @@ def _view_args(operation, workflow, key, cursor, status=""):
         args["ticket"] = key
     elif operation == "planner":
         args["group"] = key
-    elif operation == "plan":
+    elif operation in ("plan", "handoff"):  # a handoff with a plan is the text its approval would cover: a preview
         args["plan"] = key
     elif operation in ("database", "drafts"):
         args["flow" if key.startswith("f_") else "investigation"] = key
