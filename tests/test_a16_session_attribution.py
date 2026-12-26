@@ -558,6 +558,19 @@ class AC04Recovery(Captured):
         self.ingest()
         self.starts(rec, "s1")
 
+    def test_catching_up_has_a_time_limit_and_goes_on_next_time(self):
+        rec = self.task()
+        self.turn("s1", "Work on ABC-1001: add the filter")
+        with mock.patch.object(proofs().Index, "save", side_effect=OSError("synthetic")):
+            self.ingest()
+        with mock.patch.object(agent, "REFERENCE_S", -1):
+            self.turn("s2", "Work on ABC-1001: add the filter")
+            self.ingest()  # the new events are always taken, the missed ones wait
+        self.assertEqual(self.shown(rec), {"s2": ("matched", "matched")})
+        self.refused(rec, "s1", "waiting", "capture_behind")
+        self.ingest()
+        self.assertEqual(self.shown(rec), {"s1": ("matched", "matched"), "s2": ("matched", "matched")})
+
     def test_events_waiting_to_be_read_are_said(self):
         rec = self.task()
         self.turn("s1", "Work on ABC-1001: add the filter")
@@ -868,13 +881,17 @@ class OneDecision(Captured):
         self.assertEqual((st["result"], st["code"], st["sessions"], st["checkpoint"]["revision"]),
                          ("waiting", "no_session", [], rec["revision"]))
         self.turn("s1", "Work on ABC-1001: add the filter")
+        self.assertEqual({k: execution.attempt_status(rec)[k] for k in ("code", "complete", "allowed")},
+                         {"code": "events_waiting", "complete": False, "allowed": ["wait"]})
         self.ingest()
         got = execution.observed_sessions(rec)[0]
         self.assertLessEqual({"id", "last_event", "ended", "result", "code", "text", "action", "allowed", "evidence"}, set(got))
         self.assertEqual((got["id"], got["last_event"], got["ended"]), ("s1", self.stamp(), False))
         self.assertEqual(execution.attempt_status(rec)["result"], "matched")
         self.starts(rec, "s1")
-        self.assertEqual(execution.attempt_status(workflowstore.load(rec["id"]))["code"], "handoff_closed")
+        done = workflowstore.load(rec["id"])
+        self.assertEqual(execution.attempt_status(done)["code"], "handoff_closed")
+        self.refused(done, "s1", "stale", "handoff_closed")
 
     def test_a_continuation_needs_work_of_its_own(self):
         rec = self.task()

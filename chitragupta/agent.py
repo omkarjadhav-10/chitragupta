@@ -604,9 +604,6 @@ def blocks_minutes(stamps):
     return int(round(total))
 
 
-_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
-
-
 class SessionReferences:
     """Agent.ingest's writer of sessionproof.Index. The rows and the index's own read offsets go to disk together, before
     state.json moves its read offsets on. Whatever fails here is logged and tried again by the next run from the raw
@@ -614,7 +611,7 @@ class SessionReferences:
 
     def __init__(self, agent, files):
         self.a, self.work = agent, None
-        self.files = [f for f in files if _DAY.fullmatch(f[0])]
+        self.files = [f for f in files if sessionproof.DAY.fullmatch(f[0])]
         self._guard(self._open)
 
     @staticmethod
@@ -635,7 +632,7 @@ class SessionReferences:
         self._guard(self._take, day, sid, path, start, end, evs)
 
     def _take(self, day, sid, path, start, end, evs):
-        if self.work is None or not _DAY.fullmatch(day):
+        if self.work is None or not sessionproof.DAY.fullmatch(day):
             return
         if self.scope is None:
             self.scope = _mod("profile").signature(self.a.cfg)

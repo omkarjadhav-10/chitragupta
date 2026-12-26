@@ -32,6 +32,7 @@ FIELDS = ("ticket", "root", "how", "copy", "source", "scope", "day", "line", "tu
 NAMED = ("ticket", "root", "copy", "scope")  # stored once in the file's name table
 COPY = re.compile(r"\bx_[0-9a-f]{32}\b")  # a handoff attempt's ID, as the copy packet carries it
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")  # the raw folders the index reads
 OPEN = ("prepared", "dispatching", "unknown")  # workflowmodel.OPEN_DISPATCH
 
 # --------------------------------------------------------------------------- the answers
@@ -58,6 +59,7 @@ REASONS = {
     "capture_behind": (WAITING, "This session has captured events the background run hasn't read yet.", ("wait",)),
     "no_session": (WAITING, "No captured session shows work on this ticket in this worktree yet.",
                    ("wait", "record_outcome")),
+    "events_waiting": (WAITING, "Captured events are waiting for the next background run.", ("wait",)),
     "no_ticket_named": (AMBIGUOUS, "This session worked here after the approval, but neither its words nor its branch name "
                                    "the ticket.", ("wait", "other_session")),
     "compared": (AMBIGUOUS, "This ticket was only named to compare or look something up.", ("wait", "other_session")),

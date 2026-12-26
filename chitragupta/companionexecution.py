@@ -57,6 +57,13 @@ def _want(rec, expected=None, owned=False):
             "expected": expected, "owned": owned, "now": common.now()}
 
 
+def _names(folder):
+    try:
+        return os.listdir(folder)
+    except OSError:
+        return []
+
+
 class _Captured:
     """The saved records about sessions, read once: the index, state.json, the ticket's own citations."""
 
@@ -67,25 +74,26 @@ class _Captured:
         tk = service.ticket(rec["binding"]["ticket"])
         self.refs = [str(value.get("ref") or "") for kind in ("items", "tests", "files", "commits")
                      for value in (tk.get(kind) or {}).values() if isinstance(value, dict)]
+        self.raw = {}  # session: [the days it has a raw file of]
+        for day in filter(sessionproof.DAY.fullmatch, _names(common.wl("raw"))):
+            for name in _names(common.wl("raw", day)):
+                if name.endswith(".jsonl"):
+                    self.raw.setdefault(name[:-6], []).append(day)
 
     def cited(self, sid):
         return any("/" + sid + ".jsonl:" in ref for ref in self.refs)
 
-    def _behind(self, sid):
-        """(its raw files were read, some of its captured events were not). Sizes only; no event is read here."""
-        root = common.wl("raw")
+    def _waiting(self, sid, day):
+        """This raw file has bytes the index hasn't read. Its size only; no captured event is read here."""
         try:
-            days = os.listdir(root)
+            return os.path.getsize(common.wl("raw", day, sid + ".jsonl")) > self.index.offset(day, sid)
         except OSError:
-            days = []
-        read = behind = False
-        for day in days:
-            try:
-                size = os.path.getsize(os.path.join(root, day, sid + ".jsonl"))
-            except OSError:
-                continue
-            read, behind = True, behind or size > self.index.offset(day, sid)
-        return read, behind
+            return False
+
+    def waiting(self, approved):
+        """Some session's events from the day of the approval on are still to be read."""
+        first = sessionproof.utc((sessionproof.instant(approved) or 0) - 2 * 86400)[:10]  # a work day may start late
+        return any(day >= first and self._waiting(sid, day) for sid, days in self.raw.items() for day in days)
 
     def seen(self, sid, want):
         """One session as sessionproof.decide takes it."""
@@ -93,9 +101,9 @@ class _Captured:
         out = {"session": sid, "known": bool(s), "rows": [], "ended": bool(s.get("ended")), "cited": self.cited(sid),
                "index": self.index is not None, "indexed": False, "behind": False, "lost": True}
         if self.index is not None:
-            files, behind = self._behind(sid)
-            rows = self.index.rows(sid)
-            out.update(rows=rows, known=bool(s or rows or files), indexed=files, behind=behind,
+            days, rows = self.raw.get(sid) or [], self.index.rows(sid)
+            out.update(rows=rows, known=bool(s or rows or days), indexed=bool(days),
+                       behind=any(self._waiting(sid, day) for day in days),
                        lost=self.index.lost_after(sid, want["ticket"], want["root"],
                                                   sessionproof.instant(want["approved_at"])))
         return out
@@ -139,9 +147,15 @@ def attempt_status(rec):
         out = {k: sessions[0][k] for k in sessionproof.answer("matched")}
     elif want["dispatch"] != "prepared":
         out = sessionproof.answer("dispatch_unknown")
+    elif sessions:
+        out = {k: sessions[0][k] for k in sessionproof.answer("no_session")}
+    elif captured.index is None:
+        out = sessionproof.answer("index_missing", complete=False)
+    elif captured.waiting(want["approved_at"]):
+        out = sessionproof.answer("events_waiting", complete=False)
     else:
-        out = {k: sessions[0][k] for k in sessionproof.answer("no_session")} if sessions else \
-            sessionproof.answer("no_session" if captured.index else "index_missing")
+        lost = captured.index.since > sessionproof.instant(want["approved_at"])
+        out = sessionproof.answer("coverage_lost" if lost else "no_session", complete=not lost)
     return dict(out, sessions=sessions, attempt=want["attempt"], dispatch=want["dispatch"],
                 approved_at=want["approved_at"], expires_at=want["expires_at"],
                 checkpoint={"revision": rec["revision"], "stage": rec["stage"], "at": rec.get("updated_at"),
@@ -205,13 +219,9 @@ def associate(wid, revision, session):
     matches is only offered. An approval that has run out since can still be linked to the work that followed it; the
     attempt then is started, so nothing can be copied from it again."""
     def change(rec):
-        intent = service.latest_intent(rec)
-        if not intent:
-            raise ValueError("prepare an approved handoff first")
-        if service.intent_state(intent) not in model.OPEN_DISPATCH:
-            raise ValueError("handoff is %s; nothing to associate" % service.intent_state(intent))
-        if rec["stage"] not in {"approved", "execution_ready"}:
-            raise ValueError("prepare an approved handoff first")
+        intent, problem = service.latest_intent(rec), sessionproof.attempt_problem(_want(rec, revision))
+        if problem:
+            raise NotProven(sessionproof.answer(problem))
         owners = service.location_owners(rec)
         if owners:
             raise service.OwnershipConflict(owners)
