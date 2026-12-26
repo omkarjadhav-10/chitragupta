@@ -3,11 +3,15 @@
     python -m chitragupta setup check [--json] [--no-mcp]
         Python, git, Windows, Claude Code, `py -3`; the data home; detected repos, ticket prefixes and Bruno
         collections (from Claude Code session folders); MCP status; what is installed.
-    python -m chitragupta setup apply --home DIR [--prefixes A,B] [--repos P,…] [--bruno P,…] [--no-task]
+    python -m chitragupta setup apply --home DIR [--prefixes A,B] [--repos P,…] [--bruno P,…] [--no-task | --task]
                                        [--github-remote URL] [--json]
                                        [--pr-policy authored_same_workday|completed_only]
         Pointer, home layout, config merge (keeps every key you have), migrate, runtime, scheduled task,
-        recall skill, CLAUDE.md block; ends with doctor.
+        recall skill, CLAUDE.md block; ends with doctor and what you can do now. `--no-task` is remembered: a later run
+        leaves the scheduled task out too, until one is given `--task`.
+    python -m chitragupta setup ready [--json | --export]
+        What you can do now, from saved state only (readiness.py): no process, no provider, nothing written. `--export`:
+        the text for a bug report (codes, versions and times only).
     python -m chitragupta setup mcp-status [--json] [--cached]
     python -m chitragupta setup add-slack [--client-id ID] [--callback-port N]
     python -m chitragupta setup slack-user [email]
@@ -687,9 +691,20 @@ MIGRATE_WAIT_S = 120  # how long setup waits for a running tick to release the a
 LAYOUT = (".worklog", os.path.join(".worklog", "logs"), os.path.join(".worklog", "cache"), "_drop")
 
 
-def apply(home, prefixes=(), repos=(), bruno=(), task=True, github_remote=None, run_doctor=True, pr_policy=None):
-    """-> {ok, home, steps: [{step, ok, detail}], doctor: [...]}. Validates first; stops before writing anything when
-    config.json or the CLAUDE.md markers are unreadable."""
+def _record(state, steps=(), task=None):
+    """What readiness.setup_state reads: how far this setup came, and whether you wanted the scheduled task. Best effort."""
+    from . import readiness
+    try:
+        common.write_json(readiness.setup_path(), {
+            "v": 1, "state": state, "at": common.now_iso(), "version": __version__,
+            "task": task or readiness.setup_state().get("task"), "failed": [s["step"] for s in steps if not s["ok"]]})
+    except OSError:
+        pass
+
+
+def apply(home, prefixes=(), repos=(), bruno=(), task=None, github_remote=None, run_doctor=True, pr_policy=None):
+    """-> {ok, home, steps: [{step, ok, detail}], doctor: [...], ready: {...}}. Validates first; stops before writing
+    anything when config.json or the CLAUDE.md markers are unreadable. `task` None: as you chose last time, else yes."""
     home = os.path.abspath(os.path.expanduser(home))
     run_id = "%d-%f" % (os.getpid(), time.time())
     steps = []
@@ -703,8 +718,9 @@ def apply(home, prefixes=(), repos=(), bruno=(), task=True, github_remote=None, 
     if in_plugin or common.path_within(home, common.user_dir()):
         step("validate", False, "the data home can't be inside the plugin or %s" % common.user_dir())
         return res
+    from . import readiness
     saved_env = os.environ.get("CHITRAGUPTA_HOME")
-    env_note = ""
+    env_note, started = "", False
     if saved_env and common.norm_path(saved_env) != common.norm_path(home):
         env_note = " (CHITRAGUPTA_HOME=%s is set and overrides the pointer in this environment)" % saved_env
     os.environ["CHITRAGUPTA_HOME"] = home
@@ -727,6 +743,10 @@ def apply(home, prefixes=(), repos=(), bruno=(), task=True, github_remote=None, 
         for d in LAYOUT:
             common.ensure_dir(os.path.join(home, d))
         step("layout", True, "%s (+ .worklog, _drop)" % home)
+        kept_off = task is None and readiness.task_declined()
+        task = not kept_off if task is None else bool(task)
+        _record("running")
+        started = True
 
         cfg = merged_config(before, home, prefixes, repos, bruno, github_remote)
         if pr_policy or fresh:  # your answer, else the strict rule for a new profile; an existing one is never changed
@@ -758,7 +778,7 @@ def apply(home, prefixes=(), repos=(), bruno=(), task=True, github_remote=None, 
             t = scheduler.register(common.load_config())
             step("task", t["ok"], t["detail"])
         else:
-            step("task", True, "skipped (--no-task)")
+            step("task", True, "skipped, as you chose earlier (--task registers it)" if kept_off else "skipped (--no-task)")
         if task:
             from . import dashboard as dash
             from . import install
@@ -769,14 +789,23 @@ def apply(home, prefixes=(), repos=(), bruno=(), task=True, github_remote=None, 
         step("skill", s["ok"], s["detail"])
         bl = install_block(run_id=run_id)
         step("claude_md", bl["ok"], bl["detail"])
+        registered = next(s["ok"] for s in steps if s["step"] == "task")
+        _record("done" if all(s["ok"] for s in steps) else "failed", steps,
+                "declined" if not task else "registered" if registered else "failed")
+        started = False
 
         if run_doctor:
             from . import doctor
             if saved_env is None:
                 os.environ.pop("CHITRAGUPTA_HOME", None)  # the pointer resolves to `home` now
             res["doctor"] = doctor.run(probe=True, task_expected=task)
+            res["ready"] = readiness.read(build=_build())
         res["ok"] = all(s["ok"] for s in steps)
         return res
+    except BaseException:  # stopped (Ctrl+C) or failed in between: the next look at Setup says so
+        if started:
+            _record("stopped", steps)
+        raise
     finally:
         if saved_env is None:
             os.environ.pop("CHITRAGUPTA_HOME", None)
@@ -926,12 +955,23 @@ def use_git_host(server, provider=None, force=False):
 
 # --------------------------------------------------------------------------- CLI
 
+def _build():
+    """The build of the code that runs here, for readiness.read. Reads the package files only."""
+    from . import runtime
+    try:
+        return runtime.source_build().id[:16]
+    except (OSError, RuntimeError):
+        return None
+
+
 def check(probe_mcp=True):
-    from . import worklogpolicy
+    from . import readiness, worklogpolicy
     cfg = common.load_config()
     out = {"version": __version__, "environment": environment(cfg), "home": home_state(), "detected": detect(cfg),
            "installed": installed(cfg), "pr_policy": dict(worklogpolicy.effective(cfg), line=policy_line(cfg))}
     out["mcp"] = mcp_status(cfg, probe=probe_mcp) if probe_mcp else cached_mcp_status()
+    out["last_setup"] = {k: readiness.setup_state().get(k) for k in ("state", "at", "version", "task")}
+    out["ready"] = readiness.read(cfg, build=_build())
     return out
 
 
@@ -968,9 +1008,12 @@ def _human_check(c):
     for k, v in (c.get("mcp") or {}).items():
         if isinstance(v, dict):
             print("mcp %-8s %s: %s" % (k, v.get("status"), v.get("detail")))
+    from . import readiness
+    print(readiness.text(c["ready"]))
 
 
 def main(argv):
+    from . import readiness
     cmd = argv[0] if argv else "check"
     rest = argv[1:]
     as_json = "--json" in rest
@@ -984,7 +1027,8 @@ def main(argv):
             print("setup apply needs --home DIR", file=sys.stderr)
             return 2
         res = apply(home, prefixes=_split(_opt(rest, "--prefixes", True)), repos=_split(_opt(rest, "--repos", True)),
-                    bruno=_split(_opt(rest, "--bruno", True)), task="--no-task" not in rest,
+                    bruno=_split(_opt(rest, "--bruno", True)),
+                    task=False if "--no-task" in rest else True if "--task" in rest else None,
                     github_remote=_opt(rest, "--github-remote"), pr_policy=_opt(rest, "--pr-policy"))
         if as_json:
             print(json.dumps(res, indent=1))
@@ -994,7 +1038,13 @@ def main(argv):
             if res.get("doctor"):
                 print("doctor:")
                 _print_rows(res["doctor"])
+            if res.get("ready"):
+                print(readiness.text(res["ready"]))
         return 0 if res["ok"] else 1
+    if cmd == "ready":
+        r = readiness.read(build=_build())
+        print(json.dumps(r, indent=1) if as_json else r["export"].rstrip("\n") if "--export" in rest else readiness.text(r))
+        return 0 if r["ready"] else 1
     if cmd == "mcp-status":
         st = cached_mcp_status() if "--cached" in rest else mcp_status(probe=True)
         if as_json or not st:
