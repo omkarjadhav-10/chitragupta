@@ -390,8 +390,9 @@ class Writes(ProgressBase):
 
     def test_new_actions_keep_every_check(self):
         tok = self.token()
-        self.assertEqual(self.write("/api/actions/active-tickets-refresh", {})[0], 403)
-        self.assertEqual(self.write("/api/actions/active-tickets-refresh", {"jql": "custom"}, token=tok)[0], 400)
+        self.assertEqual(self.write("/api/actions/active-tickets-refresh", {}, token=tok)[0], 404)  # the background run checks
+        self.assertEqual(self.write("/api/actions/planner-add", {})[0], 403)
+        self.assertEqual(self.write("/api/actions/planner-add", {"jql": "custom"}, token=tok)[0], 400)
         good = {"date": self.days["day"], "text": "Reviewed the refund report with the team."}
         for name, kw, want in (("no token", {}, 403), ("foreign Origin", dict(token=tok, origin="http://evil.test"), 403),
                                ("null Origin", dict(token=tok, origin="null"), 403),

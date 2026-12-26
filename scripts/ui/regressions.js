@@ -1,182 +1,237 @@
 // Focused browser regressions; also included in the full browser check.
-function activePreview(status = 'In Review', empty = false) {
-  return { state: 'ready', checked_at: new Date().toISOString(), expires_in: 300,
-    current: empty ? [] : [{ key: 'ABC-1001', title: 'Check totals', status, linked: true }] };
+const HOUR = 3600000;
+const ticket = (n, more) => ({ key: 'ABC-100' + n, title: 'Check totals ' + n, status: 'In Review', linked: n === 1,
+  older: false, seen_at: new Date().toISOString(), add: n === 1 ? '' : 'offer', add_reason: '', ...more });
+
+// One answer of /api/home?view=tickets, as chitragupta/assignment_sync.py builds it.
+function savedList(state = 'fresh', more) {
+  const now = Date.now(), checked = new Date(now - (state === 'fresh' || state === 'partial' ? HOUR : 4 * HOUR));
+  const reason = { stale: 'failed', waiting: 'due', budget: 'budget', first_use: 'due', setup: 'setup' }[state] || 'fresh';
+  const next = { fresh: new Date(+checked + 3 * HOUR), failed: new Date(now + HOUR / 4), budget: new Date(now + 12 * HOUR) }[reason];
+  const none = state === 'first_use' || state === 'setup';
+  return { state, reason, message: '', current: none ? [] : [ticket(1), ticket(2)], count: none ? 0 : 2, hidden: 0,
+    partial: state === 'partial', checked_at: none ? null : checked.toISOString(), complete_at: null, adding: null,
+    generation: none ? '' : 'a'.repeat(16), next_due_at: next ? next.toISOString() : null,
+    refresh_in: next ? Math.ceil((next - now) / 1000) : null, ...more };
 }
 
-async function stubAssignments(page) {
-  await page.route('**/api/home?view=tickets', r => r.fulfill({ json: activePreview() }));
-  await page.route('**/api/actions/active-tickets-refresh', r => r.fulfill({ json: { ok: true } }));
+// Answers the list from answer() and records every request that is not a read.
+async function serveList(page, answer) {
+  const seen = { reads: 0, writes: [] };
+  page.on('request', r => { if (r.method() !== 'GET') seen.writes.push(new URL(r.url()).pathname); });
+  await page.route('**/api/home?view=tickets', r => { seen.reads++; return r.fulfill({ json: answer() }); });
+  return seen;
 }
+
+async function stubAssignments(page) { await serveList(page, () => savedList()); }
+
+const moveCursor = (page, value) => page.evaluate(async v => (await import('/app/lib/core.js')).cursor.set(v), value);
 
 const cases = {
   async activeTickets(browser, base, check) {
+    // The saved list shows at once. Opening, closing, reloading, focus, a due check and changes elsewhere only read.
     const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
-    const searches = [];
     try {
-      await page.route('**/api/home?view=tickets', r => r.fulfill({ json: !searches.length ? { state: 'due' }
-        : activePreview(searches.length === 1 ? 'In Review' : 'Ready for QA', searches.length > 2) }));
-      await page.route('**/api/actions/active-tickets-refresh', r => {
-        searches.push(r.request().postDataJSON().force);
-        return r.fulfill({ json: { ok: true } });
-      });
+      let list = savedList();
+      const seen = await serveList(page, () => list);
       await page.goto(base + '#/today');
       await page.locator('.today-focus').waitFor();
-      check(!searches.length, 'no Jira job on page load');
-      await page.locator('#quick-tickets').click();
-      await page.getByText('In Review', { exact: true }).waitFor();
-      const refresh = page.getByRole('button', { name: 'Refresh Jira' });
-      await refresh.click();
-      await page.getByText('Ready for QA', { exact: true }).waitFor();
-      check(!await page.getByText('In Review', { exact: true }).count(), 'refresh replaces the old Jira status');
-      await refresh.click();
-      await page.getByText('No active Jira tickets assigned to you.').waitFor();
-      check(!await page.locator('.daily-tickets li').count() && JSON.stringify(searches) === '[false,true,true]',
-        'a fresh empty result removes previous assignments without extra searches');
+      check(seen.reads === 0, 'Today loads without the assigned tickets');
+      const toggle = page.locator('#quick-tickets'), rows = page.locator('.daily-tickets li');
+      for (let i = 0; i < 10; i++) {
+        await toggle.click();
+        await rows.first().waitFor({ timeout: 2000 });
+        await toggle.click();
+      }
+      await toggle.click();
+      await rows.first().waitFor();
+      check(await rows.count() === 2 && !await page.getByRole('button', { name: /Refresh/ }).count(), 'the saved tickets show, without a refresh button');
+      check(/Checked .*Next check after/.test(await page.locator('.daily-tickets').innerText()), 'the panel says when Jira was checked and when it is checked next');
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); });
+      await page.reload();
+      await toggle.click();
+      await rows.first().waitFor();
+      list = savedList('waiting');
+      await moveCursor(page, 'due');
+      await page.getByText(/next check is due/).waitFor({ timeout: 3000 });
+      check(await rows.count() === 2, 'a due check leaves the saved tickets on the page');
+      list = savedList('fresh', { current: [], count: 0 });
+      await moveCursor(page, 'checked');
+      await page.getByText('No active Jira tickets assigned to you.').waitFor({ timeout: 3000 });
+      check(!await rows.count(), 'a verified empty answer empties the list');
+      check(!seen.writes.length, 'none of it sent a request that starts or changes anything ' + seen.writes.join(' '));
+    } finally { await page.close(); }
+  },
+  async ticketStates(browser, base, check) {
+    const page = await browser.newPage();
+    try {
+      const says = { fresh: /Next check after/, partial: /Partial results/, stale: /The last check failed\. This is the list from .*Next try after/s,
+        waiting: /due and runs with the next background sync/, budget: /kept for your worklog\. Next check after/,
+        first_use: /has not been checked yet.*next background sync/s, setup: /Confirm your Jira account/ };
+      let list;
+      await serveList(page, () => list);
+      for (const [state, words] of Object.entries(says)) {
+        list = savedList(state, state === 'setup' ? { message: 'Confirm your Jira account in Profile.' } : {});
+        await page.goto('about:blank');
+        await page.goto(base + '#/today');
+        await page.locator('#quick-tickets').click();
+        await page.locator('.daily-tickets [data-state="' + state + '"]').waitFor({ timeout: 3000 });
+        check(words.test(await page.locator('.daily-tickets').innerText()), state + ' says what was checked and what comes next');
+        check(await page.locator('.daily-tickets li').count() === (/first_use|setup/.test(state) ? 0 : 2), state + ' shows the right rows');
+        check(await page.locator('.daily-tickets [role="status"]').first().isVisible(), state + ' is announced');
+      }
+      list = savedList('partial', { hidden: 1, current: [ticket(1), ticket(2, { older: true, add: '' })] });
+      await moveCursor(page, 'older');
+      await page.getByText(/Not in the last check\. Seen/).waitFor({ timeout: 3000 });
+      check(await page.getByText(/1 ticket is hidden/).isVisible() && !await page.getByRole('button', { name: /Add to planner/ }).count(),
+        'a ticket the last check left out is labelled and cannot be added');
     } finally { await page.close(); }
   },
   async busyTickets(browser, base, check) {
-    const page = await browser.newPage();
+    // While a background run works, and after a check that failed, the rows stay. Two tabs share the saved list.
+    const ctx = await browser.newContext();
+    const tabs = [await ctx.newPage(), await ctx.newPage()];
     try {
-      let locked = true, snapshot = { state: 'due' };
-      const calls = [];
-      await page.route('**/api/home?view=tickets', r =>
-        r.fulfill({ json: { ...snapshot, agent_busy: locked } }));
-      await page.route('**/api/actions/active-tickets-refresh', r => {
-        calls.push(r.request().postDataJSON().force);
-        if (calls.length === 2) return r.fulfill({ json: { ok: false, busy: true } });
-        snapshot = activePreview(calls.length === 1 ? 'In Review' : 'Ready for QA');
-        return r.fulfill({ json: { ok: true } });
-      });
-      await page.goto(base + '#/today');
-      const toggle = page.locator('#quick-tickets');
-      const waiting = page.getByText(/Waiting for background sync/);
-      const refresh = page.getByRole('button', { name: 'Refresh Jira' });
-      await toggle.click();
-      await waiting.waitFor({ timeout: 3000 });
-      check(!calls.length && await refresh.isDisabled(), 'a busy tick waits locally without a Jira POST');
-      locked = false;
-      await page.getByText('In Review', { exact: true }).waitFor({ timeout: 5000 });
-      await refresh.click();
-      await waiting.waitFor({ timeout: 3000 });
-      check(!await page.locator('.daily-stage').count(), 'a lock race keeps the old snapshot hidden');
-      await page.getByText('Ready for QA', { exact: true }).waitFor({ timeout: 5000 });
-      check(JSON.stringify(calls) === '[false,true,true]', 'a manual refresh recovers from contention and keeps force');
-      await toggle.click();
-      locked = true;
-      await toggle.click();
-      await waiting.waitFor({ timeout: 3000 });
-      await toggle.click();
-      locked = false;
-      await page.waitForTimeout(2300);
-      check(calls.length === 3, 'closing Active tickets cancels a pending retry');
-    } finally { await page.close(); }
+      let list = savedList('waiting', { reason: 'running' });
+      const seen = [];
+      for (const page of tabs) {
+        seen.push(await serveList(page, () => list));
+        await page.goto(base + '#/today');
+        await page.locator('#quick-tickets').click();
+        await page.getByText(/A check is running now/).waitFor({ timeout: 3000 });
+        check(await page.locator('.daily-tickets li').count() === 2, 'a busy agent never hides the saved tickets');
+      }
+      list = savedList('stale');
+      for (const page of tabs) {
+        await moveCursor(page, 'failed');
+        await page.getByText(/The last check failed/).waitFor({ timeout: 3000 });
+        check(await page.locator('.daily-tickets li').count() === 2, 'a failed check keeps the tickets, marked as an older list');
+      }
+      list = savedList('fresh', { current: [ticket(1, { status: 'Ready for QA' })], count: 1 });
+      for (const page of tabs) {
+        await moveCursor(page, 'done');
+        await page.getByText('Ready for QA', { exact: true }).waitFor({ timeout: 3000 });
+      }
+      check(!seen.some(s => s.writes.length), 'neither tab asked for a check');
+    } finally { await ctx.close(); }
   },
-  async busyTimeout(browser, base, check) {
+  async lapsedTickets(browser, base, check) {
     const page = await browser.newPage();
     try {
       await page.clock.install();
-      let locked = true, calls = 0;
-      await page.route('**/api/home?view=tickets', r => r.fulfill({ json: !calls
-        ? { state: 'due', agent_busy: locked } : activePreview() }));
-      await page.route('**/api/actions/active-tickets-refresh', r => {
-        calls++;
-        return r.fulfill({ json: { ok: true } });
+      let list = savedList('fresh', { refresh_in: 7200 });
+      const seen = await serveList(page, () => list);
+      await page.goto(base + '#/today');
+      await page.locator('#quick-tickets').click();
+      await page.locator('.daily-tickets li').first().waitFor();
+      const before = seen.reads;
+      await page.clock.fastForward(3600000);
+      check(seen.reads === before, 'nothing polls while the list is fresh');
+      list = savedList('waiting');
+      await page.clock.fastForward(3700000);
+      await page.getByText(/next check is due/).waitFor({ timeout: 3000 });
+      await page.clock.fastForward(6 * 3600000);
+      check(seen.reads === before + 1 && !seen.writes.length && await page.locator('.daily-tickets li').count() === 2,
+        'a lapsed list is read once more, stays visible and starts nothing');
+    } finally { await page.close(); }
+  },
+  async plannerAdd(browser, base, check) {
+    const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+    try {
+      let list = savedList(), refuse = false;
+      const bodies = [];
+      await serveList(page, () => list);
+      await page.route('**/api/actions/planner-add', async r => {
+        bodies.push(r.request().postDataJSON());
+        await new Promise(done => setTimeout(done, 150));
+        if (refuse) return r.fulfill({ status: 409, json: { error: 'The list changed meanwhile. Check the ticket and try again.' } });
+        list = savedList('fresh', { current: [ticket(1), ticket(2, { add: 'queued' })], adding: { reason: '', next_at: null } });
+        return r.fulfill({ json: { ok: true, state: 'queued', duplicate: false } });
       });
       await page.goto(base + '#/today');
       await page.locator('#quick-tickets').click();
-      await page.getByText(/Waiting for background sync/).waitFor({ timeout: 3000 });
-      await page.clock.fastForward(301000);
-      await page.getByText(/Select Refresh Jira to retry/).waitFor({ timeout: 3000 });
-      const refresh = page.getByRole('button', { name: 'Refresh Jira' });
-      check(await refresh.isEnabled() && calls === 0, 'five minutes of contention stops waiting without spending a search');
-      locked = false;
-      await refresh.click();
-      await page.getByText('In Review', { exact: true }).waitFor({ timeout: 5000 });
-      check(calls === 1, 'a manual retry after the deadline performs one search');
+      const button = page.getByRole('button', { name: 'Add to planner ABC-1002' });
+      await button.waitFor();
+      check(!bodies.length && await page.locator('.daily-row button').count() === 1, 'only a ticket that is not here yet offers Add to planner');
+      refuse = true;
+      await button.click();
+      await page.getByText(/The list changed meanwhile/).waitFor({ timeout: 3000 });
+      await button.waitFor({ timeout: 3000 });
+      check(await button.isEnabled(), 'a refusal is explained and can be tried again');
+      refuse = false;
+      bodies.length = 0;
+      await button.focus();
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      const added = page.getByRole('button', { name: 'Being added ABC-1002' });
+      await added.waitFor({ timeout: 3000 });
+      await page.getByText(/will be added with the next background sync/).waitFor({ timeout: 3000 });
+      await added.press('Enter');
+      check(JSON.stringify(bodies) === JSON.stringify([{ key: 'ABC-1002', generation: 'a'.repeat(16) }]), 'pressing again sends no second request; the first names the ticket and its list');
+      check(await added.evaluate(el => el === document.activeElement), 'the keyboard focus stays on the button');
+      list = savedList('fresh', { current: [ticket(1), ticket(2, { linked: true, add: 'added' })] });
+      await moveCursor(page, 'added');
+      const link = page.locator('.daily-tickets a[href="#/tickets/ABC-1002?tab=plan"]');
+      await link.waitFor({ timeout: 3000 });
+      check(/Open Plan & verify/.test(await link.innerText()), 'an added ticket links to Plan & verify');
+      list = savedList('fresh', { current: [ticket(1), ticket(2, { add: 'refused', add_reason: 'owner' })] });
+      await moveCursor(page, 'refused');
+      await page.getByText(/Not added\. Jira no longer assigns it to you/).waitFor({ timeout: 3000 });
+      check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'the rows fit a phone');
     } finally { await page.close(); }
   },
-  async concurrentTickets(browser, base, check) {
+  async offlineTickets(browser, base, check) {
     const page = await browser.newPage();
     try {
-      let snapshot = { state: 'due', agent_busy: true }, calls = 0;
-      await page.route('**/api/home?view=tickets', r => r.fulfill({ json: snapshot }));
-      await page.route('**/api/actions/active-tickets-refresh', r => {
-        calls++;
-        return r.fulfill({ json: { ok: false, skipped: 'Daily budget reached' } });
-      });
+      let down = false;
+      await page.route('**/api/home?view=tickets', r => down ? r.abort() : r.fulfill({ json: savedList() }));
       await page.goto(base + '#/today');
       await page.locator('#quick-tickets').click();
-      await page.getByText(/Waiting for background sync/).waitFor({ timeout: 3000 });
-      snapshot = activePreview('In Review');
-      await page.getByText('In Review', { exact: true }).waitFor({ timeout: 5000 });
-      check(calls === 0, 'another tab can supply the verified result without a second search');
-      await page.getByRole('button', { name: 'Refresh Jira' }).click();
-      await page.getByText('Daily budget reached').waitFor({ timeout: 3000 });
-      await page.waitForTimeout(2300);
-      check(calls === 1, 'a budget failure is never retried automatically');
+      const rows = page.locator('.daily-tickets li'), warning = page.getByText(/what was shown last/);
+      await rows.first().waitFor();
+      down = true;
+      await moveCursor(page, 'offline');
+      await warning.waitFor({ timeout: 3000 });
+      check(await rows.count() === 2, 'a dashboard that does not answer leaves the last list, and says so');
+      const again = page.waitForEvent('requestfailed');
+      await page.getByRole('button', { name: 'Retry' }).click();
+      await again;
+      await warning.waitFor({ timeout: 3000 });
+      check(await rows.count() === 2, 'a failed retry keeps it as well');
+      down = false;
+      await page.getByRole('button', { name: 'Retry' }).click();
+      await warning.waitFor({ state: 'detached', timeout: 3000 });
     } finally { await page.close(); }
   },
-  async reopenTickets(browser, base, check) {
-    const page = await browser.newPage();
-    try {
-      const searches = [];
-      let snapshot = activePreview('Old status');
-      await page.route('**/api/home?view=tickets', r => r.fulfill({ json: snapshot }));
-      await page.route('**/api/actions/active-tickets-refresh', r => {
-        searches.push(r.request().postDataJSON().force);
-        snapshot = activePreview(searches.length === 1 ? 'In Review' : 'Ready for QA');
-        return r.fulfill({ json: { ok: true } });
-      });
-      await page.goto(base + '#/today');
-      const toggle = page.locator('#quick-tickets');
-      await toggle.click();
-      const status = page.locator('.daily-tickets .daily-stage');
-      await status.waitFor({ timeout: 3000 });
-      check(await status.innerText() === 'In Review', 'opening checks Jira even with a recent cached status');
-      await toggle.click();
-      await toggle.click();
-      await status.waitFor({ timeout: 3000 });
-      check(await status.innerText() === 'Ready for QA' && JSON.stringify(searches) === '[true,true]',
-        'reopening replaces the cached status with one search per open');
-      await page.route('**/api/actions/active-tickets-refresh', r =>
-        r.fulfill({ json: { ok: false, skipped: 'Jira unavailable' } }), { times: 1 });
-      await toggle.click();
-      await toggle.click();
-      await page.getByText('Jira unavailable', { exact: true }).waitFor({ timeout: 3000 });
-      check(!await status.count(), 'a failed check never presents the cached list as current');
-    } finally { await page.close(); }
-  },
-  async ticketRefreshRace(browser, base, check) {
+  async ticketReadRace(browser, base, check) {
     const page = await browser.newPage();
     let release;
     const gate = new Promise(resolve => { release = resolve; });
     try {
-      let state = 'due';
+      let slow = false, status = 'In Review';
       await page.route('**/api/home?view=tickets', async route => {
-        const prior = state;
-        if (prior === 'reading') await gate;
-        await route.fulfill({ json: prior === 'due' ? { state: 'due' }
-          : activePreview(prior === 'fresh' ? 'Ready for QA' : 'In Review') });
+        const json = savedList('fresh', { current: [ticket(2, { status })] });
+        if (slow) { slow = false; await gate; }
+        await route.fulfill({ json });
       });
-      await page.route('**/api/actions/active-tickets-refresh', r => {
-        state = state === 'due' ? 'ready' : 'fresh';
-        return r.fulfill({ json: { ok: true } });
+      await page.route('**/api/actions/planner-add', r => {
+        status = 'Ready for QA';
+        return r.fulfill({ json: { ok: true, state: 'queued', duplicate: false } });
       });
       await page.goto(base + '#/today');
       await page.locator('#quick-tickets').click();
       await page.getByText('In Review', { exact: true }).waitFor();
-      state = 'reading';
+      slow = true;
       const started = page.waitForRequest('**/api/home?view=tickets', { timeout: 3000 });
-      await page.evaluate(async () => (await import('/app/lib/core.js')).cursor.set('changed'));
+      await moveCursor(page, 'changed');
       await started;
-      await page.getByRole('button', { name: 'Refresh Jira' }).click();
+      await page.getByRole('button', { name: /Add to planner/ }).click();
       await page.getByText('Ready for QA', { exact: true }).waitFor({ timeout: 3000 });
       const finished = page.waitForResponse('**/api/home?view=tickets');
       release();
       await finished;
-      check(await page.locator('.daily-stage').innerText() === 'Ready for QA',
-        'a manual refresh supersedes an older live read still in flight');
+      await page.waitForTimeout(100);
+      check(await page.locator('.daily-stage').innerText() === 'Ready for QA', 'a reply that arrives late never replaces a newer list');
     } finally { release(); await page.close(); }
   },
   async focusedViews(browser, base, check) {
@@ -298,7 +353,8 @@ const cases = {
         'tracked and draft durations use the same scale');
       await page.locator('.today-wl .copy').click();
       await page.locator('.today-wl .copy.done').waitFor();
-      check(await page.evaluate(() => navigator.clipboard.readText()) === day.worklog_preview.text, 'Today copies the exact draft');
+      const copied = await page.evaluate(() => navigator.clipboard.readText());  // Windows adds a carriage return to each line
+      check(copied.replace(/\r/g, '') === day.worklog_preview.text, 'Today copies the exact draft');
       await days.nth(5).click();
       const yesterday = new Date(day.day + 'T00:00:00Z');
       yesterday.setUTCDate(yesterday.getUTCDate() - 1);

@@ -12,11 +12,33 @@ Today refreshes automatically when the background tracker saves changes. A confi
 
 Open a preview when you need it. Only one opens at a time. Select it again or press **Escape** inside the preview to close it.
 
-- **Active tickets** checks Jira each time you open it. It shows unfinished tickets assigned to the account signed in through your Jira connection, with their current Jira statuses. The account must be confirmed in Profile and the tickets must be in your selected projects. If a background sync is running, the panel waits up to five minutes and checks Jira automatically when the agent becomes free. Closing the panel cancels a pending retry. Waiting uses no Jira calls. Each search uses one call from the daily MCP budget. The panel hides results after five minutes, when newer Jira evidence conflicts, or when a check fails. Use **Refresh Jira** to check again while the panel is open. Expand the first five rows to see more. Partial results are marked when the first 50 issues do not cover the list or ownership or status could not be verified. **Browse tickets** opens the wider local history. [See the preview](images/dashboard-active-tickets.png).
+- **Active tickets** shows the unfinished tickets assigned to the account signed in through your Jira connection, as Jira gave them at the last check. The background sync checks every three hours. Opening, reloading or leaving the panel open never asks Jira and costs nothing. See [When Active tickets is checked](#when-active-tickets-is-checked).
 - **Worklog** compares tracked time with your draft or saved Jira entries. The longer bar marks the larger total. Choose a date to review a recent worklog. The highlighted date opens the live view.
 - **Other actions** shows additional steps and delivery alerts. **View progress and sources** opens the activity breakdown.
 
 Press **c** on Today to copy the current Jira message even with the preview closed. Copying leaves Jira unchanged. Press **p** to open the previous day's worklog.
+
+### When Active tickets is checked
+
+One background check runs every three hours, right after the reads your worklog needs. It uses one read of the daily MCP budget and never the three kept for the evening. The first line of the panel says when Jira was checked and when it can be checked next.
+
+| The panel says | Meaning |
+|---|---|
+| *Checked 09:00. Next check after 12:00.* | The list is up to date |
+| *Partial results* | Jira did not return or confirm every ticket. A ticket the last check left out stays, marked with when it was last seen |
+| *The next check is due* | It runs with the next background sync. The list stays until then |
+| *The last check failed* | The list is the one from the time shown. The next tries come after 5, 15 and then every 60 minutes |
+| *The rest of today's Jira reads are kept for your worklog* | The ordinary part of the daily budget is used. The next check comes with the next work day, or when you raise `mcp.daily_call_budget` |
+| *The Jira connection failed* | The background sync leaves the server alone for up to two hours |
+| *Jira has not been checked yet* | First use, or your Jira account, connection or projects changed. A list made under other settings is never shown |
+
+If the computer was asleep or recording was paused, one check runs afterwards. The account must be confirmed in [Profile](dashboard.md), and preview buttons and Jira ticket cards must be on in Settings. A ticket disappears when a check no longer finds it, or at once when newer Jira data on this computer says it is finished or someone else's.
+
+This list never adds worklog time and is not used as evidence for a worklog or a pull request.
+
+### Add a ticket to your planner
+
+A ticket you have not worked on yet has an **Add to planner** button after a successful check. The next background sync reads that ticket once more. It is added only if Jira still assigns it to you and it is unfinished. Then the row opens its **Plan & verify** tab and the Daily Planner lists it as new. No plan is made, no time is booked and nothing is written to Jira. If the ticket could not be confirmed, the row says why and you can try again. A request that could not be answered within a day lapses.
 
 ## Find a ticket
 

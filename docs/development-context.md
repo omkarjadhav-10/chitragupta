@@ -279,3 +279,14 @@ unchanged, else it loads the checkpoint. Reads never write it; `write_summaries(
 background run (each file read once, the writer lock only for a file that lacks something). Raise
 `workflowstore.SUMMARY` when `slim()` changes. Benchmark: `tests.test_companion_views.Scale`; work counts, invalidation
 and access: `tests/test_a09_planner_performance.py`. See [the change note](changes/A09.md).
+
+<!-- A10 --> Unreleased (Home's assigned tickets): `assignment_sync.py` owns the saved list
+(`.worklog/cache/jira-active.json`), the one check every 10,800 seconds and the planner requests; it replaces the check on
+open described above. `plan(cfg, now, health)` is the one decision `KBJobs.tick` and the page share: setup, fresh, running,
+failed (5, 15, 60 minutes), paused, budget, offline or due. `run` is called right after `worklog_refresh`, above
+`EVENING_RESERVE`, through `_job("jira", ...)`. A failed or unproven search never replaces rows; a partial one keeps the
+earlier rows it did not mention with their older `seen_at`; another binding (accounts, projects, source, done statuses)
+shows nothing. The dashboard only reads (`view`) and writes requests (`planner-add` → `queue`); `imports` reads the card
+with `mcpjobs.jira_card(..., verify=)`, which refuses it before anything is saved, then uses `KBJobs.apply_card`. The list
+and the requests are never worklog or PR evidence. Tests: `tests/test_a10_home_sync.py`; the contract:
+[changes/A10.md](changes/A10.md).
