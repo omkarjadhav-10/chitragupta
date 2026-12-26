@@ -395,7 +395,7 @@ Team sharing: targets, level, author and deny-list. See [sharing.md](sharing.md)
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `dashboard.port` | int | `7419` | Port on `127.0.0.1`. `CHITRAGUPTA_DASHBOARD_PORT` overrides it. |
-| `dashboard.preview_buttons` | bool | `true` | Show **Refresh from Jira** and **Preview exactly** on Today. Each press is one read-only call within the daily MCP budget; `false` also refuses the `worklog-refresh` / `worklog-exact` actions (403). |
+| `dashboard.preview_buttons` | bool | `true` | Show **Refresh from Jira** and **Preview exactly** on Today. Each press is one read-only call within the daily MCP budget; `false` also refuses the `worklog-refresh` / `worklog-exact` actions (403), and turns off Home's Active tickets with its check every three hours. |
 | `dashboard.autostart` | bool | `true` | Start the dashboard from SessionStart maintenance. `false` (or `CHITRAGUPTA_DASHBOARD=0`) means it starts only through `/cg:dashboard` or `dashboard ensure`. |
 
 ## Reserved keys

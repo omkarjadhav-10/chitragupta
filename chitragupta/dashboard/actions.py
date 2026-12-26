@@ -288,7 +288,8 @@ def planner_add(body):
     file is written here; the run reads and verifies the ticket's Jira card first (assignment_sync.imports)."""
     from .. import assignment_sync, store
     key, generation = body.get("key"), body.get("generation")
-    if set(body) != {"key", "generation"} or not isinstance(key, str) or not store.TICKET_RX.fullmatch(key)             or not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{16}", generation):
+    if set(body) != {"key", "generation"} or not isinstance(key, str) or not store.TICKET_RX.fullmatch(key) or \
+            not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{16}", generation):
         return 400, {"error": "Give a ticket key such as ABC-1001 and the list's generation."}
     status, out = assignment_sync.queue(common.load_config(), key, generation, common.now())
     record_action("planner-add", status == 200, key + (" (duplicate)" if out.get("duplicate") else ""))
