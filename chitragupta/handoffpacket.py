@@ -272,8 +272,10 @@ def _done(rec, link, resume_stage, t):
         out.append("Nothing is recorded as done: this is the first session of this plan version.")
     else:
         c = link["continuation"]
-        lines = [("Carry forward", [r.get("step") for r in _rows(c.get("carry_forward"))]), ("Remaining", c.get("remaining")),
-                 ("Revalidate", c.get("revalidate")), ("Verification steps", c.get("verification")),
+        again = _ids(c.get("revalidate"))  # done once, to be checked again: not listed as unfinished as well
+        left = [s for s in _ids(c.get("remaining")) if s not in again]
+        lines = [("Carry forward", [r.get("step") for r in _rows(c.get("carry_forward"))]), ("Remaining", left),
+                 ("Revalidate", again), ("Verification steps", c.get("verification")),
                  ("Unverified criteria", c.get("criteria")), ("PRs with requested changes", c.get("requested_changes")),
                  ("PRs without evidence for their current head", c.get("head_gaps"))]
         out.append("This continues earlier work (%s, back to %s)." % (link.get("id"), str(resume_stage or "development").replace("_", " ")))
@@ -323,6 +325,10 @@ def _open(rec, version, baseline, report, t):
     out = ["", "5. ASSUMPTIONS, RISKS AND OPEN QUESTIONS", "Assumptions approved with this plan:"]
     assumed = [a for a in list(version.get("assumptions") or []) + list(baseline.get("assumptions") or []) if str(a).strip()]
     out += [quote(t.exact(a, "An assumption")) for a in dict.fromkeys(assumed)] or ["None recorded."]
+    derived = [a.get("text") for a in _rows(report.get("assumptions")) if a.get("source") == "derived" and a.get("text")]
+    if derived:
+        out += ["Derived from the plan's own mapping or dependencies, not stated for the step:"]
+        out += [quote(t.optional(a, "A derived link")) for a in derived]
     out += _section(version, "risks", t)
     out += ["", "Open gaps, by criterion:"]
     gaps = _rows(report["gaps"])

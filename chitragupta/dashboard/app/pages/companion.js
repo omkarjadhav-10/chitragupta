@@ -477,16 +477,40 @@ function Requirements({ d, jobs, act, busy, goTab, form, setForm, revoke, gen, s
 }
 
 // ------------------------------------------------------------------ plan versions, generation, editor, job status
+/** The draft of one saved version (or an empty one). `kept` holds what the fields don't show but the new version must
+ *  keep: decisions about open criteria, the link of a part to its full plan, and the assumptions. */
+export function draftOf(data) {
+  const p = data.plan;
+  return { open: true, dirty: false, revision: data.revision, baseline: data.baseline,
+    fields: p ? Object.assign({ text: p.text }, p.sections) : Object.fromEntries(['text'].concat(SECTIONS).map((k) => [k, ''])), steps: p ? p.steps : null,
+    kept: p ? Object.fromEntries(['dispositions', 'part', 'assumptions'].filter((k) => p[k]).map((k) => [k, p[k]])) : {} };
+}
+/** What saving a draft sends. */
+export function planOf(draft) {
+  const ids = ((draft.baseline || {}).criteria || []).map((c) => c.id);
+  const steps = draft.steps || [{ id: 'implementation', text: draft.fields.approach || 'Implement the plan', criteria: ids },
+    { id: 'verification', text: draft.fields.verification || 'Verify the criteria', kind: 'verification', depends_on: ['implementation'], criteria: ids }];
+  const kept = Object.assign({}, draft.kept || {});
+  if (kept.part && kept.part.needs) {  // a removed step needs nothing any more
+    const here = steps.map((s) => s.id);
+    kept.part = Object.assign({}, kept.part, { needs: Object.fromEntries(Object.entries(kept.part.needs).filter((x) => here.includes(x[0]))) });
+  }
+  return Object.assign({}, draft.fields, kept, { steps });
+}
+/** Changes to a draft's steps; every part of a step they don't name stays as it was saved. */
+export const editSteps = {
+  text: (steps, id, v) => steps.map((s) => (s.id === id ? Object.assign({}, s, { text: v }) : s)),
+  criterion: (steps, id, cid, on, all) => steps.map((s) => (s.id === id ? Object.assign({}, s, { criteria: all.filter((c) => (c === cid ? on : (s.criteria || []).includes(c))) }) : s)),
+  supporting: (steps, id, v) => steps.map((s) => { if (s.id !== id) return s; const x = Object.assign({}, s, { supporting: v }); if (!v.trim()) delete x.supporting; return x; }),
+  remove: (steps, id) => steps.filter((s) => s.id !== id).map((s) => ((s.depends_on || []).includes(id) ? Object.assign({}, s, { depends_on: s.depends_on.filter((x) => x !== id) }) : s)),
+};
 // The steps of the version being edited: their text, the criteria they serve and why a supporting step is needed. Every
 // other part of a step stays as it was saved. `refused` is the server's answer to the last save, shown where it applies.
 function StepEditor({ draft, change, refused }) {
   const all = (draft.baseline || {}).criteria || [], steps = draft.steps;
-  const set = (id, patch) => change(steps.map((s) => (s.id === id ? patch(Object.assign({}, s)) : s)));
-  const tick = (id, cid, on) => set(id, (s) => Object.assign(s, { criteria: all.map((c) => c.id).filter((c) => (c === cid ? on : (s.criteria || []).includes(c))) }));
-  const why = (id, v) => set(id, (s) => { if (v.trim()) s.supporting = v; else delete s.supporting; return s; });
   const remove = (id) => {
     const at = steps.findIndex((s) => s.id === id);
-    change(steps.filter((s) => s.id !== id).map((s) => ((s.depends_on || []).includes(id) ? Object.assign({}, s, { depends_on: s.depends_on.filter((x) => x !== id) }) : s)));
+    change(editSteps.remove(steps, id));
     const next = steps[at + 1] || steps[at - 1];  // keyboard focus goes to the neighbour, not to the top of the page
     setTimeout(() => { const el = document.getElementById(next ? 'cmp-step-' + next.id : 'cmp-steps-h'); if (el) el.focus(); }, 0);
   };
@@ -499,10 +523,10 @@ function StepEditor({ draft, change, refused }) {
       return html`<fieldset key=${s.id} class="cmp-crit"><legend>Step ${s.id} · ${s.kind || 'implementation'}</legend>
         ${(s.depends_on || []).length ? html`<p class="small muted">After: ${s.depends_on.join(', ')}</p>` : null}
         <${Field} id=${f} label=${'What step ' + s.id + ' does'}><textarea id=${f} rows="2" value=${s.text || ''} aria-invalid=${bad ? 'true' : null} aria-describedby=${bad ? 'cmp-steps-refused' : null}
-          onInput=${(e) => { const v = e.currentTarget.value; set(s.id, (x) => Object.assign(x, { text: v })); }} /></${Field}>
+          onInput=${(e) => change(editSteps.text(steps, s.id, e.currentTarget.value))} /></${Field}>
         ${all.map((c) => html`<label key=${c.id} class="cmp-check"><input type="checkbox" checked=${(s.criteria || []).includes(c.id)}
-          onChange=${(e) => tick(s.id, c.id, e.currentTarget.checked)} /><span>${critLabel(c.id)} ${c.text}${c.excluded ? ' (excluded)' : ''}</span></label>`)}
-        <${Field} id=${f + '-why'} label="Supporting: why the plan needs it"><input id=${f + '-why'} value=${s.supporting || ''} onInput=${(e) => why(s.id, e.currentTarget.value)} /></${Field}>
+          onChange=${(e) => change(editSteps.criterion(steps, s.id, c.id, e.currentTarget.checked, all.map((x) => x.id)))} /><span>${critLabel(c.id)} ${c.text}${c.excluded ? ' (excluded)' : ''}</span></label>`)}
+        <${Field} id=${f + '-why'} label="Supporting: why the plan needs it"><input id=${f + '-why'} value=${s.supporting || ''} onInput=${(e) => change(editSteps.supporting(steps, s.id, e.currentTarget.value))} /></${Field}>
         <button type="button" class="btn quiet" onClick=${() => remove(s.id)}>Remove step ${s.id}</button></fieldset>`;
     })}</div>`;
 }
@@ -534,26 +558,13 @@ function PlanTab({ d, jobs, rev, act, busy, draft, setDraft, revoke, gen, say, g
     try {
       const data = await api(url('editor', d.workflow, pid || ''));
       if (data.profile_generation !== gen.current) { revoke(); return; }
-      const p = data.plan;
-      setDraft({ open: true, dirty: false, revision: data.revision, baseline: data.baseline,
-        fields: p ? Object.assign({ text: p.text }, p.sections) : Object.fromEntries(['text'].concat(SECTIONS).map((k) => [k, ''])), steps: p ? p.steps : null,
-        // what the fields don't show but the new version must keep: decisions about open criteria, the link of a part to
-        // its full plan, and the approved assumptions
-        kept: p ? Object.fromEntries(['dispositions', 'part', 'assumptions'].filter((k) => p[k]).map((k) => [k, p[k]])) : {} });
+      setDraft(draftOf(data));
     } catch (e) { if (e.status === 403) revoke(); say(e.message); }
   }
   function field(k, v) { setDraft(Object.assign({}, draft, { dirty: true, fields: Object.assign({}, draft.fields, { [k]: v }) })); }
   async function save() {
-    const ids = ((draft.baseline || {}).criteria || []).map((c) => c.id);
-    const steps = draft.steps || [{ id: 'implementation', text: draft.fields.approach || 'Implement the plan', criteria: ids },
-      { id: 'verification', text: draft.fields.verification || 'Verify the criteria', kind: 'verification', depends_on: ['implementation'], criteria: ids }];
-    const kept = Object.assign({}, draft.kept || {});
-    if (kept.part && kept.part.needs) {  // a removed step needs nothing any more
-      const here = steps.map((s) => s.id);
-      kept.part = Object.assign({}, kept.part, { needs: Object.fromEntries(Object.entries(kept.part.needs).filter((x) => here.includes(x[0]))) });
-    }
     setRefused('');
-    const ok = await act('save_plan', { plan: Object.assign({}, draft.fields, kept, { steps }) }, draft.revision, setRefused);
+    const ok = await act('save_plan', { plan: planOf(draft) }, draft.revision, setRefused);
     if (ok) setDraft({ open: false, dirty: false });
   }
   const noPlan = !d.selected_plan;

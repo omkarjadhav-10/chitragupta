@@ -145,6 +145,24 @@ class Complete(HandoffBase):
         rec = execution.approve_continuation(rec["id"], rec["revision"], companion.resume(rec["id"])["id"], True, "s2")
         self.assertIn("Carry forward: setup, one", companion.packet(rec["id"]))
 
+    def test_a_step_to_check_again_is_not_listed_as_remaining(self):
+        rec = self.started(steps=copy.deepcopy(STEPS), n=2)
+        rec = self.observe(rec)
+        self.captured_test(rec, "t1")
+        rec = companion.checkpoint(rec["id"], rec["revision"])
+        rec = self.map(rec, evidence="test:t1", criteria=["ac1"], steps=["setup", "one"], coverage="complete")
+        rec = self.observe(rec, HEAD2)
+        rec = companion.pause(rec["id"], rec["revision"], "Moved on")
+        rec = execution.approve_continuation(rec["id"], rec["revision"], companion.resume(rec["id"])["id"], True, "s2")
+        text = companion.packet(rec["id"])
+        self.assertIn("Remaining: two\nRevalidate: setup, one\n", text)
+        self.assertIn("Step one (implementation) · in scope: check again, its evidence is out of date", text)
+
+    def test_links_a_draft_derived_keep_their_label(self):
+        rec = self.plan(steps=[step("one", "Add the filter", ["ac1"])], details={"derived": {"links": {"one": ["ac1"]}, "supporting": []}})
+        text = companion.packet(self.approve(rec)["id"])
+        self.assertIn("not stated for the step:\n| Step one is linked to ac1 because", text)
+
     def test_paths_and_other_tasks_stay_out(self):
         other = self.plan(key="ABC-1002", text="MARK-OTHER-TASK work")
         self.approve(other)
@@ -515,6 +533,12 @@ async function dashboard(job) {
   }
   return out;
 }
+/** The plan editor's own functions: what it would save after these edits. */
+async function edited(job) {
+  const draft = web.draftOf(job.data), all = job.data.baseline.criteria.map((c) => c.id);
+  for (const [how, ...args] of job.edits) draft.steps = web.editSteps[how](draft.steps, ...args, all);
+  return { state: 'edited', plan: web.planOf(draft) };
+}
 async function native(job) {
   mod.reset();
   mod.S.generation = job.generation;
@@ -543,7 +567,7 @@ send({ ready: true, points: web.codePoints('a' + String.fromCodePoint(0x1f600)) 
 for await (const line of createInterface({ input: process.stdin })) {
   const msg = JSON.parse(line);
   if (msg.rpc) { const done = waiting.get(msg.rpc); waiting.delete(msg.rpc); done(msg); }
-  else (msg.client === 'native' ? native : dashboard)(msg).then((done) => send({ done }), (e) => send({ done: { state: 'crashed', message: String(e.stack) } }));
+  else (msg.edits ? edited : msg.client === 'native' ? native : dashboard)(msg).then((done) => send({ done }), (e) => send({ done: { state: 'crashed', message: String(e.stack) } }));
 }
 """
 
@@ -802,6 +826,89 @@ class Clients(HandoffBase):
             self.again()
         self.assertGreater(tally.get("copied", 0), 10)
         self.assertGreater(tally.get("stopped", 0), 40)
+
+    def edit(self, rec, *edits):
+        """Save what the page's plan editor makes of these edits, through the dashboard's own read and write."""
+        data = companion_api.read("editor", rec["id"])
+        self.send({"data": data, "edits": edits})
+        plan = json.loads(self.node.stdout.readline())["done"]["plan"]
+        return companion_api.mutate({"action": "save_plan", "workflow": rec["id"], "revision": rec["revision"], "plan": plan})
+
+    def older(self, rec, name="blank", stage="planned"):
+        """`name`'s plan in the record as an earlier version saved it."""
+        plan = CASES[name]["plan"]
+
+        def change(r):
+            v = {"schema_version": 1, "text": plan["text"], "sections": {s: plan[s] for s in model.REQUIRED_SECTIONS},
+                 "steps": plan["steps"], "baseline": r["baseline"], "parent": None, "source": "developer", "assumptions": ["Kept"]}
+            v["id"] = "p_" + model.digest(v)
+            r["plans"][v["id"]] = v
+            r.update(selected_plan=v["id"], plan_order=[v["id"]], stage=stage)
+            if stage == "paused":
+                r.update(approved_plan=v["id"], resume_stage="in_development")
+        return self.store(rec, change)
+
+    def test_a_legacy_plan_with_a_blank_step_is_blocked_and_repaired_for_free(self):
+        case = CASES["blank"]
+        rec = companion.create("ABC-1001", self.repo, "https://jira.acme.test", case["criteria"], case["completeness"])
+        rec = self.older(rec)
+        with self.assertRaisesRegex(handoffpacket.Refusal, "Step one has no text"):
+            self.approve(rec)
+        code, out = self.edit(rec)  # saved without a change: refused with the step's name, nothing written
+        self.assertEqual(code, 400)
+        self.assertIn("Step one has no text", out["error"])
+        self.assertEqual(companion.get(rec["id"])["revision"], rec["revision"])
+        code, out = self.edit(rec, ["text", "one", "Add the filter"])
+        self.assertEqual(code, 200, out)
+        rec = self.approve(companion.get(rec["id"]))
+        self.assertIn("| Add the filter", companion.packet(rec["id"]))
+        self.assertEqual(rec["plans"][rec["approved_plan"]]["assumptions"], ["Kept"])
+        self.assertEqual((rec["jobs"], companion_api.read("jobs", rec["id"])["total"]), ({}, 0), "no model call")
+
+    def test_work_on_a_legacy_plan_with_a_blank_step_continues_after_a_repair(self):
+        case = CASES["blank"]
+        rec = companion.create("ABC-1001", self.repo, "https://jira.acme.test", case["criteria"], case["completeness"])
+        rec = self.older(rec, stage="paused")
+        with self.assertRaisesRegex(handoffpacket.Refusal, "Step one has no text"):
+            execution.approve_continuation(rec["id"], rec["revision"], companion.resume(rec["id"])["id"], True, "s1")
+        self.assertEqual(companion.get(rec["id"])["approvals"], [])
+        code, out = self.edit(rec, ["text", "one", "Add the filter"])
+        self.assertEqual(code, 200, out)
+        rec = companion.get(rec["id"])
+        rec = execution.approve_continuation(rec["id"], rec["revision"], companion.resume(rec["id"])["id"], True, "s1",
+                                             plan_id=rec["child_plan"])
+        self.assertIn("| Add the filter", companion.packet(rec["id"]))
+
+    def test_the_editor_links_supports_and_removes_steps(self):
+        rec = self.plan(steps=[step("a", "First"), step("b", "Second"), step("c", "Third", ["ac1"], ["a", "b"])])
+        with self.assertRaisesRegex(handoffpacket.Refusal, "Step a is linked to no criterion"):
+            self.approve(rec)
+        code, out = self.edit(rec, ["supporting", "a", "c needs it"], ["remove", "b"], ["criterion", "c", "ac2", True])
+        self.assertEqual(code, 200, out)
+        rec = companion.get(rec["id"])
+        self.assertEqual([(s["id"], s["criteria"], s["depends_on"], s.get("supporting")) for s in rec["plans"][rec["selected_plan"]]["steps"]],
+                         [("a", [], [], "c needs it"), ("c", ["ac1", "ac2"], ["a"], None)])
+        self.assertEqual(self.approve(rec)["stage"], "approved")
+
+    def test_editing_a_saved_part_keeps_its_link_and_decisions(self):
+        rec = self.full()
+        whole = rec["plans"][rec["selected_plan"]]
+        body = planquality.part_body(whole, rec["baselines"][rec["baseline"]], ["one", "two"])
+        body["dispositions"]["ac1"] = {"state": "deferred", "reason": "Checked in the last part"}
+        rec = companion.save_plan(rec["id"], rec["revision"], body)
+        part = rec["plans"][rec["selected_plan"]]
+        self.assertEqual(part["part"]["needs"], {"one": ["setup"]})
+        code, out = self.edit(rec, ["text", "two", "Store the choice per person"])
+        self.assertEqual(code, 200, out)
+        rec = companion.get(rec["id"])
+        new = rec["plans"][rec["selected_plan"]]
+        self.assertNotEqual(new["id"], part["id"])
+        self.assertEqual((new["part"], new["dispositions"], new["assumptions"]), (part["part"], part["dispositions"], part["assumptions"]))
+        code, out = self.edit(rec, ["remove", "one"])  # its own need goes with it
+        self.assertEqual(code, 200, out)
+        rec = companion.get(rec["id"])
+        self.assertEqual(rec["plans"][rec["selected_plan"]]["part"]["needs"], {})
+        self.assertIn("Later steps, outside this session: check", companion.packet(self.approve(rec)["id"]))
 
     def test_measure_one_page_and_many(self):
         report = {}
