@@ -299,3 +299,11 @@ Whatever `_read_timeline` or `Agent.day_events` comes to read from elsewhere mus
 `jirapost.ensure_range` stores entries, never a view; `_reviewed` passes `stored=False`, so a post never stands on one.
 `scripts/bench_worklog.py` checks its drafts against `EXPECTED` (update it only with a rule change) and measures two checkouts
 with `--against`. Tests: `tests/test_a11_worklog_performance.py`; the contract: [changes/A11.md](changes/A11.md).
+
+<!-- A13 --> `chitragupta/readiness.py` is the one answer to "what can you do now": the Setup page and Health (field `readiness` of
+`/api/status`), `setup ready`, `setup check` and the end of `doctor` all show its texts. It reads saved files only and starts, asks,
+queues and writes nothing, so it must never move behind `/api/setup`, which runs `doctor --fast`. `CODES` maps each reason code
+to its state (`available`, `unknown`, `disabled`, `blocked`), its meaning and its repair; add a code there. A setting or a stored
+sign-in is never proof that a connection works. `setup apply` leaves `.worklog/cache/setup-state.json` (how far it came, and whether
+you wanted the scheduled task). Anything new in `export_text` must be a code, a version or a time. Tests:
+`tests/test_a13_first_run.py` and `scripts/ui/first-use.js`; the contract: [changes/A13.md](changes/A13.md).

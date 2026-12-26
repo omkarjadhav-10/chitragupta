@@ -1442,6 +1442,7 @@ def _watch_paths(cfg):
     yield common.hp("daily", day[:4], day[5:7], day + ".md")
     from .. import plugin
     yield plugin.mcp_status_cache()
+    yield common.wl("cache", "setup-state.json")  # a setup that ended shows on the Setup page
     # the profile and progress pages: settings (identity, scope), suggestions, the evening Jira facts
     yield common.wl("config.json")
     yield common.wl("cache", "profile-candidates.json")
