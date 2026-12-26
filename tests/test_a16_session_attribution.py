@@ -756,6 +756,10 @@ class AC05Bounds(Captured):
         size, ix, rng = os.path.getsize(S.path()), S.Index.load(), random.Random(16)
         self.assertLessEqual(ix.count(), 2 * S.GROUP_ROWS)
         self.assertLess(size, 40_000)
+        root = S.place(self.shop)
+        for key, kept in ((A, [t for t, k in turns if k == A][-S.GROUP_ROWS]), (B, [t for t, k in turns if k == B][-S.GROUP_ROWS])):
+            self.assertTrue(ix.lost_after("s1", key, root, kept - 60), "older turns were dropped")
+            self.assertFalse(ix.lost_after("s1", key, root, kept - 1))
         opened, real, took, false_start, missed, incomplete = [], builtins.open, [], 0, 0, 0
 
         def watched(p, *a, **k):
