@@ -259,14 +259,95 @@ def part_body(version, baseline, select):
         lines += ["", "Needs from an earlier part"] + ["- %s needs %s" % (k, ", ".join(v)) for k, v in needs.items()]
     if after:
         lines += ["", "Left for later: " + ", ".join(after)]
-    lines += ["", "The approach, risks, tests and verification of the full plan apply."]
+    lines += ["", "The approach, risks, tests and verification of the full plan apply. Its own text stays in that plan."]
     return dict(version["sections"], text="\n".join(lines), steps=steps,
                 assumptions=list(version.get("assumptions") or []), dispositions=said,
                 part={"of": source, "before": list(known.get("before") or []) + before,
                       "remaining": after + list(known.get("remaining") or []), "needs": needs})
 
 
+# ---------------------------------------------------------------- two versions side by side
+
+def _plain(value):
+    return " ".join(str(value or "").split()).lower()
+
+
+def _listed(rows, section):
+    """{plain wording: wording} of a generated plan's list, else of the lines of its section."""
+    found = [" ".join(str(r).split()).lstrip("-* ")[:300] for r in rows or section.splitlines() if model.meaningful(r)]
+    return {_plain(r): r for r in found if not _plain(r).startswith("unknown:")}
+
+
+def _tests(version):
+    rows = [t.get("scenario") for t in (version.get("details") or {}).get("tests") or [] if isinstance(t, dict)]
+    return _listed(rows, version["sections"]["testing"])
+
+
+def _risks(version):
+    return _listed((version.get("details") or {}).get("risks"), version["sections"]["risks"])
+
+
+def _core(version):
+    """What a version asks for, without its wording of the whole text, its origin or its parent."""
+    return [[[s["id"], _plain(s["text"]), s.get("kind", "implementation"), sorted(s.get("criteria") or []),
+              sorted(s.get("depends_on") or []), _plain(s.get("supporting"))] for s in version["steps"]],
+            {k: _plain(v) for k, v in version["sections"].items()}, [_plain(a) for a in version.get("assumptions") or []],
+            version.get("dispositions") or {}, version.get("part")]
+
+
+def changes(old, new, old_baseline, new_baseline=None):
+    """What a new version adds, removes and leaves open against an earlier one: for a person who chooses. Pure.
+
+    `unhelpful` is an improvement without a change, or one that closes none of the open criterion gaps. No score takes
+    part. Lists are cut at 20 with their full count in `counts`."""
+    was, now = {s["id"]: s for s in old["steps"]}, {s["id"]: s for s in new["steps"]}
+    links = {c["id"]: c for c in criteria(old, old_baseline)}
+    mapping = [{"criterion": c["id"], "from": [links[c["id"]][k] for k in ("implementation", "verification")]
+                if c["id"] in links else None, "to": [c["implementation"], c["verification"]]}
+               for c in criteria(new, new_baseline or old_baseline)]
+    before, after = _tests(old), _tests(new)
+    check = lambda steps, other: [{"step": s["id"], "text": s["text"][:300], "criteria": s.get("criteria") or []}  # noqa: E731
+                                  for s in steps.values() if s.get("kind") == "verification" and
+                                  (other.get(s["id"]) or {}).get("kind") != "verification"]
+    known_risks = _risks(old)
+    open_ = [{(g["code"], g["criterion"]): g for g in criterion_gaps(v, b)}
+             for v, b in ((old, old_baseline), (new, new_baseline or old_baseline))]
+    lists = {
+        "mapping": [m for m in mapping if m["from"] != m["to"]],
+        "steps_added": [sid for sid in now if sid not in was], "steps_removed": [sid for sid in was if sid not in now],
+        "steps_changed": [sid for sid in now if sid in was and _core(dict(new, steps=[now[sid]]))[0]
+                          != _core(dict(old, steps=[was[sid]]))[0]],
+        "checks_added": check(now, was), "checks_removed": check(was, now),
+        "tests_added": [t for k, t in after.items() if k not in before],
+        "tests_removed": [t for k, t in before.items() if k not in after],
+        "risks_added": [r for k, r in _risks(new).items() if k not in known_risks],
+        "gaps_closed": [g["text"] for k, g in open_[0].items() if k not in open_[1]],
+        "gaps_new": [g["text"] for k, g in open_[1].items() if k not in open_[0]],
+        "gaps_unchanged": [g["text"] for k, g in open_[1].items() if k in open_[0]]}
+    same = _core(old) == _core(new) and (new.get("source") == "claude" or _plain(old["text"]) == _plain(new["text"]))
+    asked = {k for k, g in open_[0].items() if not g["disposition"]}  # a gap you explained is no reason to try again
+    repeated = bool(asked) and asked <= set(open_[1])
+    lost = len(lists["checks_removed"]) + len(lists["tests_removed"])
+    worse = {c for _, c in open_[1]} - {c for _, c in open_[0]}  # a criterion that was planned before
+    said = ["The improvement leaves the same gap open: %s" % next(open_[1][k]["text"] for k in open_[1] if k in asked)] if repeated else []
+    if lost:
+        said.append("It removes %d check%s or test%s of the earlier plan." % ((lost,) + (("", "") if lost == 1 else ("s", "s"))))
+    if worse:
+        said.append("It leaves open what was planned before: %s." % ", ".join(sorted(worse)))
+    return dict({k: v[:20] for k, v in lists.items()}, counts={k: len(v) for k, v in lists.items()}, no_change=same,
+                repeated_gaps=repeated, regression=bool(lost or worse), unhelpful=same or repeated,
+                summary="The improvement changes nothing." if same else " ".join(said))
+
+
 # ---------------------------------------------------------------- the C8 report
+
+def _derived(details):
+    """What was filled in from the generated plan's own mapping or dependencies, not stated for the step."""
+    found = details.get("derived") or {}
+    return ["Step %s is linked to %s because the plan's criterion mapping names it there." % (sid, ", ".join(cids))
+            for sid, cids in (found.get("links") or {}).items()] + [
+        "Step %s is marked supporting because a linked step depends on it." % sid for sid in found.get("supporting") or []]
+
 
 def _answer(version, baseline, state, errors, **more):
     ids = [v.get("id") if isinstance(v, dict) and isinstance(v.get("id"), str) else None for v in (version, baseline)]
@@ -348,7 +429,7 @@ def _judge(version, baseline, plans, select, max_bytes):
                     for s in steps if s.get("supporting") and not s.get("criteria")],
         assumptions=[{"text": a, "source": source} for source, rows in (
             ("plan", version.get("assumptions")), ("requirements", baseline.get("assumptions")),
-            ("missing information", details.get("missing"))) for a in rows or []],
+            ("missing information", details.get("missing")), ("derived", _derived(details))) for a in rows or []],
         omitted=omitted, part=part, parts=parts,
         deferred=deferred + (list(saved["remaining"]) if saved else []), split=dict(saved) if saved else None,
         requirements={"completeness": baseline["completeness"], "label": REQUIREMENTS[baseline["completeness"]],
