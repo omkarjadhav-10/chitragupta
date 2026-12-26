@@ -64,17 +64,19 @@ class Fixture(Base):
     def now(self, value):
         self._now = value
 
-    def build(self):
+    def build(self, handoffs=False):
+        """`handoffs`: also the two tasks of the plan repair and the several-page copy (companion_walk.py has its own)."""
         self.setUp()
         extra = {}
-        for name in ("repo-c", "repo-d", "repo-e", "repo-f", "repo-g", "repo-h", "repo-i"):
+        for name in ("repo-c", "repo-d", "repo-e", "repo-f", "repo-g") + (("repo-h", "repo-i") if handoffs else ()):
             extra[name] = os.path.realpath(os.path.join(common.home(), name))
             os.makedirs(extra[name])
         keys = {"ABC-1001": "Filter orders by status", "ABC-1002": "Export order history",
                 "ABC-1003": "Show a badge for the active filter", "ABC-1004": "Refund rounding fix",
                 "ABC-1005": "Paused: invoice totals", "ABC-1006": "Testing: shipping estimate",
-                "ABC-1007": "Open PR: order search", "ABC-1008": "Completed: cart cleanup",
-                "ABC-1009": "Earlier plan with a blank step", "ABC-1010": "Handoff of several pages"}
+                "ABC-1007": "Open PR: order search", "ABC-1008": "Completed: cart cleanup"}
+        if handoffs:
+            keys.update({"ABC-1009": "Earlier plan with a blank step", "ABC-1010": "Handoff of several pages"})
         repos = [self.repo, self.repo_b] + list(extra.values())
         self.cfg = {"profile": {"accounts": [{"provider": "jira", "instance": JIRA, "id": "dev-a"}], "repos": repos,
                                 "include_tickets": keys},
@@ -116,10 +118,11 @@ class Fixture(Base):
         rec = workflowstore.load(done["id"])
         rec.update(stage="completed", next_action="View completion evidence")  # fixture shortcut: a finished task
         workflowstore.save(rec, rec["revision"], lambda r: None)
-        self.earlier("ABC-1009", extra["repo-h"])
-        long = self.create("ABC-1010", extra["repo-i"])
-        companion.save_plan(long["id"], long["revision"], plan_body(text="Long line \u092e\U0001f469\n" * 2500, steps=[
-            {"id": "s%d" % i, "text": "Part %d " % i + "\u092e" * 1200, "criteria": ["ac1"]} for i in range(30)]))
+        if handoffs:
+            self.earlier("ABC-1009", extra["repo-h"])
+            long = self.create("ABC-1010", extra["repo-i"])
+            companion.save_plan(long["id"], long["revision"], plan_body(text="Long line \u092e\U0001f469\n" * 2500, steps=[
+                {"id": "s%d" % i, "text": "Part %d " % i + "\u092e" * 1200, "criteria": ["ac1"]} for i in range(30)]))
         return a
 
     def earlier(self, key, repo):
@@ -155,7 +158,7 @@ def main(argv):
     fx = Fixture()
     srv = None
     try:
-        fx.build()
+        fx.build(handoffs=True)
         fx.alerts50()
         FAIL_ONCE.add("ABC-1003")  # its first Generate times out once: the walk retries it explicitly
         cfg = common.load_config()
