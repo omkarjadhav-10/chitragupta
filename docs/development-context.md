@@ -299,3 +299,12 @@ Whatever `_read_timeline` or `Agent.day_events` comes to read from elsewhere mus
 `jirapost.ensure_range` stores entries, never a view; `_reviewed` passes `stored=False`, so a post never stands on one.
 `scripts/bench_worklog.py` checks its drafts against `EXPECTED` (update it only with a rule change) and measures two checkouts
 with `--against`. Tests: `tests/test_a11_worklog_performance.py`; the contract: [changes/A11.md](changes/A11.md).
+
+<!-- A14 --> Unreleased (plan quality): `workflowmodel.plan` refuses steps nobody can act on, for every writer; `step_problems` holds
+those rules once. `planquality.py` is pure (no I/O, clock or model) and is the only judge of a saved version: `report` (errors
+stop an approval, gaps never do, scores are no input), `split` / `part_body` (a group of steps is a suggestion until it is saved as a
+version that names its full plan) and `changes` (two versions). Never judge a version when it is loaded, listed or shown. What the parser
+adds to a generated plan is derived from that plan only and recorded in `details.derived`. New optional plan fields must stay absent when
+unused, because a plan's ID is the digest of its content. `companionjobs.improve_advice` decides whether another paid improvement
+may be suggested. Tests: `tests/test_a14_plan_quality.py`; the contract: [session-plans.md](session-plans.md),
+[changes/A14.md](changes/A14.md).
