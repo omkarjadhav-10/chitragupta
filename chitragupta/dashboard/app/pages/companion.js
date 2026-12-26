@@ -807,6 +807,9 @@ export async function copyHandoff({ read, write, gone, held = null, now = () => 
 }
 
 // ------------------------------------------------------------------ handoff: copy, outcome, association
+/** Only a session the server found to match is offered. A row without an answer is not a match: the server still decides
+ *  when you press the button, and refuses with its reason. */
+export const associable = (s) => s.result === 'matched' || s.result === undefined;
 let freshRead = 0;  // a read of its own: never the answer of a poll that was already on its way
 function HandoffTab({ d, ho, act, busy, say, revoke, gen, dr, form, setForm, dbKey, embedded, conflict, reload, goTab }) {
   const [shown, setShown] = useState(null);      // {text, digest}: what this press copied
@@ -887,7 +890,8 @@ function HandoffTab({ d, ho, act, busy, say, revoke, gen, dr, form, setForm, dbK
     </section>` : null}
     ${['approved', 'execution_ready'].includes(d.stage) ? html`<section class="sec" aria-labelledby="cmp-as-s" data-section="sessions"><h3 id="cmp-as-s">Associate captured session</h3>
       <p class="small">After you submit the copy and its activity is captured, link that session. This does not start or complete work.</p>
-      ${d.sessions.length ? html`<ul>${d.sessions.map((s) => html`<li key=${s.id}><button type="button" class="btn" disabled=${busy} onClick=${() => act('associate_execution', { session: s.id })}>Associate session ${s.id.slice(0, 8)}</button> <span class="muted small">${fmtTs(s.last_event)}</span></li>`)}</ul>` : html`<p class="small muted">No captured session for this repository yet.</p>`}
+      ${d.sessions.length ? html`<ul>${d.sessions.map((s) => html`<li key=${s.id}><button type="button" class="btn" disabled=${busy || !associable(s)} onClick=${() => act('associate_execution', { session: s.id })}>Associate session ${s.id.slice(0, 8)}</button>
+        <span class="muted small">${fmtTs(s.last_event)}${s.result === 'matched' ? '' : ' · ' + (s.result ? s.text : 'Checked against this approval when you associate it.')}</span></li>`)}</ul>` : html`<p class="small muted">No captured session for this repository yet.</p>`}
       ${d.stage === 'approved' ? html`<button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('review_again', {})}>Review approval again</button>` : null}
     </section>` : null}
     ${drafts}

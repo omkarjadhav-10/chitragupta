@@ -129,7 +129,8 @@ def mutate(body):
     except PermissionError as exc:
         return 403, {"error": str(exc), "revoke": True}
     except (ValueError, TypeError, KeyError) as exc:
-        return 400, {"error": str(exc)}
+        decision = getattr(exc, "decision", None)  # why a captured session can't start the attempt, for the surfaces
+        return 400, dict({"error": str(exc)}, **({"decision": decision} if isinstance(decision, dict) else {}))
     except (TimeoutError, OSError):
         return 503, {"error": "Not saved. Keep your draft and reload the checkpoint before retrying. Nothing was sent.",
                      "retain_draft": True}

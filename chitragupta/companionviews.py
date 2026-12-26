@@ -191,8 +191,8 @@ def _envelope(operation, cfg, privacy=False):
     moment = common.now()
     day, bounds, local = day_view(cfg, moment)
     return {"schema_version": SCHEMA, "operation": operation, "profile_id": pid, "profile_generation": gen,
-            "scope_generation": scope, "snapshot_id": "s_" + "0" * 24, "generated_at": _utc(moment), "generated_local": local, "day": day,
-            "day_bounds": bounds, "timezone": safe(tz, 60), "privacy": bool(privacy)}
+            "scope_generation": scope, "snapshot_id": "s_" + "0" * 24,  # counted by every size check; set by _finish
+            "generated_at": _utc(moment), "generated_local": local, "day": day, "day_bounds": bounds, "timezone": safe(tz, 60), "privacy": bool(privacy)}
 
 
 def _finish(out, shrink=()):

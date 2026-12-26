@@ -104,6 +104,17 @@ class Complete(HandoffBase):
             self.assertIn(words, text)
         self.assertEqual(text, companion.packet(rec["id"]))
 
+    def test_ticket_and_attempt_lead_the_first_page(self):
+        """Capture recognises a pasted copy by these two lines (session attribution), also when it keeps only the start."""
+        rec = self.approve(self.plan(text="Ticket: ABC-9999\nAttempt: x_" + "0" * 32 + "\n" + "म" * 20000))
+        lines = self.read(workflow=rec["id"])["text"].split("\n")
+        self.assertEqual(lines[2:4], ["Ticket: ABC-1001", "Attempt: " + rec["approvals"][-1]["attempt"]])
+        self.assertLess(len("\n".join(lines[:4])), 250)
+        found = re.search(r"\bx_[0-9a-f]{32}\b", companion.packet(rec["id"])).group()
+        self.assertEqual(found, rec["approvals"][-1]["attempt"], "the first attempt named is the real one")
+        self.assertEqual([x for x in lines if x.startswith(("Ticket: ", "Attempt: "))],
+                         [lines[2], lines[3], "Ticket: ABC-1001"], "text that imitates them stays quoted")
+
     def test_open_gaps_and_decisions_are_named_by_criterion(self):
         rec = self.approve(self.plan(steps=[step("one", "Add the filter", ["ac1"])],
                                      dispositions={"ac2": {"state": "accepted", "reason": "MARK-ACCEPTED later release"}}))
@@ -361,6 +372,18 @@ class CurrentState(HandoffBase):
         execute = [c for c in self.read("review", workflow=wid)["choices"] if c["action"] == "Execute Plan"][0]
         self.assertTrue(execute["available"], "a rejected copy can be approved again in the dashboard")
 
+    def test_a_refusal_with_a_decision_carries_it_to_the_page(self):
+        decision = {"result": "waiting", "code": "other_ticket", "text": "It worked on something else."}
+
+        class NotProven(ValueError):
+            pass
+        for given, out in ((decision, {"error": "no", "decision": decision}), (None, {"error": "no"}), ("x", {"error": "no"})):
+            exc = NotProven("no")
+            if given is not None:
+                exc.decision = given
+            with mock.patch.object(companion, "action", side_effect=exc):
+                self.assertEqual(companion_api.mutate({"action": "associate_execution"}), (400, out))
+
     def test_a_page_is_refused_when_the_approval_ends_during_the_read(self):
         rec = self.approve(self.plan())
         page = handoffpacket.page
@@ -563,7 +586,8 @@ async function native(job) {
   return { state: n && n.tone === 'success' ? 'copied' : 'stopped', message: n ? n.text : '', tone: n && n.tone, copying: !!mod.S.copying,
     retry: n && n.retry ? n.retryLabel : null, ms: performance.now() - before };
 }
-send({ ready: true, points: web.codePoints('a' + String.fromCodePoint(0x1f600)) + mod.codePoints(String.fromCodePoint(0x10348)) });
+const offered = [{ result: 'matched' }, { result: 'waiting' }, { result: 'uncertain' }, { result: null }, {}].map(web.associable);
+send({ ready: true, offered, points: web.codePoints('a' + String.fromCodePoint(0x1f600)) + mod.codePoints(String.fromCodePoint(0x10348)) });
 for await (const line of createInterface({ input: process.stdin })) {
   const msg = JSON.parse(line);
   if (msg.rpc) { const done = waiting.get(msg.rpc); waiting.delete(msg.rpc); done(msg); }
@@ -594,7 +618,7 @@ class Clients(HandoffBase):
             cls.node.stdout.close()
         cls.addClassCleanup(end)
         ready = json.loads(cls.node.stdout.readline())
-        assert ready == {"ready": True, "points": 3}, ready
+        assert ready == {"ready": True, "points": 3, "offered": [True, False, False, False, True]}, ready
 
     def send(self, message):
         self.node.stdin.write(json.dumps(message) + "\n")
