@@ -54,6 +54,11 @@ def last_call(purpose):
     return _LAST.get(purpose, (0, 0, 0.0))
 
 
+def forget(purpose):
+    """Before a call: whatever last_call() says afterwards is about that call."""
+    _LAST.pop(purpose, None)
+
+
 def drain(health, cfg=None):
     """Move the noted calls into `health`."""
     while _PENDING:
@@ -194,6 +199,18 @@ def call_ceiling(cfg, purpose):
     if v > daily_usd(cfg):
         return None, "Paid action off: %s ($%.2f) is above the daily cap" % (key, v)
     return v, ""
+
+
+def estimate(cfg, purpose):
+    """What one more paid call may take, for the screen that offers it. A read: nothing is reserved. The price is not
+    known before the call ends, so only the reservation is promised."""
+    usd, why = call_ceiling(cfg, purpose)
+    left = round(max(0.0, daily_usd(cfg) - other_spend(cfg) - _committed(_ledger()["entries"], _today(cfg))), 4)
+    fits = usd is not None and usd <= left + 1e-9
+    if usd is not None:
+        why = "Reserves $%.2f of the $%.2f left today. The real price is known only after the call." % (usd, left) if fits \
+            else "Needs a reservation of $%.2f; $%.2f is left today (budget.model_daily_usd)." % (usd, left)
+    return {"reserve_usd": usd, "left_usd": left, "fits": fits, "price": "unknown until the call ends", "text": why}
 
 
 def jev_caps(cfg):
@@ -340,6 +357,6 @@ def companion_summary(cfg):
             "remaining": round(max(0.0, cap - other - committed), 4), "by_purpose": rows,
             "jev": {"daily": daily, "per_task": per_task, "used": _committed(entries, day, "jev"),
                     "call_ceiling": jcall, "reason": jwhy},
-            "plan_call_ceiling": plan, "plan_reason": why,
+            "plan_call_ceiling": plan, "plan_reason": why, "improve_estimate": estimate(cfg, "companion_improve"),
             "gemini": {"used": _committed(entries, day, "gemini"), "call_ceiling": gcall, "reason": gwhy},
             "unknown": sorted(k for k, e in entries.items() if e.get("state") == "unknown")}
