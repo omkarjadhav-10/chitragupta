@@ -17,6 +17,8 @@ STAGES = {"new", "planning", "planned", "review_incomplete", "plan_reviewed", "a
 ACTIVE = {"in_development", "awaiting_verification", "pr_review"}
 COVERAGE = {"Covered": 1.0, "Partial": 0.5, "Missing": 0.0, "Unverified": 0.0}
 ID = re.compile(r"^[a-z][a-z0-9_-]{0,79}$")
+# Why a plan leaves a criterion open: a later part has it, an earlier part had it, or the developer accepts the gap.
+DISPOSITIONS = ("deferred", "earlier", "accepted")
 REQUIRED_SECTIONS = ("approach", "components", "database", "risks", "testing", "verification")
 # STATE-01, row by row: (from, trigger, to). Only `new` enters planning, so its failure/cancel returns to `new`.
 # Overlays never replace a stage; Resume Task and cancel are not transitions.
@@ -151,36 +153,171 @@ def baseline(criteria, completeness="partial", source_revision="", assumptions=N
     return out
 
 
+class PlanRefused(ValueError):
+    """A plan nobody could act on. `problems` names each bad step with its repair (step_problems rows)."""
+
+    def __init__(self, problems):
+        self.problems = problems
+        super().__init__("Plan not saved. " + " ".join(p["text"] + " " + p["repair"] for p in problems[:5]) +
+                         (" (and %d more)" % (len(problems) - 5) if len(problems) > 5 else ""))
+
+
+def meaningful(value):
+    """Displayable words: at least one letter or digit. Spaces, invisible characters or a dash alone say nothing."""
+    return isinstance(value, str) and any(ch.isalnum() for ch in value)
+
+
+def shown(value):
+    """An ID as a message may show it: short, and without anything but ID characters."""
+    return re.sub(r"[^\w.-]", "?", str(value))[:40]
+
+
+def ancestors(steps):
+    """{step: every step it depends on, directly or not}, for known steps only. A cycle ends the walk."""
+    direct = {s["id"]: [d for d in s.get("depends_on") or [] if isinstance(d, str)] for s in steps}
+    out = {}
+    for sid in direct:
+        seen, stack = set(), list(direct[sid])
+        while stack:
+            dep = stack.pop()
+            if dep in direct and dep not in seen:
+                seen.add(dep)
+                stack += direct[dep]
+        out[sid] = seen
+    return out
+
+
+def step_problems(steps, requirements, part=None):
+    """Why nobody could act on these steps: [{"code", "step", "criterion", "text", "repair"}], in step order. Pure.
+
+    plan() refuses every code except `unlinked_step`: such a plan may be saved as a draft, but planquality.report
+    blocks its approval. A baseline without an applicable criterion has nothing a step could link to. In a saved part a
+    supporting step may serve the steps that remain."""
+    known = {c["id"] for c in requirements["criteria"]}
+    linkable = any(not c["excluded"] for c in requirements["criteria"])
+    place, rows = {}, []
+    for i, step in enumerate(steps):
+        place.setdefault(step["id"], i)
+    above = ancestors(steps)
+    linked = {s["id"] for s in steps if any(isinstance(c, str) and c in known for c in s.get("criteria") or [])}
+    needed = {sid for other in linked for sid in above[other]}
+
+    def add(code, step, text, repair, criterion=None):
+        rows.append({"code": code, "step": step, "criterion": criterion, "text": "Step %s %s." % (shown(step), text),
+                     "repair": repair})
+    for i, step in enumerate(steps):
+        sid = step["id"]
+        if place[sid] != i:
+            add("duplicate_step", sid, "appears twice", "Give each step its own ID.")
+        if not meaningful(step.get("text")):
+            add("blank_step", sid, "has no text", "Say what to do in it, or remove it.")
+        for dep in step.get("depends_on") or []:
+            if not isinstance(dep, str) or dep not in place:
+                add("unknown_dependency", sid, "depends on %s, which is not a step of this plan" % shown(dep),
+                    "Name an earlier step, or remove the dependency.")
+            elif dep == sid:
+                add("dependency_cycle", sid, "depends on itself", "Remove that dependency.")
+            elif sid in above[dep]:
+                add("dependency_cycle", sid, "depends on %s, which waits for %s" % (shown(dep), shown(sid)),
+                    "Remove one of the two dependencies.")
+            elif place[dep] > i:
+                add("later_dependency", sid, "depends on %s, which comes later" % shown(dep),
+                    "Move %s before %s." % (shown(dep), shown(sid)))
+        for cid in step.get("criteria") or []:
+            if not isinstance(cid, str) or cid not in known:
+                add("unknown_criterion", sid, "names %s, which is not a confirmed criterion" % shown(cid),
+                    "Link a criterion of the current requirements, or remove the link.",
+                    cid if isinstance(cid, str) else None)
+        reason = step.get("supporting")
+        if reason is not None and not meaningful(reason):
+            add("supporting_no_reason", sid, "is marked supporting without a reason",
+                "Say why the plan needs it, or remove the mark.")
+        elif linkable and sid not in linked:
+            if reason is None:
+                add("unlinked_step", sid, "is linked to no criterion",
+                    "Link the criterion it serves, mark it supporting with a reason, or remove it.")
+            elif sid not in needed and not (part or {}).get("remaining"):
+                add("supporting_no_path", sid, "is marked supporting, but no step linked to a criterion depends on it",
+                    "Add it to the dependencies of the step that needs it, or link a criterion.")
+    return rows
+
+
+def _dispositions(value, criteria):
+    """{criterion: {"state", "reason"}}: what the developer decided about a criterion this plan leaves open."""
+    if not isinstance(value, dict) or not all(isinstance(row, dict) for row in value.values()):
+        raise ValueError("dispositions must map a criterion ID to its state and reason")
+    out = {}
+    for cid, row in value.items():
+        if cid not in criteria:
+            raise ValueError("a disposition names %s, which is not a confirmed criterion" % shown(cid))
+        if row.get("state") not in DISPOSITIONS:
+            raise ValueError("the disposition of %s must be one of: %s" % (cid, ", ".join(DISPOSITIONS)))
+        if not meaningful(row.get("reason")):
+            raise ValueError("say why %s stays open in this plan" % cid)
+        out[cid] = {"state": row["state"], "reason": text(row["reason"], 1000)}
+    return out
+
+
+def _part(value, steps):
+    """The rest of a split plan: {"of": plan, "before": [ids], "remaining": [ids], "needs": {step: [ids]}}."""
+    if not isinstance(value, dict) or not re.fullmatch(r"p_[a-f0-9]{64}", str(value.get("of") or "")):
+        raise ValueError("a part must name the saved plan it was taken from")
+    out = {"of": value["of"]}
+    for key in ("before", "remaining"):
+        ids = value.get(key) or []
+        if not isinstance(ids, list) or len(ids) > 200:
+            raise ValueError("a part must list its earlier and its remaining steps")
+        out[key] = [identifier(sid) for sid in ids]
+    own, others = {s["id"] for s in steps}, out["before"] + out["remaining"]
+    if len(set(others)) != len(others) or own & set(others):
+        raise ValueError("a step belongs to one part only")
+    needs = value.get("needs") or {}
+    if not isinstance(needs, dict) or not all(sid in own and isinstance(deps, list) and deps
+                                              and all(d in out["before"] for d in deps)
+                                              for sid, deps in needs.items()):
+        raise ValueError("a part may only need steps of an earlier part")
+    out["needs"] = {sid: list(deps) for sid, deps in needs.items()}
+    return out
+
+
 def plan(body, requirements, parent=None, source="developer"):
+    """One immutable plan version. Every writer comes through here, so a blank step, a bad dependency or an unknown
+    criterion is refused for a manual and for a generated plan alike. Saved versions are never validated again."""
     if source not in {"developer", "claude"} or not isinstance(body, dict):
         raise ValueError("invalid plan source/body")
     sections = {s: text(body.get(s), 8000) for s in REQUIRED_SECTIONS}
     if any(not value.strip() for value in sections.values()):
         raise ValueError("all plan sections required; record unknown/not applicable explicitly")
-    steps, seen = [], set()
-    criteria = {c["id"] for c in requirements["criteria"]}
     raw = body.get("steps")
     if not isinstance(raw, list) or not 1 <= len(raw) <= 200:
         raise ValueError("plan needs 1 to 200 structured steps")
-    for step in raw:
-        sid = identifier(step.get("id"))
-        deps = step.get("depends_on", [])
-        maps = step.get("criteria", [])
-        if sid in seen or not isinstance(deps, list) or not set(deps).issubset(seen):
-            raise ValueError("steps must have unique IDs in dependency order")
-        if not isinstance(maps, list) or not set(maps).issubset(criteria):
-            raise ValueError("step refers to unknown requirements")
+    steps = []
+    for number, step in enumerate(raw, 1):
+        if not isinstance(step, dict) or not isinstance(step.get("id"), str) or not ID.fullmatch(step["id"]):
+            raise ValueError("step %d needs an ID that starts with a letter: lowercase letters, digits, - or _" % number)
+        deps, maps = step.get("depends_on", []), step.get("criteria", [])
+        if not isinstance(deps, list) or not isinstance(maps, list):
+            raise ValueError("step %s: dependencies and criteria must be lists" % step["id"])
         kind = step.get("kind", "implementation")
-        if kind not in {"implementation", "verification"}:
-            raise ValueError("invalid step kind")
-        steps.append({"id": sid, "text": text(step.get("text"), 4000), "kind": kind,
-                      "criteria": maps, "depends_on": deps})
-        seen.add(sid)
+        if kind not in ("implementation", "verification"):
+            raise ValueError("step %s: the kind must be implementation or verification" % step["id"])
+        wording = "" if step.get("text") is None else step["text"]
+        steps.append({"id": step["id"], "text": text(wording, 4000), "kind": kind, "criteria": maps, "depends_on": deps})
+        if step.get("supporting") is not None:  # optional: absent fields keep the identity of earlier plans
+            steps[-1]["supporting"] = text(step["supporting"], 1000)
+    part = _part(body["part"], steps) if body.get("part") else None
+    problems = [p for p in step_problems(steps, requirements, part) if p["code"] != "unlinked_step"]
+    if problems:
+        raise PlanRefused(problems)
     out = {"schema_version": SCHEMA, "text": text(body.get("text"), 64000), "sections": sections,
            "steps": steps, "baseline": requirements["id"], "parent": parent, "source": source,
            "assumptions": [text(s, 2000) for s in body.get("assumptions", [])]}
     if body.get("details") is not None:  # structured files/tests/mapping/unknowns of a generated plan
         out["details"] = bounded(body["details"], 65536)
+    if body.get("dispositions"):
+        out["dispositions"] = _dispositions(body["dispositions"], {c["id"] for c in requirements["criteria"]})
+    if part:
+        out["part"] = part
     if not out["text"].strip():
         raise ValueError("empty plan")
     out["id"] = "p_" + digest(out)
