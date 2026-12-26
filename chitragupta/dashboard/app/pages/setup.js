@@ -31,17 +31,18 @@ function NextStep({ r }) {
     <p class="cont-why">${n.reason}</p>
     ${n.effect ? html`<p class="cont-why">${n.effect}</p>` : null}
     ${n.guide.length ? html`<ol aria-label="Your first recorded session">${n.guide.map((g) => html`<li key=${g}>${g}</li>`)}</ol>` : null}
-    <div class="cont-go"><${Repair} r=${n} primary /></div>
+    <div class="cont-go" style="--ok: var(--on-accent)"><${Repair} r=${n} primary /></div>
   </section>`;
 }
 
-function Row({ c }) {
+function Row({ c, repair = true }) {
   return html`<li key=${c.id} data-cap=${c.id} data-state=${c.state}>
     <p style=${{ margin: '12px 0 4px' }}><strong>${c.label}</strong> <${CapStatus} c=${c} /></p>
     <p class="small muted" style=${{ margin: '0 0 6px' }}>${c.reason}${c.state !== 'available' && c.effect ? ' ' + c.effect : ''}</p>
-    ${c.state !== 'available' && c.repair ? html`<div class="btnline" style=${{ alignItems: 'center' }}><${Repair} r=${c.repair} about=${c.label} /></div>` : null}</li>`;
+    ${repair && c.state !== 'available' && c.repair ? html`<div class="btnline" style=${{ alignItems: 'center' }}><${Repair} r=${c.repair} about=${c.label} /></div>` : null}</li>`;
 }
-const Rows = ({ list }) => html`<ul class="checklist">${list.map((c) => html`<${Row} key=${c.id} c=${c} />`)}</ul>`;
+// `next`: the capability whose repair is the next step already.
+const Rows = ({ list, next }) => html`<ul class="checklist">${list.map((c) => html`<${Row} key=${c.id} c=${c} repair=${c.id !== next} />`)}</ul>`;
 
 function SavedTask({ t }) {
   return html`<section class="sec" aria-labelledby="task-h"><h2 id="task-h">Saved task</h2>
@@ -89,7 +90,7 @@ export function SetupPage() {
         ${r.task && r.next.code !== 'task' ? html`<${SavedTask} t=${r.task} />` : null}
         ${r.task && r.task.more ? html`<p class="small"><a href="#/tickets">Your other tickets (${r.task.more})</a></p>` : null}
         <section class="sec" aria-labelledby="local-h"><h2 id="local-h">On this machine</h2>
-          <${Rows} list=${by((c) => c.id === 'capture' || c.id === 'read')} />
+          <${Rows} list=${by((c) => c.id === 'capture' || c.id === 'read')} next=${r.next.capability} />
           ${r.after ? html`<p class="small" style=${{ marginTop: '12px' }}>${r.after}</p>` : null}</section>
         ${repairs.length ? html`<section class="sec" aria-labelledby="repair-h"><h2 id="repair-h">Needs a repair</h2><${Rows} list=${repairs} /></section>` : null}
         <${Reveal} label="Optional connections" hint="Local work doesn’t need them"><${Rows} list=${optional} /></${Reveal}>

@@ -64,14 +64,15 @@ def ticket(key, now, account=ME, title="Keep the filter after a page change", mi
 
 def runtime(user, version=None, build=None):
     """An installed copy with only the files the comparison by metadata looks at."""
-    from chitragupta import __version__
+    from chitragupta import __version__, common, runtime as rt
     version = version or __version__
     root = os.path.join(user, "runtime")
     put(os.path.join(root, "run.py"), "# launcher\n")
     put(os.path.join(root, version, "chitragupta", "__init__.py"), '__version__ = "%s"\n' % version)
     if build:
         put(os.path.join(root, version, "in-use"), "")
-        put(os.path.join(root, version, "build.json"), {"generation": "", "build_id": build, "source": "x", "components": {}})
+        put(os.path.join(root, version, "build.json"), {"generation": "", "build_id": build, "components": {},
+                                                                "source": rt._source_id(common.PACKAGE_DIR)})
     put(os.path.join(root, "current"), version + "\n")
 
 
@@ -430,7 +431,7 @@ class Repairs(Home):
             r = self.state(name)
             copy = self.cap(r, "runtime")
             self.assertEqual((copy["state"], copy["repair"]["run"]), ("blocked", "/cg:setup"))
-            self.assertIn(copy["code"], (code, "runtime_conflict"))
+            self.assertEqual(copy["code"], code)
             self.assertEqual(self.cap(r, "capture")["state"], "available")
             self.assertEqual((r["ready"], r["next"]["code"]), (True, "task"), "it doesn't stand in the way of work")
 
