@@ -240,11 +240,18 @@ a comment (`/cg:worklog edit <day> <KEY> --comment "…"`) before it can be post
 Jira. A comment you edit stays through rebuilds; when the measured content changes the hash changes, so you review it
 again.
 
-**Cost.** A build reads the Jira record, the PR ledgers and branch tracking's records once (`JiraWorklog._attr_inputs`)
-and reuses them while the files are unchanged, so a hundred Development Completed intervals don't read the ledgers a
-hundred times. Previews and rebuilds make no Jira, Git-host or model call. `scripts/bench_worklog.py` measures the draft
-path on a synthetic 14-day home (cold, warm, unchanged and one-change runs, with read and call counts), before and after
-a change.
+**Cost.** A build, or a whole range, reads the Jira record, the PR ledgers and branch tracking's records once
+(`JiraWorklog.snapshot`), so a hundred Development Completed intervals don't read the ledgers a hundred times and every day
+of a range is decided on the same evidence. Previews and rebuilds make no Jira, Git-host or model call.
+
+`/cg:worklog` also keeps what it read from a day's raw events (the measured turns and the checkouts, no prompt text) in
+`.worklog/cache/worklog-days/`, and uses it while that day's events, your settings and the version are the same, compared
+by content. Everything decided from it (tickets, pull requests, picks, descriptions, what is in Jira) is worked out again
+each time, and a post doesn't use it at all. A damaged entry is ignored. You can delete the folder at any time: the next
+`/cg:worklog` only takes a little longer. Details: [A11](changes/A11.md).
+
+`scripts/bench_worklog.py` measures the draft path on a synthetic 14-day home, with either pull request rule, and compares two
+checkouts with `--against`.
 
 ## Posting reviewed worklogs to Jira
 

@@ -290,3 +290,12 @@ shows nothing. The dashboard only reads (`view`) and writes requests (`planner-a
 with `mcpjobs.jira_card(..., verify=)`, which refuses it before anything is saved, then uses `KBJobs.apply_card`. The list
 and the requests are never worklog or PR evidence. Tests: `tests/test_a10_home_sync.py`; the contract:
 [changes/A10.md](changes/A10.md).
+
+<!-- A11 --> Unreleased (worklog speed): `JiraWorklog.snapshot` is one request on one set of inputs: calendar, evidence and
+folder listings are read once in it, and `_decided` shares what a day makes of one folder's carried selection. Nothing decided
+outlives it. `worklogcache.py` stores a day's timeline (`_read_timeline`: turns and checkouts, before any ticket, evidence or
+calendar decision), used only when its raw files, the configuration, home, clock and reading code are the same by content.
+Whatever `_read_timeline` or `Agent.day_events` comes to read from elsewhere must join `worklogcache.key` or `load`. Only
+`jirapost.ensure_range` stores entries, never a view; `_reviewed` passes `stored=False`, so a post never stands on one.
+`scripts/bench_worklog.py` checks its drafts against `EXPECTED` (update it only with a rule change) and measures two checkouts
+with `--against`. Tests: `tests/test_a11_worklog_performance.py`; the contract: [changes/A11.md](changes/A11.md).
