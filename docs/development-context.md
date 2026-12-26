@@ -299,3 +299,12 @@ Whatever `_read_timeline` or `Agent.day_events` comes to read from elsewhere mus
 `jirapost.ensure_range` stores entries, never a view; `_reviewed` passes `stored=False`, so a post never stands on one.
 `scripts/bench_worklog.py` checks its drafts against `EXPECTED` (update it only with a rule change) and measures two checkouts
 with `--against`. Tests: `tests/test_a11_worklog_performance.py`; the contract: [changes/A11.md](changes/A11.md).
+
+<!-- A15 --> Unreleased (handoff integrity): `handoffpacket.py` (pure) builds the one text an approval covers. `new_intent` stores its
+digest as `approvals[].packet`, for a first approval and a continuation; `companion.approved_text` rebuilds and compares it for
+every read, so the snapshot's action, the detail, the copy and `record_dispatch` agree on whether an approval holds. It asks
+`planquality.report` each time: an error, an exception, an unknown version or a foreign answer blocks. Pages are cut by the
+encoded envelope (`handoffpacket.page`), positions count code points, and `_envelope` carries a placeholder `snapshot_id` so every
+size check sees the final size. Both clients (`copyHandoff` in `pages/companion.js` and in the mod's `session.js`) follow the same
+steps; change them together. Raise `handoffpacket.VERSION` with the format. Tests: `tests/test_a15_approved_handoff.py`; the contract:
+[handoff-integrity.md](handoff-integrity.md) and [changes/A15.md](changes/A15.md).

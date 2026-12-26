@@ -1251,7 +1251,7 @@ def review(args):
         exec_reason = "Repository unavailable; resolve its location first"
     elif blocking:
         exec_reason = "Resolve first: " + safe(blocking[0]["reason"], 200)
-    covers = _covered(rec, sel) if plan else None
+    covers = _covered(rec, sel) if plan and rec["stage"] not in model.ACTIVE | {"paused", "completed"} else None
     if covers and not exec_reason and covers["state"] != "complete":
         exec_reason = covers["reason"]
     execute = {"action": "Execute Plan", "available": not exec_reason, "reason": exec_reason}
