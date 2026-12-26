@@ -13,14 +13,15 @@ import datetime as dt
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 from tests.support import write_config  # noqa: E402
-from tests.test_companion_state import Base, JIRA  # noqa: E402
-from chitragupta import common, companion, companionjobs, store, workflowstore  # noqa: E402
+from tests.test_companion_state import Base, JIRA, plan_body  # noqa: E402
+from chitragupta import common, companion, companionjobs, store, workflowmodel as model, workflowstore  # noqa: E402
 from chitragupta.dashboard import server  # noqa: E402
 
 CALLS = []
@@ -49,19 +50,31 @@ def stub_caller(prompt, text, cfg, timeout=None):
 
 
 class Fixture(Base):
+    later = os.path.join(tempfile.gettempdir(), "cg-ui-later-%d" % os.getpid())
+
     def runTest(self):  # instantiated directly, never collected
         pass
+
+    @property
+    def now(self):
+        """The frozen clock; six minutes later while the browser check keeps the file `later` (an expired approval)."""
+        return self._now + dt.timedelta(minutes=6 if os.path.exists(self.later) else 0)
+
+    @now.setter
+    def now(self, value):
+        self._now = value
 
     def build(self):
         self.setUp()
         extra = {}
-        for name in ("repo-c", "repo-d", "repo-e", "repo-f", "repo-g"):
+        for name in ("repo-c", "repo-d", "repo-e", "repo-f", "repo-g", "repo-h", "repo-i"):
             extra[name] = os.path.realpath(os.path.join(common.home(), name))
             os.makedirs(extra[name])
         keys = {"ABC-1001": "Filter orders by status", "ABC-1002": "Export order history",
                 "ABC-1003": "Show a badge for the active filter", "ABC-1004": "Refund rounding fix",
                 "ABC-1005": "Paused: invoice totals", "ABC-1006": "Testing: shipping estimate",
-                "ABC-1007": "Open PR: order search", "ABC-1008": "Completed: cart cleanup"}
+                "ABC-1007": "Open PR: order search", "ABC-1008": "Completed: cart cleanup",
+                "ABC-1009": "Earlier plan with a blank step", "ABC-1010": "Handoff of several pages"}
         repos = [self.repo, self.repo_b] + list(extra.values())
         self.cfg = {"profile": {"accounts": [{"provider": "jira", "instance": JIRA, "id": "dev-a"}], "repos": repos,
                                 "include_tickets": keys},
@@ -103,7 +116,28 @@ class Fixture(Base):
         rec = workflowstore.load(done["id"])
         rec.update(stage="completed", next_action="View completion evidence")  # fixture shortcut: a finished task
         workflowstore.save(rec, rec["revision"], lambda r: None)
+        self.earlier("ABC-1009", extra["repo-h"])
+        long = self.create("ABC-1010", extra["repo-i"])
+        companion.save_plan(long["id"], long["revision"], plan_body(text="Long line \u092e\U0001f469\n" * 2500, steps=[
+            {"id": "s%d" % i, "text": "Part %d " % i + "\u092e" * 1200, "criteria": ["ac1"]} for i in range(30)]))
         return a
+
+    def earlier(self, key, repo):
+        """A plan as an earlier version saved it: one step without text and without a criterion, one unlinked step."""
+        rec = self.create(key, repo, n=2)
+        steps = [{"id": "prepare", "text": "  ", "kind": "implementation", "criteria": [], "depends_on": []},
+                 {"id": "tidy", "text": "Tidy the module", "kind": "implementation", "criteria": [], "depends_on": ["prepare"]},
+                 {"id": "build", "text": "Build the filter", "kind": "implementation", "criteria": ["ac1"], "depends_on": ["prepare"]},
+                 {"id": "check", "text": "Check it", "kind": "verification", "criteria": ["ac1", "ac2"], "depends_on": ["build"]}]
+        body = plan_body()
+        plan = {"schema_version": 1, "text": body["text"], "sections": {s: body[s] for s in model.REQUIRED_SECTIONS},
+                "steps": steps, "baseline": rec["baseline"], "parent": None, "source": "developer",
+                "assumptions": ["One warehouse only"]}
+        plan["id"] = "p_" + model.digest(plan)
+        rec = workflowstore.load(rec["id"])
+        rec["plans"][plan["id"]] = plan
+        rec.update(selected_plan=plan["id"], plan_order=[plan["id"]], stage="planned")
+        workflowstore.save(rec, rec["revision"], lambda r: None)
 
     def alerts50(self):
         """Updates paging: 46 more branch alerts (23 on ABC-1002, 23 on ABC-1006), so the profile has exactly 50
@@ -132,7 +166,7 @@ def main(argv):
         patch.start()
         fx.addCleanup(patch.stop)
         srv, _thread = server.start_in_thread(0)
-        env = dict(os.environ)
+        env = dict(os.environ, CG_UI_LATER=Fixture.later)
         args = ["node", os.path.join(ROOT, "scripts", "ui", "companion-check.js"), "http://127.0.0.1:%d/" % srv.port,
                 shots]
         code = subprocess.call(args, cwd=os.path.join(ROOT, "scripts", "ui"), env=env, stdin=subprocess.DEVNULL,
