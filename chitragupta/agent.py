@@ -33,6 +33,7 @@ from . import render  # noqa: E402
 from . import sources  # noqa: E402
 from . import kbnorm  # noqa: E402
 from . import offticket  # noqa: E402
+from . import sessionproof  # noqa: E402
 from . import sqlsent  # noqa: E402
 from . import supersede  # noqa: E402
 from . import store as storemod  # noqa: E402
@@ -53,6 +54,7 @@ LOCK_WAIT_S = 300  # how long CLI commands that change state wait for a running 
 LOCK_POLL_S = 10
 LOOP_INTERVAL_S = 300
 SUMMARY_BATCH = 50  # missing planner summaries one run writes
+REFERENCE_S = 2.0  # one run's time for session references it has to read again (SessionReferences)
 BLOCK_GAP_MIN = 20  # the old block model (blocks_minutes), kept for reference
 time_params = timesheet.time_params  # (turn tail, idle) minutes of the time model
 
@@ -344,6 +346,9 @@ def attribute(events, prefixes, cfg=None, seed=()):
     # and a comparison never is either. `_ctx` is the session's working context (its worktree). `_t` stays.
     named, explicit, intent = {}, {}, {}
     cg = set()  # sessions whose current turn is a /cg: command
+    # For sessionproof only: `_turn` says when and in which repository the turn was asked, and which handoff copy its
+    # prompt was; `_lookup` marks a /cg: turn. A background result continues the turn before it. Decides no ticket.
+    began = {}
     norm, ctx = {}, {}  # a folder's comparable form; a session's working context: each worked out once per call
 
     def same_folder(a, b):
@@ -415,6 +420,12 @@ def attribute(events, prefixes, cfg=None, seed=()):
                              "own_words": result[1] == "prompt" or (recent and bool(prior.get("own_words")))}
         elif kind == "stop" and sid in previous and sid not in cg:  # Claude's answer: the window runs from here
             previous[sid]["answered"] = common.parse_ts(ev.get("ts")) or previous[sid].get("answered")
+        asked = kind == "user-prompt" and not is_cg and not (sid in began and common.is_task_notification(prompt))
+        if asked or sid not in began and kind in sessionproof.ACTIVITY:
+            copies = set(sessionproof.COPY.findall(prompt))
+            began[sid] = {"at": ev.get("ts"), "root": repo, "copy": copies.pop() if len(copies) == 1 else None,
+                          "naive": bool(ev.get("_naive"))}
+        ev["_turn"], ev["_lookup"] = began.get(sid), sid in cg
         # Tools/stop events keep the decision made at the turn's start, including after the window expires.
         ev["_t"], ev["_src"] = turn[sid] if sid in turn else decide(sid, None, None, carry.get(sid))
         if sid in cg:  # nothing in a /cg: turn is your own words about your work
@@ -593,6 +604,68 @@ def blocks_minutes(stamps):
     return int(round(total))
 
 
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+class SessionReferences:
+    """Agent.ingest's writer of sessionproof.Index. The rows and the index's own read offsets go to disk together, before
+    state.json moves its read offsets on. Whatever fails here is logged and tried again by the next run from the raw
+    events: reading them, and everything made from them, never waits for this."""
+
+    def __init__(self, agent, files):
+        self.a, self.work = agent, None
+        self.files = [f for f in files if _DAY.fullmatch(f[0])]
+        self._guard(self._open)
+
+    @staticmethod
+    def _guard(fn, *args):
+        try:
+            fn(*args)
+        except Exception:
+            common.log("agent", "session references failed (read again next run): " + traceback.format_exc())
+
+    def _open(self):
+        self.work, self.scope = sessionproof.Index.load(), None
+        if self.work is None:  # none yet, or not usable: covered from the oldest raw day on, once finish() has read it
+            since = common.day_bounds(self.files[0][0], self.a.cfg)[0] if self.files else common.now()
+            self.work = sessionproof.Index(sessionproof.instant(since))
+            self.work.dirty = True
+
+    def take(self, day, sid, path, start, end, evs):
+        self._guard(self._take, day, sid, path, start, end, evs)
+
+    def _take(self, day, sid, path, start, end, evs):
+        if self.work is None or not _DAY.fullmatch(day):
+            return
+        if self.scope is None:
+            self.scope = _mod("profile").signature(self.a.cfg)
+        if self.work.mixed(day, sid, evs):
+            evs, end = self.a._read_turns(path, 0, end, order=sessionproof.by_instant)
+            start = 0
+        self.work.take(day, sid, start, end, evs, self.scope)
+
+    def finish(self):
+        self._guard(self._finish)
+
+    def _finish(self):
+        """Read what the index is behind on (a new or lost index, a failed write, an older version that ran in between),
+        the newest days first, for REFERENCE_S. Then write it, unless another run took the lock over."""
+        if self.work is None:
+            return
+        sessions, until = self.a.state.get("sessions") or {}, time.monotonic() + REFERENCE_S
+        for day, sid, path in sorted(self.files, key=lambda f: f[0], reverse=True):
+            read = (((sessions.get(sid) or {}).get("files") or {}).get(raw_key(day, sid)) or {}).get("read") or 0
+            have = self.work.offset(day, sid)
+            if have < read and time.monotonic() < until:
+                self._guard(self._again, day, sid, path, have, read)
+        if self.work.dirty and (self.a.lock is None or self.a.lock.held()):
+            self.work.save()
+
+    def _again(self, day, sid, path, have, read):
+        evs, end = self.a._read_turns(path, have, read)
+        self._take(day, sid, path, have, end, evs)
+
+
 # --------------------------------------------------------------------------- agent
 
 class Agent:
@@ -740,7 +813,9 @@ class Agent:
         sessions = self.state.setdefault("sessions", {})
         touched_days = set()
         recent = self.state.setdefault("recent_tickets", [])
-        for day, sid, path in raw_files():
+        files = raw_files()
+        refs = SessionReferences(self, files)
+        for day, sid, path in files:
             s = sessions.setdefault(sid, {"files": {}, "pending_chars": 0, "first": None, "days": []})
             f = s["files"].setdefault(raw_key(day, sid), {"read": 0, "extracted": 0})
             try:
@@ -750,6 +825,7 @@ class Agent:
             if size <= f["read"]:
                 continue
             evs, new_off = self._read_turns(path, f["read"])
+            refs.take(day, sid, path, f["read"], new_off, evs)
             f["read"] = new_off
             if not evs:
                 continue
@@ -789,6 +865,7 @@ class Agent:
                          "source": s.get("source"), "extracted": meta.get("extracted", False)})
             self._apply_carry(day)
             self.store.touch_day(day)
+        refs.finish()  # on disk before save_state moves the read offsets on
         self.state["recent_tickets"] = recent[-400:]
         for d in touched_days:
             self.recompute_minutes(d)
@@ -814,16 +891,19 @@ class Agent:
                 self.cfg_dirty = True
                 common.log("agent", "watching new repo %s" % repo)
 
-    def _read_turns(self, path, start, end=None, keep_time=True):
+    def _read_turns(self, path, start, end=None, keep_time=True, order=None):
         """Captured events of a raw file between byte offsets, each with its turn's ticket (_t, _src). The file's
         earlier events are read as context, so a turn that began before `start` keeps its prompt's ticket, and so is
         the tail of the same session's previous work-day file (prev_day_seed), for a turn that crossed day_starts_at.
+        `order`: applied to both lists of events before they are attributed (sessionproof.by_instant).
         Returns (events, new_offset)."""
         before = self._captured(read_lines(path, 0, start)[0], keep_time) if start else []
         evs, off = read_lines(path, start, end)
         evs = self._captured(evs, keep_time)
-        seed = self._captured(_seed_of(path), keep_time)
-        return attribute(before + evs, self.prefixes, self.cfg, seed=seed)[len(before):], off
+        seed, both = self._captured(_seed_of(path), keep_time), before + evs
+        if order:
+            both, seed = order(both), order(seed)
+        return attribute(both, self.prefixes, self.cfg, seed=seed)[len(before):], off
 
     def _captured(self, evs, keep_time=True):
         """Raw events under today's capture rules (common.capture_mode, memoized per folder for this run): events
@@ -1812,6 +1892,7 @@ class Agent:
         jiraworklog.prune_condense_cache(common.workday(common.now(), self.cfg))  # condensed lines keep 14 days
         from . import worklogcache
         worklogcache.prune(before=cutoff)  # a stored timeline never outlives its raw events
+        sessionproof.prune(cutoff, self.cfg)  # nor does a session reference
 
     @staticmethod
     def prune_tmp(max_age_s=2 * 86400):
