@@ -46,6 +46,8 @@ def stub_caller(prompt, text, cfg, timeout=None):
            "risks": ["Saved filters from older sessions may hold removed statuses"],
            "tests": [{"scenario": "Filter by open status", "expected": "Only open orders are listed"}],
            "verification": ["Run the order list tests"], "assumptions": ["Status names are stable"], "missing": []}
+    if '"previous_plan"' in (text or ""):  # an improvement that changes nothing can't be selected
+        out["tests"].append({"scenario": "Filter by a status without orders", "expected": "An empty list with a hint"})
     return out, 0.01
 
 
