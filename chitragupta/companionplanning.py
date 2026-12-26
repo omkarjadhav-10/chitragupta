@@ -603,6 +603,10 @@ def packet(rec, tk, purpose="generate", evaluation=None, database=None, limit=PA
         data["previous_plan"] = {"id": prev["id"], "text": prev["text"],
                                  "steps": [{k: s[k] for k in ("id", "text", "kind", "criteria", "depends_on", "supporting")
                                             if k in s} for s in prev["steps"]]}
+        if prev.get("part"):
+            data["previous_plan"]["planned elsewhere (do not add)"] = {k: prev["part"][k] for k in ("before", "remaining")}
+        if prev.get("dispositions"):
+            data["previous_plan"]["criteria left open on purpose"] = prev["dispositions"]
         data["review"] = dict(gap_review(base, prev, evaluation), plan_gaps=[
             {"criterion": g["criterion"], "text": g["text"]} for g in planquality.criterion_gaps(prev, base)])
     cuts = {}
@@ -848,6 +852,23 @@ def validate_output(out, baseline, evidence_files, origin=None, context=None):
         details["context"] = {k: (context or {}).get(k) for k in ("bytes", "limit")}
         details["context"]["omitted"] = omitted
     return dict(sections, text="\n".join(lines).strip(), steps=steps, assumptions=assumptions, details=details)
+
+
+def carry(body, previous):
+    """An improvement of a saved part stays that part: it keeps its full plan, the steps left for later and your reasons
+    for open criteria. The model can't return them, so without this they would be lost without a word."""
+    own = {s["id"] for s in body["steps"]}
+    linked = {c for s in body["steps"] for c in s["criteria"]}
+    kept = {cid: row for cid, row in (previous.get("dispositions") or {}).items() if cid not in linked}
+    if kept:
+        body["dispositions"] = kept
+    part = previous.get("part")
+    if part:
+        before = [sid for sid in part["before"] if sid not in own]
+        needs = {sid: [d for d in deps if d in before] for sid, deps in part["needs"].items() if sid in own}
+        body["part"] = {"of": part["of"], "before": before, "remaining": [s for s in part["remaining"] if s not in own],
+                        "needs": {sid: deps for sid, deps in needs.items() if deps}}
+    return body
 
 
 def diff(old, new, lines=400, size=16384):

@@ -259,7 +259,7 @@ def part_body(version, baseline, select):
         lines += ["", "Needs from an earlier part"] + ["- %s needs %s" % (k, ", ".join(v)) for k, v in needs.items()]
     if after:
         lines += ["", "Left for later: " + ", ".join(after)]
-    lines += ["", "The approach, risks, tests and verification of the full plan apply."]
+    lines += ["", "The approach, risks, tests and verification of the full plan apply. Its own text stays in that plan."]
     return dict(version["sections"], text="\n".join(lines), steps=steps,
                 assumptions=list(version.get("assumptions") or []), dispositions=said,
                 part={"of": source, "before": list(known.get("before") or []) + before,
@@ -325,10 +325,11 @@ def changes(old, new, old_baseline, new_baseline=None):
         "gaps_new": [g["text"] for k, g in open_[1].items() if k not in open_[0]],
         "gaps_unchanged": [g["text"] for k, g in open_[1].items() if k in open_[0]]}
     same = _core(old) == _core(new) and (new.get("source") == "claude" or _plain(old["text"]) == _plain(new["text"]))
-    repeated = bool(open_[0]) and not lists["gaps_closed"]
+    asked = {k for k, g in open_[0].items() if not g["disposition"]}  # a gap you explained is no reason to try again
+    repeated = bool(asked) and asked <= set(open_[1])
     lost = len(lists["checks_removed"]) + len(lists["tests_removed"])
     worse = {c for _, c in open_[1]} - {c for _, c in open_[0]}  # a criterion that was planned before
-    said = ["The improvement leaves the same gap open: %s" % lists["gaps_unchanged"][0]] if repeated else []
+    said = ["The improvement leaves the same gap open: %s" % next(open_[1][k]["text"] for k in open_[1] if k in asked)] if repeated else []
     if lost:
         said.append("It removes %d check%s or test%s of the earlier plan." % ((lost,) + (("", "") if lost == 1 else ("s", "s"))))
     if worse:
@@ -346,7 +347,6 @@ def _derived(details):
     return ["Step %s is linked to %s because the plan's criterion mapping names it there." % (sid, ", ".join(cids))
             for sid, cids in (found.get("links") or {}).items()] + [
         "Step %s is marked supporting because a linked step depends on it." % sid for sid in found.get("supporting") or []]
-
 
 
 def _answer(version, baseline, state, errors, **more):

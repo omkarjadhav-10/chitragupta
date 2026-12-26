@@ -468,6 +468,8 @@ def _prepare(wid, jid, out):
         body = planning.validate_output(out, base, job.get("evidence_files") or [],
                                         origin={"job": jid, "attempt": job["attempt"], "kind": job["kind"]},
                                         context=job.get("context"))
+        if job["kind"] == "improve" and job.get("plan") in rec["plans"]:
+            body = planning.carry(body, rec["plans"][job["plan"]])
         return model.plan(body, base, job.get("plan"), source="claude"), None
     except ValueError as exc:
         return None, str(exc)[:300]

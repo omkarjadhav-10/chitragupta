@@ -61,8 +61,8 @@ suggestion: groups of steps that fit one session.
 - The same plan always gives the same groups. Nothing is shortened to make a group fit.
 
 **A group is only a suggestion.** Approving the full plan approves all of its steps. To hand over one group, save it as a version of its
-own. That version names the full plan, the steps before and after it, and what each open criterion waits for. The full plan stays
-saved. For the next group, pause the task, save that group as the next version and prepare the continuation. No group
+own. That version names the full plan, the steps before and after it, and what each open criterion waits for. An improvement of it
+keeps these. The full plan stays saved. For the next group, pause the task, save that group as the next version and prepare the continuation. No group
 marks a requirement as done: completing the task still needs every criterion verified.
 
 A plan that is too large for one handoff can't be approved as a whole. Save one of its groups instead.

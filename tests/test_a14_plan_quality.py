@@ -419,6 +419,16 @@ class Changes(unittest.TestCase):
         mine = model.plan(body(BOTH, text="My own better words"), base, old["id"])
         self.assertFalse(quality.changes(old, mine, base)["no_change"], "your own wording is a change")
 
+    def test_a_gap_you_explained_is_no_failed_improvement(self):
+        old, base = saved("uncovered")
+        old = model.plan(dict(CASES["uncovered"]["plan"], dispositions={
+            "ac2": {"state": "accepted", "reason": "Another ticket stores it"}}), base)
+        new = model.plan(body([dict(CASES["uncovered"]["plan"]["steps"][0], text="Add the filter with an index"),
+                               CASES["uncovered"]["plan"]["steps"][1]], dispositions=old["dispositions"]), base, old["id"])
+        out = quality.changes(old, new, base)
+        self.assertEqual((out["unhelpful"], out["steps_changed"], out["gaps_unchanged"]),
+                         (False, ["one"], ["ac2 has no implementation and no verification step."]))
+
     def test_the_module_does_no_io(self):
         with open(quality.__file__, encoding="utf-8") as f:
             source = f.read()
@@ -578,6 +588,24 @@ class Service(jobfix.Base):
                          (full, full["id"], out["deferred"]))
         self.assertTrue(quality.usable(quality.report(part, base, plans=rec["plans"])))
         self.assertEqual(self.ledger(), {})
+
+    def test_an_improved_part_keeps_what_is_left_for_later(self):
+        rec = companion.create("ABC-1001", self.repo, jobfix.JIRA, rows(*sorted(AC)), "complete")
+        rec = self.act(rec, "save_plan", plan=CASES["branches"]["plan"])
+        full, base = rec["plans"][rec["selected_plan"]], rec["baselines"][rec["baseline"]]
+        second = quality.report(full, base)["parts"][1]
+        rec = self.act(rec, "save_plan", plan=quality.part_body(full, base, second["id"]))
+        part = rec["plans"][rec["selected_plan"]]
+        text, _ = planning.packet(rec, {}, "improve")
+        self.assertIn('"planned elsewhere (do not add)": {"before": ["setup"', text)
+        steps = [dict(s, text=s["text"] + " carefully") for s in part["steps"] if s["id"] != "b4-1"]
+        steps = [dict(s, depends_on=[d for d in s["depends_on"] if d != "b4-1"]) for s in steps]
+        rec, done = self.improve(rec, planfix.output(("ac3",), steps=steps, criteria_mapping=[]))
+        cand = rec["plans"][done["result"]["plan"]]
+        self.assertEqual((cand["part"]["of"], cand["part"]["before"]), (full["id"], part["part"]["before"]))
+        self.assertEqual(cand["part"]["needs"], {"b3-1": ["setup"], "b5-1": ["setup"]})
+        self.assertEqual(cand["dispositions"], part["dispositions"])
+        self.assertIn(("unaccounted_step", "b4-1"), codes(quality.report(cand, base, plans=rec["plans"])["gaps"], "step"))
 
     # ---- AC04
     def test_an_improvement_without_a_change_is_never_offered_and_asks_nothing_more(self):
