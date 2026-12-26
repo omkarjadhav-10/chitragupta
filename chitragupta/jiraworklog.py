@@ -10,6 +10,7 @@ One builder, JiraWorklog.build(), makes the 20:00 text; the sender (run_day) and
 latest evening-facts cache (data/jira/_evening/<day>.json) and the condensed-line cache (.worklog/cache/condense/<day>.json)
 and calls neither Jira nor the model; refresh_facts() and preview_exact() are the two asked-for calls, within budget.
 """
+import contextlib
 import datetime as _dt
 import hashlib
 import json
@@ -24,9 +25,11 @@ from . import extract
 from . import mcpjobs
 from . import slack
 from . import timesheet as T
+from . import worklogcache
 from . import worklogrefresh
 from .redact import redact
 from .safety import paths
+from .store import day_path, ticket_path
 
 _AUTO = object()  # build(until=...): "now" for the current work day, the whole day otherwise
 RESEND_WINDOW_S = 120  # a Resend request with the same id inside this window counts once
@@ -178,9 +181,13 @@ def save_sheet(day, sh):
     common.write_json(sheet_path(day), sh)
 
 
+def evening_path(day):
+    return common.hp("data", "jira", "_evening", day + ".json")
+
+
 def evening_cache(day):
     """The latest evening-facts record of `day` ({"facts", "fetched_at", ...}) or {} (written by mcpjobs.jira_evening)."""
-    rec = common.read_json(common.hp("data", "jira", "_evening", day + ".json"), {}) or {}
+    rec = common.read_json(evening_path(day), {}) or {}
     return rec if isinstance(rec.get("facts"), dict) else {}
 
 
@@ -190,6 +197,69 @@ def condense_path(day):
 
 def _row_key(row):
     return hashlib.sha1(row.encode("utf-8")).hexdigest()[:20]
+
+
+def _content(path):
+    """A digest of a file's bytes, or None when there is no file to read: never its size or time, which a replaced file
+    can share."""
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).digest()
+    except OSError:
+        return None
+
+
+def _names(folder):
+    try:
+        return os.listdir(folder)
+    except OSError:
+        return []
+
+
+class _Repos:
+    """The keys `read()` gives, read when first looked at. A record that can't be read names no repository, so every
+    repository's PR read counts."""
+
+    def __init__(self, read):
+        self._read, self._keys = read, None
+
+    def _got(self):
+        if self._keys is None:
+            try:
+                self._keys = self._read()
+            except Exception:  # noqa: as Resolver._repos_of does with a failing lookup
+                self._keys = set()
+        return self._keys
+
+    def __iter__(self):
+        return iter(self._got())
+
+    def __len__(self):
+        return len(self._got())
+
+    def __contains__(self, key):
+        return key in self._got()
+
+
+def _by_context(ivs, ctls):
+    """{folder: (its intervals, its controls)}, in their order."""
+    out = {}
+    for i in ivs:
+        out.setdefault(i.get("ctx"), ([], []))[0].append(i)
+    for c in ctls:
+        out.setdefault(c["ctx"], ([], []))[1].append(c)
+    return out
+
+
+def _selection_key(sel, W):
+    """What a day can make of a selection carried into it: all of it except how it was made, of which only counts
+    whether it holds on its branch (Resolver.resolve rewrites exactly these fields)."""
+    if not sel:
+        return None
+    hold = W._explicit(sel)
+    rest = {k: v for k, v in sel.items() if k not in ("source", "hold", "branch", "bind", "by")}
+    return (hold, sel.get("branch") if hold else None, bool(hold and sel.get("bind")),
+            repr(sorted(rest.items(), key=lambda kv: kv[0])))
 
 
 def prune_condense_cache(today, keep_days=CONDENSE_KEEP_DAYS):
@@ -209,6 +279,7 @@ class JiraWorklog:
         self.cfg = agent.cfg
         self.ts = T.settings(self.cfg)
         self.condense_calls = 0  # model condense calls made by this instance (preview_exact counts them)
+        self._snap = None  # the inputs one request works on while it runs (snapshot)
 
     @property
     def store(self):
@@ -339,6 +410,42 @@ class JiraWorklog:
         Jira-aware attribution on, attribution() decides which ticket's worklog gets the minutes."""
         return [(i["start"], i["end"], i["observed"]) for i in self.intervals(day, until, jira_comments)]
 
+    @contextlib.contextmanager
+    def snapshot(self, stored=True, keep=False):
+        """One request (a preview, a range, a decision) on one set of inputs: the calendar, the Jira read, the PR ledgers
+        and branch tracking's records are read and checked when it begins and not again until it ends, so every day of a
+        range is decided on the same evidence. What it works out from them (a day's timeline, what a day makes of a
+        folder's selection) is shared inside it and dropped with it: nothing decided outlives a request. One inside
+        another joins it. `stored`: use the stored timelines of unchanged days (worklogcache); False reads every day
+        from its raw files. `keep`: store the timelines that had to be read, once the request is through: only for a
+        command of yours that writes anyway, never for a view."""
+        if self._snap is not None:
+            yield self._snap
+            return
+        self._snap = {"days": {}, "folders": {}, "resolvers": {}, "decided": {}, "listed": {}, "stored": stored,
+                      "new": {} if stored and keep else None}
+        try:
+            self._snap["cal"] = load_cal()
+            yield self._snap
+            if self._snap["new"]:
+                worklogcache.keep(self._snap["new"])
+        finally:
+            self._snap = None
+
+    def _there(self, path):
+        """Whether a record is there: inside a request one listing of its folder answers for all of them, so the days and
+        tickets without one cost nothing."""
+        if not self._snap:
+            return True  # opening it will tell
+        folder, name = os.path.split(path)
+        if folder not in self._snap["listed"]:
+            self._snap["listed"][folder] = {os.path.normcase(fn) for fn in _names(folder)}
+        return os.path.normcase(name) in self._snap["listed"][folder]
+
+    def calendar(self):
+        """Your calendar (leave, picks, `time:` lines): the running request's copy, else as it is now."""
+        return self._snap["cal"] if self._snap else load_cal()
+
     def intervals(self, day, until=None, jira_comments=None):
         """points() with what attribution needs: [{"id", "kind" (turn | commit | bruno | comment), "start", "end",
         "observed" (the turn's `_t`), "explicit" (the ticket you named yourself, `_own`), "ctx" (the working context:
@@ -357,19 +464,37 @@ class JiraWorklog:
         self.intervals(day, until)
         return [dict(c) for c in self.__dict__.get("_ctl_memo", {}).get((day, until), ())]
 
-    def _intervals(self, day, until=None, jira_comments=None):
+    def _timeline(self, day):
+        """(turns, controls) of the whole work day `day`: what intervals() and controls() cut to their window. Raw
+        captured events only: no commit, run or comment, nothing of Jira, a PR or a pick."""
+        snap = self._snap
+        got = snap["days"].get(day) if snap else None
+        if got is None:
+            files, inputs, seen = worklogcache.raw(day), None, []
+            if snap and snap["stored"] and (files["day"] or files["time"]):  # an empty day costs nothing to read
+                snap["settings"] = snap.get("settings") or worklogcache.settings(self.cfg)
+                inputs = worklogcache.key(day, files, self.cfg, snap["settings"])
+                got = worklogcache.load(day, inputs, self.a.capture_rule)
+            if got is None:
+                keep = inputs is not None and snap["new"] is not None
+                got = self._read_timeline(day, files, seen.extend if keep else None)
+                if keep:
+                    snap["new"][day] = worklogcache.entry(day, inputs, *got, *worklogcache.depends(seen, self.a.capture_rule))
+            if snap:
+                snap["days"][day] = got
+        return got
+
+    def _read_timeline(self, day, files, note=None):
+        """_timeline() from the raw files' content (worklogcache.raw). A turn's `start` and `end` are not cut to the work
+        day yet. `note`: see Agent.day_events. Whatever else this comes to read belongs in worklogcache.key or load."""
         from . import worktimeline as L
-        window = (day, until)
         start, end = common.day_bounds(day, self.cfg)
-        until = min(until or end, end)
-        pm = _dt.timedelta(minutes=self.ts["point_minutes"])
         tail, idle = T.time_params(self.cfg)
-        evs = list(self.a.day_events(day))
+        evs = list(self.a.day_events(day, files, note))
         # time-only sessions (the worklog folder, the home folder itself): ticket via the session's last mentioned one
-        tdir = common.wl("raw", day, "time")
-        for fn in sorted(os.listdir(tdir)) if os.path.isdir(tdir) else []:
+        for fn, data in files["time"].items():
             rows = []
-            for line in common.read_text(os.path.join(tdir, fn)).splitlines():
+            for line in (data or b"").decode("utf-8").splitlines():
                 try:
                     rows.append(json.loads(line))
                 except ValueError:
@@ -402,25 +527,35 @@ class JiraWorklog:
                                 "_own": own, "_intent": intent[0], "_refs": intent[1], "_ctx": "time:" + fn})
         evs = L.number(evs)
         nav = nav_turns(evs)
-        self.__dict__.setdefault("_ctl_memo", {})[window] = L.controls(evs, start, until)
+        ctls = L.controls(evs, start, end)
         worked = L.worked(evs, nav_command)
-        evs = [e for e in evs if not e.get("_nav")] if nav else evs
+        # (the times number() read are not read again)
+        evs = [dict(e, ts=e["_at"]) for e in evs if not (nav and e.get("_nav"))]
 
         def key(e):
             sid = e.get("session_id")
             return (e.get("_t"), e.get("_own"), e.get("_ctx") or "session:%s" % sid, sid, e.get("branch") or "",
                     e.get("repo_root") or "", e.get("_intent"), tuple(e.get("_refs") or ()),
                     e["_at"] if e.get("event") == "user-prompt" else None, e["_seq"])
-        iv = [{"kind": "turn", "start": a, "end": b, "observed": k[0], "explicit": k[1], "ctx": k[2], "session": k[3],
-               "branch": k[4], "repo": k[5], "intent": k[6], "refs": list(k[7]), "asked": k[8],
-               "turn": "%s|%d" % (k[3], k[9]), "worked": worked.get((k[3], k[9]))}
-              for a, b, k in T.active_intervals(evs, tail, idle, key=key)]
+        return [{"kind": "turn", "start": a, "end": b, "observed": k[0], "explicit": k[1], "ctx": k[2], "session": k[3],
+                 "branch": k[4], "repo": k[5], "intent": k[6], "refs": list(k[7]), "asked": k[8],
+                 "turn": "%s|%d" % (k[3], k[9]), "worked": worked.get((k[3], k[9]))}
+                for a, b, k in T.active_intervals(evs, tail, idle, key=key)], ctls
+
+    def _intervals(self, day, until=None, jira_comments=None):
+        window = (day, until)
+        start, end = common.day_bounds(day, self.cfg)
+        until = min(until or end, end)
+        pm = _dt.timedelta(minutes=self.ts["point_minutes"])
+        turns, ctls = self._timeline(day)
+        self.__dict__.setdefault("_ctl_memo", {})[window] = [c for c in ctls if c["at"] < until]
+        iv = [dict(i) for i in turns]
 
         def before(ts, t, kind):
             if ts and t:
                 iv.append({"kind": kind, "start": ts - pm, "end": ts, "observed": t, "explicit": t, "ctx": None,
                            "session": None, "branch": "", "repo": "", "intent": kind, "refs": []})
-        dd = self.store.day(day)
+        dd = self.store.day(day) if day in self.store.days or self._there(day_path(day)) else {}
         for c in dd.get("commits") or []:
             before(common.parse_ts(c.get("date")), c.get("ticket"), "commit")
         for b in (dd.get("outside") or {}).get("bruno") or []:
@@ -458,17 +593,16 @@ class JiraWorklog:
     # ------------------------------------------------------------------ Jira-aware attribution (worklogattr)
     def _attr_inputs(self):
         """The evidence the resolver reads, read and indexed once per JiraWorklog (one draft build, one preview, a
-        range) and reused while its files are unchanged: the Jira read (worklogattr.Evidence) and your authored PRs
-        (worklogattr.PRIndex: the PR ledgers and your branch unlinks in data/git/*/repo.json), so a hundred
-        completed-ticket intervals read the PR ledgers once."""
+        range) and reused while its files hold the same content: the Jira read (worklogattr.Evidence) and your authored
+        PRs (worklogattr.PRIndex: the PR ledgers and your branch unlinks in data/git/*/repo.json), so a hundred
+        completed-ticket intervals read the PR ledgers once. Checked once per request (snapshot), by content: a file
+        replaced by one of the same size and time is noticed."""
         from . import worklogattr as W
         memo = self.__dict__.setdefault("_attr_memo", {})
+        if self._snap and self._snap.get("evidence"):
+            return memo["ev"], memo["prs"]
         m, why = W.mode(self.cfg)
-        try:
-            st = os.stat(W.tickets_path())
-            tsig = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            tsig = None
+        tsig = _content(W.tickets_path())
         if memo.get("ev_sig") != (m, why, tsig):
             memo["ev"] = W.Evidence(self.cfg, blocked=why if m == "blocked" else None)
             memo["ev_sig"] = (m, why, tsig)
@@ -476,20 +610,12 @@ class JiraWorklog:
         sig = []
         for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
             if fn.endswith(".json"):
-                try:
-                    st = os.stat(os.path.join(d, fn))
-                    sig.append((fn, st.st_mtime_ns, st.st_size))
-                except OSError:
-                    continue
+                sig.append((fn, _content(os.path.join(d, fn))))
         gsig = []
         g = common.hp("data", "git")
         for name in sorted(os.listdir(g)) if os.path.isdir(g) else []:
             for fn in ("branches.json", "repo.json"):
-                try:
-                    st = os.stat(os.path.join(g, name, fn))
-                    gsig.append((name, fn, st.st_mtime_ns, st.st_size))
-                except OSError:
-                    continue
+                gsig.append((name, fn, _content(os.path.join(g, name, fn))))
         sig = (tuple(sig), tuple(x for x in gsig if x[1] == "repo.json"))  # your branch unlinks decide a PR's ticket too
         if memo.get("pr_sig") != sig:
             memo["prs"] = W.PRIndex(self.cfg)
@@ -498,7 +624,9 @@ class JiraWorklog:
             self.ledger_reads = getattr(self, "ledger_reads", 0) + 1
         if memo.get("git_sig") != tuple(gsig):  # branch tracking's records changed: links and verifications again
             memo["git_sig"] = tuple(gsig)
-            memo["links"], memo["verified"] = {}, {}
+            memo["links"], memo["verified"], memo["records"] = {}, {}, {}
+        if self._snap:
+            self._snap["evidence"] = True
         return memo["ev"], memo["prs"]
 
     def branch_link(self, branch, repo=None):
@@ -511,11 +639,21 @@ class JiraWorklog:
         k = (branch or "", common.norm_path(repo) if repo else "")
         if k not in memo:
             try:
-                memo[k] = gittrack.branch_link(repo, branch, self.cfg)
+                memo[k] = gittrack.branch_link(repo, branch, self.cfg, self._branch_records(repo))
             except Exception:  # noqa: an unreadable record: the branch name alone, as before
                 common.log("agent", "branch link of %s failed: %s" % (branch, traceback.format_exc()))
                 memo[k] = None
         return memo[k]
+
+    def _branch_records(self, repo):
+        """Branch tracking's records of the folder `repo`, read once for all its branches while they are unchanged. None
+        for a linked worktree, whose repository's records count too: gittrack.branch_link reads both."""
+        from . import gittrack
+        records = self.__dict__["_attr_memo"].setdefault("records", {})
+        if repo not in records:
+            keys = gittrack.repo_keys(repo, self.cfg)
+            records[repo] = gittrack.RepoData(keys[0]) if len(keys) == 1 else None
+        return records[repo]
 
     def verified_branch(self, ticket, branch, repo=None):
         """Your own working branch of `ticket`: a commit of yours recorded on it for that ticket, a PR of yours from
@@ -537,8 +675,14 @@ class JiraWorklog:
 
     def ticket_repos(self, ticket):
         """The repositories (folder keys) where `ticket` has a branch (branch tracking) or a recorded commit: where a
-        PR of yours for it could be, so only their PR reads must be complete to prove there was none."""
+        PR of yours for it could be, so only their PR reads must be complete to prove there was none. Its record is read
+        when a decision asks: a PR that proves the time by itself needs none."""
+        return _Repos(lambda: self._ticket_repos(ticket))
+
+    def _ticket_repos(self, ticket):
         from .gitcmd import repo_key
+        if ticket not in self.store.tickets and not self._there(ticket_path(ticket)):
+            return set()
         tk = self.store.ticket(ticket)
         out = {repo_key(c.get("repo_name") or "") for c in (tk.get("commits") or {}).values()
                if isinstance(c, dict) and c.get("repo_name")}
@@ -552,16 +696,47 @@ class JiraWorklog:
         reason). Reads cached records only: no Jira, Git-host or model call, nothing written."""
         from . import worklogattr as W
         m, why = W.mode(self.cfg)
-        ivs = self.intervals(day, until, jira_comments)
-        if m == "off":
-            return {"on": False, "mode": m, "why": why, "intervals": ivs}
-        cal = load_cal()
-        contexts = {iv["ctx"] for iv in ivs if iv.get("ctx")}
-        carried = self._carried(day, contexts, cal)
-        res = self._resolver(day, cal, carried).resolve(ivs, self.controls(day, until))
+        with self.snapshot():
+            ivs = self.intervals(day, until, jira_comments)
+            if m == "off":
+                return {"on": False, "mode": m, "why": why, "intervals": ivs}
+            cal = self.calendar()
+            carried = self._carried(day, {iv["ctx"] for iv in ivs if iv.get("ctx")}, cal)
+            res = self._resolve(day, until, ivs, self.controls(day, until), carried)
         blocks, held = W.summarize(res["intervals"], T.time_params(self.cfg)[1])
         res.update(on=True, mode=m, why=why, blocks=blocks, held=held)
         return res
+
+    def _resolve(self, day, until, ivs, ctls, carried):
+        """worklogattr.Resolver.resolve() of a day's rows, folder by folder (a folder's decision never depends on
+        another's), so what an earlier day already worked out for the carry-over is used again."""
+        by = _by_context(ivs, ctls)
+        rows, final, seen = [], {}, sorted(by, key=lambda c: c or "")
+        for ctx in seen:
+            got = self._decided(day, until, ctx, by[ctx], carried.get(ctx))
+            rows += got["intervals"]
+            final.update(got["final"])
+        rows = [dict(r) for r in sorted(rows, key=lambda r: (r["start"], r.get("id") or ""))]
+        return {"intervals": rows, "final": final, "seen": seen}
+
+    def _decided(self, day, until, ctx, rows, carried):
+        """Resolver.resolve() of the (intervals, controls) of one folder on `day`, given the selection an earlier day
+        `carried` into it. Worked out once per request for the same folder, window and selection; rows outside any
+        session (None: a commit, a run, a comment of yours) are not kept, as the comments are not part of the window."""
+        from . import worklogattr as W
+        snap, key = self._snap, None
+        if ctx is not None:
+            key = (day, until, ctx, _selection_key(carried, W))
+            if key in snap["decided"]:
+                return snap["decided"][key]
+        r = snap["resolvers"].get(day)
+        if r is None:
+            r = snap["resolvers"][day] = self._resolver(day, self.calendar(), None)
+        r.carried = {ctx: carried} if carried else None
+        got = r.resolve(rows[0], rows[1], () if ctx is None else (ctx,))
+        if key:
+            snap["decided"][key] = got
+        return got
 
     def _resolver(self, day, cal, carried):
         """worklogattr.Resolver for `day` on this JiraWorklog's shared inputs: the Jira read, your PRs, your picks,
@@ -573,7 +748,8 @@ class JiraWorklog:
 
     def _carried(self, day, contexts, cal):
         """Replay only the requested contexts, oldest day first. Yesterday's final selection depends on which
-        earlier picks are still inside today's window, so cache intervals, never a day's standalone selection."""
+        earlier picks are still inside today's window, so a day's selection is only used again for the same selection
+        carried into it (_decided)."""
         from . import worklogattr as W
         remaining = W.settings(self.cfg)["carry_days"]
         if not contexts or not remaining:
@@ -583,32 +759,45 @@ class JiraWorklog:
         for offset in range(1, min(CARRY_CAP_DAYS + 1, date.toordinal())):
             d = (date - _dt.timedelta(days=offset)).isoformat()
             try:
-                ivs, ctls = self.intervals(d), self.controls(d)
+                worked, by = self._folders(d)
             except Exception:  # noqa: an unreadable day may contain a checkout, so stop looking further back
                 common.log("agent", "attribution carry-over of %s failed: %s" % (d, traceback.format_exc()))
                 break
-            relevant = [iv for iv in ivs if iv.get("ctx") in contexts], [c for c in ctls if c["ctx"] in contexts]
+            relevant = {c: rows for c, rows in by.items() if c in contexts}
             # a checkout or a pick for the folder counts on a day without work there too, without extending the window
-            if any(relevant) or (cal.get("active") or {}).get(d):
-                history.append((d,) + relevant)
-            if not ivs and T.day_kind(d, cal, self.ts) not in ("workday", "half_day"):
+            if relevant or (cal.get("active") or {}).get(d):
+                history.append((d, relevant))
+            if not worked and T.day_kind(d, cal, self.ts) not in ("workday", "half_day"):
                 continue
             remaining -= 1
             if not remaining:
                 break
         carried = {}
-        for d, ivs, ctls in reversed(history):
+        for d, by in reversed(history):
+            final, seen = {}, set()
             try:
-                res = self._resolver(d, cal, carried).resolve(ivs, ctls, contexts)
-                final, seen = res["final"], res["seen"]
+                picked = bool((cal.get("active") or {}).get(d))
+                for ctx in contexts if picked else by:  # a day without a pick says nothing about its other folders
+                    got = self._decided(d, None, ctx, by.get(ctx) or ((), ()), carried.get(ctx))
+                    final.update(got["final"])
+                    seen.update(got["seen"])
             except Exception:  # noqa: don't carry a stale selection past a failed resolution
                 common.log("agent", "attribution carry-over of %s failed: %s" % (d, traceback.format_exc()))
-                final, seen = {}, {x["ctx"] for x in ivs + ctls}
+                final, seen = {}, set(by)
             # A context with no activity keeps its selection. One that lost its ticket must forget it.
             for ctx in seen:
                 carried.pop(ctx, None)
             carried.update(final)
         return carried
+
+    def _folders(self, day):
+        """(whether the whole `day` measured any work, {folder: (its intervals, its controls)}), shared in a request."""
+        got = self._snap["folders"].get(day)
+        if got is None:
+            self.intervals(day)  # read once, with controls()
+            ivs = self._iv_memo[(day, None, None)]
+            got = self._snap["folders"][day] = (bool(ivs), _by_context(ivs, self._ctl_memo[(day, None)]))
+        return got
 
     def blocks(self, day, until=None, jira_comments=None, attr=None):
         """Activity blocks per ticket with their description lines. With Jira-aware attribution (`attr`, an
@@ -882,7 +1071,7 @@ class JiraWorklog:
         send_day = send_day or common.workday(now, self.cfg)
         if until is _AUTO:
             until = now if day == send_day else None
-        cal = load_cal()
+        cal = self.calendar()
         attr = self.attribution(day, until)
         bl = self.blocks(day, until, attr=attr)
         manual = self.manual_for(day, cal)
@@ -907,7 +1096,7 @@ class JiraWorklog:
                 except Exception:
                     common.log("agent", "jira evening facts failed: " + traceback.format_exc())
             elif tickets and facts == "cached":
-                rec = evening_cache(day)
+                rec = evening_cache(day) if self._there(evening_path(day)) else {}
                 fx, facts_at = rec.get("facts"), rec.get("fetched_at")
             if fx:
                 source = facts
@@ -1015,10 +1204,11 @@ class JiraWorklog:
         return self.build(day, send_day, until=until, facts="live" if use_jira else None,
                           condense="model" if describe else False, correction=correction, delivery=False)
 
-    def preview(self, day, send_day=None):
+    def preview(self, day, send_day=None, delivery=True):
         """What the sender would send for `day` now, from the cached Jira facts and cached condensed lines: no Jira
-        call, no model call, nothing written. Entries still to condense carry pending_condense."""
-        return self.build(day, send_day, facts="cached", condense="cache")
+        call, no model call, nothing written. Entries still to condense carry pending_condense. `delivery`: see build()."""
+        with self.snapshot():
+            return self.build(day, send_day, facts="cached", condense="cache", delivery=delivery)
 
     # ------------------------------------------------------------------ schedule (§10)
     def send_time(self, day):
@@ -1539,12 +1729,15 @@ def preview_view(res, ts):
             "gross": {k: int(v) for k, v in (res.get("gross") or {}).items()} if measured else {}}
 
 
-def previews(days):
-    """preview() of each day in `days` from one Agent: the inputs every day shares (the Jira record, the PR index,
-    the earlier days' carry-over) are read and resolved once for the range. -> {day: preview_view()}."""
+def previews(days, stored=True, keep=False):
+    """preview() of each day in `days` from one Agent, without the delivery check (a draft has none): the inputs every
+    day shares (the Jira record, the PR index, the earlier days' carry-over) are read and resolved once for the range.
+    `stored`, `keep`: see JiraWorklog.snapshot.
+    -> {day: preview_view()}."""
     from . import agent as agentmod
     a = agentmod.Agent()
-    return {d: preview_view(a.jwl.preview(d), a.jwl.ts) for d in days}
+    with a.jwl.snapshot(stored, keep):
+        return {d: preview_view(a.jwl.preview(d, delivery=False), a.jwl.ts) for d in days}
 
 
 def preview(day, with_blocks=False):
@@ -1582,8 +1775,8 @@ def _locked(wait_s, fn):
     lock = agentmod.Lock()
     try:
         if not lock.acquire_wait(wait_s):
-            return {"ok": False, "busy": True, "skipped": "the agent is busy; try again in a minute"}
-    except agentmod.LockUnavailable as e:  # not "busy": trying again would not help
+            return {"ok": False, "skipped": "the agent is busy; try again in a minute"}
+    except agentmod.LockUnavailable as e:
         return {"ok": False, "skipped": str(e)}
     a = None
     try:

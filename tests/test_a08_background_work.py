@@ -1070,7 +1070,7 @@ class AgentLock(Isolated, unittest.TestCase):
         self.assertEqual([r["outcome"] for r in ticklog.recent()], ["lock-unavailable"])
         got = jiraworklog._locked(60, lambda a: self.fail("ran"))
         self.assertIn("can't be written", got["skipped"])
-        self.assertFalse(got.get("busy"))
+        self.assertNotIn("busy", got["skipped"])
         self.assertIn("can't be written", agent.cmd_branch_check(wait_s=60)["skipped"])
         warn = ticklog.stale_warning({"last_tick_ok": (common.now() - dt.timedelta(hours=1)).isoformat()},
                                      last_event=time.time())

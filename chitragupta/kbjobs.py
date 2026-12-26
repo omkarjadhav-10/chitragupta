@@ -167,6 +167,14 @@ class KBJobs:
         t = common.parse_ts((self.h.get("probe") or {}).get(role))
         return not (t and (common.now() - t).total_seconds() < OFFLINE_PROBE_S)
 
+    def held_until(self, role):
+        """When a job of this role may start again (_may_run), or None when it may now. Reads only."""
+        if self._may_run(role):
+            return None
+        at, wait = ((self.h.get("skip") or {}).get(role), OFFLINE_BACKOFF_S) if self._offline(role) else (
+            (self.h.get("probe") or {}).get(role), OFFLINE_PROBE_S)
+        return common.parse_ts(at) + _dt.timedelta(seconds=wait)
+
     def _stopped(self):
         """Why this run may start no more jobs, else "": it was paused meanwhile, another run took its lock over, or its
         time is used."""
@@ -213,8 +221,8 @@ class KBJobs:
         from . import worklogattr
         if mcpjobs.enabled(self.cfg, "jira") and worklogattr.active(self.cfg):
             self.worklog_refresh(today, st, left)  # first: the evening message depends on it
-        # A due-only job that is less urgent than the worklog's own read and more than the enrichment below goes here
-        # (Home's assignments), as `if ... and left() > EVENING_RESERVE: self._job("jira", ...)`.
+        from . import assignment_sync
+        assignment_sync.run(self, left)  # Home's list: after the worklog's own read, before the enrichment below
         if mcpjobs.enabled(self.cfg, "jira") and configstore.on(self.cfg, "mcp.jira.cards") and left() > EVENING_RESERVE:
             self._job("jira", lambda: self.jira_cards(today, limit=min(2, left() - EVENING_RESERVE)))
             self.jira_completion_batch(today, st, left)

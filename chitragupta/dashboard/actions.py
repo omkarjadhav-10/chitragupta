@@ -1,5 +1,5 @@
-"""Allowlisted dashboard actions (POST /api/actions/<name>). Active ticket searches, worklog refresh and exact
-preview use the daily MCP budget and keep the evening reserve. Brief refresh uses the brief and model budgets."""
+"""Allowlisted dashboard actions (POST /api/actions/<name>). Worklog refresh and exact preview use the daily MCP budget
+and keep the evening reserve. Brief refresh uses the brief and model budgets."""
 import datetime as _dt
 import os
 import re
@@ -282,17 +282,18 @@ def share_ticket(body):
     return 200, out
 
 
-@action("active-tickets-refresh", cap=256)
-def active_tickets_refresh(body):
-    from .. import jiraworklog
-    from . import assignments
-    force = body.get("force", False)
-    if not isinstance(force, bool) or set(body) - {"force"}:
-        return 400, {"error": "Only a boolean force is accepted."}
-    # The preview waits outside the request and retries only lock contention.
-    result = jiraworklog._locked(0, lambda a: assignments.refresh(a, force))
-    record_action("active-tickets-refresh", bool(result.get("ok")), result.get("skipped") or "")
-    return 200, result
+@action("planner-add", cap=256)
+def planner_add(body):
+    """Add to planner: ask the next background run to add one ticket of Home's list to your tickets. Only a small request
+    file is written here; the run reads and verifies the ticket's Jira card first (assignment_sync.imports)."""
+    from .. import assignment_sync, store
+    key, generation = body.get("key"), body.get("generation")
+    if set(body) != {"key", "generation"} or not isinstance(key, str) or not store.TICKET_RX.fullmatch(key) or \
+            not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{16}", generation):
+        return 400, {"error": "Give a ticket key such as ABC-1001 and the list's generation."}
+    status, out = assignment_sync.queue(common.load_config(), key, generation, common.now())
+    record_action("planner-add", status == 200, key + (" (duplicate)" if out.get("duplicate") else ""))
+    return status, out
 
 
 from . import dbactions  # noqa: E402,F401 — registers the database workspace's db-* actions

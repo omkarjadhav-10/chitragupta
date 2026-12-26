@@ -7,8 +7,8 @@ import unittest
 from unittest import mock
 
 from tests.support import Isolated, write_config
-from chitragupta import common, jiraserver, mcpjobs, store
-from chitragupta.dashboard import actions, api, assignments
+from chitragupta import agent, assignment_sync, common, jiraserver, mcpjobs, store
+from chitragupta.dashboard import api
 
 
 def issue(key, status="In development", owner="test-account"):
@@ -24,7 +24,9 @@ class ActiveTickets(Isolated, unittest.TestCase):
         write_config(self.home, self.cfg)
         self.server = {"status": "resolved", "source": "synthetic", "server": "fake", "instance": "acme.test"}
         self.page = {"issues": [issue("ABC-1002")]}
-        for patcher in (mock.patch.object(jiraserver, "resolve", return_value=self.server),
+        self.now = common.now().replace(hour=9, minute=0, second=0, microsecond=0)
+        for patcher in (mock.patch.object(common, "now", side_effect=lambda: self.now),
+                        mock.patch.object(jiraserver, "resolve", return_value=self.server),
                         mock.patch.object(mcpjobs, "run", side_effect=self.search)):
             self.job = patcher.start()
             self.addCleanup(patcher.stop)
@@ -34,13 +36,24 @@ class ActiveTickets(Isolated, unittest.TestCase):
         self.assertFalse(kwargs["keep_stream"])
         query = json.JSONDecoder().raw_decode(task.split('jql=')[1])[0]
         self.assertIn('assignee = currentUser() AND statusCategory != Done AND project in (ABC)', query)
-        return {"calls": [{"name": "mcp__fake__jira_search", "input": {"jql": query}, "result": json.dumps(self.page)}]}
+        page = dict({"total": len(self.page["issues"])}, **self.page)
+        return {"calls": [{"name": "mcp__fake__jira_search", "result": json.dumps(page),
+                           "input": {"jql": query, "fields": "summary,status,assignee", "limit": 50}}]}
 
-    def refresh(self, force=False):
-        code, result = actions.active_tickets_refresh({"force": force})
-        self.assertEqual(code, 200)
-        self.assertTrue(result["ok"], result)
+    def tick(self, **later):
+        """Home's part of one background run, `later` after the last one."""
+        self.now += dt.timedelta(**later)
+        a = agent.Agent()
+        assignment_sync.run(a.jobs, lambda: mcpjobs.budget_left(a.health, a.cfg, common.workday(self.now, a.cfg)))
+        agent.save_state(a)
         return api.home("tickets")
+
+    def refresh(self, **later):
+        """A check that is due and succeeds."""
+        jobs = self.job.call_count
+        data = self.tick(**later)
+        self.assertEqual((self.job.call_count, data["reason"]), (jobs + 1, "fresh"), data)
+        return data
 
     def test_only_current_assignments_and_jira_status(self):
         common.write_json(store.ticket_path("ABC-1001"), {"title": "Manual"})
@@ -50,7 +63,7 @@ class ActiveTickets(Isolated, unittest.TestCase):
                                 {"key": "ABC-1008", "status": "In Review", "assignee": {"account_id": "test-account"}},
                                 issue("ABC-1009", "Shipped")]
         self.page["issues"][-1]["fields"]["status"]["statusCategory"] = {"key": "done"}
-        self.assertEqual(api.home("tickets")["state"], "due")
+        self.assertEqual(api.home("tickets")["state"], "first_use")
         self.job.assert_not_called()
         data = self.refresh()
         self.assertEqual([(t["key"], t["status"]) for t in data["current"]],
@@ -58,17 +71,18 @@ class ActiveTickets(Isolated, unittest.TestCase):
         self.assertEqual(data["current"][0]["title"], "New title")
         self.assertNotIn("test-account", json.dumps(data))
         self.assertTrue(data["partial"])
-        self.refresh()
+        self.tick(minutes=5)
         self.assertEqual(self.job.call_count, 1)
         self.page["issues"] = [issue("ABC-1002", "Ready for QA")]
-        self.assertEqual(self.refresh(True)["current"][0]["status"], "Ready for QA")
+        self.assertEqual(self.refresh(hours=3)["current"][0]["status"], "Ready for QA")
         self.page["issues"] = []
-        self.assertEqual(self.refresh(True)["current"], [])
+        self.assertEqual(self.refresh(hours=3)["current"], [])
 
-    def test_expiry_source_account_and_failure(self):
+    def test_due_time_source_account_and_failure(self):
         data = self.refresh()
-        later = common.parse_ts(data["checked_at"]) + dt.timedelta(seconds=assignments.TTL)
-        self.assertFalse(api.home("tickets", now=later)["current"])
+        later = common.parse_ts(data["checked_at"]) + dt.timedelta(seconds=assignment_sync.EVERY_S)
+        due = api.home("tickets", now=later)
+        self.assertEqual((due["state"], due["count"], due["checked_at"]), ("waiting", 1, data["checked_at"]))
         self.server["source"] = "changed"
         self.assertFalse(api.home("tickets")["current"])
         self.server["source"] = "synthetic"
@@ -78,9 +92,10 @@ class ActiveTickets(Isolated, unittest.TestCase):
         self.cfg["mcp"]["jira"]["account_id"] = "test-account"
         write_config(self.home, self.cfg)
         self.page = {"errorMessages": ["unavailable"], "issues": []}
-        self.assertFalse(actions.active_tickets_refresh({"force": True})[1]["ok"])
-        self.assertEqual(api.home("tickets")["state"], "failed")
-        self.assertFalse(api.home("tickets")["current"])
+        failed = self.tick(hours=3)
+        self.assertEqual((failed["state"], failed["reason"], failed["checked_at"]), ("stale", "failed", data["checked_at"]))
+        self.assertEqual([t["key"] for t in failed["current"]], ["ABC-1002"])
+        self.assertEqual(self.job.call_count, 2)
 
     def test_newer_jira_evidence_invalidates_assignment_or_status(self):
         data = self.refresh()
@@ -92,7 +107,8 @@ class ActiveTickets(Isolated, unittest.TestCase):
         common.write_json(store.ticket_path("ABC-1002"), {"ownership": own})
         common.write_json(common.hp("data", "jira", "ABC-1002.json"),
                           {"raw": issue("ABC-1002", "In Review"), "fetched_at": now.isoformat()})
-        self.assertEqual(api.home("tickets", now=now)["state"], "due")
+        result = api.home("tickets", now=now)
+        self.assertEqual((result["current"], result["hidden"]), ([], 1))
 
     def test_newer_jira_card_without_local_ticket_disqualifies_old_snapshot(self):
         data = self.refresh()
@@ -104,67 +120,59 @@ class ActiveTickets(Isolated, unittest.TestCase):
             with self.subTest(card=newer):
                 common.write_json(path, {"raw": newer, "fetched_at": now.isoformat()})
                 result = api.home("tickets", now=now)
-                self.assertEqual(result["state"], "due")
+                self.assertEqual(result["hidden"], 1)
                 self.assertFalse(result["current"])
         self.assertNotEqual(before, api.changes(max_age=0)["cursor"])
         self.job.assert_called_once()
 
-    def test_reopen_replaces_recent_search_with_three_current_assignments(self):
+    def test_the_next_check_replaces_the_list_with_three_current_assignments(self):
         self.page["issues"].append(issue("ABC-1003", "In Review"))
         self.refresh()
         self.page["issues"] = [issue("ABC-1003", "Ready for QA"), issue("ABC-1004", "To Do"),
                                issue("ABC-1005", "In Development"), issue("ABC-1002", owner="someone-else"),
                                issue("ABC-1006", "Done")]
-        data = self.refresh(force=True)
+        data = self.refresh(hours=3)
         self.assertEqual(data["count"], 3)
         self.assertEqual([(t["key"], t["status"]) for t in data["current"]],
                          [("ABC-1003", "Ready for QA"), ("ABC-1004", "To Do"), ("ABC-1005", "In Development")])
         self.assertEqual(self.job.call_count, 2)
 
-    def test_busy_agent_defers_without_a_search_or_cache_write(self):
-        from chitragupta import agent
+    def test_busy_agent_keeps_the_list_without_a_search_or_a_write(self):
+        self.refresh()
+        saved = common.read_text(assignment_sync.path())
         lock = agent.Lock()
         self.assertTrue(lock.acquire())
         try:
-            code, result = actions.active_tickets_refresh({"force": True})
-            self.assertEqual(code, 200)
-            self.assertFalse(result["ok"])
-            self.assertTrue(result.get("busy"), result)
-            self.assertTrue(api.home("tickets")["agent_busy"])
+            self.now += dt.timedelta(hours=4)
+            self.assertEqual((agent.cmd_tick(), api.home("tickets")["count"]), (0, 1))
             self.assertTrue(lock.held())
-            self.assertFalse(common.read_json(assignments.path()))
-            self.job.assert_not_called()
+            self.assertEqual(common.read_text(assignment_sync.path()), saved)
+            self.job.assert_called_once()
         finally:
             lock.release()
-        self.assertFalse(api.home("tickets")["agent_busy"])
-        self.assertEqual(self.refresh(force=True)["count"], 1)
-        self.job.assert_called_once()
+        self.assertEqual(self.refresh()["count"], 1)
+        self.assertEqual(self.job.call_count, 2)
 
-    def test_read_only_busy_hint_does_not_block_reclaiming_a_stale_lock(self):
-        from chitragupta import agent
+    def test_reading_never_touches_a_stale_lock(self):
         lock = agent.Lock()
         self.assertTrue(lock.acquire())
         self.addCleanup(lock.release)
         old = time.time() - lock.stale_s - 1
         os.utime(lock.path, (old, old))
-        self.assertFalse(api.home("tickets")["agent_busy"])
+        self.assertEqual(api.home("tickets")["state"], "first_use")
         self.assertTrue(lock.held())
         self.job.assert_not_called()
-        self.assertEqual(self.refresh()["count"], 1)
-        self.assertFalse(lock.held())
 
     def test_no_search_when_preview_is_disabled(self):
         self.cfg["dashboard"] = {"preview_buttons": False}
         write_config(self.home, self.cfg)
-        self.assertEqual(api.home("tickets")["state"], "setup")
-        self.assertFalse(actions.active_tickets_refresh({"force": True})[1]["ok"])
+        self.assertEqual(self.tick()["state"], "setup")
         self.job.assert_not_called()
 
     def test_no_job_without_identity_or_budget(self):
         with mock.patch.object(mcpjobs, "budget_left", return_value=3):
-            self.assertFalse(actions.active_tickets_refresh({})[1]["ok"])
+            self.assertEqual(self.tick()["state"], "budget")
         self.cfg["mcp"]["jira"]["account_id"] = ""
         write_config(self.home, self.cfg)
-        self.assertEqual(api.home("tickets")["state"], "setup")
-        self.assertFalse(actions.active_tickets_refresh({})[1]["ok"])
+        self.assertEqual(self.tick()["state"], "setup")
         self.job.assert_not_called()
