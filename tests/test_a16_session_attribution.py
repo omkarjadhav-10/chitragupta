@@ -494,6 +494,17 @@ class AC04Recovery(Captured):
         self.assertIsNone(self.index())
         self.refused(rec, "s1", "uncertain", "index_missing")
         self.ingest()  # no new event: what was missed is read again
+        self.assertEqual(self.shown(rec), {"s1": ("matched", "matched")})
+        self.turn("s1", "Go on with the filter")
+        with mock.patch.object(paths, "write_bytes", side_effect=OSError("No space left on device")):
+            self.ingest()
+        self.turn("s1", "Switch my work to ABC-1002")
+        self.ingest()  # new events after missed ones: both are read
+        kept = self.index()
+        paths.delete(proofs().path())
+        self.ingest()
+        self.assertEqual(kept, self.index())
+        self.assertEqual(len(kept[1]["s1"]), 3)
         self.starts(rec, "s1")
 
     def test_a_failure_while_making_references_leaves_everything_else(self):
