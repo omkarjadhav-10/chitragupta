@@ -2320,7 +2320,7 @@ class Styles(unittest.TestCase):
         self.assertGreaterEqual(len(schemes), 3, "light, dark and the exported page")
         for c in schemes:
             self.assertGreaterEqual(self.ratio(c["on-accent"], c["accent"]), 4.5)
-            if "ok" in c:  # one part of Home has its own accent and keeps the green
+            if "ok" in c:  # the panel of Home and Setup sets its own accent and no green
                 self.assertLess(self.ratio(c["ok"], c["accent"]), 3, "why the green can't stay")
         done = css.index(".btn.primary.copy.done { color: var(--on-accent)")
         self.assertGreater(done, css.index(".btn.copy.done { color: var(--ok)"), "after the rule it overrides")
