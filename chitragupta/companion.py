@@ -735,8 +735,9 @@ def verify(wid, revision, note=""):
             raise ValueError("verify requirements after development starts or while resuming verification")
         ctx = context(rec)
         rec["verifications"].append(evidence.ledger(rec, ctx, common.now_iso(), note if isinstance(note, str) else ""))
-        found = closure(rec, ctx)
-        rec["next_action"] = "Decide on completion" if any(found["allowed"].values()) else found["blockers"][0]["repair"]
+        if rec["stage"] != "completed":  # a recheck asks nothing of a closed task; only you reopen it
+            found = closure(rec, ctx)
+            rec["next_action"] = "Decide on completion" if any(found["allowed"].values()) else found["blockers"][0]["repair"]
     return _decided(wid, revision, change, "requirements ledger recorded")
 
 

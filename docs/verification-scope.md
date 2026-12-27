@@ -23,8 +23,9 @@ verified · full scope unconfirmed*.
 - A task closed for its known work doesn't count as completed: a ticket with work in several repositories says so.
 - Requirements are *unavailable* when no acceptance criteria could be read from the ticket. If you wrote your own criteria, you can close
   the known work. Without any criterion nothing can be closed: nothing says what the task had to do.
-- To complete a task whose requirements are partial, pause it, open **Plan → Requirements**, confirm the full list and say why. The proof
-  then has to be recorded again, because it was made for the earlier requirements.
+- To complete a task whose requirements are partial, confirm the full list first: pause the task, revise the requirements under **Plan**, save
+  the plan again for them and prepare the continuation. The proof then has to be recorded again, because it was made for the
+  earlier requirements.
 
 ## What counts as proof
 
@@ -101,7 +102,9 @@ keeps the extra information without showing it.
 ## For developers: the decision
 
 `verificationstatus.decide(rec, ledger, sources)` is pure and never raises. Read it at `companion.resume(wid)["closure"]`; `companion.complete`
-asks it again inside the writer lock. `trim(decision)` is the copy for a bounded answer, `readable(decision)` tells whether you may use it.
+asks it again inside the writer lock. `readable(decision)` tells whether you may use it. `trim(decision)` is the copy for a bounded answer: at
+most 32 KB (`SIZE`), open entries first, long texts and ID lists shortened. Its `more` says how many entries each list lost: `criteria`, `checks`,
+`blockers`, `limits`, `gaps`, `left_out`, `closed_limits`, `contradicted`.
 
 | Field | Content |
 | --- | --- |

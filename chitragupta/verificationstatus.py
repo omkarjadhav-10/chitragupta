@@ -12,6 +12,7 @@ A listed check stays text until such a result names it. Its ID comes from its ex
 existed get the same IDs.
 """
 import datetime as _dt
+import json
 import re
 
 from . import workflowmodel as model
@@ -22,6 +23,7 @@ CLOSURES = (VERIFIED, KNOWN_WORK)
 CLOSED_LABEL = {VERIFIED: "Completed", KNOWN_WORK: "Known work closed", EARLIER: "Completed under the earlier rule"}
 CLOSABLE = ("awaiting_verification", "pr_review")  # the stages a task can be closed from
 CUT = "[truncated]"  # how common.truncate ends a command that testruns.record could not keep whole
+SIZE = 32768  # bytes of JSON a cut decision may take (trim): half of what a surface answers with
 PARTS = {"head": "commit", "worktree": "clean working tree", "config": "configuration", "environment": "environment",
          "repo_id": "repository", "location": "folder"}
 STAGE_REPAIR = {"in_development": "Request verification and list what is left to check.",
@@ -538,21 +540,29 @@ def _scope(rec, base, plan, drift, parts):
                       "unavailable": "Requirements unavailable"}[state]}
 
 
+def _each(code, what, where, rows, few=20):
+    """One entry for each criterion with its reason, or one for all of them when they are many."""
+    if len(rows) > few:
+        return [{"code": code, "what": what.replace("criterion", "criteria", 1), "ids": [cid for cid, _ in rows],
+                 "reason": "each has its own reason in the " + where}]
+    return [{"code": code, "what": what, "ids": [cid], "reason": reason or ""} for cid, reason in rows]
+
+
 def _left_out(rec, base, plan):
     """What nobody claims to have done or checked, with the reason someone gave. None of it narrows what the ticket asks, and
     none of it is proof."""
-    out = [{"code": "excluded", "what": "criterion excluded from the requirements", "ids": [c["id"]],
-            "reason": c.get("rationale") or ""} for c in base["criteria"] if c.get("excluded")]
+    out = _each("excluded", "criterion excluded from the requirements", "requirements",
+                [(c["id"], c.get("rationale")) for c in base["criteria"] if c.get("excluded")])
     here = {c["id"] for c in base["criteria"]} | {c.get("parent") for c in base["criteria"]}
     for lineage in [b["lineage"] for b in rec["baselines"].values() if isinstance(b.get("lineage"), dict)]:
         gone = [c["id"] for c in lineage.get("removed") or [] if isinstance(c, dict) and c.get("id") not in here]
         if gone:
             out.append({"code": "removed", "what": "criteria the requirements no longer have", "ids": gone,
                         "reason": str(lineage.get("reason") or "")})
-    for cid, row in sorted((plan.get("dispositions") or {}).items()):
-        if row.get("state") in ("deferred", "accepted"):
-            out.append({"code": row["state"], "what": "criterion the plan leaves open (%s)" % row["state"], "ids": [cid],
-                        "reason": row.get("reason") or ""})
+    for state in ("deferred", "accepted"):
+        out += _each(state, "criterion the plan leaves open (%s)" % state, "plan",
+                     [(cid, row.get("reason")) for cid, row in sorted((plan.get("dispositions") or {}).items())
+                      if row.get("state") == state])
     rest = (plan.get("part") or {}).get("remaining") or []
     if rest:
         out.append({"code": "plan_steps", "what": "steps that stay in the full plan", "ids": list(rest),
@@ -717,7 +727,7 @@ def _closed(rec, found, open_, runs, results, current):
         return None
     done = _last(rec)
     kept = done.get("closure") if how != EARLIER else None
-    words, limits = (kept["label"], list(kept.get("limits") or [])) if kept else _earlier(rec, done)
+    words, limits = (kept.get("label") or CLOSED_LABEL[how], list(kept.get("limits") or [])) if kept else _earlier(rec, done)
     confirmed = (kept.get("scope") or {}).get("state") if kept else done.get("requirements_completeness")
     since = _since(done, confirmed, found, open_, runs, results, current)
     limits += [x for x in found["limits"] if x["code"] == "requirements_changed" and confirmed != "complete"
@@ -768,7 +778,8 @@ def refusal(blockers, how=VERIFIED):
             return "%s %s%s" % (b["ref"], _LEDGER[b["code"]], " (%s)" % b["detail"] if b["detail"] else "")
         return {"pr_open": "open PR %s" % b["ref"], "uat_open": "release: " + b["detail"][:120]}.get(
             b["code"], b["text"].rstrip("."))
-    text = "Not completed. Open mandatory gaps: " + "; ".join(map(phrase, blockers[:10])) + \
+    text = "Not %s. Open mandatory gaps: " % ("completed" if how == VERIFIED else "closed") + \
+        "; ".join(map(phrase, blockers[:10])) + \
         (" (and %d more)" % (len(blockers) - 10) if len(blockers) > 10 else "")
     if how == VERIFIED and any(b["code"] in SCOPE for b in blockers):
         text += (". You can close only the known work instead" if all(b["code"] in SCOPE for b in blockers) else
@@ -777,15 +788,44 @@ def refusal(blockers, how=VERIFIED):
     return Refused(blockers[0]["code"], text, blockers)
 
 
-def trim(found, criteria=20, checks=20, others=10):
-    """The decision for a bounded envelope: its long lists cut, `more` with how many entries each lost. What is open comes
-    first in `criteria` and `checks`. The digest stays that of the whole decision."""
-    settled = ("verified", "excluded", "not_needed")
-    out, more = dict(found), {}
-    for name, limit in (("criteria", criteria), ("checks", checks), ("blockers", others), ("limits", others)):
-        rows = found[name]
+def trim(found, criteria=20, checks=20, others=10, size=SIZE):
+    """The decision for a bounded answer, at most `size` bytes: its long lists cut, `more` with how many entries each lost, and
+    long texts shortened. What is open comes first in `criteria` and `checks`. The digest stays that of the whole decision."""
+    while True:
+        out = _cut(found, criteria, checks, others)
+        if criteria + checks + others <= 3 or len(json.dumps(out, ensure_ascii=False).encode("utf-8")) <= size:
+            return out
+        criteria, checks, others = (max(1, n // 2) for n in (criteria, checks, others))
+
+
+def _cut(found, criteria, checks, others):
+    more = {}
+
+    def some(name, rows, limit):
         if len(rows) > limit:
             more[name] = len(rows) - limit
-            rows = sorted(rows, key=lambda r: r["state"] in settled) if name in ("criteria", "checks") else rows
-            out[name] = rows[:limit]
+            if name in ("criteria", "checks"):
+                rows = sorted(rows, key=lambda r: r["state"] in ("verified", "excluded", "not_needed"))
+        return [_short(r) for r in rows[:limit]]
+    scope, done = found["scope"], found["closed"]
+    out = dict(found, criteria=some("criteria", found["criteria"], criteria), checks=some("checks", found["checks"], checks),
+               blockers=some("blockers", found["blockers"], others), limits=some("limits", found["limits"], others),
+               scope=dict(scope, gaps=some("gaps", scope["gaps"], others), left_out=some("left_out", scope["left_out"], others)))
+    if done:
+        out["closed"] = dict(done, limits=some("closed_limits", done["limits"], others),
+                             contradicted=some("contradicted", done["contradicted"], others))
     return dict(out, more=more)
+
+
+def _short(value, room=500, few=20):
+    """A copy with long texts and long lists of IDs cut. `ids`, which only people read, say how many are missing."""
+    if isinstance(value, str):
+        return value if len(value) <= room else value[:room - 1].rstrip() + "…"
+    if isinstance(value, list):
+        return [_short(v) for v in value[:few]]
+    if not isinstance(value, dict):
+        return value
+    out = {k: _short(v) for k, v in value.items()}
+    if len(value.get("ids") or []) > few:
+        out["ids"].append("and %d more" % (len(value["ids"]) - few))
+    return out

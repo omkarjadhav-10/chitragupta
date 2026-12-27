@@ -6,6 +6,7 @@ has to show, and `decision(name)` the real answer. All synthetic, no call of any
 """
 import contextlib
 import copy
+import io
 import json
 import os
 import sys
@@ -15,11 +16,11 @@ from unittest import mock
 
 from tests.support import write_config
 from tests.test_a10_home_sync import Http
-from tests.test_companion_state import HEAD1, HEAD2, Base
+from tests.test_companion_state import HEAD1, HEAD2, Base, plan_body
 from tests.test_companion_views import tree
 from tests.test_geminireview import enable
-from chitragupta import (common, companion, companionexecution as execution, companionjobs, store, verificationstatus as status,
-                         workflowmodel as model, workflowstore)
+from chitragupta import (common, companion, companionevidence as evidence, companionexecution as execution, companionjobs,
+                         store, verificationstatus as status, workflowmodel as model, workflowstore)
 from chitragupta.safety import workflowio
 
 AT = "2026-11-08T10:%02d:00+00:00"
@@ -243,6 +244,34 @@ class Decision(unittest.TestCase):
         self.assertEqual(got[0]["id"], status.listed({"checks": ["Another one", "Run the UAT checklist"]})[1]["id"])
         for nothing in (None, {}, {"checks": None}, []):
             self.assertEqual(status.listed(nothing), [])
+
+    def test_the_smaller_copy_is_small_whatever_the_record_holds(self):
+        """A surface may answer with 64 KiB. A record may hold 500 criteria, each with a reason of 2000 bytes."""
+        size = lambda x: len(json.dumps(x, ensure_ascii=False).encode("utf-8"))  # noqa: E731
+        many = [{"id": "ac%d" % i, "text": "Behavior %d" % i} for i in range(1, 501)]
+        why = "ein längerer Grund " * 95
+        left = case(completeness="partial", criteria=many[:1] + [dict(c, excluded=True, rationale=why) for c in many[1:]],
+                    checks=["Check %d %s" % (i, "x" * 480) for i in range(50)], evidence=[saw("Saw it", ["ac1"])],
+                    plan={"dispositions": {"ac%d" % i: {"state": "deferred", "reason": why[:900]} for i in range(1, 400)}})
+        runs = captured("r1", "passed", 5, "python -m unittest")
+        done = closed("verified", criteria=many, sources=dict(runs, **pull_request()),
+                      evidence=[dict(ran("r1", [c["id"] for c in many]), label="python -m unittest")])
+        done["sources"].update(captured("r1", "failed", 5, "python -m unittest"))
+        for name, found, lost in (("left out", left, {"criteria": 450, "checks": 0}),
+                                  ("taken back", done, {"criteria": 450, "contradicted": 480})):
+            with self.subTest(name):
+                d = status.decide(**found)
+                small = status.trim(d, criteria=50, checks=50, others=20)
+                self.assertLessEqual(size(small), 32768)
+                self.assertLessEqual(size(status.trim(d)), 32768)
+                self.assertEqual((small["digest"], small["allowed"], small["label"]), (d["digest"], d["allowed"], d["label"]))
+                for key, least in lost.items():
+                    self.assertGreaterEqual(small["more"].get(key, 0), least, key)
+        d = status.decide(**left)
+        self.assertEqual([(x["code"], len(x["ids"])) for x in d["scope"]["left_out"]], [("excluded", 499), ("deferred", 399)],
+                         "many of one kind are one entry; their reasons stay in the requirements and the plan")
+        self.assertEqual(status.trim(d)["scope"]["left_out"][0]["ids"][-2:], ["ac21", "and 479 more"])
+        self.assertEqual(len(status.decide(**done)["closed"]["contradicted"]), 500)
 
     def test_a_smaller_copy_keeps_what_is_open_and_says_what_it_left_out(self):
         many = case(criteria=[{"id": "ac%d" % i, "text": "Behavior %d" % i} for i in range(1, 61)],
@@ -490,7 +519,7 @@ class AC01NarrowClosure(Closing):
         d = self.seen(rec)
         self.assertEqual(d["label"], "1 known criterion verified · full scope unconfirmed · 1 check open")
         self.refused("check_open", lambda: self.close(rec), ["check_open", "scope_partial"])
-        self.refused("check_open", lambda: self.known(rec), ["check_open"])
+        self.assertTrue(str(self.refused("check_open", lambda: self.known(rec), ["check_open"])).startswith("Not closed. Open"))
         rec = self.saw(rec, "Went through the list", checks=[UAT])
         self.refused("scope_partial", lambda: self.close(rec), ["scope_partial"])
         self.refused("rationale_missing", lambda: self.known(rec, rationale=" - "))
@@ -832,6 +861,29 @@ class AC05History(Closing):
         self.assertEqual(json.dumps(rec["completions"][:1], sort_keys=True), before)
         self.assertEqual(self.seen(rec)["closed"]["as"], "verified")
 
+    def test_from_known_work_to_a_full_completion(self):
+        """The long way round has no dead end: the rest of the ticket becomes known, and everything is proved for it again."""
+        rec = self.known(self.proved("partial"))
+        rec = companion.reopen(rec["id"], rec["revision"], "paused", "The full text is readable now")
+        rows = [{"id": "ac1", "text": "Expected behavior 1"}, {"text": "The count is shown"}]
+        rec = execution.requirements(rec["id"], rec["revision"], rows, "complete", "Read the whole ticket")
+        rec = companion.save_plan(rec["id"], rec["revision"], plan_body([
+            {"id": "count", "text": "Show the count", "criteria": ["ac1", "ac2"]}]))
+        found = companion.resume(rec["id"])
+        rec = execution.approve_continuation(rec["id"], rec["revision"], found["id"], True, "copy", plan_id=rec["child_plan"])
+        self.advance(minutes=2)
+        rec = self.associate(rec, "sess-2")
+        rec = companion.request_verification(rec["id"], rec["revision"], ["Count the rows"])
+        d = self.seen(rec)
+        self.assertEqual([(c["text"], c["state"], c["reason"]) for c in d["checks"]],
+                         [("Count the rows", "open", ""), (UAT, "stale", "the requirements changed since")])
+        self.assertEqual((d["blockers"][0]["code"], d["reopened"]["closed_as"]), ("review_again", "known_work"))
+        rec = companion.verify(rec["id"], rec["revision"])
+        rec = self.saw(rec, "Checked the whole list", ["ac1", "ac2"], ["Count the rows", UAT])
+        rec = self.close(rec)
+        self.assertEqual([c["closure"]["as"] for c in rec["completions"]], ["known_work", "verified"])
+        self.assertEqual(self.seen(rec)["label"], "Completed · 2 criteria verified")
+
     def test_a_reopening_by_the_earlier_version_asks_for_the_same_review(self):
         rec = self.finished("complete")
         self.advance(minutes=1)
@@ -842,6 +894,12 @@ class AC05History(Closing):
                          ("Reported by QA", False, "review_again"))
         self.advance(minutes=1)
         self.assertTrue(self.seen(companion.verify(rec["id"], rec["revision"]))["reopened"]["reviewed"])
+
+    def test_a_recheck_asks_nothing_of_a_closed_task(self):
+        rec = self.finished("complete")
+        self.assertEqual(rec["next_action"], "View completion evidence")
+        rec = companion.verify(rec["id"], rec["revision"])
+        self.assertEqual((rec["stage"], rec["next_action"]), ("completed", "View completion evidence"))
 
     def test_an_old_open_task_goes_on_with_its_old_list(self):
         rec = self.saw(self.ready(checks=[UAT, "Read the log"]), criteria=["ac1"])
@@ -907,6 +965,9 @@ class AC05History(Closing):
         d = self.seen(rec)
         self.assertTrue(d["label"].endswith("a later result contradicts it"))
         way = d["closed"]["reopen"]
+        moved = self.seen(self.observe(rec, HEAD2))["closed"]
+        self.assertIn("moved_on", codes(moved["limits"]), "another commit is no contradiction, but it is said")
+        rec = self.observe(companion.get(rec["id"]))
         rec = companion.reopen(rec["id"], rec["revision"], way["target"], way["explanation"])
         self.assertEqual(codes(rec["reopenings"][-1]["against"]), ["criterion_failing", "run_failed", "pr_open"])
         self.assertEqual(self.seen(rec)["criteria"][0]["state"], "failing")
@@ -943,6 +1004,13 @@ class InsideTheLock(Closing):
         write_config(common.home(), self.cfg)
         self.assertEqual(self.close(rec)["stage"], "completed")
 
+    def test_a_run_that_just_failed_is_never_linked_as_passed(self):
+        rec = self.ready()
+        self.captured_test(rec, "t1")
+        with self.late(lambda: self.captured_test(rec, "t1", status="failed")):
+            rec = self.map(rec, evidence="test:t1", criteria=["ac1"], checks=[status.check_id(UAT)], coverage="complete")
+        self.assertEqual((rec["evidence"][-1]["outcome"], self.seen(rec)["criteria"][0]["state"]), ("failed", "failing"))
+
     def test_a_decision_that_no_longer_fits_asks_for_another_look(self):
         rec = self.proved()
         shown = self.seen(rec)["digest"]
@@ -950,7 +1018,10 @@ class InsideTheLock(Closing):
         self.run_on_ticket("t9")  # allowed as before, but there is something new to know
         self.assertTrue(self.seen(rec)["allowed"]["verified"])
         self.refused("closure_changed", lambda: self.close(rec, digest=shown))
-        self.assertEqual(self.close(rec, digest=self.seen(rec)["digest"])["stage"], "completed")
+        ctx, rows = companion.context(rec), evidence.current_sources(rec)[1]
+        page = status.trim(status.decide(rec, evidence.ledger(rec, ctx, self.stamp()), rows))["digest"]
+        self.assertEqual(page, self.seen(rec)["digest"], "the same from either ledger, whole or cut for an answer")
+        self.assertEqual(self.close(rec, digest=page)["stage"], "completed")
 
     def test_a_failed_save_leaves_the_task_open_and_the_next_try_closes_it_once(self):
         rec = self.proved("partial")
@@ -1083,6 +1154,28 @@ class Dashboard(Http, Closing):
                 code, out = self.send(saved, "complete", decision="Done", pr_not_required="Local")
                 self.assertEqual((code, out["code"]), (400, "check_failing" if turn % 2 else "criterion_stale"))
         self.assertTrue(won)
+
+
+class Command(Closing):
+    """`python -m chitragupta.companion action`, the same allowlist without the dashboard."""
+
+    def run_action(self, body):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(body))), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = companion.main(["action"])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_refusal_says_why_and_the_narrow_closure_works(self):
+        rec = self.proved("partial")
+        body = {"action": "complete", "workflow": rec["id"], "revision": rec["revision"], "decision": "Done",
+                "pr_not_required": "Local"}
+        code, _, err = self.run_action(body)
+        self.assertEqual(code, 1)
+        self.assertIn("The requirements are partial", err)
+        self.assertIn("as known_work, with the reason why the rest stays unconfirmed", err)
+        code, out, _ = self.run_action(dict(body, **{"as": "known_work", "rationale": "The ticket's text is cut"}))
+        self.assertEqual((code, json.loads(out)["completions"][-1]["closure"]["as"]), (0, "known_work"))
 
 
 class Read(Closing):
