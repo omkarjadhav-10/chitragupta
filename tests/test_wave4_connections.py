@@ -1,14 +1,19 @@
 """Where the plan check (A14), the approved copy (A15) and the session proof (A16) meet on one task, and what the integration
 added to the shared views. Real modules on both sides, synthetic data, no model call."""
+import datetime as dt
 import json
+import os
 import unittest
 from unittest import mock
 
-from chitragupta import companion, companioncli, companionexecution as execution, companionviews as views, workflowstore
+from chitragupta import (common, companion, companioncli, companionexecution as execution, companionviews as views, plugin,
+                         workflowstore)
 from tests import test_companion_jobs as jobfix
 from tests import test_companion_planning as planfix
+from tests.support import run_hook
 from tests.test_a14_plan_quality import CASES, Service, body, step
-from tests.test_companion_state import Base, captured_turn, plan_body
+from tests.test_a16_session_attribution import Captured
+from tests.test_companion_state import JIRA, Base, captured_turn, criteria, plan_body
 
 
 class OneTask(Base):
@@ -82,6 +87,65 @@ class OneTask(Base):
         self.assertEqual(new["baselines"][rec["baseline"]]["assumptions"], ["One warehouse"], "history stays")
 
 
+class Pasted(Captured):
+    """The copy in your own session: it belongs to the task whose attempt it carries, whatever else its text names."""
+
+    def approved(self, text):
+        rec = companion.create("ABC-1001", self.shop, JIRA, criteria(1))
+        return self.approve(companion.save_plan(rec["id"], rec["revision"], plan_body(text=text)))
+
+    def test_on_a_branch_of_another_ticket_the_plan_names_too(self):
+        """A branch on top of another ticket's: the turn's time goes to that ticket, the attempt is still this one."""
+        rec = self.approved("Build on what ABC-1002 added. ABC-1002 itself stays as it is.")
+        stacked = "feature/ABC-1002-badge"
+        self.turn("s1", companion.packet(rec["id"]), branch=stacked)
+        self.turn("s2", "Go on with the badge of ABC-1002", branch=stacked)
+        self.turn("s3", companion.packet(rec["id"]), repo=self.other, branch=stacked)
+        self.ingest()
+        self.assertEqual(self.shown(rec), {"s1": ("matched", "matched")}, "offered, and nothing else is")
+        self.refused(rec, "s2", "waiting", "other_ticket")
+        self.refused(rec, "s3", "wrong_scope", "other_worktree")
+        self.assertEqual(self.starts(rec, "s1")["execution_attempt"]["proof"]["how"], "copy")
+
+    def test_a_long_session_on_the_other_ticket_keeps_the_copy(self):
+        """The index keeps 40 turns per ticket and worktree: the one that carries the copy is the last to go."""
+        rec = self.approved("Build on what ABC-1002 added.")
+        self.turn("s1", companion.packet(rec["id"]), branch="feature/ABC-1002-badge")
+        for n in range(45):
+            self.turn("s1", "Go on with the badge of ABC-1002, part %d" % n, branch="feature/ABC-1002-badge")
+        self.ingest()
+        self.assertEqual(self.shown(rec), {"s1": ("matched", "matched")})
+        self.assertEqual(self.starts(rec, "s1")["execution_attempt"]["proof"]["how"], "copy")
+
+    def test_the_copy_of_an_earlier_approval_stays_refused_there(self):
+        rec = self.approved("Build on what ABC-1002 added.")
+        self.turn("s1", companion.packet(rec["id"]), branch="feature/ABC-1002-badge")
+        rec = execution.record_dispatch(rec["id"], rec["revision"], rec["approvals"][-1]["attempt"], "cancelled")
+        self.advance(minutes=1)
+        rec = self.approve(rec)
+        self.ingest()
+        self.assertEqual(self.shown(rec), {})
+        self.assertNotEqual(execution.session_decision(rec, "s1")["result"], "matched")
+
+    def test_from_the_real_hook_to_the_linked_session(self):
+        """The hook process itself cuts and masks the prompt; the background run reads what it wrote."""
+        self.now = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2)
+        rec = self.approved("Keep the filter. " + "A long line of the plan. " * 400 + "ABC-1002 does the badge.")
+        text = companion.packet(rec["id"])
+        self.assertGreater(len(text), 9000, "longer than what the hook keeps")
+        self.assertTrue(plugin.is_set_up())
+        for event, more in (("user-prompt", {"prompt": "Please do this:\n" + text}),
+                            ("post-tool", {"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": ""})):
+            done = run_hook(event, dict(more, session_id="real-1", cwd=self.shop), dict(os.environ))
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""), event)
+        self.now = dt.datetime.now(dt.timezone.utc)
+        self.ingest()
+        self.assertEqual(self.shown(rec), {"real-1": ("matched", "matched")})
+        self.assertEqual(self.starts(rec, "real-1")["execution_attempt"]["proof"]["how"], "copy")
+        with open(common.wl("cache", "session-work.jsonl"), encoding="utf-8") as f:
+            self.assertNotIn("long line", f.read().lower(), "no word of the prompt is kept in the index")
+
+
 class Compared(Service):
     """The review shows what a candidate loses, and the plan page what another call may take."""
 
@@ -126,9 +190,9 @@ class Compared(Service):
 
 
 def load_tests(loader, _tests, _pattern):
-    """Only the tests written here: Service brings A14's own along."""
+    """Only the tests written here: Service and Captured bring those of A14 and A16 along."""
     out = unittest.TestSuite()
-    for case in (OneTask, Compared):
+    for case in (OneTask, Pasted, Compared):
         out.addTests(case(name) for name in vars(case) if name.startswith("test_"))
     return out
 

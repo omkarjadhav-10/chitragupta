@@ -157,14 +157,17 @@ def decide(want, seen):
             return "expired_unsubmitted"
         return "matched"
 
+    def own(r):  # work on this ticket, or the copy of this very attempt, whichever ticket that turn's time goes to
+        return r["ticket"] == want["ticket"] or r["copy"] == want["attempt"]
+
     here = [r for r in seen["rows"] if r["root"] == want["root"]]
-    mine = [(judge(r), r) for r in here if r["ticket"] == want["ticket"]]
+    mine = [(judge(r), r) for r in here if own(r)]
     proof = sorted((r for c, r in mine if c == "matched"), key=lambda r: (r["copy"] is None, r["turn"], r["line"] or 0))
     complete = bool(seen["index"]) and not seen["behind"] and not seen["lost"]
     if proof:  # an approval that has run out since only stops another copy, never this link
         late = until is not None and now > until
         return answer("matched", evidence=dict(_evidence(seen["session"], proof[0]), after_expiry=late), complete=complete)
-    after = [r for r in here if r["ticket"] != want["ticket"] and (r["last"] or 0) > approved]
+    after = [r for r in here if not own(r) and (r["last"] or 0) > approved]
     code = min((c for c, _ in mine), key=_WORST_LAST.index, default=None)
     if code in (None, "before_approval"):
         if any(r["ticket"] for r in after):
@@ -172,7 +175,7 @@ def decide(want, seen):
         elif after:
             code = "no_ticket_named"
         elif code is None:
-            away = any(r["ticket"] == want["ticket"] and r["root"] != want["root"] and (r["turn"] or 0) > approved
+            away = any(own(r) and r["root"] != want["root"] and (r["turn"] or 0) > approved
                        for r in seen["rows"])
             code = "other_worktree" if away else "no_activity" if seen["known"] else "session_unknown"
     if not seen["index"]:
@@ -330,13 +333,15 @@ class Index:
             out.append(d)
         return out
 
-    def working_on(self, ticket, root):
-        """Sessions with a row for this ticket in this worktree."""
-        t, w = self._ids.get(ticket), self._ids.get(root)
-        if t is None or w is None:
+    def working_on(self, ticket, root, attempt=None):
+        """Sessions with a row for this ticket, or for the copy of this attempt, in this worktree."""
+        wanted = [(FIELDS.index(field), self._ids[name]) for field, name in (("ticket", ticket), ("copy", attempt))
+                  if name in self._ids]
+        at, here = FIELDS.index("root"), self._ids.get(root)
+        if here is None:
             return []
-        a, b = FIELDS.index("ticket"), FIELDS.index("root")
-        return [sid for sid, s in self.sessions.items() if any(r[a] == t and r[b] == w for r in s["rows"])]
+        return [sid for sid, s in self.sessions.items()
+                if any(r[at] == here and any(r[i] == name for i, name in wanted) for r in s["rows"])]
 
     def lost_after(self, sid, ticket, root, at):
         """Rows of this session about this ticket and worktree from after `at` may have been dropped."""
@@ -448,7 +453,7 @@ class Index:
         for (t, w, untimed), rows in groups.items():
             keep = UNTIMED if untimed else GROUP_ROWS
             if len(rows) > keep:
-                rows.sort(key=lambda r: (r[10] or 0, r[7] or 0))
+                rows.sort(key=lambda r: (r[3] is not None, r[10] or 0, r[7] or 0))  # a pasted copy goes last
                 gone = rows[:-keep]
                 drop |= {id(r) for r in gone}
                 if not untimed:

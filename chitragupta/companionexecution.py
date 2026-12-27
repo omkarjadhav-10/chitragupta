@@ -110,7 +110,7 @@ class _Captured:
 
     def here(self, rec, want):
         """Sessions to show: work on this ticket in this worktree, or cited by the ticket and last seen here."""
-        out = set(self.index.working_on(want["ticket"], want["root"])) if self.index else set()
+        out = set(self.index.working_on(want["ticket"], want["root"], want["attempt"])) if self.index else set()
         place = common.norm_path(rec["binding"]["location"])
         return out | {sid for sid, s in self.state.items()
                       if common.norm_path(s.get("repo_root")) == place and self.cited(sid)}

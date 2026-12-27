@@ -19,7 +19,7 @@ How a turn counts as work on a ticket:
 
 | What was captured | Counts |
 |---|---|
-| The pasted copy itself (it carries the attempt's ID) | yes, also after the approval ran out |
+| The pasted copy itself (it carries the attempt's ID) | yes, also after the approval ran out, and on a branch named after another ticket |
 | You named the ticket, or pasted its Jira title | yes |
 | The session's branch names the ticket | yes |
 | A short reply within 30 minutes of a turn about the ticket | yes |
