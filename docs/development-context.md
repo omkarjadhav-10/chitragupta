@@ -209,7 +209,8 @@ or where "nothing there" would be acted on (records, state, the posted ledger, s
 record it can and raises at the end, also when a read failed earlier (`Store.unreadable`), so `save_store` keeps the
 offsets. `Agent.owned` (each step, `checkpoint`, `Store.guard`) raises `LockLost`; every command that builds an `Agent`
 under a `Lock` sets `agent.lock`. `_extraction_failed` counts tries per chunk (`fail.parts`), and `_leave_out` needs
-`state.extract_ok_at` later than the chunk's first failure.
+`state.extract_ok_at` later than the chunk's first failure. Request curation counts a failure towards
+its pick without the model only the same way (`replay.curate`; `state.curate_ok_at` is its own proof).
 `Lock.acquire` closes the file immediately after exclusive creation so Windows can reclaim a stale lock.
 `Lock.release` and `Lock.refresh` touch only their own token. `agent.attribute` drops a seeded (previous-day) turn
 at a first `/cg:` prompt more than `CONTINUE_S` after it. `common.not_prefix(p, branch=True)` accepts `PROJECT_LIKE`. `timesheet.parse_directive` reports impossible dates, clock times and

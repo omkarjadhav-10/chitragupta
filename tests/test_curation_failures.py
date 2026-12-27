@@ -1,5 +1,6 @@
-"""Request curation that can't go on: a URL that can't be parsed, a crash, and Claude's own usage limits (every wording
-the CLI answers with). Synthetic data only."""
+"""Request curation that can't go on: a URL that can't be parsed, a crash, a model that can't be reached, and Claude's own
+usage limits (every wording the CLI answers with). Synthetic data only."""
+import datetime as dt
 import unittest
 from unittest import mock
 
@@ -85,6 +86,117 @@ class Curation(Isolated, unittest.TestCase):
         self.assertNotIn("curate_fail", tk["replay"])
 
 
+class NoAnswer(Isolated, unittest.TestCase):
+    """A curation that fails: only failures while the model answers something count towards the pick without a model."""
+    OFFLINE = "claude rc=1: API Error: Can't reach the API server (ENOTFOUND)"
+
+    def setUp(self):
+        self.isolate()
+        write_config(self.home, {"ticket_prefixes": ["ABC"]})
+        from chitragupta import agent, common, extract
+        self.calls, self.error, self.clock = 0, None, common.now()
+
+        def fake(kind, text, cfg, timeout=None):
+            self.calls += 1
+            if self.error:
+                raise self.error
+            return {"scenarios": [{"name": "main", "steps": [{"call_id": "c1", "name": "By the model"}]}], "dropped": []}, 0.0
+        for p in (mock.patch.object(extract, "call_claude", fake), mock.patch.object(common, "now", lambda: self.clock)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.a = agent.Agent()
+        tk = self.a.store.ticket(T)
+        tk["api_calls"] = {c["id"]: c for c in (
+            call("c1", "https://api.acme.test/v1/orders"),
+            call("c2", "https://jira.acme.test/rest/api/2/issue/ABC-1001", status=None, executed=False))}
+        tk["replay"] = {"dirty": True}
+        self.a.store.touch_ticket(T)
+        self.rp = tk["replay"]
+
+    def model_fails(self, text=OFFLINE, **kw):
+        from chitragupta.extract import ExtractError
+        self.error = ExtractError(text, **kw)
+
+    def run_after(self, minutes, answered=False):
+        """A background run `minutes` later. -> model calls it made"""
+        from chitragupta import common
+        self.clock += dt.timedelta(minutes=minutes)
+        if answered:  # a session was extracted
+            self.a.state["extract_ok_at"] = common.now_iso()
+        n = self.calls
+        self.a.features.curate_and_generate()
+        return self.calls - n
+
+    def picks(self):
+        return [s["call_id"] for sc in self.rp.get("scenarios") or [] for s in sc["steps"]]
+
+    def test_offline_never_ends_in_the_fallback(self):
+        self.model_fails()
+        self.assertEqual([self.run_after(400) for _ in range(6)], [1] * 6)
+        self.assertTrue(self.rp["dirty"])
+        self.assertEqual(self.picks(), [])
+        self.assertEqual(self.run_after(5), 0)  # waiting
+        self.error = None
+        self.assertEqual(self.run_after(5, answered=True), 1)  # online again: not after the 6 hours
+        self.assertEqual(self.picks(), ["c1"])
+        self.assertEqual(self.rp["scenarios"][0]["steps"][0]["name"], "By the model")
+        self.assertEqual([k for k in self.rp if k.startswith("curate_")], [])
+
+    def test_offline_tries_do_not_count_towards_a_later_failure(self):
+        self.model_fails()
+        for _ in range(4):
+            self.run_after(400)
+        self.model_fails("claude rc=1: no result")
+        self.assertEqual([self.run_after(400, answered=True) for _ in range(2)], [1, 1])
+        self.assertTrue(self.rp["dirty"])
+        self.run_after(400, answered=True)
+        self.assertFalse(self.rp["dirty"])
+        self.assertEqual(self.picks(), ["c1"])  # the one that ran
+
+    def test_an_answer_that_cannot_be_used_counts_and_costs(self):
+        self.model_fails("invalid output", cost=0.05)
+        with mock.patch.object(self.a, "_add_cost") as add:
+            self.assertEqual([self.run_after(400) for _ in range(3)], [1, 1, 1])
+        self.assertEqual([c.args[1] for c in add.call_args_list], [0.05] * 3)
+        self.assertFalse(self.rp["dirty"])
+        self.assertEqual(self.picks(), ["c1"])
+
+    def test_such_a_failure_waits_though_the_model_answers_others(self):
+        self.model_fails("invalid output", cost=0.05)
+        self.assertEqual(self.run_after(1), 1)
+        self.assertEqual(self.run_after(5, answered=True), 0)
+        self.assertEqual(self.run_after(11, answered=True), 1)
+
+    def test_a_usage_limit_does_not_count(self):
+        self.model_fails("You've hit your 5-hour limit", limit=True)
+        for _ in range(5):
+            self.assertEqual(self.run_after(400, answered=True), 1)
+        self.assertTrue(self.rp["dirty"])
+        self.assertEqual(self.picks(), [])
+
+    def test_another_tickets_curation_shows_that_the_model_answers(self):
+        self.model_fails()
+        self.run_after(1)
+        self.error = None
+        other = self.a.store.ticket("ABC-1002")
+        other["api_calls"], other["replay"] = {"c1": call("c1", "https://api.acme.test/v1/items", ticket="ABC-1002")}, {"dirty": True}
+        self.assertEqual(self.run_after(1), 1)  # only the other one was due
+        self.assertEqual(self.run_after(1), 1)
+        self.assertFalse(self.rp["dirty"])
+
+    def test_the_fallback_keeps_what_is_in_the_set(self):
+        from chitragupta import replay
+        calls = list(self.a.store.ticket(T)["api_calls"].values())
+        self.assertEqual([s["call_id"] for s in replay.fallback_curation(calls)["scenarios"][0]["steps"]], ["c1"])
+        self.rp["scenarios"] = [{"name": "main", "summary": "", "steps": [{"call_id": "c2"}]}]
+        self.model_fails("invalid output", cost=0.05)
+        for _ in range(3):
+            self.run_after(400)
+        self.assertEqual(sorted(self.picks()), ["c1", "c2"])
+        calls[1]["pinned"] = True
+        self.assertEqual(len(replay.fallback_curation(calls)["scenarios"][0]["steps"]), 2)
+
+
 class UsageLimit(unittest.TestCase):
     LIMITS = (
         '{"is_error":true,"error":"usage_limit_reached","result":"You\'ve hit your 5-hour limit \u00b7 resets 4pm (UTC)"}',
@@ -109,7 +221,6 @@ class UsageLimit(unittest.TestCase):
 class LimitPause(Isolated, unittest.TestCase):
     def test_a_limit_stops_the_run_and_an_old_one_does_not(self):
         self.isolate()
-        import datetime as dt
         from chitragupta import agent, common
         a = agent.Agent()
         a.state["sessions"] = {s: {"last_event": s, "pending_chars": 9000, "days": []} for s in ("s1", "s2", "s3")}
