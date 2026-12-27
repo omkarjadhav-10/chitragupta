@@ -5,6 +5,7 @@ from unittest import mock
 
 from chitragupta import common, companion, companionjobs as jobs, geminireview as gemini, mcpjobs, workflowstore
 from chitragupta.safety import net
+from chitragupta.verificationstatus import check_id
 from tests import test_companion_jobs as jobfixtures, test_companion_state as statefixtures
 from tests.support import write_config
 
@@ -166,10 +167,11 @@ class CompletionReview(statefixtures.Base):
         rec = companion.request_verification(rec["id"], rec["revision"], ["Manual QA"])
         rec = self.observe(rec)
         self.captured_test(rec, "t1")
-        rec = self.map(rec, evidence="test:t1", criteria=["ac1"], coverage="complete")
+        rec = self.map(rec, evidence="test:t1", criteria=["ac1"], checks=[check_id("Manual QA")], coverage="complete")
         enable(self)
         with mock.patch.object(jobs, "spawn_runner") as spawn:
-            rec = companion.complete(rec["id"], rec["revision"], "Verified", pr_not_required="Fixture")
+            rec = companion.complete(rec["id"], rec["revision"], "Verified", pr_not_required="Fixture", closing="known_work",
+                                     rationale="Only this criterion is confirmed")
         self.assertEqual(rec["job"]["kind"], gemini.COMPLETION)
         spawn.assert_called_once()
         with mock.patch.object(mcpjobs, "run", return_value=jira_result()), \

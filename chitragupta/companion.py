@@ -11,11 +11,13 @@ import os
 import re
 import sys
 
-from . import activity, brief, common, handoffpacket, profile, store, workflowmodel as model, workflowstore
+from . import activity, brief, common, handoffpacket, profile, store, verificationstatus as status, workflowmodel as model, \
+    workflowstore
 
 INTENT_TTL = dt.timedelta(minutes=5)
 OWNER_TTL = dt.timedelta(minutes=30)
 REOPEN = {"awaiting_verification", "pr_review", "paused"}
+CHECKS = 50  # listed checks of one task
 ACTIONS = {"new": ["Generate Plan"],
            "A": ["View Previous Plan", "Review Changes", "Improve Plan", "Execute Plan"],
            "handoff": ["Copy approved plan", "Record handoff outcome", "Associate captured session",
@@ -75,6 +77,35 @@ def source_revision(key):
     card = brief.jira_card(key) or {}
     # Cached cards may be truncated. Hash detects changes; it does not imply completeness.
     return model.digest({k: card.get(k) for k in ("description", "acceptance_criteria", "summary", "status", "updated")})
+
+
+def requirement_words(key):
+    """{part: digest} of the words on the cached Jira card that say what the ticket asks: its title, its description and the
+    configured criteria fields. None without a readable card. Its status, dates and comments change all the time without a
+    requirement changing, so unlike source_revision this leaves them out. `cut`: the description was longer than what is saved."""
+    from . import companionplanning as planning
+    card = brief.jira_card(key)
+    if not card or card.get("found") is False or card.get("error"):
+        return None
+    words = {k: model.digest(card.get(k) or "")[:16] for k in ("summary", "description")}
+    fields = planning.criteria_fields(common.load_config())
+    raw = planning._issue(planning.cached(key)).get("fields") if fields else None
+    words.update({f: model.digest(planning._plain_lines(raw[f]))[:16] for f in fields if f in (raw or {})})
+    return dict(words, cut=True) if planning.fragments(card.get("description"))["truncated"] else words
+
+
+def _keep_words(rec):
+    """Remember, once for each baseline, which Jira wording it was confirmed from, so a later change of a requirement can be
+    told from a mere change of the card (verificationstatus). Nothing is recorded when that is no longer known."""
+    base, kept = rec["baselines"][rec["baseline"]], rec["requirement_words"]
+    if base["id"] in kept:
+        return
+    words = next((kept[b] for b, other in rec["baselines"].items()
+                  if b in kept and other["source_revision"] == base["source_revision"]), None)
+    if words is None and base["source_revision"] == source_revision(rec["binding"]["ticket"]):
+        words = requirement_words(rec["binding"]["ticket"])
+    if words:
+        kept[base["id"]] = words
 
 
 def observation(record):
@@ -145,6 +176,7 @@ def create(key, location, jira_instance, criteria, completeness="partial", assum
     authorize(rec, cfg)
     baseline = model.baseline(criteria, completeness, source_revision(key), assumptions, coverage=coverage)
     rec.update(baseline=baseline["id"], baselines={baseline["id"]: baseline})
+    _keep_words(rec)
     rec["context"] = context(rec)
     # FLOW-01 first use: what already exists is labeled imported history, not a flood of new work.
     _, rows = evidence.current_sources(rec)
@@ -159,15 +191,41 @@ def create(key, location, jira_instance, criteria, completeness="partial", assum
     return saved
 
 
-def _change(wid, revision, fn, reason, archived_ok=False):
+def _open(wid, revision, archived_ok=False):
     rec = get(wid)
     if not isinstance(revision, int) or isinstance(revision, bool) or rec["revision"] != revision:
         raise workflowstore.Conflict(rec, {"expected_revision": revision})
     if rec.get("archived") and not archived_ok:
         raise ValueError("workflow archived; its history is kept read-only. Start a new attempt instead.")
+    return rec
+
+
+def _change(wid, revision, fn, reason, archived_ok=False):
+    rec = _open(wid, revision, archived_ok)
     fn(rec)
+    _keep_words(rec)
     rec["reason"] = reason
     return workflowstore.save(rec, revision, authorize)
+
+
+def _decided(wid, revision, fn, reason):
+    """_change for an action that rests on what is recorded right now: `fn` runs inside the writer lock, on the published
+    record, so a result, a pull request or a setting that changed a moment ago counts. A refusal saves nothing."""
+    rec = _open(wid, revision)
+
+    def decide(r):
+        authorize(r)
+        fn(r)
+        _keep_words(r)
+        r["reason"] = reason
+    return workflowstore.save(rec, revision, decide)
+
+
+def _said(value, limit, code):
+    """A text you have to give: at least one word, or the action is refused with `code`."""
+    if not model.meaningful(value):
+        raise status.Refused(code)
+    return model.text(value, limit)
 
 
 # ---------------------------------------------------------------- execution intents and ownership
@@ -493,85 +551,110 @@ def _graph_checkpoint(rec):
         rec["graph_checkpoint"] = mark
 
 
-def request_verification(wid, revision, checks, implementation_complete=False):
-    """in_development -> awaiting_verification with the remaining checks listed. Completion is
-    claimed only when current evidence supports every approved implementation step."""
+def request_verification(wid, revision, checks, implementation_complete=False, optional=None):
+    """in_development -> awaiting_verification with the remaining checks listed. `checks` are mandatory; `optional` ones may be
+    set aside later with a reason. A check listed earlier stays listed, and a mandatory one stays mandatory, so none leaves the
+    list without a result. Completion is claimed only when current evidence supports every approved implementation step."""
     from . import companionevidence as evidence
 
     def change(rec):
-        if not isinstance(checks, list) or not 1 <= len(checks) <= 50:
-            raise ValueError("list the remaining checks (1 to 50)")
-        listed = [model.text(c, 500) for c in checks]
-        if any(not c.strip() for c in listed):
-            raise ValueError("a remaining check is empty")
+        spare = [] if optional is None else optional
+        if not isinstance(checks, list) or not isinstance(spare, list) or not 1 <= len(checks) + len(spare) <= CHECKS:
+            raise status.Refused("checks_missing")
+        texts = [model.text(c, 500) for c in checks + spare]
+        if not all(model.meaningful(t) for t in texts):
+            raise status.Refused("check_blank")
+        if len(set(texts)) < len(texts):
+            raise status.Refused("check_repeated")
+        ids, earlier = [status.check_id(t) for t in texts], status.listed(rec["verification_request"])
+        if {c["id"] for c in earlier if not c["optional"]} & set(ids[len(checks):]):
+            raise status.Refused("check_mandatory", "a check listed as mandatory earlier can't become optional")
+        kept = [c for c in earlier if c["id"] not in ids]
+        if len(texts) + len(kept) > CHECKS:
+            raise status.Refused("checks_too_many")
         claim = "not claimed"
         if implementation_complete is True:
             plan = rec["plans"].get(rec.get("approved_plan") or "")
             groups = model.reconcile(plan, rec["evidence"], evidence.applicable(context(rec))) if plan else None
             if not groups or groups["pending"] or groups["uncertain"]:
-                raise ValueError("current evidence does not support completed implementation; "
-                                 "request verification without claiming it")
+                raise status.Refused("implementation_unproven")
             claim = "evidenced"
         move(rec, "awaiting_verification", "request_verification", "remaining checks listed")
-        rec["verification_request"] = {"checks": listed, "at": common.now_iso(), "implementation": claim}
+        loose = ids[len(checks):] + [c["id"] for c in kept if c["optional"]]
+        rec["verification_request"] = dict({"checks": texts + [c["text"] for c in kept], "at": common.now_iso(),
+                                            "implementation": claim}, **({"optional": loose} if loose else {}),
+                                           **({"earlier": [c["id"] for c in kept]} if kept else {}))
         rec["next_action"] = "Verify requirements; implementation completion " + claim
     return _change(wid, revision, change, "verification requested")
 
 
-def complete(wid, revision, decision, pr_not_required=None):
-    """Explicit decision plus current evidence gates: every applicable criterion Verified, a merged PR or a
-    recorded reason why none is required, no open PR or UAT reminder. Jira Done or a merge alone never completes."""
+def closure(rec, current=None, rows=None):
+    """What closing this task may claim, on what is recorded right now (verificationstatus.decide). Reads only."""
+    from . import companionevidence as evidence
+    applicable = evidence.applicable(current or context(rec))
+    rows = evidence.current_sources(rec)[1] if rows is None else rows
+    return status.decide(rec, evidence.judged(rec, rows, applicable), rows)
+
+
+def complete(wid, revision, decision, pr_not_required=None, closing=status.VERIFIED, rationale=None, digest=None):
+    """Close a task on your explicit decision: as `verified`, when the whole confirmed scope is proved, or as `known_work`, when
+    everything known is and `rationale` says why the rest stays unconfirmed. What each needs is decided by
+    verificationstatus.decide, inside the writer lock, and the completion keeps the answer it rests on. Without a merged PR,
+    `pr_not_required` says why none is needed. `digest`: the decision you were shown; it must still be the current one. Jira
+    Done, a merge, a score or a text alone never completes."""
     from . import companionevidence as evidence
 
     def change(rec):
-        note = model.text(decision, 2000) if isinstance(decision, str) else ""
-        if not note.strip():
-            raise ValueError("record an explicit completion decision")
-        if rec["stage"] not in {"awaiting_verification", "pr_review"}:
-            raise ValueError("complete only from verification or PR review; the task is " + rec["stage"])
-        result = evidence.ledger(rec, context(rec), common.now_iso(), note)
-        _, rows = evidence.current_sources(rec)
-        gaps = ["%s %s" % (r["criterion"], r["status"]) for r in result["rows"]
-                if r["status"] != "Verified" and not r["excluded"]]
-        if not result["measures"]["functional_verification"]["denominator"]:
-            gaps.append("no applicable criteria")
-        prs = sorted((r for r in rows.values() if r["kind"] == "pr"), key=lambda r: r["id"])
-        merged = [r["id"] for r in prs if r["outcome"] == "merged"]
-        reason = model.text(pr_not_required, 1000).strip() if isinstance(pr_not_required, str) else ""
-        if not merged and not reason:
-            gaps.append("no merged PR observed; record why a PR is not required" if not prs
-                        else "PR not merged: " + ", ".join(r["id"] for r in prs))
-        gaps += ["open PR " + r["id"] for r in prs if r["outcome"] in {"open", "draft"}]
-        gaps += ["release: " + r["label"][:120] for r in rows.values() if r["kind"] == "release"
-                 and r["outcome"] == "warn" and r.get("release_kind", "").startswith("uat")]
-        if gaps:
-            raise ValueError("Not completed. Open mandatory gaps: " + "; ".join(gaps[:10]) +
-                             (" (and %d more)" % (len(gaps) - 10) if len(gaps) > 10 else ""))
+        note = _said(decision, 2000, "decision_missing")
+        if closing not in status.CLOSURES:
+            raise status.Refused("closure_unknown")
+        why = _said(rationale, 2000, "rationale_missing") if closing == status.KNOWN_WORK else ""
+        if not why and rationale not in (None, ""):
+            raise status.Refused("rationale_unexpected")
+        if rec["stage"] not in status.CLOSABLE:
+            raise status.Refused("wrong_stage", "complete only from verification or PR review; the task is " + rec["stage"])
+        ctx, rows = context(rec), evidence.current_sources(rec)[1]
+        found = closure(rec, ctx, rows)
+        reason = model.text(pr_not_required, 1000).strip() if model.meaningful(pr_not_required) else ""
+        stops = status.stopping(found, closing) + ([] if reason else status.asking(found))
+        if stops:
+            raise status.refusal(stops, closing)
+        if digest is not None and digest != found["digest"]:
+            raise status.Refused("closure_changed")
+        result, merged = evidence.ledger(rec, ctx, common.now_iso(), note, rows=rows), found["pr"]["merged"]
         rec["verifications"].append(result)
         rec["completions"].append({"at": common.now_iso(), "decision": note, "verification": result["id"],
                                    "revision": rec["revision"] + 1,
                                    "pr": {"merged": merged} if merged else {"not_required": reason},
-                                   "requirements_completeness": rec["baselines"][rec["baseline"]]["completeness"]})
-        move(rec, "completed", "complete", "explicit completion decision")
+                                   "requirements_completeness": rec["baselines"][rec["baseline"]]["completeness"],
+                                   "closure": status.closure(found, closing, why, "" if merged else reason)})
+        move(rec, "completed", "complete", "explicit completion decision" if closing == status.VERIFIED else
+             "known work closed by explicit decision; the full scope is not confirmed")
         rec.update(owner=None, next_action="View completion evidence")
     from . import companionjobs, geminireview
-    saved = _change(wid, revision, change, "completed with current evidence")
+    saved = _decided(wid, revision, change, "completed with current evidence" if closing == status.VERIFIED else
+                     "known work closed; the full scope is not confirmed")
     return companionjobs.auto_review(saved, geminireview.COMPLETION)
 
 
 def reopen(wid, revision, target, explanation):
-    """completed -> verification, PR review or paused development-needed; completion history kept."""
+    """completed -> verification, PR review or paused development-needed. The completion stays as it was decided; what spoke
+    against it then is kept with your reason. A new closure needs a new review: one recheck of the saved evidence."""
     def change(rec):
-        why = model.text(explanation, 2000) if isinstance(explanation, str) else ""
-        if not why.strip():
-            raise ValueError("explain why the completed task reopens")
+        why = _said(explanation, 2000, "explanation_missing")
         if target not in REOPEN:
-            raise ValueError("reopen to awaiting_verification, pr_review or paused")
+            raise status.Refused("target_unknown")
+        if rec["stage"] != "completed":
+            raise status.Refused("not_closed", "only a closed task can be reopened; the task is " + rec["stage"])
+        was = closure(rec)["closed"] or {}
         move(rec, target, "reopen", why)
+        rec["reopenings"].append({"at": rec["history"][-1]["at"], "to": target, "reason": why, "closed_as": was.get("as"),
+                                  "closed_at": was.get("at"), "against": (was.get("contradicted") or [])[:20],
+                                  "verifications": len(rec["verifications"])})
         if target == "paused":
             rec["resume_stage"] = "in_development"
         rec["next_action"] = "Review why the task reopened; nothing runs automatically"
-    return _change(wid, revision, change, "reopened; completion history kept")
+    return _decided(wid, revision, change, "reopened; completion history kept")
 
 
 def cancel(wid, revision, reason=""):
@@ -630,7 +713,8 @@ def observe_context(wid, revision, body):
 
 
 def record_evidence(wid, revision, body):
-    """Map an existing source, or a self-reported scoped observation, to criteria or plan steps."""
+    """Map an existing source, or a self-reported scoped observation, to criteria, plan steps or listed checks, or set an
+    optional listed check aside with a reason. The source is read inside the writer lock."""
     from . import companionevidence as evidence
 
     def change(rec):
@@ -638,7 +722,7 @@ def record_evidence(wid, revision, body):
             raise ValueError("evidence mapping must be an object")
         _, rows = evidence.current_sources(rec)
         evidence.map_evidence(rec, rows, body, context(rec), common.now_iso())
-    return _change(wid, revision, change, "evidence mapped by developer")
+    return _decided(wid, revision, change, "evidence mapped by developer")
 
 
 def verify(wid, revision, note=""):
@@ -648,11 +732,12 @@ def verify(wid, revision, note=""):
     def change(rec):
         if rec["stage"] not in model.ACTIVE | {"paused", "completed"}:
             raise ValueError("verify requirements after development starts or while resuming verification")
-        result = evidence.ledger(rec, context(rec), common.now_iso(), note if isinstance(note, str) else "")
-        rec["verifications"].append(result)
-        gaps = result["measures"]["functional_verification"]["gaps"]
-        rec["next_action"] = ("Review %d unverified criteria" % len(gaps)) if gaps else "Decide on completion"
-    return _change(wid, revision, change, "requirements ledger recorded")
+        ctx, rows = context(rec), evidence.current_sources(rec)[1]
+        rec["verifications"].append(evidence.ledger(rec, ctx, common.now_iso(), note if isinstance(note, str) else "", rows=rows))
+        if rec["stage"] != "completed":  # a recheck asks nothing of a closed task; only you reopen it
+            found = closure(rec, ctx, rows)
+            rec["next_action"] = "Decide on completion" if any(found["allowed"].values()) else found["blockers"][0]["repair"]
+    return _decided(wid, revision, change, "requirements ledger recorded")
 
 
 # ---------------------------------------------------------------- read-only projections
@@ -693,8 +778,7 @@ def resume(wid):
     plan_id = rec["approved_plan"] or rec["selected_plan"]
     plan = rec["plans"].get(plan_id) if plan_id else None
     progress = model.reconcile(plan, rec["evidence"], applicable) if plan else None
-    baseline = rec["baselines"][rec["baseline"]]
-    ledger = model.verification(baseline, rec["evidence"], applicable)
+    ledger = evidence.judged(rec, rows, applicable)
     sit, stage = situation(rec)
     delta = evidence.delta(rec, rows)
     recovery = evidence.recovery(rec, current, tk, rows, bool(brief.jira_card(rec["binding"]["ticket"])))
@@ -767,6 +851,8 @@ def resume(wid):
     candidate["id"] = "c_" + model.digest(candidate)
     candidate["handoff"] = handoff  # time-dependent labels stay outside the candidate identity
     candidate["ownership"] = owner_state(rec)
+    # What closing the task may claim now; no part of what a continuation approves, so outside its identity too.
+    candidate["closure"] = status.decide(rec, ledger, rows)
     return candidate
 
 
@@ -880,8 +966,10 @@ def action(body):
               "checkpoint": lambda: checkpoint(wid, rev, body.get("summary", "")),
               "acknowledge": lambda: acknowledge(wid, rev, body.get("events")),
               "request_verification": lambda: request_verification(wid, rev, body.get("checks"),
-                                                                   body.get("implementation_complete") is True),
-              "complete": lambda: complete(wid, rev, body.get("decision"), body.get("pr_not_required")),
+                                                                   body.get("implementation_complete") is True,
+                                                                   body.get("optional")),
+              "complete": lambda: complete(wid, rev, body.get("decision"), body.get("pr_not_required"),
+                                           body.get("as", status.VERIFIED), body.get("rationale"), body.get("digest")),
               "reopen": lambda: reopen(wid, rev, body.get("target"), body.get("explanation")),
               "cancel": lambda: cancel(wid, rev, body.get("reason", "")),
               "archive": lambda: archive(wid, rev, body.get("reason")),

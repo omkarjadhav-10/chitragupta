@@ -13,12 +13,12 @@ import json
 import os
 import re
 
-from . import common, workflowmodel as model
+from . import common, verificationstatus, workflowmodel as model
 from .safety import paths, workflowio
 
 _ID = re.compile(r"^w_[a-f0-9]{64}$")
 _HASH = re.compile(r"^[a-f0-9]{64}$")
-SUMMARY = 1  # raise it whenever slim() changes: older summaries are then ignored and the checkpoints read
+SUMMARY = 2  # raise it whenever slim() changes: older summaries are then ignored and the checkpoints read
 
 
 class Conflict(Exception):
@@ -104,10 +104,10 @@ def load(wid):
 
 def slim(rec):
     """What the planner and summaries need of a normalized record: never plan text, criterion wording, evaluations
-    or evidence."""
+    or evidence. `closed` says how a completed task was closed ({"as", "at", "label"}): the stage alone doesn't."""
     base = rec["baselines"][rec["baseline"]]
     return {"id": rec["id"], "binding": dict(rec["binding"]), "stage": rec["stage"], "revision": rec["revision"],
-            "archived": rec.get("archived"), "baseline": rec["baseline"],
+            "closed": verificationstatus.summary(rec), "archived": rec.get("archived"), "baseline": rec["baseline"],
             "baselines": {rec["baseline"]: {"id": base["id"], "completeness": base["completeness"],
                                             "criteria": [{"excluded": bool(c["excluded"])} for c in base["criteria"]]}},
             "overlays": dict(rec.get("overlays") or {}),
