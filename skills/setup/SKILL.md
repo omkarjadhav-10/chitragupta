@@ -5,9 +5,11 @@ disable-model-invocation: true
 argument-hint: "[--home <folder>]"
 allowed-tools:
   - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup check *)
+  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup ready *)
   - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup mcp-status *)
   - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" doctor *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup check *)
+  - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup ready *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup mcp-status *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" doctor *)
 hooks:
@@ -30,7 +32,7 @@ Launcher: `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py"`
 
 !`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup check --json`
 
-Summarise in a short list: requirements (Python 3.10+, git, the OS and its scheduler backend, Claude Code version, `py -3`) with anything failing first; the current data home if one is set; detected ticket prefixes, repos and Bruno collections; Slack / Jira / database / Git-host MCP status; what is already installed. If a requirement fails, say how to fix it and stop.
+Summarise in a short list: requirements (Python 3.10+, git, the OS and its scheduler backend, Claude Code version, `py -3`) with anything failing first; the current data home if one is set; detected ticket prefixes, repos and Bruno collections; Slack / Jira / database / Git-host MCP status; what is already installed. If `last_setup.state` is `stopped`, `running` or `failed`, say first that the last setup did not finish and that this one completes it; nothing they chose earlier is lost. If a requirement fails, say how to fix it and stop.
 
 ## 2. Ask only what can't be detected
 
@@ -39,14 +41,14 @@ In ONE message, ask them to confirm or change:
 - **Ticket prefixes** (e.g. `ABC, OPS`) — offer the detected ones.
 - **Repos** to watch and **Bruno collections** — offer the detected ones.
 - **GitHub remote** for the daily notes (optional; a private repo URL, or none).
-- **Scheduled task** `Chitragupta` (runs the background tick at logon and every 5 minutes) — yes unless they say no.
+- **Scheduled task** `Chitragupta` (runs the background tick at logon and every 5 minutes) — yes unless they say no. If `last_setup.task` is `declined`, say that they declined it earlier and that it stays off unless they want it now.
 - **Pull request rule for Jira time** (only if they use Jira): whether automatic worklog time needs their own PR for the ticket, opened the same work day. `authored_same_workday` (strict) asks for it In Development and Development Completed, `completed_only` only for Development Completed. A new profile gets the strict rule. For an existing one, say which rule is in effect (`pr_policy` in the check) and that it stays unless they choose the other one. Never switch it without their answer.
 
 ## 3. Apply
 
 Run, with their answers (lists comma-separated):
 
-`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup apply --home "<folder>" --prefixes <A,B> --repos "<path>,<path>" --bruno "<path>"` plus `--github-remote <url>` if given, `--no-task` if they declined the task and `--pr-policy <value>` only if they chose a pull request rule. Tell them what the `pr-policy` step of the result says; `setup pr-policy <value>` changes it later.
+`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup apply --home "<folder>" --prefixes <A,B> --repos "<path>,<path>" --bruno "<path>"` plus `--github-remote <url>` if given, `--no-task` if they declined the task, `--task` if they declined it earlier and want it now, and `--pr-policy <value>` only if they chose a pull request rule. Tell them what the `pr-policy` step of the result says; `setup pr-policy <value>` changes it later.
 
 Report what it did in a few lines. If it fails, show the error and stop.
 
@@ -77,7 +79,7 @@ Name, focus, time zone, scope and preferences are set on the dashboard's Profile
 
 `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" doctor`
 
-Show the failing rows with their fix, or "all checks passed". Finish with: start a new Claude Code session so the `chitragupta` recall skill and the CLAUDE.md block load; try `/cg:today`.
+Show the failing rows with their fix, or "all checks passed". Doctor ends with "What you can do now": pass on its `Next` step and, if there is one, the saved task. Parts listed as optional are not faults; never call them broken. Finish with: start a new Claude Code session so the `chitragupta` recall skill and the CLAUDE.md block load; try `/cg:today`.
 
 ## Safety
 

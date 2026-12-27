@@ -40,6 +40,9 @@ async function launch() {
     await require('./dbcheck.js').run(browser, base, check, shots, process.env.CG_UI_DB);
     if (process.env.CG_UI_DB_ONLY) { await browser.close(); console.log(failed ? failed + ' check(s) failed' : 'all checks passed'); process.exit(failed ? 1 : 0); }
   }
+  // first use and repair, each state on its own home and server (first-use.js); CG_UI_FOCUS=firstUse runs only these
+  if (!process.env.CG_UI_FOCUS || process.env.CG_UI_FOCUS === 'firstUse') await require('./first-use.js').run(browser, check, AXE, shots);
+  if (process.env.CG_UI_FOCUS === 'firstUse') { await browser.close(); console.log(failed ? failed + ' check(s) failed' : 'all checks passed'); process.exit(failed ? 1 : 0); }
   await require('./regressions.js').run(browser, base, check, process.env.CG_UI_FOCUS);
   if (process.env.CG_UI_FOCUS) { await browser.close(); process.exit(failed ? 1 : 0); }
   for (const theme of ['light', 'dark']) {
@@ -67,7 +70,7 @@ async function launch() {
           const v = await page.evaluate(async () => (await window.axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] }))
             .violations.filter((x) => x.impact === 'serious' || x.impact === 'critical').map((x) => x.id + ' ×' + x.nodes.length + ' (' + x.nodes[0].target.join(' ') + ')'));
           check(!v.length, msg + ': axe serious/critical ' + (v.join(', ') || 'none'));
-          check(ms < 1000 || name === 'setup', msg + ': first view ' + ms + ' ms');
+          check(ms < 1000, msg + ': first view ' + ms + ' ms');
         }
         check(!(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)), msg + ': no horizontal scroll');
         check(!errors.length, msg + ': no errors' + (errors.length ? ' — ' + errors.join(' | ') : ''));

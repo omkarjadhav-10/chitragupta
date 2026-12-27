@@ -31,19 +31,27 @@ runs under your normal Claude Code permissions; Chitragupta only notices its act
    (cited from recorded evidence, or labelled *proposed new file*), database considerations, the criterion-to-step
    mapping, risks and edge cases, tests with expected outcomes, and verification steps; assumptions and missing
    information are listed apart from confirmed requirements. Every save is a new immutable version with its parent; a
-   generated improvement is only a *candidate* until you select it.
+   generated improvement is only a *candidate* until you select it. The editor lists the steps: change their text and
+   criteria, say why a supporting step is needed, or remove one. Which steps are refused, what is only named as a gap, and
+   how a large plan is split: [Plans for one session](session-plans.md).
 4. **Review.** The **Review** tab (formerly Jev Review) shows each criterion as *Covered*, *Partial*, *Missing* or
    *Unverified* and the coverage score with its numerator and denominator. It always offers both **Improve with
    Claude** (one Claude revision plus one evaluation attempt, never a loop) and **Prepare coding handoff**, with one of
    them recommended. While live Jev is unavailable, no evaluation request is offered; the unavailable reason is shown
-   and **Manual assessment** stays. See [Jev](#jev-evaluation).
+   and **Manual assessment** stays. See [Jev](#jev-evaluation). Each *candidate* lists the checks, tests and gaps it adds,
+   removes or leaves open against the version it was made from.
 5. **Execute.** Shows the exact version and digest, the baseline, the target repository and location, the findings and
    the unresolved risks; your click saves the approval and a checkpoint first, then prepares the copy packet. The
    approval expires after five minutes and is invalidated by any change to the plan, the baseline, the recorded
-   context or your profile. Only one execution owner may hold a working tree at a time.
+   context or your profile. The approval covers the exact text you copy, with every section, criterion, assumption and
+   open gap; read it in Review first. Every press of Copy checks the approval again. An approval saved by an earlier
+   version needs one new review. See [handoff integrity](handoff-integrity.md). Only one execution owner may hold a
+   working tree at a time.
 6. **Track.** Your ordinary Claude session does the work. The background tick (every five minutes) checkpoints new
    evidence for open tasks — commits, files, tests, PRs, decisions — without acknowledging it. Associate the captured
-   session with the approval when you see it (*Started*); a copy that never shows up stays *Prepared*.
+   session with the approval when you see it (*Started*); a copy that never shows up stays *Prepared*. Only a session
+   with work on this ticket, in this worktree, from a turn that began after the approval can be associated
+   ([when and why not](session-recovery.md)).
 7. **Pause and resume.** **Pause** checkpoints the task and keeps capture running (`/cg:pause` is different: it stops
    capture globally). **Resume Task** rebuilds the situation from durable records only — no conversation history — and
    offers only the actions that fit: reopen the saved plan and latest evaluation; continue interrupted development
@@ -188,7 +196,7 @@ route never writes.
 were not checked.*); a failure keeps the earlier view, labelled, with Retry. **Plan → Requirements** shows the
 baseline's criteria, completeness and gaps and the cached proposal; **Save revised requirements** uses the existing
 requirements action (a reason is required; criterion IDs, weights and exclusions are kept, a new criterion never
-reuses an ID from an earlier baseline, and the previous baseline's lineage, coverage and assumptions carry forward).
+reuses an ID from an earlier baseline, and the previous baseline's lineage and coverage carry forward, as do its assumptions unless you change them).
 Its stage gates show the prerequisite instead: wait for or cancel a planning job, pause active work, resolve a
 handoff outcome, or reopen a completed task. A failed or outcome-unknown plan job can be retried only from its job
 status, with the duplicate-cost acknowledgement and budget shown; a refresh never retries.

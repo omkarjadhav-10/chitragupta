@@ -1,8 +1,9 @@
 // Health: capture, background runs, the daily push, Slack, MCP servers (the cached `claude mcp list` check and what the
-// last jobs saw), the scheduled task, safety violations and recent errors, with "Copy diagnostics".
+// last jobs saw), the scheduled task, safety violations and recent errors. "Copy diagnostics" gives codes, versions and
+// times only (readiness.py); the page as text, with its names and paths, is a separate button beside the details.
 import { useEffect, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
-import { useApi, fmtTs, fmtDay, ago, plural, runAction, toast } from '../lib/core.js';
+import { fmtTs, fmtDay, ago, plural, runAction, toast } from '../lib/core.js';
 import { Reveal, Icon, Status, CopyButton, Empty, Load, PageHead, Scroll } from '../lib/ui.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 import { McpStatusPanel } from '../lib/mcpstatus.js';
@@ -35,7 +36,8 @@ function slackState(sl) {
   return ['wait', 'Waiting'];
 }
 
-function diagnostics(s, setup) {
+// Everything the page shows, with names, paths and error texts: for you, not for a public report.
+function pageText(s) {
   const L = [];
   const ds = s.dashboard || {};
   L.push('Chitragupta ' + (ds.version || '?') + ' · dashboard pid ' + (ds.pid || '?') + ' port ' + (ds.port || '?'));
@@ -50,7 +52,7 @@ function diagnostics(s, setup) {
   const md = s.models || {};
   L.push('Model spend today: $' + (md.usd || 0) + ' of $' + md.cap + ' (' + (md.calls || 0) + ' calls, in ' + (md.in || 0) + ' out ' + (md.out || 0) + ')');
   L.push('MCP today: ' + (mc.calls_today || 0) + ' jobs' + (mc.budget ? ' of ' + mc.budget : '') + ', tokens in ' + (mc.tokens_in_today || 0) + ' out ' + (mc.tokens_out_today || 0));
-  if (setup) setup.items.forEach((i) => L.push('Setup ' + i.label + ': ' + i.status + (i.detail ? ' (' + i.detail + ')' : '')));
+  ((s.readiness || {}).capabilities || []).forEach((c) => L.push('Setup ' + c.label + ': ' + c.state + ' (' + c.reason + ')'));
   const sf = s.safety || {};
   L.push('Safety: ' + (sf.enforced ? 'enforced' : 'NOT enforced ' + (sf.problems || []).join('; ')) + ', blocked 24h ' + (sf.blocks_24h || 0) + ', 7d ' + (sf.blocks_7d || 0));
   (sf.recent || []).forEach((e) => L.push('  [' + e.layer + '] ' + e.reason + ' :: ' + e.what));
@@ -89,7 +91,6 @@ function SearchCard({ st, onDone }) {
 }
 
 export function HealthPage({ status: res }) {
-  const setup = useApi('/api/setup');
   useEffect(() => { document.title = 'Health · Chitragupta'; pageKeys.set({}); }, []);
   return html`<${Desk} className="health-desk">
     <${Load} res=${res} lines=${10}>${(s) => {
@@ -104,14 +105,16 @@ export function HealthPage({ status: res }) {
       const problems = healthIssues(s);
       return html`
       <${PageHead} title="Health" sub=${fmtDay(s.day) + ' · checked ' + fmtTs(s.now)}>
-        <${CopyButton} text=${diagnostics(s, setup.data)} label="Copy diagnostics" what="the diagnostics" /></${PageHead}>
+        ${s.readiness ? html`<${CopyButton} text=${s.readiness.export} label="Copy diagnostics" what="the diagnostics: codes, versions and times only" />` : null}</${PageHead}>
       <section class="health-summary" aria-labelledby="health-summary-title">
         <h2 id="health-summary-title">${problems.length ? problems.length === 1 ? 'One issue to review.' : problems.length + ' issues to review.' : 'No current problems reported.'}</h2>
         <p class="muted">${problems.length ? 'Your worklog stays on this machine.' : 'Capture, background runs and enabled integrations are monitored here. Optional integrations may be switched off.'}</p>
+        ${s.readiness ? html`<p>${s.readiness.summary} <a href="#/setup">See your next step in Setup</a></p>` : null}
         ${problems.map((p, i) => html`<article class="health-problem" key=${i}><h3>${p.title}</h3><p>${p.detail}</p>
           <p class="health-links">${p.href !== '#/health' ? html`<a href=${p.href}>Review setup</a> · ` : null}<a href="#/settings?group=connections">Repair in Settings<span class="sr">: ${p.title}</span></a></p></article>`)}
       </section>
       <${Reveal} className="health-details" label="All components and diagnostics">
+      <p class="small"><${CopyButton} text=${pageText(s)} label="Copy this page as text" what="this page, with its names and paths" /> <span class="muted">Contains names, paths and error texts.</span></p>
       <div class="grid" style="margin-bottom:28px">
         <${Card} id="h-cap" title="Capture" status=${s.paused ? html`<${Status} kind="warn">Paused</${Status}>` : hk == null ? html`<${Status} kind="bad">No events</${Status}>` : hk <= 24 * 60 ? html`<${Status} kind="ok">Recording</${Status}>` : html`<${Status} kind="warn">Quiet</${Status}>`}
           big=${hk == null ? '—' : ago(hk)} lines=${[s.hooks.last_event ? 'Last captured event ' + fmtTs(s.hooks.last_event) : 'No hook event captured yet. Start a Claude Code session in a repo.',

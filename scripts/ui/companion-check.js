@@ -24,6 +24,9 @@ async function waitText(page, sel, re, ms = 15000) {
 async function pickTask(page, key) {
   const pick = page.locator('.cmp-pick', { hasText: key }).first();
   if (!(await pick.isVisible())) await page.getByRole('button', { name: 'Change task', exact: true }).click();
+  await page.locator('.cmp-pick').first().waitFor({ timeout: 15000 });
+  const more = page.getByRole('button', { name: /^Show more tasks/ });  // the list starts with eight
+  if (!(await pick.count()) && await more.count()) await more.click();
   await pick.click();
   await page.locator('#cmp-task-h, #cmp-new-h').first().waitFor({ timeout: 15000 });
 }
@@ -52,6 +55,147 @@ async function newPage(browser, width, theme) {
   return { context, page, log };
 }
 const external = [];
+async function workflowOf(page, key) {
+  return page.evaluate(async (k) => (await (await fetch('/api/companion?operation=snapshot&ticket=' + k)).json()).context.workflow, key);
+}
+async function approve(page) {
+  await page.locator('.cmp-choices input[type=checkbox]').check();
+  await page.getByRole('button', { name: 'Prepare coding handoff', exact: true }).click();
+  await page.getByRole('button', { name: 'Copy approved handoff', exact: true }).waitFor({ timeout: 15000 });
+}
+
+// A plan an earlier version saved with a blank and an unlinked step: blocked, repaired by hand, saved, approved. Free.
+async function repairPlan(browser) {
+  const tag = 'plan repair 390';
+  const { context, page, log } = await newPage(browser, 390, 'light');
+  await page.goto(base + '#/companion');
+  await page.locator('#cmp-planner-h').waitFor();
+  const w = await workflowOf(page, 'ABC-1009');
+  await open(page, '#/companion?w=' + w + '&view=review&section=approval');
+  await page.locator('#cmp-ch-h').waitFor();
+  const why = await page.locator('.cmp-choices').innerText();
+  check(/Step prepare has no text/.test(why), tag + ': Review names the blank step and its repair');
+  await page.locator('.cmp-choices input[type=checkbox]').isDisabled().then((x) => check(x, tag + ': the plan cannot be approved'));
+  await openTab(page, 'Plan');
+  await page.getByRole('button', { name: 'Edit a new version', exact: true }).click();
+  const blank = page.getByLabel('What step prepare does', { exact: true });
+  await blank.waitFor({ timeout: 15000 });
+  check(await page.locator('[data-section="steps"] fieldset').count() === 4, tag + ': the editor lists every step');
+  await page.getByLabel('Plan text', { exact: true }).fill('My own words, kept through a refusal.');
+  await page.getByRole('button', { name: 'Save new plan version', exact: true }).click();
+  const alert = page.locator('#cmp-steps-refused');
+  await alert.waitFor({ timeout: 15000 });
+  check(/Step prepare has no text/.test(await alert.innerText()) && await blank.getAttribute('aria-invalid') === 'true'
+    && await page.getByLabel('Plan text', { exact: true }).inputValue() === 'My own words, kept through a refusal.', tag + ': a refused save names the step beside the steps and keeps the text');
+  await blank.focus();
+  await page.keyboard.type('Move the query into one place');
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Tab');  // past AC-1 and AC-2 to the reason
+  check(await page.evaluate(() => document.activeElement.id) === 'cmp-step-prepare-why', tag + ': Tab goes from the text over the criteria to the supporting reason');
+  await page.keyboard.type('The filter reads it from there');
+  await page.getByRole('button', { name: 'Remove step tidy', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  check(await page.locator('[data-section="steps"] fieldset').count() === 3 && await page.waitForFunction(() => document.activeElement.id === 'cmp-step-build').then(() => true, () => false),
+    tag + ': a step is removed by keyboard and focus moves to its neighbour');
+  await page.locator('fieldset', { hasText: 'Step build' }).getByText('AC-2', { exact: false }).click();
+  check(!await overflow(page), tag + ': the step editor has no horizontal scroll');
+  const v = await axe(page);
+  check(!v.length, tag + ': the step editor passes axe' + (v.length ? ': ' + v.join(', ') : ''));
+  if (shots) await page.screenshot({ path: path.join(shots, 'plan-steps-390.png'), fullPage: true });
+  await page.getByRole('button', { name: 'Save new plan version', exact: true }).click();
+  await waitStatus(page, /Saved/);
+  const saved = await page.evaluate(async (id) => (await (await fetch('/api/companion?operation=editor&workflow=' + id)).json()).plan, w);
+  check(saved.steps.map((s) => s.id).join() === 'prepare,build,check' && saved.steps[0].supporting === 'The filter reads it from there' && !('supporting' in saved.steps[1])
+    && saved.steps[1].criteria.join() === 'ac1,ac2' && saved.steps[1].depends_on.join() === 'prepare' && saved.assumptions.join() === 'One warehouse only', tag + ': the new version holds the repaired steps and everything else of the old one');
+  await openTab(page, 'Review');
+  await page.locator('#cmp-ch-h').waitFor();
+  await approve(page);
+  const jobs = await page.evaluate(async (id) => (await (await fetch('/api/companion?operation=jobs&workflow=' + id)).json()).total, w);
+  check(jobs === 0, tag + ': the repaired plan is approved without one model call');
+  check(!log.errors.filter((e) => !/status of 400/.test(e)).length, tag + ': no console errors' + (log.errors.length ? ': ' + log.errors.slice(0, 2).join(' | ') : ''));
+  await context.close();
+}
+
+// The copy: what was reviewed, whole and current, in one clipboard write; or nothing, and the page says why.
+async function approvedCopy(browser) {
+  const tag = 'approved copy';
+  const { context, page, log } = await newPage(browser, 1280, 'light');
+  await page.addInitScript(() => {
+    if (!navigator.clipboard) return;  // about:blank
+    const real = navigator.clipboard.writeText.bind(navigator.clipboard), run = document.execCommand.bind(document);
+    window.clip = { writes: [], deny: false };
+    navigator.clipboard.writeText = (t) => { window.clip.writes.push(t); return window.clip.deny ? Promise.reject(new DOMException('no', 'NotAllowedError')) : real(t); };
+    document.execCommand = (c, ...a) => (c === 'copy' && window.clip.deny ? false : run(c, ...a));
+  });
+  await page.goto(base + '#/companion');
+  await page.locator('#cmp-planner-h').waitFor();
+  const w = await workflowOf(page, 'ABC-1010');
+  await open(page, '#/companion?w=' + w + '&view=review&section=approval');
+  await page.locator('#cmp-ch-h').waitFor();
+  await page.getByText('Read the exact text this approval covers', { exact: true }).click();
+  const pre = page.locator('pre[aria-label="Text this approval covers"]');
+  await pre.waitFor({ timeout: 15000 });
+  const reviewed = await pre.evaluate((el) => el.textContent);
+  await approve(page);
+  const status = () => page.locator('p.cmp-status').innerText();
+  const writes = () => page.evaluate(() => window.clip.writes.length);
+  const button = page.locator('.cmp-handoff [data-section="copy"] .btn.primary');
+  const handoffs = () => log.reads.filter((u) => /operation=handoff/.test(u) && /fresh=/.test(u)).length;
+  const posts = log.writes.length;
+  let t = Date.now(), before = handoffs();
+  await button.dblclick();
+  await waitStatus(page, /ABC-1010: Approved handoff copied/);
+  const ms = Date.now() - t;
+  const got = await page.evaluate(() => window.clip.writes[0]), os = await page.evaluate(() => navigator.clipboard.readText());
+  check(await writes() === 1, tag + ': a double click makes one clipboard call');
+  check(got.endsWith(reviewed) && got.startsWith('CHITRAGUPTA HANDOFF') && got.length > 65536, tag + ': the copy is exactly the reviewed text behind its short head (' + got.length + ' UTF-16 units)');
+  check(os.replace(/\r\n/g, '\n') === got.replace(/\r\n/g, '\n'), tag + ': the OS clipboard holds the same text');
+  const pages = handoffs() - before;
+  check(pages >= 3, tag + ': ' + pages + ' reads for one press (every page and one last check), ' + ms + ' ms');
+  // denied, then one more click
+  await page.evaluate(() => { window.clip.deny = true; });
+  await button.click();
+  await waitStatus(page, /The browser refused the clipboard\. Nothing was copied/);
+  check(/Copy now/.test(await button.innerText()), tag + ': a refused clipboard offers Copy now and claims nothing');
+  await page.evaluate(() => { window.clip.deny = false; });
+  before = handoffs();
+  await button.click();
+  await waitStatus(page, /Approved handoff copied/);
+  check(handoffs() - before === 1, tag + ': Copy now checks the approval once more, then copies');
+  // stop, and leave, while the pages are on their way
+  let n = await writes();
+  await page.route('**/api/companion?operation=handoff*fresh=*', async (r) => { await new Promise((f) => setTimeout(f, 700)); await r.continue().catch(() => {}); });
+  await button.click();
+  await page.getByRole('button', { name: 'Stop copying', exact: true }).click();
+  check(/Copying stopped\. Nothing was copied/.test(await status()), tag + ': Stop copying says so');
+  await button.click();
+  await openTab(page, 'Overview');
+  await page.waitForTimeout(4000);
+  check(await writes() === n && !/copied\. Prepared/.test(await status()), tag + ': neither a stopped copy nor one left behind reaches the clipboard');
+  await page.unroute('**/api/companion?operation=handoff*fresh=*');
+  // read at approval, clicked at minute six
+  await openTab(page, 'Handoff');
+  await button.waitFor();
+  fs.writeFileSync(process.env.CG_UI_LATER, '');
+  try {
+    await button.click();
+    await waitStatus(page, /Nothing was copied: approval expired/);
+    check(await writes() === n, tag + ': an approval that expired behind an open page is not copied');
+    const again = page.getByRole('button', { name: 'Review and approve again', exact: true });
+    await again.waitFor({ timeout: 15000 });
+    check(await page.locator('pre[aria-label="Approved handoff packet"], pre[aria-label="Handoff ready to copy"]').count() === 0, tag + ': the expired text is gone from the page');
+    if (shots) await page.screenshot({ path: path.join(shots, 'handoff-expired.png') });
+    t = Date.now();
+    await again.click();
+    await page.locator('.cmp-choices input[type=checkbox]').waitFor();
+    await approve(page);
+    await button.click();
+    await waitStatus(page, /Approved handoff copied/);
+    check(await writes() === n + 1, tag + ': one new review makes it copyable again (' + (Date.now() - t) + ' ms for the script, not a person)');
+  } finally { fs.rmSync(process.env.CG_UI_LATER, { force: true }); }
+  check(log.writes.length - posts === 1, tag + ': copying sends nothing to the server; the only change was the new approval');
+  check(!log.errors.length, tag + ': no console errors' + (log.errors.length ? ': ' + log.errors.slice(0, 2).join(' | ') : ''));
+  await context.close();
+}
 
 async function main() {
   let browser = process.env.CG_UI_BROWSER && await chromium.launch({ executablePath: process.env.CG_UI_BROWSER });
@@ -62,6 +206,8 @@ async function main() {
   if (!browser) throw new Error('No installed Chrome or Edge');
   fs.mkdirSync(shots, { recursive: true });
   try {
+    await repairPlan(browser);
+    await approvedCopy(browser);
     await routes(browser);
     for (const theme of ['light', 'dark']) for (const width of [390, 768, 900, 1280, 1440]) {
       // bypassCSP only so the vendored axe script can be injected; the general check.js runs under the real CSP
@@ -346,6 +492,9 @@ async function walkthrough(page, tag) {
   check(await m.getByRole('button', { name: 'Save revised requirements', exact: true }).isDisabled(), tag + ': an exclusion without a reason cannot be saved');
   await lastRow.getByLabel('Why ' + lastId + ' is excluded').fill('Tracked in a separate accessibility task');
   await m.getByLabel('Why the requirements change (required)').fill('Narrow this task to the visible badge');
+  const assumed = m.locator('#cmp-rq-assumed');
+  check(await assumed.isVisible() && await m.locator('label[for="cmp-rq-assumed"]').innerText() === 'Assumptions, one per line', tag + ': the assumptions of the requirements can be edited');
+  await assumed.fill('One badge per list');
   await m.getByRole('button', { name: 'Save revised requirements', exact: true }).click();
   await waitStatus(page, /baseline|Saved/);
   await page.waitForTimeout(500);
@@ -392,6 +541,12 @@ async function walkthrough(page, tag) {
   await refresh();
   await m.getByRole('button', { name: 'Select candidate', exact: true }).first().waitFor({ timeout: 15000 });
   check(true, tag + ': improvement is a candidate, not auto-selected');
+  await openTab(page, 'Review');
+  const compared = page.locator('[data-section="comparison"]').first();
+  await compared.waitFor({ timeout: 15000 });
+  check(/Tests it adds/.test(await compared.innerText()) && /Filter by a status without orders/.test(await compared.innerText()), tag + ': Review lists what the candidate adds and removes');
+  await shot('4-comparison');
+  await openTab(page, 'Plan');
   await m.getByRole('button', { name: 'Select candidate', exact: true }).first().click();
   await waitStatus(page, /Saved/);
   // 5. evaluator unavailable + developer assessment, then Prepare coding handoff with acknowledgement -> copy

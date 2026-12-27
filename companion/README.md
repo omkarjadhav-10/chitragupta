@@ -127,8 +127,9 @@ dashboard and the `/cg:` commands are not affected, and no records are removed.
   the last pane stops polling. Startup, reads, rendering and polling never open the browser or start a job.
 - **Never:** submitting prompts or editing your prompt input; running commands; permission or tool-check hooks; model
   calls, processes, network access, file writes or settings writes from the mod itself.
-- **Copy, not submit.** **Copy approved handoff** revalidates and copies the complete prepared text and says *Prepared;
-  not submitted*. You paste it into a separate ordinary turn yourself; nothing is recorded as copied.
+- **Copy, not submit.** **Copy approved handoff** reads the prepared text again, checks that it is whole and still
+  approved, and copies it or nothing. It says *Prepared; not submitted*. You paste it into a separate ordinary turn
+  yourself; nothing is recorded as copied. A handoff over about 256 KB is refused here; copy it in the browser.
 
 ## Tests
 

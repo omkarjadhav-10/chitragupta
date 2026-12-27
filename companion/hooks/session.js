@@ -9,10 +9,11 @@
 // Selecting changes only what is viewed: nothing here creates, approves, executes or acknowledges work.
 import { BridgeError, navigate, read } from './bridge.js';
 import { MODULES, NATIVE_PAGE, PANES, freshLocal, freshTask } from './panes.js';
-import { ACCENTS, block, clean, dbArg, mark, ticketArg } from './text.js';
+import { ACCENTS, clean, dbArg, mark, ticketArg } from './text.js';
 
 export const MIN_INTERVAL = 15000;
 const COPY_PAGES = 4;
+const COPY_MS = 30000;
 export const MAIN = MODULES.companion.id;
 const TOP = ['task', 'tasks', 'updates', 'more'];
 const DETAIL = new Set(['evidence', 'changes', 'next_step', 'pr_status', 'alert', 'attempts', 'plan_details', 'database',
@@ -22,7 +23,7 @@ function blank() {
   return {
     generation: null, snapshot: null, problem: null, notice: null,
     reads: new Map(), errors: new Map(), views: new Map(), local: new Map(), tasks: new Map(),
-    select: null, pending: null, db: null, nav: null, refreshing: false, sized: false, moved: new Set(),
+    select: null, pending: null, db: null, nav: null, copying: null, refreshing: false, sized: false, moved: new Set(),
     token: 0, selToken: 0, inflight: 0, lastReadAt: -Infinity, lastExplicitAt: null, timer: null, retry: false,
     dropped: 0, revoked: 0, override: {},
   };
@@ -817,54 +818,183 @@ export async function openBrowser($, dest, ctx = {}, label = 'the dashboard') {
   redraw($);
 }
 
-/** Copy approved handoff: bounded reads of the complete prepared packet, revalidated, then the host clipboard.
- *  Never submits, dispatches or records a copy. */
-export async function copyHandoff($, view, workflow, surface) {
-  settle();
-  const local = localOf(view);
-  const handoff = { kind: 'nav', dest: 'handoff', ctx: { workflow }, label: 'Handoff' };
-  let text = '';
-  let cursor;
-  let pages = 0;
-  try {
-    do {
-      const d = await read($, { operation: 'handoff', workflow, cursor });
-      if (d.profile_generation !== S.generation) throw new BridgeError('profile', 'profile changed; reload');
-      if (d.state !== 'prepared_not_submitted' || typeof d.text !== 'string') {
-        local.packet = '';
-        setNotice('No approved handoff is ready to copy: ' + clean(d.reason || d.label, 160) + '.', 'error',
-          { retry: handoff, retryLabel: 'Review handoff' });
-        redraw($);
-        return;
+// ---------------------------------------------------------------- the approved handoff (docs/handoff-integrity.md)
+// One complete, current copy or none: every press reads the text again, checks that all pages belong to one approval,
+// checks length and SHA-256, and asks once more whether the approval still stands directly before the clipboard call.
+
+const SAME = ['workflow', 'ticket', 'revision', 'profile_generation', 'scope_generation', 'plan', 'plan_digest', 'baseline',
+  'context_digest', 'attempt', 'approved_at', 'expires_at', 'packet_digest', 'length', 'length_unit', 'state'];
+
+/** Characters as the server counts them: Unicode code points, not JavaScript's UTF-16 units. */
+export function codePoints(s) {
+  let n = s.length;
+  for (let i = 0; i < s.length - 1; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const d = s.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) {
+        n -= 1;
+        i += 1;
       }
-      text += d.text;
-      cursor = d.cursor || undefined;
-      pages += 1;
-    } while (cursor && pages < COPY_PAGES);
-  } catch (err) {
-    setNotice('Could not read the approved handoff: ' + textOf(err) + '. Nothing was copied.', 'error');
-    redraw($);
-    return;
+    }
   }
-  if (cursor) {
-    setNotice('The approved handoff is longer than this pane copies; nothing was copied. Copy it from Handoff in the browser.',
-      'error', { retry: handoff, retryLabel: 'Open Handoff' });
-    redraw($);
-    return;
+  return n;
+}
+
+const ROUND = (() => { // the SHA-256 constants, from the first primes as the standard defines them
+  const frac = x => ((x - Math.floor(x)) * 0x100000000) | 0;
+  const primes = [];
+  for (let n = 2; primes.length < 64; n++) if (primes.every(p => n % p)) primes.push(n);
+  return { h: primes.slice(0, 8).map(p => frac(Math.sqrt(p))), k: primes.map(p => frac(Math.cbrt(p))) };
+})();
+
+/** SHA-256 of a text's UTF-8 bytes, hexadecimal. The mod's runtime promises no crypto API, so this is plain code. */
+export function sha256(text) {
+  const src = new TextEncoder().encode(text);
+  const data = new Uint8Array(((src.length + 72) >> 6) << 6);
+  data.set(src);
+  data[src.length] = 0x80;
+  const view = new DataView(data.buffer);
+  view.setUint32(data.length - 8, Math.floor(src.length / 0x20000000));
+  view.setUint32(data.length - 4, (src.length << 3) >>> 0);
+  const h = [...ROUND.h];
+  const w = new Int32Array(64);
+  const r = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let at = 0; at < data.length; at += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getInt32(at + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const a = w[i - 15];
+      const b = w[i - 2];
+      w[i] = (w[i - 16] + (r(a, 7) ^ r(a, 18) ^ (a >>> 3)) + w[i - 7] + (r(b, 17) ^ r(b, 19) ^ (b >>> 10))) | 0;
+    }
+    let [a, b, c, d, e, f, g, z] = h;
+    for (let i = 0; i < 64; i++) {
+      const t = (z + (r(e, 6) ^ r(e, 11) ^ r(e, 25)) + ((e & f) ^ (~e & g)) + ROUND.k[i] + w[i]) | 0;
+      const u = ((r(a, 2) ^ r(a, 13) ^ r(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      [z, g, f, e, d, c, b, a] = [g, f, e, (d + t) | 0, c, b, a, (t + u) | 0];
+    }
+    [a, b, c, d, e, f, g, z].forEach((x, i) => {
+      h[i] = (h[i] + x) | 0;
+    });
   }
-  let res;
-  try {
-    res = await $.ui.copy({ text, surface });
-  } catch (_) {
-    res = { isCopied: false, reason: 'refused' };
+  return h.map(x => (x >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
+/** Why a copy ends without a clipboard call. `text` is shown; an empty one means the copy no longer matters. */
+class CopyStop extends Error {
+  constructor(code, text, how) {
+    super(text);
+    this.code = code;
+    this.how = how;
   }
-  if (res && res.isCopied) {
-    local.packet = '';
-    setNotice('Copied. Prepared; not submitted. Paste it into an ordinary Claude turn yourself; normal permissions apply. '
-      + 'Nothing was sent or recorded.', 'success');
-  } else {
-    local.packet = block(text, 2000);
-    setNotice('Copy is unavailable here (' + clean(res && res.reason, 40) + '). Prepared; not submitted. Select the text below.', 'error');
-  }
+}
+
+/** Copy approved handoff. Never submits, dispatches or records a copy. A repeated press joins the one under way. */
+export async function copyHandoff($, view, workflow, surface) {
+  if (S.copying && S.copying.workflow === workflow) return;
+  settle();
+  localOf(view).packet = '';
+  const me = { workflow, generation: S.generation, selection: S.selToken, revoked: S.revoked };
+  S.copying = me;
+  setNotice('Checking the approval and reading the whole handoff…', 'info');
   redraw($);
+  const nav = { kind: 'nav', dest: 'handoff', ctx: { workflow }, label: 'Handoff' };
+  const review = { retry: nav, retryLabel: 'Review handoff' };
+  const inBrowser = { retry: nav, retryLabel: 'Open Handoff' };
+  const until = (await $.clock.now()) + COPY_MS;
+  const incomplete = () => new CopyStop('incomplete', 'The approved handoff did not arrive whole. Nothing was copied. Press Copy again.');
+  const mixed = () => new CopyStop('mixed', 'The approved handoff changed while it was read. Nothing was copied. Press Copy again.');
+  const long = () => new CopyStop('too_long', 'The approved handoff is longer than this pane copies; nothing was copied. Copy it from Handoff in the browser, '
+    + 'or save a plan version with fewer steps.', inBrowser);
+
+  /** One fresh page, or a stop when this copy no longer matters or can't go on. */
+  const page = async cursor => {
+    let d;
+    try {
+      d = await read($, { operation: 'handoff', workflow, cursor });
+    } catch (err) {
+      stillWanted();
+      if (kindOf(err) === 'profile' || kindOf(err) === 'denied') {
+        throw new CopyStop('profile', 'This handoff is no longer available: ' + textOf(err) + '. Nothing was copied.');
+      }
+      throw new CopyStop('unreadable', 'Could not read the approved handoff: ' + textOf(err) + '. Nothing was copied.');
+    }
+    stillWanted();
+    if (d.profile_generation !== me.generation) {
+      throw new CopyStop('profile', 'Your profile changed. Nothing was copied. Refresh saved data, then choose the task again.');
+    }
+    if ((await $.clock.now()) > until) {
+      throw new CopyStop('slow', 'Reading the approved handoff took too long. Nothing was copied. Press Copy again.');
+    }
+    if (d.state !== 'prepared_not_submitted' || typeof d.text !== 'string') {
+      throw new CopyStop(d.code || 'unavailable', 'No approved handoff is ready to copy: ' + clean(d.reason || d.label, 300).replace(/\.$/, '')
+        + '. Nothing was copied.', review);
+    }
+    if (!d.text || d.length_unit !== 'code_points') throw incomplete();
+    return d;
+  };
+  const stillWanted = () => {
+    const shown = S.views.get(view.id);
+    if (S.copying !== me || S.revoked !== me.revoked) throw new CopyStop('superseded', '');
+    if (!shown || !shown.open) throw new CopyStop('closed', 'Copying stopped because the pane was closed. Nothing was copied.');
+    if (S.selToken !== me.selection || S.generation !== me.generation) {
+      throw new CopyStop('selection', 'Copying stopped because you chose another task. Nothing was copied.');
+    }
+  };
+
+  let reached = false;
+  try {
+    let first = null;
+    let text = '';
+    let points = 0;
+    let cursor;
+    const seen = new Set();
+    for (let n = 0; ; n++) {
+      if (n >= COPY_PAGES) throw long();
+      const d = await page(cursor);
+      first = first || d;
+      if (first.length > COPY_PAGES * 65536) throw long(); // no page holds more characters than bytes
+      if (SAME.some(k => d[k] !== first[k])) throw mixed();
+      if (d.offset !== points) throw incomplete();
+      text += d.text;
+      points += codePoints(d.text);
+      if (points > first.length) throw incomplete();
+      if (!d.cursor) break;
+      if (d.next !== points || seen.has(d.cursor)) throw incomplete();
+      seen.add(d.cursor);
+      cursor = d.cursor;
+    }
+    if (points !== first.length || sha256(text) !== first.packet_digest) throw incomplete();
+    const asked = await $.clock.now();
+    const last = await page();
+    if (SAME.some(k => last[k] !== first[k]) || last.text !== first.text) throw mixed();
+    const left = Date.parse(last.expires_at) - Date.parse(last.generated_at);
+    const spent = (await $.clock.now()) - asked;
+    stillWanted();
+    if (!(spent < left)) {
+      throw new CopyStop('expired', 'No approved handoff is ready to copy: the approval expired. Nothing was copied.', review);
+    }
+    reached = true;
+    let res;
+    try {
+      res = await $.ui.copy({ text, surface });
+    } catch (_) {
+      res = { isCopied: false, reason: 'refused' };
+    }
+    if (S.revoked !== me.revoked) return; // the notice about the changed profile stands
+    if (res && res.isCopied) {
+      setNotice(clean(first.ticket, 40) + ': Copied. Prepared; not submitted. Paste it into an ordinary Claude turn yourself; normal '
+        + 'permissions apply. Nothing was sent or recorded.', 'success');
+    } else {
+      setNotice('The clipboard refused the handoff (' + (clean(res && res.reason, 40) || 'no reason given') + '). Nothing was copied. Prepared; not '
+        + 'submitted. Press Copy again, or copy it from Handoff in the browser.', 'error', inBrowser);
+    }
+  } catch (err) {
+    if (!(err instanceof CopyStop)) {
+      if (!reached && S.copying === me) setNotice('Could not copy the approved handoff. Nothing was copied.', 'error', review);
+    } else if (err.message) setNotice(err.message, 'error', err.how || {});
+  } finally {
+    if (S.copying === me) S.copying = null;
+    redraw($);
+  }
 }

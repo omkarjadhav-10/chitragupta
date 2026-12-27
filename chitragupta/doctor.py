@@ -2,7 +2,8 @@
 
     python -m chitragupta doctor [--json] [--fast]
 
-Rows are {name, ok, detail}; exit 1 when any row fails. --fast uses the cached MCP status instead of running
+Ends with what you can do now, from readiness.py (the Setup page shows the same). Rows are {name, ok, detail}; exit 1
+when any row fails. --fast uses the cached MCP status instead of running
 `claude mcp list`. Slack, Jira and the database MCP are optional: "missing" is reported but is not a failure;
 a configured server that is signed out or unreachable is (the row keeps the check's error text, and what the last
 background job saw).
@@ -61,11 +62,16 @@ def newest_mtime(root, depth=2, suffix=".jsonl"):
     return best
 
 
-def _new_setup():
+def _set_up_at():
+    """When this home got its configuration (epoch seconds), or 0."""
     try:
-        return time.time() - os.path.getctime(common.wl("config.json")) < NEW_SETUP_GRACE
+        return os.path.getctime(common.wl("config.json"))
     except OSError:
-        return False
+        return 0.0
+
+
+def _new_setup():
+    return time.time() - _set_up_at() < NEW_SETUP_GRACE
 
 
 def hooks_row():
@@ -75,7 +81,8 @@ def hooks_row():
     if last_raw and now - last_raw < HOOK_WINDOW:
         return _row("hooks", True, "last event %s" % _fmt_age(now - last_raw))
     last_session = newest_mtime(os.path.join(plugin.claude_dir(), "projects"), depth=2)
-    if not last_session or now - last_session > HOOK_WINDOW or (last_raw and last_session <= last_raw):
+    if not last_session or now - last_session > HOOK_WINDOW or (last_raw and last_session <= last_raw) or \
+            (not last_raw and last_session < _set_up_at() + NEW_SETUP_GRACE):  # it ran before setup, or setup ran in it
         return _row("hooks", True, "no Claude Code sessions to capture in the last 24 h" if last_raw else
                     "no events yet: they appear after the next Claude Code session")
     return _row("hooks", False, "Claude Code sessions ran %s but no hook event since %s: is the plugin enabled "
@@ -259,8 +266,10 @@ def mcp_rows(st, cfg=None, health=None):
     return rows
 
 
-def run(probe=True, task_expected=True, mcp=None):
-    from . import install, runtime, setup
+def run(probe=True, task_expected=None, mcp=None):
+    from . import install, readiness, runtime, setup
+    if task_expected is None:
+        task_expected = not readiness.task_declined()
     task_expected = task_expected and not common.env("NO_TASK")
     rows = []
     cfg_raw, cfg_err = setup.read_raw_config()
@@ -312,6 +321,8 @@ def main(argv):
     else:
         for r in rows:
             print("[%s] %-16s %s" % ("ok" if r["ok"] else "!!", r["name"], r["detail"]))
+        from . import readiness, runtime
+        print("\n" + readiness.text(readiness.read(runtime=runtime.status())))
     return 0 if all(r["ok"] for r in rows) else 1
 
 

@@ -228,11 +228,19 @@ def verification_text(v):
 
 def handoff_text(h):
     if h["state"] != "prepared_not_submitted":
-        return ["No current approved handoff: %s" % (h.get("reason") or "approve an exact plan first"), DASHBOARD]
-    lines = ["Prepared; not submitted · attempt %s · version %s · digest %s" % (
-        h["attempt"], _short(h["plan"]), h["plan_digest"][:16]),
-        "Copy it into a separate ordinary Claude turn yourself; normal permissions apply. Copying does not start "
-        "execution, and nothing is recorded here.", "", h["text"]]
+        way = (h.get("recovery") or {}).get("label")
+        return ["No current approved handoff: %s" % (h.get("reason") or "approve an exact plan first")] + (
+            ["Next: %s, in the dashboard's Companion page" % way] if way else []) + [DASHBOARD]
+    whole = h["offset"] == 0 and not h.get("cursor")
+    lines = ["Prepared; not submitted · attempt %s · version %s · digest %s · expires %s" % (
+        h["attempt"], _short(h["plan"]), h["plan_digest"][:16], h["expires_at"])]
+    if whole:
+        lines.append("Complete as of this read. Copy it into a separate ordinary Claude turn yourself before it expires; normal "
+                     "permissions apply. Copying does not start execution, and nothing is recorded here.")
+    else:
+        lines.append("PART ONLY: from character %d of %d. Don't paste a part. The dashboard's Copy approved handoff copies the "
+                     "whole text and checks it." % (h["offset"] + 1, h["length"]))
+    lines += ["", h["text"]]
     if h.get("cursor"):
         lines.append("More: cli companion handoff %s --cursor %s" % (h["workflow"], h["cursor"]) + (" --privacy" if h.get("privacy") else ""))
     return lines

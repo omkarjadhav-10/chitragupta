@@ -204,7 +204,8 @@ For installed commands use the stable launcher, `py -3 "$env:USERPROFILE\.chitra
 | Command | Purpose |
 |---|---|
 | `setup check [--json] [--no-mcp]` | Requirements, data home, detections and MCP status, without changing anything |
-| `setup apply --home DIR [--prefixes A,B] [--repos P,…] [--bruno P,…] [--github-remote URL] [--no-task]` | What `/cg:setup` runs |
+| `setup apply --home DIR [--prefixes A,B] [--repos P,…] [--bruno P,…] [--github-remote URL] [--no-task \| --task]` | What `/cg:setup` runs. A declined task stays declined until `--task` |
+| `setup ready [--json \| --export]` | [What you can do now](first-task.md), or the text for a bug report |
 | `setup mcp-status [--json] [--cached]` | Slack / Jira / database MCP status |
 | `setup add-slack [--client-id ID] [--callback-port N]` | Prepare Slack for background jobs and print the `claude mcp add` command to run (see above) |
 | `doctor [--json] [--fast]` | Health checks, including **Safety: enforced** and the blocks in `security.log` ([safety.md](safety.md)); exits 1 if any check fails; never repairs |

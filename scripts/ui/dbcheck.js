@@ -18,7 +18,7 @@ function snip(text) { return process.env.CG_UI_DB_VERBOSE ? ' [' + String(text).
 
 class Walk {
   constructor(browser, base, check, shots, info) {
-    Object.assign(this, { browser, base, check, shots, info, timings: [] });
+    Object.assign(this, { browser, base, check, shots, info, timings: [], writes: [] });
     this.assets = shots ? path.dirname(path.resolve(shots)) : null;
   }
 
@@ -40,6 +40,7 @@ class Walk {
     page.on('console', (m) => { if (m.type() === 'error') this.errors.push(m.text()); });
     page.on('request', (r) => {
       const u = r.url();
+      if (r.method() === 'POST') this.writes.push(Date.now());
       if (!u.startsWith(this.base) && !/^(data|blob):/.test(u)) this.errors.push('request left the machine: ' + u);
       const rest = decodeURIComponent(u.slice(this.base.length)).replace(/ABC-1\d{3}/g, '');
       if (/(^|[^0-9a-z])1001([^0-9a-z]|$)/i.test(rest) || /tenant_id=/.test(rest)) this.errors.push('a record key value in a request URL: ' + u);
@@ -49,7 +50,18 @@ class Walk {
 
   async close() { await this.ctx.close(); }
 
+  // The dashboard takes 30 writes a minute (writes.RATE_LIMIT). A fast machine clicks through more than that, so the walk
+  // waits like a person would: no walkthrough sends more than twelve.
+  async pace() {
+    for (;;) {
+      this.writes = this.writes.filter((at) => Date.now() - at < 61000);
+      if (this.writes.length <= 18) return;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+
   async go(hash) {
+    await this.pace();
     const t0 = Date.now();
     this.nav = (this.nav || 0) + 1;  // a new document each time: a hash-only change would keep component state
     await this.page.goto(this.base + '?theme=' + this.theme + '&n=' + this.nav + hash, { waitUntil: 'domcontentloaded' });

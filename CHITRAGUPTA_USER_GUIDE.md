@@ -268,7 +268,7 @@ copy (`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli …`).
   `py -3 $cg doctor`, `py -3 $cg setup scheduler --repair`, `py -3 $cg uninstall`.
 - **Prerequisites:** Python 3.10+ via `py -3`, Git, Windows (macOS/Linux schedulers exist; hooks still use `py -3`).
 - **What happens (setup):** `setup check` → asks once → `setup apply --home … --prefixes … --repos … --bruno …
-  [--github-remote …] [--no-task]` → optional `setup add-slack` / `slack-user` / `slack-test`, `setup use-jira <server>`,
+  [--github-remote …] [--no-task | --task]` → optional `setup add-slack` / `slack-user` / `slack-test`, `setup use-jira <server>`,
   `setup use-database <server>`, `setup use-git-host <server>` (each only after you agree) → optional profile
   confirmation (`cli profile discover --hosts`, `cli profile confirm <id>`) → `doctor`. (`skills/setup/SKILL.md`)
 - **What changes:** the data home and `.worklog\config.json`; `%USERPROFILE%\.chitragupta\` (runtime copy, home
@@ -527,7 +527,10 @@ Never posts to Slack.
   `budget.model_daily_usd` (default $3); at most 2 jobs at a time; never retried automatically (**Retry** needs an
   acknowledgement that it may cost twice). Generate only works at stage `new` with no plans. On the inspected
   install the ceiling is unset, so the button shows *Generate with Claude unavailable: …*. [Reproduced: config read]
-- Every save is immutable; **View version N**, **Select for review**, **Edit a new version**.
+- Every save is immutable; **View version N**, **Select for review**, **Edit a new version**. The editor lists the steps.
+- A step without text, with a wrong dependency or an unknown criterion is refused when you save; the message names the step.
+  A step linked to no criterion can be saved, but the plan can't be approved until you link it, mark it as supporting with a
+  reason, or remove it. See [Plans for one session](docs/session-plans.md).
 - The CLI planner still uses the old label `Generate Plan` for new cards; the button is **Generate with Claude**.
 
 ### 4.22 Companion: review, approve, hand off, start
@@ -537,17 +540,20 @@ Never posts to Slack.
    never appears.
 2. Tick *"I reviewed this exact version and accept the unresolved risks, the unavailable Jev evaluation and the
    unknown working-tree state."* then press **Prepare coding handoff** (`approve`). It checks the exact plan version,
-   an unchanged context digest and requirements, an available repo, and that no other task owns the same worktree;
+   the plan's steps, an unchanged context digest and requirements, an available repo, and that no other task owns the same
+   worktree;
    moves to `approved`; saves an approval that **expires after 5 minutes** (`companion.py:16`).
-3. **Handoff tab** → **Copy approved handoff**: copies text beginning *Prepared; not submitted. Review in a separate
-   ordinary Claude turn…*. After 5 minutes copying fails with *approval expired; review current context and approve
-   again* — press **Review approval again**.
+3. **Handoff tab** → **Copy approved handoff**: checks the approval again and copies the complete text you approved, or
+   nothing. It begins *CHITRAGUPTA HANDOFF* and names the ticket and the attempt; read it before you approve under
+   **Review → Read the exact text this approval covers**. After 5 minutes nothing is copied (*approval expired…*) — press
+   **Review and approve again**. See [handoff integrity](docs/handoff-integrity.md).
 4. **You** paste it into an ordinary Claude Code turn. That turn runs under your normal permissions. Chitragupta does
    not submit it, and direct dispatch is disabled (`companionviews.py:371-372`).
 5. Record the outcome: **Record as copied** (→ `execution_ready`), **Not submitted**, **Not sure**, **Cancel handoff**.
-6. After a tick has captured that session (it must cite ABC-1001 in that repo after the approval), press
-   **Associate session XXXXXXXX**. **This is the only action that moves the task to `in_development`.** Until then
-   it stays *Handoff ready; not submitted*.
+6. After a tick has captured that session, press **Associate session XXXXXXXX**. It needs work on ABC-1001 in that worktree
+   from a turn you began after the approval; the pasted copy counts by itself. A session that doesn't fit says why
+   ([linking a session](docs/session-recovery.md)). **This is the only action that moves the task to `in_development`.**
+   Until then it stays *Handoff ready; not submitted*.
 
 ### 4.23 Companion: track, pause, resume, verify, complete
 
@@ -816,7 +822,7 @@ Label: **R** = reproduced, **C** = traced from code, **P** = possible explanatio
 | "make a plan for ABC-1001" (chat) | Saved in Companion | A plan in the chat only | (**C**) | Paste it into **Write a plan manually** and save |
 | **Generate with Claude** disabled | Generates | *Generate with Claude unavailable: …* | `budget.companion_call_usd` defaults to 0 (**C**; unset on inspected install) | Settings → Models & budget → set a per-call ceiling; or write manually |
 | **Prepare coding handoff** | Claude starts coding | Saves approval, prepares text | Direct dispatch disabled by design (**C**) | Handoff → **Copy approved handoff** → paste into a new turn |
-| Copy handoff later fails | Copy works | *approval expired…* | Approval TTL 5 min (**C**) | **Review approval again**, then copy within 5 min |
+| Copy handoff later fails | Copy works | *Nothing was copied: approval expired…* | Approval TTL 5 min (**C**) | **Review and approve again**, then copy within 5 min |
 | Coded after pasting, task still "Handoff ready" | In development | Stays `approved`/`execution_ready` | Only **Associate session** starts development (**C**) | After a tick, Handoff → **Associate session …** |
 | Task jumped to PR review | I didn't do that | Tick saw an open PR | `observed_pr` is automatic (**C**) | Expected; check `/cg:branches KEY` |
 | `/cg:resume` | Capture resumes | Read-only task brief | Different commands (**C**) | `/cg:pause resume` for capture |
@@ -876,7 +882,7 @@ cached, `budget.companion_call_usd` left at 0. **You** = your action; **Auto** =
    automated score) → tick the acknowledgement → **Prepare coding handoff**. **Auto:** stage `approved`; a 5-minute
    approval.
 5. **Start work.** **You:** Handoff → **Copy approved handoff** → in Claude Code, a **new ordinary prompt** (not with a
-   `/cg:` command): paste it, and add `ABC-1001` if the text doesn't already name it. Create the branch
+   `/cg:` command): paste it as it is; it names the ticket and the attempt. Create the branch
    `feature/ABC-1001-discount` (the guard may warn if a strategy is configured). Back in the dashboard:
    **Record as copied** (stage `execution_ready`). **Auto:** hooks capture the turn; the next tick attributes it to
    ABC-1001.

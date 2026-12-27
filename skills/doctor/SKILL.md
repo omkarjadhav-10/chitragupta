@@ -26,6 +26,7 @@ Then run `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" doctor` (it exits 1 when a 
 1. Overall: "all checks passed" or how many failed.
 2. Each failing row: what it means and the one fix, usually `/cg:setup` (re-running setup repairs the runtime, task, skill and CLAUDE.md block without touching data). Slack, Jira or the database MCP not being connected is a choice, not a failure — say what it costs (no Slack DM; titles from branch names; no QA examples).
 3. Where things live (data home, runtime), from the first block.
+4. The `Next` step from "What you can do now", at the end of its output. Optional parts are not faults.
 
 Don't run any repair yourself, and don't edit files.
 

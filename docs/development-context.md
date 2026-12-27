@@ -299,3 +299,39 @@ Whatever `_read_timeline` or `Agent.day_events` comes to read from elsewhere mus
 `jirapost.ensure_range` stores entries, never a view; `_reviewed` passes `stored=False`, so a post never stands on one.
 `scripts/bench_worklog.py` checks its drafts against `EXPECTED` (update it only with a rule change) and measures two checkouts
 with `--against`. Tests: `tests/test_a11_worklog_performance.py`; the contract: [changes/A11.md](changes/A11.md).
+
+<!-- A13 --> `chitragupta/readiness.py` is the one answer to "what can you do now": the Setup page and Health (field `readiness` of
+`/api/status`), `setup ready`, `setup check` and the end of `doctor` all show its texts. It reads saved files only and starts, asks,
+queues and writes nothing, so it must never move behind `/api/setup`, which runs `doctor --fast`. `CODES` maps each reason code
+to its state (`available`, `unknown`, `disabled`, `blocked`), its meaning and its repair; add a code there. A setting or a stored
+sign-in is never proof that a connection works. `setup apply` leaves `.worklog/cache/setup-state.json` (how far it came, and whether
+you wanted the scheduled task). Anything new in `export_text` must be a code, a version or a time. Tests:
+`tests/test_a13_first_run.py` and `scripts/ui/first-use.js`; the contract: [changes/A13.md](changes/A13.md).
+
+<!-- A14 --> Unreleased (plan quality): `workflowmodel.plan` refuses steps nobody can act on, for every writer; `step_problems` holds
+those rules once. `planquality.py` is pure (no I/O, clock or model) and is the only judge of a saved version: `report` (errors
+stop an approval, gaps never do, scores are no input), `split` / `part_body` (a group of steps is a suggestion until it is saved as a
+version that names its full plan) and `changes` (two versions). Never judge a version when it is loaded, listed or shown. What the parser
+adds to a generated plan is derived from that plan only and recorded in `details.derived`. New optional plan fields must stay absent when
+unused, because a plan's ID is the digest of its content. `companionjobs.improve_advice` decides whether another paid improvement
+may be suggested. Tests: `tests/test_a14_plan_quality.py`; the contract: [session-plans.md](session-plans.md),
+[changes/A14.md](changes/A14.md).
+
+<!-- A15 --> Unreleased (handoff integrity): `handoffpacket.py` (pure) builds the one text an approval covers. `new_intent` stores its
+digest as `approvals[].packet`, for a first approval and a continuation; `companion.approved_text` rebuilds and compares it for
+every read, so the snapshot's action, the detail, the copy and `record_dispatch` agree on whether an approval holds. It asks
+`planquality.report` each time: an error, an exception, an unknown version or a foreign answer blocks. Pages are cut by the
+encoded envelope (`handoffpacket.page`), positions count code points, and `_envelope` carries a placeholder `snapshot_id` so every
+size check sees the final size. Both clients (`copyHandoff` in `pages/companion.js` and in the mod's `session.js`) follow the same
+steps; change them together. Raise `handoffpacket.VERSION` with the format. Tests: `tests/test_a15_approved_handoff.py`; the contract:
+[handoff-integrity.md](handoff-integrity.md) and [changes/A15.md](changes/A15.md).
+
+<!-- A16 --> Unreleased (a session's proof): `sessionproof.decide` is the one pure decision whether a captured session may start
+a handoff attempt; `companionexecution.observed_sessions` shows it and `associate` asks it again inside the writer lock
+(`_claim`, through `workflowstore.save`'s callback, with the worktree's owner). Never add a second rule, and never start an
+attempt from an observation alone. Its input is `sessionproof.Index`: references written by `Agent.ingest`
+(`SessionReferences`) with their own read offsets, before `state.json` is saved; a failure there must never stop the run.
+"It did not happen" is said only when `behind` and `lost` are false. `agent.attribute` gives events `_turn` and `_lookup` for
+it, which decide no ticket. The copy packet must keep the ticket key and `Attempt: x_…` before the plan's text. Tests that
+need a started task use `tests.test_companion_state.Base.session` (`turn=False`: an older record without a per-ticket time).
+Tests: `tests/test_a16_session_attribution.py`; the contract: [changes/A16.md](changes/A16.md).

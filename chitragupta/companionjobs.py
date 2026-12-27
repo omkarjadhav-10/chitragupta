@@ -13,7 +13,7 @@ import re
 import time
 
 from . import common, companion as service, companionplanning as planning, geminireview as gemini, jev, modelbudget, \
-    workflowmodel as model, workflowstore
+    planquality, workflowmodel as model, workflowstore
 from .safety import workflowio
 
 STATES = ("queued", "running", "succeeded", "partial", "failed", "cancel_requested", "cancelled", "outcome_unknown",
@@ -208,6 +208,28 @@ def latest_evaluation(rec, plan_id, usable=True):
     return rows[-1] if rows else None
 
 
+def improve_advice(rec):
+    """May another paid Improve be suggested for the selected plan? {"suggest", "reason", "instead"}. A read.
+
+    Never after an improvement that changed nothing or left the same gaps open, and never while an earlier call's
+    outcome is unknown. An explicit request stays the developer's choice; nothing here refuses or starts one."""
+    free = ["Edit a new version yourself", "Clarify the requirement"]
+    plan_id = rec.get("selected_plan")
+    refs = sorted((j for j in (rec.get("jobs") or {}).values() if isinstance(j, dict) and j.get("kind") == "improve"),
+                  key=lambda j: j.get("at") or "")
+    if refs and refs[-1].get("status") == "outcome_unknown":
+        return {"suggest": False, "instead": free,
+                "reason": "The outcome of the last improvement is unknown. Asking again may cost twice."}
+    cands = rec.get("candidates") or {}
+    tried = [cands[pid] for pid in service.plan_order(rec) if pid in cands
+             and (pid == plan_id or cands[pid].get("parent") == plan_id)
+             and rec["plans"][pid]["baseline"] == rec.get("baseline")]
+    last = (tried[-1].get("changes") or {}) if tried else {}
+    if last.get("unhelpful"):
+        return {"suggest": False, "instead": free, "reason": last["summary"]}
+    return {"suggest": bool(plan_id), "instead": free, "reason": ""}
+
+
 def _database(body, cfg):
     flow, inv = body.get("flow"), body.get("investigation")
     if not flow and not inv:
@@ -292,6 +314,7 @@ def enqueue(wid, revision, kind, cfg=None, retry=False, database=None, spawn=Non
                "reservation_usd": res["usd"], "reservation_expires": res["expires_epoch"], "created_at": now,
                "updated_at": now, "packet_text": text, "packet_digest": model.digest(text),
                "evidence_files": [f["path"] for f in data["evidence"]["files"]], "omitted": data.get("omitted", []),
+               "context": data.get("context"),
                "retry_of": prior[-1]["id"] if prior and retry is True else None, "result": {},
                "history": [{"state": "queued", "at": now, "reason": "explicit %s request" % kind}]}
         try:
@@ -368,8 +391,10 @@ def spawn_runner(jid, cfg=None):
 # ---------------------------------------------------------------- runner
 
 def _claude(kind, text, cfg, timeout=None):
+    """(output, price). The price is None when the answer named none: that is unknown, not free."""
     from . import extract
-    return extract.call_claude(kind, text, cfg, timeout=timeout)
+    out, cost = extract.call_claude(kind, text, cfg, timeout=timeout)
+    return out, cost if modelbudget.priced(kind) else None
 
 
 def _classify(exc):
@@ -428,10 +453,12 @@ def run(jid, cfg=None, caller=None, transport=None):
     if job["kind"] == "evaluate":
         return _evaluate(wid, jid, job["plan"], cfg, transport, own_reservation=True)
     out, cost, failure = None, None, None
+    modelbudget.forget(PROMPT)
     try:
         out, cost = (caller or _claude)(PROMPT, job["packet_text"], cfg, timeout=limit)
     except Exception as exc:  # noqa: BLE001 - any failure of the call is recorded, never raised into the agent
         failure = _classify(exc)
+        cost = modelbudget.last_call(PROMPT)[2] or None  # a call that answered badly was still paid for
     return _publish(wid, jid, out, cost, failure, cfg, transport)
 
 
@@ -441,7 +468,10 @@ def _prepare(wid, jid, out):
     base = rec["baselines"].get(job["baseline"])
     try:
         body = planning.validate_output(out, base, job.get("evidence_files") or [],
-                                        origin={"job": jid, "attempt": job["attempt"], "kind": job["kind"]})
+                                        origin={"job": jid, "attempt": job["attempt"], "kind": job["kind"]},
+                                        context=job.get("context"))
+        if job["kind"] == "improve" and job.get("plan") in rec["plans"]:
+            body = planning.carry(body, rec["plans"][job["plan"]])
         return model.plan(body, base, job.get("plan"), source="claude"), None
     except ValueError as exc:
         return None, str(exc)[:300]
@@ -483,7 +513,17 @@ def _commit(wid, jid, cfg, mutate, reason, spend=("settle", None)):
 
 
 def _cancelled(r, job):
-    return job["state"] == "cancel_requested" or (r["jobs"].get(job["id"]) or {}).get("status") == "cancelled"
+    """Cancelled by the developer, also when the runner was given up on before its late answer came."""
+    return (r["jobs"].get(job["id"]) or {}).get("status") == "cancelled" or \
+        any(h.get("state") == "cancel_requested" for h in job.get("history") or [])
+
+
+def _changes(r, parent, version):
+    """What the candidate changes, or None: a comparison that fails never costs the developer a paid result."""
+    try:
+        return planquality.changes(parent, version, r["baselines"][parent["baseline"]], r["baselines"][version["baseline"]])
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
 
 
 def _back(r, job, why):
@@ -493,22 +533,26 @@ def _back(r, job, why):
 
 def _publish(wid, jid, out, cost, failure, cfg, transport):
     version, problem = (None, None) if failure else _prepare(wid, jid, out)
+    # A cost nobody knows stays reserved: a timeout, or an answer without its price.
+    lost = (failure[0] == "outcome_unknown" or not modelbudget.priced(PROMPT)) if failure else cost is None
+    how = "unknown" if lost else "settle"
 
     def mutate(r, job):
         job["spent"] = cost
         if _cancelled(r, job):
-            _spend(job, "settle", cost)
-            _note(job, "cancelled", "cancelled; the late result was not published")
+            _spend(job, how, cost)
+            _note(job, "cancelled", "cancelled; the late result was not published" if how == "settle" else
+                  "cancelled; the call may have been accepted, so its cost stays reserved")
             _back(r, job, "planning cancelled")
             return
         if failure:
-            _spend(job, "unknown" if failure[0] == "outcome_unknown" else "settle", cost)
+            _spend(job, how, cost)
             _note(job, *failure)
             _back(r, job, "planning job ended: " + failure[1])
             r["next_action"] = ("Outcome unknown: retry explicitly (possible duplicate cost)"
                                 if failure[0] == "outcome_unknown" else "Plan job failed: " + failure[1])
             return
-        _spend(job, "settle", cost)
+        _spend(job, how, cost)
         if problem:
             did = "d_" + model.digest([jid, problem])[:24]
             r.setdefault("drafts", {})[did] = {"job": jid, "attempt": job["attempt"], "state": "incomplete",
@@ -517,27 +561,37 @@ def _publish(wid, jid, out, cost, failure, cfg, transport):
             job["result"] = {"draft": did}
             _note(job, "partial", problem)
             _back(r, job, "incomplete generated draft")
-            r["next_action"] = "Generated output was incomplete; retry or save a manual plan"
+            r["next_action"] = "Generated output was incomplete; write the plan yourself (free) or retry"
             return
         service.add_plan(r, version)
         job["result"] = {"plan": version["id"]}
+        found = planquality.report(version, r["baselines"][job["baseline"]])["errors"]
+        repair = " First repair it in a new version, without a model call: %s %s" % (found[0]["text"], found[0]["repair"]) \
+            if found else ""
         if r["baseline"] != job["baseline"]:
             _note(job, "superseded", "requirements changed during the job; kept as a historical version")
             return
         if job["kind"] == "generate" and r["stage"] == "planning" and not r["selected_plan"]:
             r["selected_plan"] = version["id"]
             service.move(r, "planned", "plan_saved", "generated plan saved (%s)" % job["attempt"])
-            r["next_action"] = "Review the generated plan"
+            r["next_action"] = "Review the generated plan" + ("." + repair if repair else "")
         else:  # never silently replaces the selected or a manual version
             parent = r["plans"].get(job.get("plan") or r["selected_plan"] or "")
+            changes = _changes(r, parent, version) if parent else None
             r.setdefault("candidates", {})[version["id"]] = {
                 "parent": parent["id"] if parent else None, "job": jid, "attempt": job["attempt"],
-                "at": common.now_iso(), "state": "candidate",
-                "diff": planning.diff(parent, version) if parent else None}
-            r["next_action"] = "Review the candidate and its diff; Select it to replace the selected plan"
+                "at": common.now_iso(), "state": "no_change" if changes and changes["no_change"] else "candidate",
+                "diff": planning.diff(parent, version) if parent else None, "changes": changes}
+            if changes and changes["no_change"]:  # nothing to choose or to evaluate: no further call follows
+                r["next_action"] = changes["summary"] + " Edit a new version yourself, or clarify the requirement."
+                _note(job, "succeeded", "the improvement changed nothing; the selected plan stays")
+                return
+            r["next_action"] = ("Review the candidate and its diff; Select it to replace the selected plan" if not repair
+                                and not (changes or {}).get("summary") else
+                                ((changes or {}).get("summary") or "The improvement is saved as a candidate.") +
+                                " Compare it before you select it." + repair)
         job["phase"] = "evaluating"
         _note(job, "running", "plan saved before evaluation")
-    how = "unknown" if failure and failure[0] == "outcome_unknown" else "settle"
     saved, job = _commit(wid, jid, cfg, mutate, "plan job result", (how, cost))
     if saved is None or job["state"] in TERMINAL:
         return public(job)
@@ -751,6 +805,8 @@ def select_candidate(wid, revision, plan_id):
     """Explicit: a candidate never replaces the selected version by itself."""
     def change(r):
         cand = (r.get("candidates") or {}).get(plan_id)
+        if cand and cand.get("state") == "no_change":
+            raise ValueError("this improvement changes nothing; the selected plan stays")
         if not cand or plan_id not in r["plans"] or cand.get("state") != "candidate":
             raise ValueError("not a candidate plan of this task")
         if r["plans"][plan_id]["baseline"] != r["baseline"]:

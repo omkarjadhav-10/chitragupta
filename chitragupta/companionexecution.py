@@ -2,28 +2,192 @@
 
 The copy fallback stays `prepared` ("Prepared; not submitted"); only captured activity associated
 by the developer starts an attempt. Ambiguous delivery is never retried automatically.
-"""
-import json
 
-from . import common, companion as service, workflowmodel as model
+Which captured session may be associated is one decision, sessionproof.decide: `observed_sessions` shows it, `associate`
+asks it again inside the writer lock. This module only gathers what it needs from saved records.
+"""
+import copy
+import json
+import os
+
+from . import common, companion as service, profile, sessionproof, workflowmodel as model, workflowstore
 
 OUTCOMES = {"copied", "rejected", "cancelled", "unknown"}
+SHOWN = 10  # sessions a surface lists
+
+
+class NotProven(ValueError):
+    """This session can't start the attempt. `decision`: sessionproof.answer (result, code, text, allowed actions)."""
+
+    def __init__(self, decision):
+        super().__init__("no captured work starts this attempt: %s Next: %s." % (
+            decision["text"], decision["action_label"]))
+        self.decision = decision
+
+
+def _held(rec):
+    """Another task holds an execution attempt on this working tree now: service.location_owners' rule, loading only the
+    tasks whose summary places them here, so it can run inside the writer lock."""
+    read, here = workflowstore.summaries(), common.norm_path(rec["binding"]["location"])
+    for wid in workflowstore.ids():
+        if wid == rec["id"]:
+            continue
+        try:
+            s = read(wid)
+            if not s or s.get("archived") or s["stage"] in {"paused", "completed"} \
+                    or common.norm_path(s["binding"]["location"]) != here:
+                continue
+            intent = None if s.get("owner") else service.latest_intent(workflowstore.load(wid))
+        except ValueError:
+            continue
+        if s.get("owner") or intent and service.intent_state(intent) in {"dispatching", "unknown"}:
+            return True
+    return False
+
+
+def _want(rec, expected=None, owned=False):
+    """What the current attempt of a task asks of a session (sessionproof.decide)."""
+    intent = service.latest_intent(rec) or {}
+    scope = rec["binding"]["profile_generation"]
+    return {"ticket": rec["binding"]["ticket"], "root": sessionproof.place(rec["binding"]["location"]),
+            "scope": profile.signature(common.load_config()), "approval_scope": intent.get("profile_generation", scope),
+            "attempt": service.attempt_id(intent) if intent else None, "approved_at": intent.get("at"),
+            "expires_at": intent.get("expires_at"), "dispatch": service.intent_state(intent) if intent else None,
+            "copied": bool(intent.get("copied_at")), "stage": rec["stage"], "revision": rec["revision"],
+            "expected": expected, "owned": owned, "now": common.now()}
+
+
+def _names(folder):
+    try:
+        return os.listdir(folder)
+    except OSError:
+        return []
+
+
+class _Captured:
+    """The saved records about sessions, read once: the index, state.json, the ticket's own citations."""
+
+    def __init__(self, rec):
+        self.index = sessionproof.Index.load()
+        found = (common.read_json(common.wl("state.json"), {}) or {}).get("sessions")
+        self.state = {k: v for k, v in found.items() if isinstance(v, dict)} if isinstance(found, dict) else {}
+        tk = service.ticket(rec["binding"]["ticket"])
+        self.refs = [str(value.get("ref") or "") for kind in ("items", "tests", "files", "commits")
+                     for value in (tk.get(kind) or {}).values() if isinstance(value, dict)]
+        self.raw = {}  # session: [the days it has a raw file of]
+        for day in filter(sessionproof.DAY.fullmatch, _names(common.wl("raw"))):
+            for name in _names(common.wl("raw", day)):
+                if name.endswith(".jsonl"):
+                    self.raw.setdefault(name[:-6], []).append(day)
+
+    def cited(self, sid):
+        return any("/" + sid + ".jsonl:" in ref for ref in self.refs)
+
+    def _waiting(self, sid, day):
+        """This raw file has bytes the index hasn't read. Its size only; no captured event is read here."""
+        try:
+            return os.path.getsize(common.wl("raw", day, sid + ".jsonl")) > self.index.offset(day, sid)
+        except OSError:
+            return False
+
+    def waiting(self, approved):
+        """Some session's events from the day of the approval on are still to be read."""
+        first = sessionproof.utc((sessionproof.instant(approved) or 0) - 2 * 86400)[:10]  # a work day may start late
+        return any(day >= first and self._waiting(sid, day) for sid, days in self.raw.items() for day in days)
+
+    def seen(self, sid, want):
+        """One session as sessionproof.decide takes it."""
+        s = self.state.get(sid) or {}
+        out = {"session": sid, "known": bool(s), "rows": [], "ended": bool(s.get("ended")), "cited": self.cited(sid),
+               "index": self.index is not None, "indexed": False, "behind": False, "lost": True}
+        if self.index is not None:
+            days, rows = self.raw.get(sid) or [], self.index.rows(sid)
+            out.update(rows=rows, known=bool(s or rows or days), indexed=bool(days),
+                       behind=any(self._waiting(sid, day) for day in days),
+                       lost=self.index.lost_after(sid, want["ticket"], want["root"],
+                                                  sessionproof.instant(want["approved_at"])))
+        return out
+
+    def here(self, rec, want):
+        """Sessions to show: work on this ticket in this worktree, or cited by the ticket and last seen here."""
+        out = set(self.index.working_on(want["ticket"], want["root"], want["attempt"])) if self.index else set()
+        place = common.norm_path(rec["binding"]["location"])
+        return out | {sid for sid, s in self.state.items()
+                      if common.norm_path(s.get("repo_root")) == place and self.cited(sid)}
 
 
 def observed_sessions(rec):
-    """Exact IDs from existing ingestion and ticket citations; never transcript scans."""
-    tk = service.ticket(rec["binding"]["ticket"])
-    sessions = (common.read_json(common.wl("state.json"), {}) or {}).get("sessions") or {}
-    refs = [str(value.get("ref") or "") for kind in ("items", "tests", "files", "commits")
-            for value in (tk.get(kind) or {}).values() if isinstance(value, dict)]
+    """Captured sessions of this task's worktree, those that can start the current attempt first, each with the decision
+    about it (sessionproof.answer) and when the session was last seen. Saved records only; never a transcript."""
+    captured, want = _Captured(rec), _want(rec)
+    out = _shown(rec, want, captured)
+    if out and out[0]["result"] == sessionproof.MATCHED and _held(rec):  # who owns the tree matters only now
+        out = _shown(rec, dict(want, owned=True), captured)
+    return out
+
+
+def _shown(rec, want, captured):
     out = []
-    for sid, session in sessions.items():
-        if not isinstance(session, dict) or common.norm_path(session.get("repo_root")) != common.norm_path(rec["binding"]["location"]):
-            continue
-        if not any("/" + sid + ".jsonl:" in ref for ref in refs):
-            continue
-        out.append({"id": sid, "last_event": session.get("last_event"), "ended": bool(session.get("ended"))})
-    return sorted(out, key=lambda s: s.get("last_event") or "", reverse=True)[:10]
+    for sid in captured.here(rec, want):
+        s, d = captured.state.get(sid) or {}, sessionproof.decide(want, captured.seen(sid, want))
+        out.append(dict(d, id=sid, last_event=s.get("last_event"), ended=bool(s.get("ended"))))
+    return sorted(out, key=lambda s: (s["result"] == sessionproof.MATCHED, sessionproof.instant(s["last_event"]) or 0,
+                                      s["id"]), reverse=True)[:SHOWN]
+
+
+def attempt_status(rec):
+    """Where the current handoff attempt stands, for a surface that must say why nothing can be associated yet: one
+    decision, the sessions behind it and the checkpoint it is about. Reads only."""
+    want, captured = _want(rec, owned=_held(rec)), _Captured(rec)
+    sessions = _shown(rec, want, captured)
+    code = sessionproof.attempt_problem(want)
+    if code:
+        out = sessionproof.answer(code)
+    elif sessions and sessions[0]["result"] == sessionproof.MATCHED:
+        out = {k: sessions[0][k] for k in sessionproof.answer("matched")}
+    elif want["dispatch"] != "prepared":
+        out = sessionproof.answer("dispatch_unknown")
+    elif sessions:
+        out = {k: sessions[0][k] for k in sessionproof.answer("no_session")}
+    elif captured.index is None:
+        out = sessionproof.answer("index_missing", complete=False)
+    elif captured.waiting(want["approved_at"]):
+        out = sessionproof.answer("events_waiting", complete=False)
+    else:
+        lost = captured.index.since > sessionproof.instant(want["approved_at"])
+        out = sessionproof.answer("coverage_lost" if lost else "no_session", complete=not lost)
+    return dict(out, sessions=sessions, attempt=want["attempt"], dispatch=want["dispatch"],
+                approved_at=want["approved_at"], expires_at=want["expires_at"],
+                checkpoint={"revision": rec["revision"], "stage": rec["stage"], "at": rec.get("updated_at"),
+                            "session": rec.get("session")})
+
+
+def _claim(wid, revision, change, reason, prove=None):
+    """service._change for the two actions that take a working tree. Inside the writer lock, on the published record,
+    access, the tree's owner and `prove(before, after)` are checked again, so of two requests at once only one gets it."""
+    rec = service.get(wid)
+    if not isinstance(revision, int) or isinstance(revision, bool) or rec["revision"] != revision:
+        raise workflowstore.Conflict(rec, {"expected_revision": revision})
+    if rec.get("archived"):
+        raise ValueError("workflow archived; its history is kept read-only. Start a new attempt instead.")
+    before, taken = copy.deepcopy(rec), []
+
+    def guard(record):
+        service.authorize(record)
+        if _held(record):
+            taken.append(True)
+            raise ValueError("working tree taken")
+        if prove:
+            prove(before, record)
+    change(rec)
+    rec["reason"] = reason
+    try:
+        return workflowstore.save(rec, revision, guard)
+    except ValueError:
+        if not taken:
+            raise
+    raise service.OwnershipConflict(service.location_owners(rec) or [
+        {"workflow": None, "ticket": "another task", "stage": None, "attempt": None, "state": "a moment ago"}])
 
 
 def _current(rec, attempt):
@@ -35,25 +199,35 @@ def _current(rec, attempt):
     return intent
 
 
+def session_decision(rec, session, expected=None, owned=False):
+    """sessionproof.decide for one named session: the answer `associate` acts on."""
+    if not isinstance(session, str) or not sessionproof.SESSION.fullmatch(session):
+        raise ValueError("name the captured session")
+    want = _want(rec, expected, owned)
+    return sessionproof.decide(want, _Captured(rec).seen(session, want))
+
+
+def _proof(rec, session, expected):
+    d = session_decision(rec, session, expected)
+    if d["result"] != sessionproof.MATCHED:
+        raise NotProven(d)
+    return d["evidence"]
+
+
 def associate(wid, revision, session):
-    """Link a submitted copy to captured work, never claim its completion."""
+    """Link a submitted copy to captured work, never claim its completion. The developer's own action: a session that
+    matches is only offered. An approval that has run out since can still be linked to the work that followed it; the
+    attempt then is started, so nothing can be copied from it again."""
     def change(rec):
-        intent = service.latest_intent(rec)
-        if not intent:
-            raise ValueError("prepare an approved handoff first")
-        if service.intent_state(intent) not in model.OPEN_DISPATCH:
-            raise ValueError("handoff is %s; nothing to associate" % service.intent_state(intent))
-        if rec["stage"] == "approved":
-            service.move(rec, "execution_ready", "prepare", "packet associated with captured work")
-        if rec["stage"] != "execution_ready":
-            raise ValueError("prepare an approved handoff first")
+        intent, problem = service.latest_intent(rec), sessionproof.attempt_problem(_want(rec, revision))
+        if problem:
+            raise NotProven(sessionproof.answer(problem))
         owners = service.location_owners(rec)
         if owners:
             raise service.OwnershipConflict(owners)
-        matches = [s for s in observed_sessions(rec) if s["id"] == session
-                   and (s.get("last_event") or "") >= intent["at"]]
-        if not matches:
-            raise ValueError("no captured work for this ticket/session after approval; wait for ingestion")
+        proof = _proof(rec, session, revision)
+        if rec["stage"] == "approved":
+            service.move(rec, "execution_ready", "prepare", "packet associated with captured work")
         _current(rec, service.attempt_id(intent))
         service.dispatch(intent, "started", "captured activity associated by developer")
         service.move(rec, intent.get("resume_stage") or "in_development", "start", "session " + str(session)[:40])
@@ -64,8 +238,11 @@ def associate(wid, revision, session):
                    owner={"attempt": service.attempt_id(intent), "session": session, "since": now, "observed_at": now,
                           "location": rec["binding"]["location"]},
                    execution_attempt={"approval": intent["id"], "attempt": service.attempt_id(intent),
-                                      "session": session, "at": now})
-    return service._change(wid, revision, change, "submitted copy associated with captured work")
+                                      "session": session, "at": now, "proof": proof})
+
+    def prove(before, after):  # the same decision on what is saved now; what it finds is what the task keeps
+        after["execution_attempt"]["proof"] = _proof(before, session, revision)
+    return _claim(wid, revision, change, "submitted copy associated with captured work", prove)
 
 
 def record_dispatch(wid, revision, attempt, outcome, note=""):
@@ -110,7 +287,7 @@ def begin_dispatch(wid, revision, attempt):
         service.dispatch(intent, "dispatching", "direct submission started")
         if rec["stage"] == "approved":
             service.move(rec, "execution_ready", "prepare", "packet prepared for the reviewed session")
-    return service._change(wid, revision, change, "dispatching; awaiting acknowledgement")
+    return _claim(wid, revision, change, "dispatching; awaiting acknowledgement")
 
 
 def dismiss_handoff(wid, revision, attempt):
@@ -175,7 +352,8 @@ def approve_continuation(wid, revision, candidate_id, acknowledged_risks, sessio
     return service._change(wid, revision, change, "continuation approved; not submitted")
 
 
-def requirements(wid, revision, criteria, completeness, rationale):
+def requirements(wid, revision, criteria, completeness, rationale, assumptions=None):
+    """`assumptions`: the new list, or None to carry the earlier baseline's forward."""
     def change(rec):
         if rec["stage"] in model.ACTIVE | {"execution_ready", "completed", "planning"}:
             raise ValueError("active execution needs reconciliation (or wait for planning) before replacing its "
@@ -185,6 +363,8 @@ def requirements(wid, revision, criteria, completeness, rationale):
             raise ValueError("record why the baseline changed")
         if not isinstance(criteria, list) or not all(isinstance(r, dict) for r in criteria):
             raise ValueError("requirements must be a list of criteria")
+        if assumptions is not None and not isinstance(assumptions, list):
+            raise ValueError("assumptions must be a list")
         # Kept criteria keep their IDs; a new one takes the next ID unused across every earlier baseline, and the
         # previous baseline's assumptions, coverage and lineage carry forward (planning.assign, as accept_requirement).
         from .companionplanning import assign
@@ -194,7 +374,8 @@ def requirements(wid, revision, criteria, completeness, rationale):
                                 for r in criteria], current, rec["baselines"].values())
         lineage.update(reason=reason, previous=current["id"])
         baseline = model.baseline(rows, completeness, service.source_revision(rec["binding"]["ticket"]),
-                                  current.get("assumptions"), lineage=lineage, coverage=current.get("coverage"))
+                                  current.get("assumptions") if assumptions is None else assumptions, lineage=lineage,
+                                  coverage=current.get("coverage"))
         if rec["stage"] == "approved":
             service.supersede(rec, "requirements baseline changed before dispatch")
         if rec["stage"] not in {"new", "paused"}:  # paused: the approved plan needs a reviewed child version
@@ -239,7 +420,8 @@ def action(body):
         return approve_continuation(wid, rev, body.get("candidate"), body.get("acknowledged_risks"),
                                     body.get("session", "reviewed-copy"), body.get("target_stage"), body.get("plan_id"))
     if name == "requirements":
-        return requirements(wid, rev, body.get("criteria"), body.get("completeness", "partial"), body.get("rationale", ""))
+        return requirements(wid, rev, body.get("criteria"), body.get("completeness", "partial"), body.get("rationale", ""),
+                            body.get("assumptions"))
     if name == "review_again":
         return review_again(wid, rev)
     if name == "record_dispatch":
