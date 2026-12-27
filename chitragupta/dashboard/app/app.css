@@ -1303,6 +1303,9 @@ details.reveal { margin: 0; padding: 0; border: 0; border-top: 1px solid var(--r
 /* A step lands on a section and Shift+Tab goes back up: what has the focus stays clear of the sticky header. */
 :is(.cmp-layout, .cmp-embed) :is(h2, h3, h4, a, button, input, select, textarea, summary) { scroll-margin-top: calc(var(--top-h) + 16px); }
 .cmp-cands li { padding: var(--s1) 0; }
+/* A button that can't be pressed now looks like it; the words beside it say why. */
+:is(.cmp-main, .cmp-side) .btn:is(:disabled, [aria-disabled="true"]) { color: var(--ink-3); background: none; border: 1px dashed var(--rule-strong); cursor: default; }
+:is(.cmp-main, .cmp-side) .btn:is(:disabled, [aria-disabled="true"]):active { transform: none; }
 .cmp-step-why { margin: 0 0 var(--s2); }
 .cmp-step-go { flex-wrap: wrap; align-items: center; margin: var(--s2) 0; }
 .cmp-ask { border-bottom: 1px solid var(--rule); padding: 0 0 var(--s2); margin: 0 0 var(--s3); }
