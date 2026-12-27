@@ -14,8 +14,8 @@ import json
 import os
 import re
 
-from . import (brief, common, companion, geminireview, handoffpacket, jev, prlink, profile, workflowmodel as model,
-               workflowstore)
+from . import (brief, common, companion, geminireview, handoffpacket, jev, nextaction, prlink, profile,
+               workflowmodel as model, workflowstore)
 from .redact import redact
 
 SCHEMA = 1
@@ -24,7 +24,7 @@ PAGE_SIZE = 50
 DB_BYTES = 8192
 INPUT_BYTES = 8192
 TEXT_PAGE = 8000
-OPERATIONS = ("snapshot", "planner", "detail", "review", "plan", "changes", "verification", "jobs", "handoff",
+OPERATIONS = ("snapshot", "planner", "detail", "review", "plan", "part", "changes", "verification", "jobs", "handoff",
               "database", "drafts", "attention", "graph_summary", "graph_trace", "graph_changes")
 ARGS = {"operation", "workflow", "ticket", "plan", "base", "offset", "cursor", "flow", "investigation", "privacy",
         "pinned", "group", "requirement", "since", "status"}
@@ -36,28 +36,18 @@ GROUP_LABELS = {"new": "New", "planned": "Planned", "review_incomplete": "Review
                 "pr_review": "PR review", "completed": "Completed"}
 # Planner filters that combine existing groups (the native Tasks filter "Plan review"): a listing, never a new stage.
 GROUP_SETS = {"plan_review": ("planned", "review_incomplete")}
-STAGE_LABEL = {"new": "Requirements saved; no plan yet", "planning": "Preparing plan",
-               "planned": "Plan saved; review needed", "review_incomplete": "Plan review unfinished",
-               "plan_reviewed": "Plan review recorded", "approved": "Handoff ready; not submitted",
-               "execution_ready": "Handoff copied; not confirmed", "in_development": "In development",
-               "paused": "Paused", "awaiting_verification": "Checks remain", "pr_review": "PR review",
-               "completed": "Completed", "legacy": "Recorded activity; no saved plan"}
+STAGE_LABEL = nextaction.STAGE
 SITUATIONS = {"new": "New task", "A": "Plan saved; review interrupted", "handoff": "Approved; handoff prepared",
               "B": "Interrupted development", "C": "Implementation done; testing remains", "D": "Existing PR or review",
               "completed": "Completed"}
-NEXT_LABEL = {"new": "Generate Plan", "A": "Review saved plan", "handoff": "Copy approved plan",
-              "B": "Review continuation", "C": "Verify Requirements", "D": "Open PR Review",
-              "completed": "View completion evidence"}
 # How to get from a handoff that can't be copied to one that can: action -> (label, task view, section).
 RENEWAL = {"record_outcome": ("Record handoff outcome", "handoff", "outcome"),
            "review_plan": ("Review and approve again", "review", "approval"),
            "review_continuation": ("Review the continuation again", "resume", "continuation")}
-RECOVERY_LABEL = {"repository_missing": "Resolve repository location", "location_moved": "Confirm repository location",
-                  "different_repository": "Resolve repository identity", "detached_head": "Confirm intended branch",
-                  "branch_deleted": "Resolve deleted branch", "requirements_changed": "Review changed requirements",
-                  "execution_status_unknown": "Record handoff outcome", "blocked": "Resolve blocker",
-                  "stale": "Review changed requirements"}
-REMINDER_LABEL = {"mapping": "Resolve release mapping", "release-ambiguous": "Resolve release mapping",
+RECOVERY_LABEL = {state: nextaction.ACTIONS[action].label for state, action in nextaction.RECOVERY.items()}
+RELEASE_QUESTION = nextaction.ACTIONS["resolve_release"].label
+SOURCE_FIELDS = ("description", "acceptance_criteria", "summary", "status", "updated")  # as companion.source_revision
+REMINDER_LABEL = {"mapping": RELEASE_QUESTION, "release-ambiguous": RELEASE_QUESTION,
                   "uat-unknown": "Record whether UAT is required", "uat-missing": "View UAT evidence",
                   "uat-verify": "View UAT evidence", "uat-deployed": "View UAT evidence",
                   "uat-accepted": "View UAT evidence"}
@@ -334,6 +324,13 @@ class _Read:
         self.records = _records()
         self.scope = api.scope_index(cfg, self.records)
         self.tasks = _tasks(visibility(cfg, read=self))
+        self._held, self._there = None, {}
+
+    def exists(self, folder):
+        """Whether a repository folder is there, asked once per folder and answer."""
+        if folder not in self._there:
+            self._there[folder] = os.path.isdir(folder)
+        return self._there[folder]
 
     def index(self, hidden=None):
         out = {}
@@ -345,6 +342,22 @@ class _Read:
                 hidden[key] = hidden.get(key, 0) + 1
         return out
 
+    def owners(self):
+        """{working tree: tasks holding it} of the tasks you may see: companion.location_owners' rule from the saved
+        summaries. An owner you may not see stays unnamed here; approving or continuing finds it and says so."""
+        if self._held is not None:
+            return self._held
+        out = self._held = {}
+        for shown, s in self.tasks:
+            if not shown or s.get("archived") or s["stage"] in ("paused", "completed"):
+                continue
+            own = companion.owner_state(s)
+            if own or (s.get("overlays") or {}).get("execution_status_unknown"):
+                out.setdefault(common.norm_path(s["binding"]["location"]), []).append(
+                    {"workflow": s["id"], "ticket": s["binding"]["ticket"],
+                     "state": own["label"] if own else "Execution status unknown"})
+        return out
+
     def reconcilable(self):
         fits = visibility(self.cfg, any_generation=True, read=self)
         return sum(1 for shown, s in self.tasks if not shown and not s.get("archived")
@@ -352,19 +365,21 @@ class _Read:
 
     def rows(self):
         """api.tickets' rows, newest activity first, with the parts of `ownership` and `scope` these views read."""
-        from .dashboard import api
-        out = []
-        for key, tk in self.records.items():
-            s = self.scope.get(key) or {}
-            if not s.get("visible"):
-                continue
-            hit = _ROWS.get(key)
-            if not hit or hit[0] is not tk:
-                hit = _ROWS[key] = (tk, api.ticket_summary(key, tk))
-            out.append(dict(hit[1], ownership={"state": s["state"]}, scope={"basis": s["basis"]}))
+        out = [r for r in map(self.row, self.records) if r]
         _keep(_ROWS, {t["key"] for t in out})
         out.sort(key=lambda t: (t["last"], t["key"]), reverse=True)
         return out
+
+    def row(self, key):
+        """One ticket's row, or None when it isn't in your personal projection."""
+        from .dashboard import api
+        tk, s = self.records.get(key), self.scope.get(key) or {}
+        if tk is None or not s.get("visible"):
+            return None
+        hit = _ROWS.get(key)
+        if not hit or hit[0] is not tk:
+            hit = _ROWS[key] = (tk, api.ticket_summary(key, tk))
+        return dict(hit[1], ownership={"state": s["state"]}, scope={"basis": s["basis"]})
 
 
 def reconcilable(cfg):
@@ -381,8 +396,12 @@ def index(cfg, hidden=None):
 
 def rollup(cfg, key):
     """companion.rollup over the cached index: per-repository workflows of one ticket; hidden ones only counted."""
+    return _rollup(_Read(cfg), key)
+
+
+def _rollup(data, key):
     hidden = {}
-    out = model.rollup(index(cfg, hidden).get(key) or [])
+    out = model.rollup(data.index(hidden).get(key) or [])
     out["hidden"] = hidden.get(key, 0)
     if out["hidden"]:
         out["label"] += "; %d repository workflow not visible in this profile" % out["hidden"]
@@ -409,6 +428,13 @@ def _jira(keys):
         out[key] = hit[1]
     _keep(_JIRA, used)
     return out
+
+
+def _revision(source):
+    """companion.source_revision of a card this answer read already, worked out once per file content."""
+    if "revision" not in source:
+        source["revision"] = model.digest({k: source["card"].get(k) for k in SOURCE_FIELDS})
+    return source["revision"]
 
 
 def _cards(read, idx, pinned=()):
@@ -445,7 +471,21 @@ def _cards(read, idx, pinned=()):
     return planning.arrange(out, list(pinned)), rows
 
 
-def _card_view(card, privacy):
+def _shown_cards(cards, data, idx, privacy):
+    """The cards of one page with the step each task's own page names (nextaction.card)."""
+    owners, out = data.owners(), []
+    for c in cards:
+        key, recs = c["ticket"], [r for r in idx.get(c["ticket"]) or [] if not r.get("archived")]
+        facts = None
+        if len(recs) == 1:
+            path = os.path.join(common.hp("data", "jira"), key + ".json")
+            facts = _listed(recs[0], data, owners, (_JIRA.get(path) or (None, {"card": {}}))[1])
+        out.append(_card_view(c, privacy, nextaction.card(facts, len(recs))))
+    return out
+
+
+def _card_view(card, privacy, step=None):
+    """`step`: the card's next step (nextaction.card), which the list's own button names too."""
     out = {k: copy.deepcopy(card[k])  # the reader owns its answer; the card may be shared with other readers
            for k in ("ticket", "group", "stage", "workflow", "action", "pinned", "priority", "jira_status", "due",
                      "criteria", "history", "branches", "prs", "dependencies", "blockers", "freshness", "gaps",
@@ -458,6 +498,8 @@ def _card_view(card, privacy):
                coverage={"jira": "partial" if card["freshness"]["state"] == "cached" else "unavailable",
                          "ticket": "cached"},
                freshness=dict(card["freshness"], state="cached" if card["freshness"]["fetched_at"] else "unknown"))
+    if step:
+        out.update(action=step["label"], next=step)
     return out
 
 
@@ -517,13 +559,16 @@ def _slug(value, limit=60):
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", str(value or "")).strip("-")[:limit] or "none"
 
 
-# Where a task's attention item is resolved: the task view and section (the Companion route values).
-TASK_SECTION = {"blocked": ("resume", "recovery"), "stale": ("resume", "changes"),
-                "execution_status_unknown": ("handoff", "outcome")}
+def _attempt(rec, state):
+    """Where a task's attention item is settled: the same action, view and section its own next step has."""
+    a = nextaction.ACTIONS[nextaction.RECOVERY[state]]
+    return {"workflow": rec["id"], "repository": _repo(rec["binding"]["location"]), "view": nextaction.VIEW[a.dest],
+            "section": a.section}
 
 
-def _attempt(rec, view, section):
-    return {"workflow": rec["id"], "repository": _repo(rec["binding"]["location"]), "view": view, "section": section}
+def _yours(row):
+    return row["ownership"]["state"] not in ("reassigned", "other", "outside") \
+        and (row.get("scope") or {}).get("basis") != "context"
 
 
 def task_link(key, task):
@@ -537,8 +582,7 @@ def _attention_items(cfg, rows, idx):
     the UAT revision it refers to, so a new commit reopening UAT is a new generation. Repeated reads never multiply."""
     from .dashboard import api
     listed = [t for t in rows if t["alerts"] or t.get("reminders")]
-    yours = [t for t in listed if t["ownership"]["state"] not in ("reassigned", "other", "outside")
-             and (t.get("scope") or {}).get("basis") != "context"]
+    yours = [t for t in listed if _yours(t)]
     found = {}
 
     def add(iid, material, kind, ticket, label, text, source, task=None):
@@ -578,13 +622,12 @@ def _attention_items(cfg, rows, idx):
                 o = (r.get("overlays") or {}).get(name)
                 if isinstance(o, dict):
                     add("workflow:%s:%s" % (r["id"][:14], name), [o.get("reason"), o.get("at")], "workflow", key,
-                        RECOVERY_LABEL.get(name, "Review task"), o.get("reason"), "task workflow",
-                        _attempt(r, *TASK_SECTION[name]))
+                        RECOVERY_LABEL[name], o.get("reason"), "task workflow", _attempt(r, name))
             unknown = sorted(k for k, j in (r.get("jobs") or {}).items()
                              if isinstance(j, dict) and j.get("status") == "outcome_unknown")
             if unknown:
-                add("job:%s" % r["id"][:14], unknown, "job", key, "Review job outcome", "Plan job outcome unknown",
-                    "local job", _attempt(r, "plan", "job"))
+                add("job:%s" % r["id"][:14], unknown, "job", key, RECOVERY_LABEL["job"], "Plan job outcome unknown",
+                    "local job", _attempt(r, "job"))
     return list(found.values()), len(listed) - len(yours)
 
 
@@ -699,15 +742,188 @@ def _select(args, scope, idx):
     return {"state": "absent", "reason": "No task selected", "candidates": []}
 
 
-def _workflow_context(wid):
+# ---------------------------------------------------------------- the next step: nextaction decides, these collect
+
+def _candidate(wid):
+    """(companion.resume's candidate, the record) of one revision."""
+    res, rec = companion.resume(wid), companion.get(wid)
+    if rec["revision"] != res["revision"]:  # saved between the two reads
+        res = companion.resume(wid)
+    return res, rec
+
+
+def _standing(rec, held):
+    """companionexecution.attempt_status, when the reader already knows whether another task holds the working tree: the
+    same answer without looking through every saved task. tests/test_a18_next_action keeps the two equal."""
+    from . import companionexecution as run, sessionproof
+    want, seen = run._want(rec, owned=held), run._Captured(rec)
+    code = sessionproof.attempt_problem(want)
+    if code:
+        return sessionproof.answer(code)
+    sessions = run._shown(rec, want, seen)
+    first = {k: sessions[0][k] for k in sessionproof.answer("matched")} if sessions else None
+    if first and first["result"] == sessionproof.MATCHED:
+        return first
+    if want["dispatch"] != "prepared":
+        return sessionproof.answer("dispatch_unknown")
+    if first:
+        return first
+    if seen.index is None:
+        return sessionproof.answer("index_missing", complete=False)
+    if seen.waiting(want["approved_at"]):
+        return sessionproof.answer("events_waiting", complete=False)
+    lost = seen.index.since > sessionproof.instant(want["approved_at"])
+    return sessionproof.answer("coverage_lost" if lost else "no_session", complete=not lost)
+
+
+def _plan_job(rec):
+    """The last plan job while it matters to the next step: it runs, nobody knows how it ended and nothing was decided
+    since, or it ended without a plan. Only that job's file is read, and nothing is reconciled."""
+    from . import companionjobs as jobs
+    refs = sorted((str(j.get("at") or ""), jid) for jid, j in (rec.get("jobs") or {}).items()
+                  if isinstance(j, dict) and j.get("kind") in ("generate", "improve"))
+    if not refs or rec["stage"] not in nextaction.PLANNING:
+        return None
+    ref = rec["jobs"][refs[-1][1]]
+    if ref.get("status") in ("succeeded", "superseded"):
+        return None
+    try:
+        job = jobs.load(rec["id"], refs[-1][1])
+    except ValueError:  # its file is gone; what the task says about it stays
+        job = {}
+    state = "cancelled" if ref.get("status") == "cancelled" else job.get("state") or ref.get("status")
+    if state in ("succeeded", "superseded") or state in ("failed", "partial", "cancelled") and rec["plans"]:
+        return None
+    if state == "outcome_unknown":
+        moved = max([str(h.get("at") or "") for h in rec["history"]] or [""])
+        settled = rec["plans"] if ref["kind"] == "generate" else \
+            rec["selected_plan"] != job.get("plan", rec["selected_plan"]) or moved > str(job.get("updated_at") or "")
+        if settled:
+            return None
+    limit = job.get("reservation_expires" if state == "queued" else "deadline_epoch")
+    return {"id": refs[-1][1], "kind": ref["kind"], "state": state, "since": job.get("created_at") or ref.get("at"),
+            "updated": job.get("updated_at"), "reserved": job.get("reservation_usd"), "reason": safe(job.get("reason"), 200),
+            "silent": state in jobs.ACTIVE and limit is not None and jobs.clock() > float(limit)}
+
+
+def _steps_left(rec, res, privacy):
+    cont = res.get("continuation")
+    if not cont:
+        return None
+    left = list(cont.get("remaining") or [])
+    plan = rec["plans"].get(res.get("plan")) or {}
+    said = next((x.get("text") for x in plan.get("steps") or [] if left and x["id"] == left[0]), "")
+    return {"remaining": left, "revalidate": list(cont.get("revalidate") or []), "done": len(cont.get("carry_forward") or []),
+            "text": "" if privacy else scrub(said, 140)}
+
+
+def _release(row):
+    """The open question which branch a ticket's work has to reach, or None. Acknowledging it does not settle it."""
+    if not row or not _yours(row):
+        return None
+    asked = [r for r in row.get("reminders") or [] if REMINDER_LABEL.get(r["kind"]) == RELEASE_QUESTION]
+    return scrub(asked[0]["text"], 240) or RELEASE_QUESTION if asked else None
+
+
+def _handoff(rec, res):
+    """The state of the last approval, with until when it holds and whether it continues started work."""
+    intent, h = companion.latest_intent(rec), res.get("handoff") or {}
+    if rec["stage"] not in nextaction.HANDED or not intent:
+        return None
+    return dict({k: h.get(k) for k in ("attempt", "dispatch", "copied", "problem", "code")}, until=intent.get("expires_at"),
+                continuation=intent.get("resume_stage"))
+
+
+def _closure(res):
+    """Whether this task may be closed (verificationstatus.decide, by companion.resume), or why that can't be said."""
+    found = res.get("closure")
+    if nextaction.readable(found):
+        return dict(found, state="known")
+    return {"state": "unavailable", "allowed": {"verified": False, "known_work": False}, "checks": [], "limits": [], "closed": None,
+            "reason": nextaction.UNREADABLE if found else nextaction.NO_CLOSURE}
+
+
+def _quiet(found):
+    """A closure without the wording of checks and requirements (privacy mode): codes and IDs only."""
+    keep = lambda rows: [dict(r, text=str(r.get("code") or "").replace("_", " ") + (": " + str(r["ref"]) if r.get("ref") else ""),  # noqa: E731
+                              repair="") for r in rows or []]
+    closed = found.get("closed")
+    return dict(found, blockers=keep(found.get("blockers")), limits=keep(found.get("limits")),
+                criteria=[dict(r, reason="") for r in found.get("criteria") or []],
+                checks=[dict(r, text="", reason="") for r in found.get("checks") or []],
+                closed=dict(closed, limits=keep(closed.get("limits"))) if closed else None)
+
+
+def task_facts(rec, res, data, privacy=False, quality=None):
+    """What nextaction.decide has to know of one task, from what this answer read: its record, companion.resume's candidate
+    of the same revision, who holds its working tree and its ticket's row. Nothing is written, started or acknowledged."""
+    intent = companion.latest_intent(rec)
+    owners = [o for o in data.owners().get(common.norm_path(rec["binding"]["location"]), []) if o["workflow"] != rec["id"]]
+    open_ = rec["stage"] in nextaction.HANDED and intent and companion.intent_state(intent) in model.OPEN_DISPATCH
+    gone, closure = rec.get("archived"), res.get("closure")
+    return {"ticket": rec["binding"]["ticket"], "workflow": rec["id"], "stage": rec["stage"], "resume_stage": rec.get("resume_stage"),
+            "archived": (not privacy and safe(gone.get("reason"), 160) or True) if gone else None,
+            "revision": rec["revision"], "saved_at": rec.get("updated_at"), "behind": res["delta"]["unprocessed_total"],
+            "recovery": [{"state": r["state"], "reason": safe(r["reason"], 300), "action": safe(r["action"], 300),
+                          "blocking": r["blocking"]} for r in res["recovery"]],
+            "owners": owners, "handoff": _handoff(rec, res), "attempt": _standing(rec, bool(owners)) if open_ else None,
+            "job": _plan_job(rec), "release": _release(data.row(rec["binding"]["ticket"])),
+            "unread": 0 if res["delta"]["first_use"] else res["unread_total"], "plan": nextaction.plan_state(rec, quality),
+            "child": nextaction.child_state(rec), "steps": _steps_left(rec, res, privacy), "closure": _quiet(closure) if privacy and closure else closure,
+            "gaps": list((res.get("continuation") or {}).get("criteria") or [])}
+
+
+def _listed(slim, data, owners, source):
+    """task_facts for one row of a list, from its summary and what this answer read anyway: the same rules over the few
+    fields the summary keeps (`next`, nextaction.saved). A summary without them gives `coarse` facts. `source`: the ticket's
+    cached Jira card. No checkpoint is opened; a job file and the captured sessions only where the step depends on them."""
+    more, key, stage = slim.get("next"), slim["binding"]["ticket"], slim["stage"]
+    held = [o for o in owners.get(common.norm_path(slim["binding"]["location"]), []) if o["workflow"] != slim["id"]]
+    out = {"ticket": key, "workflow": slim["id"], "stage": stage, "resume_stage": slim.get("resume_stage"), "archived": None,
+           "revision": slim["revision"], "saved_at": slim.get("updated_at"), "behind": 0, "owners": held,
+           "release": _release(data.row(key)), "recovery": [], "handoff": None, "attempt": None, "job": None, "unread": 0,
+           "plan": {"saved": bool(slim.get("selected_plan")), "current": True}, "steps": {"remaining": [""]},
+           "closure": None, "gaps": []}
+    if not isinstance(more, dict) or more.get("v") != nextaction.V:
+        busy = [k for k, j in (slim.get("jobs") or {}).items() if isinstance(j, dict) and j.get("status") in nextaction.JOB_OPEN]
+        unsure = (slim.get("overlays") or {}).get("execution_status_unknown") and stage in nextaction.HANDED
+        return dict(out, coarse=True, recovery=[
+            {"state": k, "reason": o.get("reason"), "action": o.get("recovery"), "blocking": True}
+            for k, o in (slim.get("overlays") or {}).items() if isinstance(o, dict) and k in ("blocked", "stale")],
+                    job={"id": busy[-1], "state": "running", "kind": None} if busy else None,
+                    handoff={"dispatch": "unknown"} if unsure else None)
     from . import companionevidence as evidence
-    res = companion.resume(wid)
-    rec = companion.get(wid)
+    base = dict(slim["baselines"][slim["baseline"]], source_revision=more["source_revision"])
+    rec = dict(slim, baselines={slim["baseline"]: base}, **{k: more[k] for k in ("approvals", "observations", "jobs", "history")})
+    ctx = {"repository_available": data.exists(slim["binding"]["location"]), "requirements_source": _revision(source)}
+    intent = companion.latest_intent(rec)
+    if intent and stage in nextaction.HANDED:
+        state = companion.intent_state(intent)
+        late = state == "prepared" and companion.intent_expired(intent)
+        out["handoff"] = {"dispatch": state, "copied": bool(intent.get("copied_at")), "until": intent.get("expires_at"),
+                          "problem": nextaction.EXPIRED if late else None, "code": "expired" if late else None,
+                          "continuation": intent.get("resume_stage")}
+        if state in model.OPEN_DISPATCH:
+            out["attempt"] = _standing(rec, bool(held))
+    return dict(out, recovery=evidence.recovery(rec, ctx, data.records.get(key) or {}, {}, bool(source.get("card"))),
+                job=_plan_job(rec), unread=more["unread"], plan=more["plan"], steps=more["steps"], child=more["child"])
+
+
+def _words(rec, res, handoff):
+    """(stage label, situation label) of a task: its handoff is never called ready once it can't be used."""
+    name = nextaction.stage_label(rec["stage"], handoff)
+    return name, name if res["situation"] == "handoff" and rec["stage"] != "paused" else \
+        SITUATIONS.get(res["situation"], res["situation"])
+
+
+def _workflow_context(rec, res, facts):
+    from . import companionevidence as evidence
     cov = res["measures"]["plan_coverage"] or {}
     blocking = [r for r in res["recovery"] if r["blocking"]]
-    return res, {
-        "workflow": wid, "revision": res["revision"], "stage": res["durable_stage"], "resume_stage": res["stage"],
-        "situation": res["situation"], "situation_label": SITUATIONS.get(res["situation"], res["situation"]),
+    stage_label, situation = _words(rec, res, facts["handoff"])
+    return {
+        "workflow": rec["id"], "revision": res["revision"], "stage": res["durable_stage"], "resume_stage": res["stage"],
+        "situation": res["situation"], "situation_label": situation,
         "selected_plan": rec["selected_plan"], "approved_plan": rec["approved_plan"],
         "checkpoint": {"id": "r%d" % rec["revision"], "revision": rec["revision"], "at": rec.get("updated_at"),
                        "ingested_at": rec.get("ingested_at")},
@@ -723,105 +939,21 @@ def _workflow_context(wid):
         "recovery": [{"state": r["state"], "label": RECOVERY_LABEL.get(r["state"], "Review"), "blocking": r["blocking"]}
                      for r in res["recovery"]][:5],
         "blocking": bool(blocking), "unread_limit": evidence.UNREAD_LIMIT,
-        "stage_label": STAGE_LABEL.get(rec["stage"], rec["stage"].replace("_", " ")),
+        "stage_label": stage_label, "archived": bool(rec.get("archived")),
         "repository": _repo(rec["binding"]["location"]), "summary": scrub(rec.get("summary"), 300) or None,
         "saved_at": rec.get("updated_at"), "has_plan": bool(res.get("plan")),
-        "handoff": {k: (res.get("handoff") or {}).get(k) for k in ("dispatch", "copied", "problem")},
-        "continuation": bool(res.get("continuation"))}
+        "handoff": {k: (facts["handoff"] or res.get("handoff") or {}).get(k) for k in ("dispatch", "copied", "problem", "code", "until")},
+        "continuation": bool(res.get("continuation")),
+        "closure": _short_closure(res) if rec["stage"] in ("awaiting_verification", "pr_review", "completed") else None}
 
 
-# Stable action IDs (the UIs route by ID, never by English label) and the browser destination each opens. `label`
-# and `kind` stay for existing CLI and dashboard consumers.
-_RECOVERY_ACTION = {"requirements_changed": ("review_requirements", "plan", "requirements"),
-                    "stale": ("review_requirements", "plan", "requirements"),
-                    "execution_status_unknown": ("review_handoff", "handoff", None)}
-
-
-def stage_action(res):
-    """(action id, browser destination or None, section or None) for a selected workflow's stage, without recovery,
-    release or unread changes: what the Task screen's one primary button does."""
-    stage, sit = res["durable_stage"], res["situation"]
-    h = res.get("handoff") or {}
-    if stage == "new":
-        return "create_plan", "plan", "manual"
-    if stage == "planning":
-        return "plan_progress", "plan", "job"
-    if sit == "A":
-        return ("review_plan", "review", None) if res.get("plan") else ("create_plan", "plan", "manual")
-    if sit == "handoff":
-        if handoff_unusable(h):
-            return "review_handoff", "handoff", "outcome" if _undecided(h) else None
-        return "copy_handoff", None, None
-    if sit == "B":
-        return ("review_next_step", None, None) if res.get("continuation") else ("view_task", "task", "recovery")
-    if sit == "C":
-        return "review_checks", None, None
-    if sit == "D":
-        return "review_pr", None, None
-    if sit == "completed":
-        return "view_completion", None, None
-    return "view_task", "task", None
-
-
-def handoff_unusable(h):
-    """The current approval can't be copied: closed, undecided, expired or changed."""
-    return h.get("dispatch") in ("dispatching", "unknown", "rejected", "cancelled") or bool(h.get("problem"))
-
-
-def _undecided(h):
-    return h.get("dispatch") in ("dispatching", "unknown") or bool(h.get("problem") and h.get("copied"))
-
-
-def stage_label(res):
-    """The label of stage_action's answer: a handoff that can't be copied is never offered as a copy (H02)."""
-    h = res.get("handoff") or {}
-    if res["situation"] == "handoff" and handoff_unusable(h):
-        return "Record handoff outcome" if _undecided(h) else "Review handoff"
-    return NEXT_LABEL.get(res["situation"], "Resume Task")
-
-
-def _act(label, text, kind, evidence, sel, action, destination=None, section=None, **extra):
-    out = {"label": label, "text": text, "kind": kind, "evidence": evidence, "ticket": sel.get("ticket"),
-           "workflow": sel.get("workflow"), "id": action, "destination": destination, "section": section}
-    out.update(extra)
-    return out
-
-
-def _next_action(sel, res, wctx, cards, attention, hint=None):
-    """The one next action for the SELECTED task, never another task's planner card (a ticket explicitly selected
-    without a workflow gets its own setup action). Without a selection: the labelled suggestion, else nothing."""
-    if res is not None:
-        blocking = [r for r in res["recovery"] if r["blocking"]]
-        if blocking:
-            r = blocking[0]
-            aid, dest, section = _RECOVERY_ACTION.get(r["state"], ("resolve_recovery", "task", "recovery"))
-            return _act(RECOVERY_LABEL.get(r["state"], "Resolve recovery"), safe(r["action"], 300), "recovery",
-                        ["recovery:" + r["state"]], sel, aid, dest, section)
-        rel = [a for a in attention["items"] if a["ticket"] == sel["ticket"] and a["kind"] == "release"
-               and a["label"] == "Resolve release mapping"]
-        if rel:
-            return _act("Resolve release mapping", rel[0]["text"], "delivery", [rel[0]["id"]], sel, "resolve_release",
-                        "delivery", None, target=delivery_link(sel["ticket"]))
-        if res["unread_total"] and not res["delta"]["first_use"]:
-            return _act("Review Changes", "%d change(s) since your last review" % res["unread_total"], "delta",
-                        ["delta:%d" % res["unread_total"]], sel, "review_changes")
-        aid, dest, section = stage_action(res)
-        return _act(stage_label(res), safe(res["next_action"], 300), "workflow",
-                    ["checkpoint:r%d" % wctx["revision"]], sel, aid, dest, section)
-    if sel.get("state") == "ambiguous":
-        return _act("Choose a task", sel.get("reason") or "", "selection",
-                    [c["workflow"] for c in sel["candidates"]][:5], {"ticket": sel.get("ticket")}, "choose_attempt")
-    if sel.get("state") == "explicit" and sel.get("ticket") and not sel.get("workflow"):
-        return _act("Set up task", "No Companion plan saved for %s; confirm its requirements to set one up"
-                    % sel["ticket"], "setup_task", ["ticket:" + sel["ticket"]], sel, "setup_task", "setup_ticket")
-    if hint and hint.get("source") == "planner":
-        return _act("%s %s" % (hint["action"], hint["ticket"]), scrub(hint["why"], 300), "planner",
-                    ["card:" + hint["ticket"]], {"ticket": hint["ticket"], "workflow": hint.get("workflow")},
-                    "use_suggestion")
-    if hint:
-        return _act("Use this task", hint["basis"], "selection", ["owner:" + hint["workflow"]],
-                    {"ticket": hint["ticket"], "workflow": hint["workflow"]}, "use_suggestion")
-    return None
+def _short_closure(res):
+    """What the pane says about closing: the label, what is still unconfirmed and which closures are allowed."""
+    c = _closure(res)
+    done = c.get("closed") or {}
+    return {"state": c["state"], "label": safe(done.get("label") or c.get("label") or c.get("reason"), 200), "allowed": c["allowed"],
+            "closed": done.get("as"), "limits": [{"code": x.get("code"), "text": scrub(x.get("text"), 200)}
+                                                 for x in (done.get("limits") or c.get("limits") or [])[:5]]}
 
 
 def suggestion(sel, cards, idx):
@@ -844,7 +976,7 @@ def suggestion(sel, cards, idx):
                 "source": "planner", "legacy": c["stage"] == "legacy", "attempts": len(c.get("attempts") or []),
                 "stage": c["stage"], "stage_label": STAGE_LABEL.get(c["stage"], c["stage"].replace("_", " ")),
                 "repository": _repo(r["binding"]["location"]) if r else None,
-                "saved_at": r.get("updated_at") if r else None, "action": c["action"], "why": c["why"]}
+                "saved_at": r.get("updated_at") if r else None, "why": c["why"]}
     return None
 
 
@@ -866,10 +998,7 @@ def snapshot(args=None):
         _forget()
         out.update(state="identity_unconfirmed", empty="Confirm your identity and scope in Setup. Nothing of yours "
                                                        "is shown until then.",
-                   next_action={"label": "Open profile setup", "text": "Confirm your commit email and accounts",
-                                "kind": "setup", "evidence": [], "ticket": None, "workflow": None,
-                                "target": "#/profile?section=identity", "id": "setup_profile",
-                                "destination": "profile", "section": None})
+                   next_action=nextaction.decide({"identity": False}))
         return _finish(out)
     data = _Read(cfg)
     idx = data.index()
@@ -881,42 +1010,59 @@ def snapshot(args=None):
     planner_data, rows = _cards(data, idx, _pinned(args))
     cards = planner_data["items"]
     gen = _content(out["profile_generation"], "all", cards)
-    out["items"], n = _page([_card_view(c, privacy) for c in cards[:20]], 0, lambda rs: dict(out, items=rs), 20)
+    out["items"], n = _page(_shown_cards(cards[:20], data, idx, privacy), 0, lambda rs: dict(out, items=rs), 20)
     out["more"] = n < len(cards)
     out["cursor"] = make_cursor("planner:all", "", n, out["profile_generation"], gen) if out["more"] else None
     out["attention_summary"] = _attention(cfg, rows, idx, out["profile_id"])
     sel = _select(args, data.scope, idx)
     out["context"] = sel
-    res = None
+    res = facts = None
     if sel.get("workflow"):
-        res, out["workflow_context"] = _workflow_context(sel["workflow"])
+        res, rec = _candidate(sel["workflow"])
+        facts = task_facts(rec, res, data, privacy)
+        out["workflow_context"] = _workflow_context(rec, res, facts)
     if sel.get("ticket"):
         row = next((r for r in rows if r["key"] == sel["ticket"]), None) or {}
-        facts = []
+        said = []
         if row.get("release"):
-            facts.append("Release: " + scrub(row["release"].get("label"), 120))
+            said.append("Release: " + scrub(row["release"].get("label"), 120))
         if res is not None:
-            facts.append("Stage: " + GROUP_LABELS.get(res["durable_stage"], res["durable_stage"].replace("_", " ")))
+            said.append("Stage: " + GROUP_LABELS.get(res["durable_stage"], res["durable_stage"].replace("_", " ")))
             if res["unread_total"]:
-                facts.append("%d change(s) since your last review" % res["unread_total"])
+                said.append("%d change(s) since your last review" % res["unread_total"])
         out["focus"] = {"ticket": sel["ticket"], "title": HIDDEN if privacy else safe(row.get("title") or
                                                                                        row.get("title_hint"), 200),
                         "repository": _repo(next((r["binding"]["location"] for r in idx.get(sel["ticket"], [])
                                                   if r["id"] == sel.get("workflow")), "")) if sel.get("workflow") else None,
-                        "facts": facts[:3], "jira_status": safe(row.get("jira_status"), 60) or "Unavailable",
+                        "facts": said[:3], "jira_status": safe(row.get("jira_status"), 60) or "Unavailable",
                         "links": {"ticket": "#/tickets/" + sel["ticket"], "delivery": delivery_link(sel["ticket"]),
                                   "companion": "#/companion?w=%s" % (sel.get("workflow") or "")}}
     out["suggestion"] = suggestion(sel, cards, idx)
-    out["next_action"] = _next_action(sel, res, out["workflow_context"], cards, out["attention_summary"],
-                                      out["suggestion"])
     if not rows:
         out.update(state="empty", empty="No recorded work yet. Work in a repository in your scope with Claude Code; "
-                                        "captured tickets, plans and evidence appear here.",
-                   next_action={"label": "Open setup", "text": "Check capture and scope", "kind": "setup",
-                                "evidence": [], "ticket": None, "workflow": None, "target": "#/setup",
-                                "id": "choose_task", "destination": None, "section": None})
+                                        "captured tickets, plans and evidence appear here.")
+    out["next_action"] = nextaction.decide({
+        "task": facts, "empty": not rows, "ready": _ready(cfg) if not rows else None, "suggestion": out["suggestion"],
+        "reconcile": stale, "selection": _choice(args, sel, idx)})
     return _finish(out, (lambda o: o.update(items=o["items"][:10]),
                          lambda o: o["attention_summary"].update(items=o["attention_summary"]["items"][:3])))
+
+
+def _ready(cfg):
+    """What setup says to do first (readiness.py), for a home without any recorded work."""
+    from . import readiness
+    try:
+        return readiness.read(cfg)["next"]
+    except Exception:  # noqa: BLE001 - the Setup page says what is wrong
+        return None
+
+
+def _choice(args, sel, idx):
+    """The selection as nextaction.decide takes it: how many attempts wait for a choice, and whether what was asked for
+    is no longer there for you."""
+    n = len([r for r in idx.get(sel.get("ticket")) or [] if not r.get("archived")]) or len(sel["candidates"])
+    return dict(sel, count=n, evidence=[c["workflow"] for c in sel["candidates"]][:5],
+                gone=sel["state"] == "absent" and bool(args.get("workflow") or args.get("ticket")))
 
 
 def _content(generation, group, pool):
@@ -953,7 +1099,8 @@ def planner(args=None):
     if group != "all" and group not in GROUP_LABELS and group not in GROUP_SETS:
         raise ValueError("unknown planner group")
     source = _Read(cfg)
-    data, rows = _cards(source, source.index(), _pinned(args))
+    idx = source.index()
+    data, rows = _cards(source, idx, _pinned(args))
     members = GROUP_SETS.get(group, (group,))
     pool = data["items"] + data["completed"]["items"] if group in ("all", "completed") else data["items"]
     pool = [c for c in pool if group == "all" and c["group"] != "completed" or c["group"] in members]
@@ -963,7 +1110,7 @@ def planner(args=None):
                groups=[{"id": g, "label": GROUP_LABELS[g], "count": data["groups"].get(g, 0)} for g in GROUP_LABELS],
                completed={"collapsed": group != "completed", "count": data["completed"]["count"]},
                total=len(pool), empty=None if rows else "No recorded work yet. Captured tickets appear here.")
-    out["items"], n = _page([_card_view(c, privacy) for c in pool[offset:offset + PAGE_SIZE]], 0,
+    out["items"], n = _page(_shown_cards(pool[offset:offset + PAGE_SIZE], source, idx, privacy), 0,
                             lambda rs: dict(out, items=rs))
     out["offset"] = offset
     out["more"] = offset + n < len(pool)
@@ -1065,7 +1212,9 @@ def detail(wid, args=None):
     from . import companiondrafts, companionexecution, companionimpact, companionjobs
     args = dict(args or {}, workflow=wid)
     cfg, rec, out = _start("detail", args)
-    res = companion.resume(wid)
+    data, (res, rec) = _Read(cfg), _candidate(wid)
+    facts = task_facts(rec, res, data, out["privacy"])
+    stage_words, situation = _words(rec, res, facts["handoff"])
     key = rec["binding"]["ticket"]
     tk = companion.ticket(key, cfg)
     card = brief.jira_card(key) or {}
@@ -1083,12 +1232,13 @@ def detail(wid, args=None):
         workflow=wid, revision=rec["revision"], ticket=key, title=HIDDEN if out["privacy"] else safe(tk.get("title") or
                                                                                                     tk.get("title_hint")),
         repository=_repo(rec["binding"]["location"]), stage=rec["stage"], resume_stage=res["stage"],
-        situation=res["situation"], situation_label=SITUATIONS.get(res["situation"], res["situation"]),
+        situation=res["situation"], situation_label=situation, stage_label=stage_words,
         archived=bool(rec.get("archived")), resume_id=res["id"], context_digest=res["context_digest"],
         last_session=rec.get("session"), last_checkpoint=rec.get("updated_at"), selected_plan=rec["selected_plan"],
         approved_plan=rec["approved_plan"] or None, child_plan=rec.get("child_plan"),
         approved_label="No approved plan" if not rec["approved_plan"] else "Approved version " + rec["approved_plan"][:14],
-        next_action={"label": stage_label(res), "text": safe(res["next_action"], 300)},
+        next_action=nextaction.decide({"task": facts}), closure=_closure(res) if res["situation"] in ("C", "D", "completed")
+        else None, attempt=facts["attempt"], held_by=facts["owners"][:3],
         actions=_action_rows(res, rec), progress={k: (v or [])[:50] for k, v in (res["progress"] or {}).items()},
         measures={"plan_coverage": res["measures"]["plan_coverage"],
                   "implementation_progress": res["measures"]["implementation_progress"],
@@ -1137,7 +1287,7 @@ def detail(wid, args=None):
                                  "text": safe(r.get("text"), 250)} for r in (rel.get("reminders") or [])[:3]
                                 if isinstance(r, dict)],
                   "guidance": "Open the ticket's delivery details for repository-specific base, PR target, QA and UAT"},
-        rollup=rollup(cfg, key),
+        rollup=_rollup(data, key),
         overlays={k: v for k, v in rec["overlays"].items() if v},
         database_context=database_context(cfg, args),
         links={"ticket": "#/tickets/" + key, "delivery": delivery_link(key), "database": "#/db"})
@@ -1216,6 +1366,7 @@ def review(args):
         "state": "unavailable", "label": "Evaluation unavailable", "reason": reason, "origin": jev.ORIGINS["jev"],
         "percent": None, "requested": False}
     gaps = planning.gap_review(base, plan, usable)["open"] if plan else []
+    quality = _quality(rec, plan, out["profile_generation"]) if plan else None
     compare = None
     if plan and plan.get("parent"):
         old = companionjobs.latest_evaluation(rec, plan["parent"])
@@ -1281,7 +1432,7 @@ def review(args):
                gemini=geminireview.view(rec, geminireview.PLAN, cfg),
                evaluation=evaluation, assessment=_evaluation_view(dev_rows[-1]) if dev_rows else None,
                assessment_label="Developer assessment (yours; never a Jev score)",
-               comparison=compare, gaps=gaps[:50], choices=[improve, execute],
+               comparison=compare, gaps=gaps[:50], quality=quality, choices=[improve, execute],
                candidates=candidates,
                drafts=[{"id": d, "reason": safe(v.get("reason"), 300), "label": v.get("label"), "at": v.get("at")}
                        for d, v in sorted((rec.get("drafts") or {}).items())][-3:],
@@ -1302,7 +1453,47 @@ def review(args):
                capabilities=capabilities(cfg))
     return _finish(out, (lambda o: [c.update(changes=None) for c in o["candidates"]],
                          lambda o: [c.update(diff=None) for c in o["candidates"]],
+                         lambda o: (o["quality"] or {}).update(gaps=((o["quality"] or {}).get("gaps") or [])[:5]),
                          lambda o: o["evaluation"].update(answers=o["evaluation"].get("answers", [])[:10])))
+
+
+def _quality(rec, plan, generation):
+    """planquality.report of the selected version, for display: what blocks its approval first, then what it leaves open,
+    then the parts it falls into when it is larger than one session. Each part names the read that opens it as a draft."""
+    from . import planquality
+    q = planquality.report(plan, rec["baselines"][rec["baseline"]], plans=rec["plans"])
+    say = lambda rows, n: [{"code": r["code"], "step": r["step"], "criterion": r["criterion"], "text": safe(r["text"], 300),  # noqa: E731
+                            "repair": safe(r["repair"], 300)} for r in rows[:n]]
+    return {"state": q["state"], "errors": say(q["errors"], 10), "errors_total": len(q["errors"]),
+            "gaps": say(q["gaps"], 20), "gaps_total": len(q["gaps"]),
+            "parts": [{"number": p["number"], "of": p["of"], "steps": p["steps"][:20], "steps_total": len(p["steps"]),
+                       "criteria": p["criteria"][:20], "after": sorted({r["part"] for r in p["references"] if r["part"]}),
+                       "cursor": make_cursor("part", plan["id"], p["number"], generation, q["digest"])}
+                      for p in q["parts"][:20]] if len(q["parts"]) > 1 else [],
+            "parts_total": len(q["parts"]), "split": {k: q["split"][k] for k in ("of", "remaining")} if q["split"] else None}
+
+
+def part(args):
+    """One suggested part of the selected plan as the body of a new version, to read and edit before you save it. It names
+    each step, what it waits for and what is left for later; the steps' own text stays with the plan the editor holds.
+    Nothing is saved here."""
+    from . import planquality
+    cfg, rec, out = _start("part", args)
+    plan, base = rec["plans"].get(rec["selected_plan"] or ""), rec["baselines"][rec["baseline"]]
+    if not plan:
+        raise ValueError("save a plan first")
+    q = planquality.report(plan, base, plans=rec["plans"])
+    number = read_cursor(args.get("cursor"), "part", plan["id"], out["profile_generation"], q["digest"])
+    found = next((p for p in q["parts"] if p["number"] == number), None)
+    if not found:
+        raise ValueError("name one of the suggested parts; reload the view")
+    body = planquality.part_body(plan, base, found["id"])
+    out.update(workflow=rec["id"], revision=rec["revision"], ticket=rec["binding"]["ticket"], plan=plan["id"], number=number,
+               of=found["of"], text=body["text"], part=body["part"], dispositions=body["dispositions"],
+               steps=[{"id": x["id"], "depends_on": x["depends_on"]} for x in body["steps"]],
+               note="A draft of its own. Nothing is saved before you press Save new plan version; the full plan stays.")
+    companion.authorize(rec)
+    return _finish(out)
 
 
 def _comparison(found):
@@ -1662,5 +1853,5 @@ def read(args):
         return detail(args.get("workflow"), args)
     if op == "plan":
         return plan_page(args.get("workflow"), args.get("plan"), args.get("offset", 0), args)
-    return {"review": review, "changes": changes, "verification": verification, "jobs": jobs,
+    return {"review": review, "changes": changes, "verification": verification, "jobs": jobs, "part": part,
             "handoff": handoff, "drafts": drafts}[op](args)
