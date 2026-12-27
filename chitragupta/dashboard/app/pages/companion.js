@@ -607,9 +607,9 @@ function StepEditor({ draft, change, refused, found }) {
           data-focus=${bad ? '' : null} onInput=${(e) => change(editSteps.text(steps, s.id, e.currentTarget.value))} /></${Field}>
         ${all.map((c) => html`<label key=${c.id} class="cmp-check"><input type="checkbox" checked=${(s.criteria || []).includes(c.id)}
           onChange=${(e) => change(editSteps.criterion(steps, s.id, c.id, e.currentTarget.checked, all.map((x) => x.id)))} /><span>${critLabel(c.id)} ${c.text}${c.excluded ? ' (excluded)' : ''}</span></label>`)}
-        ${earlier.length || odd.length ? html`<details class="more" open=${odd.length > 0}><summary>${waits.length ? 'After: ' + waits.join(', ') : 'Waits for no other step'}</summary>
+        ${earlier.length || odd.length ? html`<details class="more" open=${odd.length > 0}><summary>${waits.length ? 'Waits for: ' + waits.join(', ') : 'Waits for no other step'}</summary>
           ${earlier.concat(odd).map((x) => html`<label key=${x} class="cmp-check"><input type="checkbox" checked=${waits.includes(x)}
-            onChange=${(e) => change(editSteps.after(steps, s.id, x, e.currentTarget.checked))} /><span>After step ${x}${odd.includes(x) ? ' (not an earlier step of this plan)' : ''}</span></label>`)}</details>` : null}
+            onChange=${(e) => change(editSteps.after(steps, s.id, x, e.currentTarget.checked))} /><span>Waits for ${x}${odd.includes(x) ? ' (not an earlier step of this plan)' : ''}</span></label>`)}</details>` : null}
         <${Field} id=${f + '-why'} label="Supporting: why the plan needs it"><input id=${f + '-why'} value=${s.supporting || ''} onInput=${(e) => change(editSteps.supporting(steps, s.id, e.currentTarget.value))} /></${Field}>
         <button type="button" class="btn quiet" onClick=${() => remove(s.id)}>Remove step ${s.id}</button></fieldset>`;
     })}

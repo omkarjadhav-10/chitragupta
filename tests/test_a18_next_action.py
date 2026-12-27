@@ -1819,11 +1819,16 @@ class Plans(PageBase, States):
         seen = self.click("Add verification step")
         self.assertEqual(seen["focus"]["id"], "cmp-step-step-3")
         self.fill(**{"cmp__step__step__3": "Check the second behavior"})
-        inside = [c["name"] for c in self.look()["controls"]]
-        self.assertIn("After step one", inside + [c["name"] for c in self.click("Waits for no other step")["controls"]])
-        body = self.tell("call", name="planOf", args=[{"baseline": {"criteria": []}, "fields": {}, "steps": self.tell("call", name="draftOf", args=[
-            {"plan": dict(self.selected(wid)[0], sections={}), "revision": 1, "baseline": {}}])["steps"]}])
-        self.assertEqual([x["id"] for x in body["steps"]], ["one", "two"])
+        before = [x["depends_on"] for x in self.selected(wid)[0]["steps"]]
+        self.click("Waits for no other step")
+        self.tell("set", what="Waits for one", value=True)
+        self.assertEqual(self.posts, [], "nothing is saved while you edit")
+        self.click("Save new plan version")
+        saved = self.selected(wid)[0]["steps"]
+        self.assertEqual([x["id"] for x in saved], ["one", "two", "step-3"])
+        self.assertEqual(saved[2]["text"], "Check the second behavior")
+        self.assertNotEqual([x["depends_on"] for x in saved][:len(before)] + [saved[2]["depends_on"]], before + [[]], "one of them waits now")
+        self.assertIn(["one"], [x["depends_on"] for x in saved])
 
     def test_a_suggested_part_opens_as_a_draft_and_is_saved_only_by_you(self):
         steps = [{"id": "s%d" % i, "text": "Do part %d of the work" % i, "criteria": ["ac%d" % (1 + i % 3)]} for i in range(30)]
