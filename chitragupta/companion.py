@@ -580,7 +580,7 @@ def request_verification(wid, revision, checks, implementation_complete=False, o
                 raise status.Refused("implementation_unproven")
             claim = "evidenced"
         move(rec, "awaiting_verification", "request_verification", "remaining checks listed")
-        loose = [i for i in ids[len(checks):]] + [c["id"] for c in kept if c["optional"]]
+        loose = ids[len(checks):] + [c["id"] for c in kept if c["optional"]]
         rec["verification_request"] = dict({"checks": texts + [c["text"] for c in kept], "at": common.now_iso(),
                                             "implementation": claim}, **({"optional": loose} if loose else {}),
                                            **({"earlier": [c["id"] for c in kept]} if kept else {}))

@@ -12,8 +12,9 @@ criteria, verificationstatus.decide for the listed checks and for a closure.
 import os
 import re
 
-from . import brief, common, store, verificationstatus as status, workflowmodel as model, workflowstore
+from . import brief, common, store, verificationstatus, workflowmodel as model, workflowstore
 from .redact import redact
+from .verificationstatus import Refused
 
 CAP = 300          # newest sources per kind considered for one workflow
 TICK_LIMIT = 20    # workflows checkpointed per tick
@@ -329,41 +330,44 @@ def manual_row(body, ctx, baseline, at):
 
 def _listed(rec, ids):
     """The listed checks an action names, in its order."""
-    known = {c["id"]: c for c in status.listed(rec.get("verification_request"))}
+    known = {c["id"]: c for c in verificationstatus.listed(rec.get("verification_request"))}
     if ids is None or ids == []:
         return []
     if not isinstance(ids, list) or not all(isinstance(i, str) and i in known for i in ids):
-        raise status.Refused("check_unknown")
+        raise Refused("check_unknown")
     return [known[i] for i in dict.fromkeys(ids)]
 
 
 def _settles(rec, checks, kind, outcome):
     """May a result of this kind speak for listed checks? A closed task takes only one that speaks against it."""
     if checks and kind not in model.VERIFYING:
-        raise status.Refused("check_not_proof")
+        raise Refused("check_not_proof")
     if checks and rec["stage"] == "completed" and outcome != "failed":
-        raise status.Refused("check_closed")
+        raise Refused("check_closed")
 
 
 def set_aside(rec, rows, body, ctx, at):
     """Your decision that optional listed checks are not needed, with its reason, who and when. It is no evidence: it holds only
     for the requirements, the plan and the state of the code it was made for, and never against a failing result."""
     if any(body.get(k) for k in ("criteria", "steps", "evidence", "manual", "coverage")):
-        raise status.Refused("mapping_mixed")
+        raise Refused("mapping_mixed")
     checks = _listed(rec, body.get("checks"))
     if not checks:
-        raise status.Refused("check_unknown")
+        raise Refused("check_unknown")
     if rec["stage"] == "completed":
-        raise status.Refused("check_closed")
+        raise Refused("check_closed")
     if not all(c["optional"] for c in checks):
-        raise status.Refused("check_mandatory")
+        raise Refused("check_mandatory")
     if not model.meaningful(body["not_needed"]):
-        raise status.Refused("check_reason_missing")
+        raise Refused("check_reason_missing")
     baseline, current = rec["baselines"][rec["baseline"]], applicable(ctx)
-    found = status.decide(rec, dict(model.verification(baseline, rec["evidence"], current), context=current), rows)
+    ledger = dict(model.verification(baseline, rec["evidence"], current), context=current)
+    found = verificationstatus.decide(rec, ledger, rows)
     states = {c["id"]: c["state"] for c in found["checks"]}
-    if any(states.get(c["id"], "failing") == "failing" for c in checks):
-        raise status.Refused("check_failing")
+    if not all(c["id"] in states for c in checks):
+        raise Refused("unreadable", found["blockers"][0]["text"])
+    if any(states[c["id"]] == "failing" for c in checks):
+        raise Refused("check_failing")
     row = {"as": "not_needed", "reason": model.text(body["not_needed"], 1000), "at": at, "baseline": baseline["id"],
            "by": model.text(body.get("actor") or "developer", 100), "context": current,
            "plan": rec.get("approved_plan") or rec.get("selected_plan")}

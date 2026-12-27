@@ -21,6 +21,7 @@ VERIFIED, KNOWN_WORK, EARLIER = "verified", "known_work", "earlier_rule"
 CLOSURES = (VERIFIED, KNOWN_WORK)
 CLOSED_LABEL = {VERIFIED: "Completed", KNOWN_WORK: "Known work closed", EARLIER: "Completed under the earlier rule"}
 CLOSABLE = ("awaiting_verification", "pr_review")  # the stages a task can be closed from
+CUT = "[truncated]"  # how common.truncate ends a command that testruns.record could not keep whole
 PARTS = {"head": "commit", "worktree": "clean working tree", "config": "configuration", "environment": "environment",
          "repo_id": "repository", "location": "folder"}
 STAGE_REPAIR = {"in_development": "Request verification and list what is left to check.",
@@ -300,9 +301,12 @@ def _elsewhere(context, current, commits=True):
 
 
 def _what(row):
-    """What a captured run ran: (kind, the command) or (kind, the check, its pull request), without the attempt number."""
-    where = str(row.get("source_ref") or "").rsplit(":ci:", 1)[0] if row.get("kind") == "ci" else ""
-    return row.get("kind"), re.sub(r" \(attempt \d+\)$", "", str(row.get("label") or "")), where
+    """What a captured run ran: (kind, the command) or (kind, the check, its pull request), without the attempt number. A
+    command longer than what is saved is like no other run: two of them may differ where they were cut."""
+    label = str(row.get("label") or "")
+    if row.get("kind") == "ci":
+        return "ci", re.sub(r" \(attempt \d+\)$", "", label), str(row.get("source_ref") or "").rsplit(":ci:", 1)[0]
+    return row.get("kind"), label, row.get("id") if label.endswith(CUT) or not label else ""
 
 
 def _newest_runs(sources):
@@ -359,7 +363,6 @@ class _Results:
             marks = e.get("checks") if isinstance(e.get("checks"), dict) else {}
             for kid, mark in marks.items():
                 self.checks.setdefault(kid, []).append((r, mark if isinstance(mark, dict) else {}))
-
 
     def _ask_the_source(self, r, sources, runs, current):
         """A pinned copy that says passed proves nothing once its source says otherwise, or once a later run of the same
