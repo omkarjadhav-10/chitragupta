@@ -26,8 +26,8 @@ EXPIRED = "approval expired; review current context and approve again"  # compan
 
 
 class Action:
-    """`label` names what you do; `short` is the same verb in at most 16 characters. `opens` is the label where a surface
-    can only open the place and the label would promise more. gesture: open (nothing changes), copy (the press copies after a
+    """`label` names what you do; `short` is the same verb in at most 16 characters. `opens` names a control that only goes to
+    the place, where the label is what a button there does. gesture: open (nothing changes), copy (the press copies after a
     fresh check) or select (changes only what you look at). `screen`: the pane's own screen, else it opens `dest`."""
 
     __slots__ = ("label", "short", "group", "screen", "dest", "section", "gesture", "opens", "then", "first", "kind")
@@ -55,10 +55,10 @@ ACTIONS = {
     "choose_attempt": Action("Choose an attempt", "Choose attempt", "conflict", screen="attempts", kind="selection",
                              then="Choosing only changes what you look at."),
     "resolve_location": Action("Resolve repository location", "Resolve location", "conflict", "task", "recovery", first=_PLACE),
-    "confirm_location": Action("Confirm repository location", "Confirm location", "conflict", "task", "recovery", first=_PLACE),
-    "resolve_identity": Action("Resolve repository identity", "Resolve identity", "conflict", "task", "recovery", first=_PLACE),
-    "confirm_branch": Action("Confirm intended branch", "Confirm branch", "conflict", "task", "recovery", first=_PLACE),
-    "resolve_branch": Action("Resolve deleted branch", "Resolve branch", "conflict", "task", "recovery", first=_PLACE),
+    "confirm_location": Action("Confirm repository location", "Confirm location", "conflict", "task", "context", first=_PLACE),
+    "resolve_identity": Action("Resolve repository identity", "Resolve identity", "conflict", "task", "context", first=_PLACE),
+    "confirm_branch": Action("Confirm intended branch", "Confirm branch", "conflict", "task", "context", first=_PLACE),
+    "resolve_branch": Action("Resolve deleted branch", "Resolve branch", "conflict", "task", "context", first=_PLACE),
     "resolve_blocker": Action("Resolve blocker", None, "conflict", "task", "recovery", first=_PLACE),
     "review_owner": Action("Review other task", "Review owner", "conflict", "task", "actions",
                            then="Pause or cancel it there. Its session keeps running.",
@@ -83,7 +83,7 @@ ACTIONS = {
                                then="Record there what you see now. No test is run for you.",
                                first="Evidence from an earlier state proves nothing about the current one."),
     "reopen_task": Action("Reopen task", None, "changed", "task", "actions",
-                          then="Read what came in, then reopen it there with your reason. Nothing reopens by itself.",
+                          opens="Go to reopening", then="Read what came in, then reopen it there with your reason. Nothing reopens by itself.",
                           first="It came in after the task was closed and speaks against it."),
     # job: a paid call is under way, or nobody knows how it ended
     "plan_progress": Action("View plan progress", "View progress", "job", "plan", "job",
@@ -102,26 +102,26 @@ ACTIONS = {
     "repair_plan": Action("Repair plan", None, "stage", "plan", "steps", then="Save the corrected steps there; it costs nothing."),
     "review_plan": Action("Review plan", None, "stage", "review", "approval", then="Nothing is evaluated or approved by opening it."),
     "prepare_handoff": Action("Prepare coding handoff", "Prepare handoff", "stage", "review", "approval",
-                              then="Tick the acknowledgement, then prepare the text to copy. Nothing is submitted."),
+                              opens="Go to the approval", then="Tick the acknowledgement, then prepare the text to copy. Nothing is submitted."),
     "copy_handoff": Action("Copy approved handoff", "Copy handoff", "stage", "handoff", "copy", gesture="copy",
                            opens="Open approved handoff", then="You paste it into an ordinary Claude turn yourself."),
     "review_next_step": Action("Review next step", None, "stage", "task", "continuation", screen="next_step",
                                then="Prepare continuation there when you want to go on. Nothing runs."),
     "request_verification": Action("Request verification", "Request checks", "stage", "task", "actions",
-                                   then="List the checks that remain, one per line."),
+                                   opens="Go to the request", then="List the checks that remain, one per line."),
     "review_checks": Action("Review checks", None, "stage", "evidence", "ledger", screen="evidence",
                             then="Settle each open check there. No test is run for you."),
     "review_pr": Action("Review PR status", None, "stage", "delivery", screen="pr_status",
                         then="Nothing here comments on, approves or creates a pull request."),
     "review_uat": Action("Review UAT state", None, "stage", "delivery", then="Do there what the release reminder asks."),
     "record_context": Action("Record current context", "Record context", "stage", "evidence", "context",
-                             then="Say which commit, working tree, configuration and environment you check on."),
+                             opens="Go to the current context", then="Say which commit, working tree, configuration and environment you check on."),
     "confirm_requirements": Action("Confirm requirements", "Confirm criteria", "stage", "plan", "requirements",
                                    then="Pause the task first, then save the requirements it has to meet."),
     "complete_task": Action("Complete as verified", "Complete", "stage", "evidence", "closure",
-                            then="Write your decision there. It is saved as a new completion."),
+                            opens="Go to closing", then="Write your decision there. It is saved as a new completion."),
     "close_known_work": Action("Close the known work", "Close known work", "stage", "evidence", "closure",
-                               then="Say why the rest may stay open. The task never reads as fully verified."),
+                               opens="Go to closing", then="Say why the rest may stay open. The task never reads as fully verified."),
     "view_task": Action("View task", None, "stage", "task", "recovery"),
     # closed: history
     "view_completion": Action("View evidence", None, "closed", "evidence", "closure", screen="evidence",

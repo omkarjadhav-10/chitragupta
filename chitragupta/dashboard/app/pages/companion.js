@@ -104,7 +104,7 @@ function ChoiceButton({ c, onClick, busy, label }) {
 export function stepControl(n, wid, here) {
   const at = n && n.enabled !== false && n.place;
   if (!at) return null;
-  const label = n.gesture === 'copy' ? n.opens || n.label : n.label;
+  const label = n.opens || n.label;
   if (at.view && at.workflow === wid) return here === at.view + '/' + (at.section || '') ? null : { label, view: at.view, section: at.section || '' };
   return at.href ? { label, href: at.href } : null;
 }
@@ -1030,7 +1030,7 @@ function HandoffTab({ d, ho, act, busy, say, revoke, gen, dr, form, setForm, dbK
       ${current(shown) ? html`<details class="more" open><summary>Copied text</summary><pre class="cmp-pre" tabindex="0" aria-label="Approved handoff packet">${shown.text}</pre></details>`
         : current(held) ? html`<details class="more"><summary>Ready to copy, not copied yet</summary><pre class="cmp-pre" tabindex="0" aria-label="Handoff ready to copy">${held.got.text}</pre></details>` : null}
     </section>` : html`<section class="sec" data-section="copy"><h3>No current approved handoff</h3><p class="small">${cap(ho.reason)}</p>
-      ${ho.recovery ? html`<div class="btnline"><button type="button" class="btn primary" data-focus onClick=${() => goTab(ho.recovery.view, ho.recovery.section)}>${ho.recovery.label}</button></div>
+      ${ho.recovery ? html`<div class="btnline"><button type="button" class=${'btn' + (embedded ? '' : ' primary')} data-focus onClick=${() => goTab(ho.recovery.view, ho.recovery.section)}>${ho.recovery.label}</button></div>
         <p class="small muted">Your plan and every earlier approval are kept. ${NOTHING_RUNS}</p>` : null}</section>`}
     ${ho.attempt ? html`<section class="sec" aria-labelledby="cmp-out-h" data-section="outcome"><h3 id="cmp-out-h">Record handoff outcome</h3>
       <p class="small">Chitragupta never submits or resends anything; record what you did. A recorded outcome is your statement, not observed execution.</p>

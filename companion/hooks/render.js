@@ -107,9 +107,10 @@ const EXPLAIN = {
 export function stepOf(na, id, ctx = {}) {
   const at = na && na.place && typeof na.place === 'object' ? na.place : null;
   if (at && !id) {
-    const does = na.gesture === 'copy' ? 'copy' : na.gesture === 'select' ? 'select' : SCREENS.has(at.screen) ? at.screen : at.destination;
-    if (does && (SCREENS.has(does) || BROWSER[does] || does === 'copy' || does === 'select')) {
-      return { id: clean(na.id, 40), label: clean(na.label, 60), short: clean(na.short, 20), does, section: at.section || undefined,
+    const how = na.gesture === 'copy' || na.gesture === 'select' ? na.gesture : SCREENS.has(at.screen) ? 'screen' : 'browser';
+    const to = how === 'screen' ? at.screen : how === 'browser' ? at.destination : '';
+    if (how !== 'browser' || BROWSER[to]) {
+      return { id: clean(na.id, 40), label: clean(na.label, 60), short: clean(na.short, 20), how, to, section: at.section || undefined,
         workflow: at.workflow || null, ticket: at.ticket || na.ticket || ctx.ticket || null, text: scrub(na.text, 300), then: scrub(na.then, 200),
         first: scrub(na.first, 200), waits: na.waits ? clean(na.waits.label, 60) : '',
         also: (Array.isArray(na.also) ? na.also : []).map(x => clean(x && x.label, 60)).filter(Boolean),
@@ -118,27 +119,27 @@ export function stepOf(na, id, ctx = {}) {
   }
   const known = id || (na && KNOWN[na.id] ? na.id : 'view_task');
   const [label, short, does, section] = KNOWN[known];
-  const dest = !id && na && BROWSER[does] && BROWSER[na.destination] ? na.destination : does;
-  return { id: known, label: known === 'use_suggestion' && ctx.ticket ? 'Use ' + clean(ctx.ticket, 40) : label, short: short || undefined, does: dest,
-    section: dest === does ? section : na.section || undefined, workflow: ctx.workflow || null, ticket: ctx.ticket || null,
+  const how = does === 'copy' || does === 'select' ? does : SCREENS.has(does) ? 'screen' : 'browser';
+  const to = how === 'browser' && !id && na && BROWSER[na.destination] ? na.destination : does;
+  return { id: known, label: known === 'use_suggestion' && ctx.ticket ? 'Use ' + clean(ctx.ticket, 40) : label, short: short || undefined, how, to,
+    section: to === does ? section : na.section || undefined, workflow: ctx.workflow || null, ticket: ctx.ticket || null,
     text: EXPLAIN[known] || (na && na.text ? scrub(na.text, 200) : ''), then: '', first: '', waits: '', also: [], job: null, until: null };
 }
 
 /** What one press does: this pane's own screen, the approved copy, a selection for viewing, or one exact browser page. */
 function pressOf(n, act, view) {
-  if (n.does === 'copy') return act.copyHandoff(view, n.workflow);
-  if (n.does === 'select') return act.select({ ticket: n.ticket, workflow: n.workflow || null }, 'primary');
-  if (SCREENS.has(n.does) && !(n.does === 'evidence' && n.browser)) return act.go(view, n.does, 'primary');
-  const to = n.does === 'profile' || n.does === 'setup' ? {} : n.does === 'setup_ticket' || n.does === 'delivery' ? { ticket: n.ticket }
+  if (n.how === 'copy') return act.copyHandoff(view, n.workflow);
+  if (n.how === 'select') return act.select({ ticket: n.ticket, workflow: n.workflow || null }, 'primary');
+  if (n.how === 'screen') return act.go(view, n.to, 'primary');
+  const ids = n.to === 'profile' || n.to === 'setup' ? {} : n.to === 'setup_ticket' || n.to === 'delivery' ? { ticket: n.ticket }
     : { workflow: n.workflow, ...(n.section ? { section: n.section } : {}) };
-  return act.browser(n.does, to, BROWSER[n.does]);
+  return act.browser(n.to, ids, BROWSER[n.to]);
 }
 
 function primary(k, view, act, n, autoFocus) {
   const extra = { variant: 'primary', ...(autoFocus ? { autoFocus: true } : {}) };
   const press = pressOf(n, act, view);
-  return BROWSER[n.does] && (!SCREENS.has(n.does) || n.browser) ? k.browser('primary', n.label, press, extra, n.short)
-    : k.button('primary', fit(n.label, n.short, k.cols), press, extra);
+  return n.how === 'browser' ? k.browser('primary', n.label, press, extra, n.short) : k.button('primary', fit(n.label, n.short, k.cols), press, extra);
 }
 
 /** Why this step, what follows it, why it comes first and what else waits: words around the one button. */
