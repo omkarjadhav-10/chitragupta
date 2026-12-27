@@ -250,7 +250,8 @@ class Decision(unittest.TestCase):
         size = lambda x: len(json.dumps(x, ensure_ascii=False).encode("utf-8"))  # noqa: E731
         many = [{"id": "ac%d" % i, "text": "Behavior %d" % i} for i in range(1, 501)]
         why = "ein längerer Grund " * 95
-        left = case(completeness="partial", criteria=many[:1] + [dict(c, excluded=True, rationale=why) for c in many[1:]],
+        few = many[:1] + [dict(c, excluded=True, rationale=why) for c in many[1:]]
+        left = case(completeness="partial", criteria=few,
                     checks=["Check %d %s" % (i, "x" * 480) for i in range(50)], evidence=[saw("Saw it", ["ac1"])],
                     plan={"dispositions": {"ac%d" % i: {"state": "deferred", "reason": why[:900]} for i in range(1, 400)}})
         runs = captured("r1", "passed", 5, "python -m unittest")
@@ -271,6 +272,8 @@ class Decision(unittest.TestCase):
         self.assertEqual([(x["code"], len(x["ids"])) for x in d["scope"]["left_out"]], [("excluded", 499), ("deferred", 399)],
                          "many of one kind are one entry; their reasons stay in the requirements and the plan")
         self.assertEqual(status.trim(d)["scope"]["left_out"][0]["ids"][-2:], ["ac21", "and 479 more"])
+        rows = status.trim(status.decide(**case(criteria=few, evidence=[saw("Saw it", ["ac1"])])))["criteria"]
+        self.assertEqual((len(rows), len(rows[-1]["reason"])), (20, 500), "long texts are cut before entries are dropped")
         self.assertEqual(len(status.decide(**done)["closed"]["contradicted"]), 500)
 
     def test_a_smaller_copy_keeps_what_is_open_and_says_what_it_left_out(self):
