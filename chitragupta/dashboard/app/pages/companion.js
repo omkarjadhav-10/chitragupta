@@ -842,7 +842,9 @@ function ReviewTab({ rev, act, busy, goTab, ack, setAck, assess, setAssess, jev,
         <dt>Requirement baseline</dt><dd>${ex.baseline.slice(0, 14)} (${ex.baseline_completeness})</dd>
         <dt>Target</dt><dd>${ex.target.repository} · <span class="mono">${ex.target.location}</span> · ${ex.target.session}</dd>
         <dt>Evaluation</dt><dd>${ex.findings.evaluation}${ex.findings.reason ? ' — ' + ex.findings.reason : ''}</dd>
-        <dt>Unresolved risks</dt><dd>${ex.risks.length ? html`<ul>${ex.risks.map((r, i) => html`<li key=${i}>${r}</li>`)}</ul>` : 'None recorded'}</dd>
+        <dt>Unresolved risks</dt><dd>${!ex.risks.length ? 'None recorded'
+          : rev.privacy ? html`${plural(ex.risks.length, 'risk')} recorded, hidden here (privacy mode). Read the saved version before you approve it. <button type="button" class="btn quiet" data-unseen onClick=${() => goTab('plan', 'versions')}>Read it on Plan</button>`
+          : html`<ul>${ex.risks.map((r, i) => html`<li key=${i}>${r}</li>`)}</ul>`}</dd>
         ${ex.text ? html`<dt>Handoff text</dt><dd>${ex.text.state === 'complete' ? ex.text.length.toLocaleString() + ' characters, complete · ' + plural(ex.text.open_gaps, 'open gap') + ' named in it' : ex.text.reason}</dd>` : null}</dl>
       ${ex.text && ex.text.state === 'complete' ? html`<${ApprovalText} key=${ex.text.digest} rev=${rev} gen=${gen} />` : null}
       <label class="cmp-check"><input type="checkbox" checked=${ack} onChange=${(e) => setAck(e.currentTarget.checked)} disabled=${!execute.available} /><span>${ex.acknowledgement}</span></label>
@@ -1060,7 +1062,9 @@ function DraftsSection({ d, dr, act, busy, say, revoke, gen, form, setForm, dbKe
   const aud = f.audience || 'pr';
   const ed = (f.editors || {})[aud] || { open: false };
   const [copied, setCopied] = useState('');
+  const [asked, setAsked] = useState(false);
   if (!dr) return html`<${Skeleton} lines=${3} />`;
+  const veiled = !!dr.privacy && !asked;  // privacy mode: the text waits for a press; Edit and Copy always use the real one
   const a = dr.audiences.find((x) => x.id === aud) || dr.audiences[0];
   const cur = a.current, shown = cur ? cur.text : (a.preview ? a.preview.text : '');
   const setEd = (x) => setForm(Object.assign({}, f, { editors: Object.assign({}, f.editors || {}, { [aud]: x }) }));
@@ -1100,8 +1104,9 @@ function DraftsSection({ d, dr, act, busy, say, revoke, gen, form, setForm, dbKe
       <button type="button" class="btn primary" disabled=${busy || d.archived} onClick=${() => act('draft_generate', genBody)}>Generate draft</button>
       <button type="button" class="btn" disabled=${busy || d.archived} onClick=${() => edit(shown, cur ? cur.id : null)}>Edit draft</button>
       <button type="button" class="btn" disabled=${!shown} onClick=${copy}>Copy draft</button></div>
+    ${veiled ? html`<p class="small">The draft holds titles and your own words, so it is not shown here (privacy mode). <button type="button" class="btn quiet" onClick=${() => setAsked(true)}>Show draft text</button></p>` : null}
     ${a.regenerated ? html`<details class="more" open><summary>${a.regenerated.label}</summary>
-      <pre class="cmp-pre" tabindex="0" aria-label="Draft diff">${a.regenerated.diff.text || 'No text changes'}</pre>
+      ${veiled ? null : html`<pre class="cmp-pre" tabindex="0" aria-label="Draft diff">${a.regenerated.diff.text || 'No text changes'}</pre>`}
       <button type="button" class="btn quiet" disabled=${busy} onClick=${() => editVersion(a.regenerated.id)}>Edit from version ${a.regenerated.number}</button></details>` : null}
     ${ed.open ? html`<div class="cmp-editor">
       ${conflict === 'draft_save' ? html`<div class="cmp-conflict" role="status"><p class="small"><${Status} kind="warn">A newer version was saved</${Status}> Your text below is kept; the newest saved version is shown for comparison.</p>
@@ -1110,7 +1115,7 @@ function DraftsSection({ d, dr, act, busy, say, revoke, gen, form, setForm, dbKe
       <div class="btnline"><button type="button" class="btn primary" disabled=${busy || !(ed.text || '').trim()} onClick=${save}>Save new version</button>
         <button type="button" class="btn quiet" onClick=${() => setEd(Object.assign({}, ed, { open: false }))}>Hide editor (keeps your text)</button>
         ${ed.dirty ? html`<span class="muted small">Not saved yet</span>` : null}</div></div>`
-      : html`<pre class="cmp-pre" tabindex="0" aria-label="Draft text">${shown}</pre>`}
+      : veiled ? null : html`<pre class="cmp-pre" tabindex="0" aria-label="Draft text">${shown}</pre>`}
     ${a.versions.length ? html`<details class="more"><summary>Versions (${a.versions_total})</summary><ul class="cmp-versions">${a.versions.map((v) => html`<li key=${v.id}>
       <span>Version ${v.number} · ${v.origin_label}${v.current ? ' · current' : ''} · ${fmtTs(v.at)}</span>
       <button type="button" class="btn quiet" disabled=${busy} onClick=${() => editVersion(v.id)}>Edit from version ${v.number}</button></li>`)}</ul></details>` : null}
@@ -1147,12 +1152,12 @@ const lacking = (f, c) => CONTEXT.filter(([k]) => (k === 'worktree' ? contextVal
 const listOf = (words) => (words.length > 1 ? words.slice(0, -1).join(', ') + ' and ' + words[words.length - 1] : words[0] || '');
 function ContextForm({ d, act, busy, form, setForm, id }) {
   const f = form || {}, c = d.context || {}, put = (k, v) => setForm(Object.assign({}, f, { [k]: v }));
-  const val = (k) => contextValue(f, c, k), out = lacking(f, c), tip = c.last_commit;
+  const val = (k) => contextValue(f, c, k), out = lacking(f, c), tip = c.last_commit, held = (k) => (c.hidden || []).includes(k);
   const offer = (k, v, words) => (!val(k) && v ? html`<p class="small"><button type="button" class="btn quiet" onClick=${() => { put(k, v); document.getElementById(id + k)?.focus(); }}>Use “${words || v}”</button></p>` : null);
   const input = (k, label, help) => html`<${Field} id=${id + k} label=${label} help=${help}><input id=${id + k} value=${val(k)} onInput=${(e) => put(k, e.currentTarget.value)} /></${Field}>`;
   const save = () => act('observe_context', { observation: contextBody(f, c) }).then((r) => { if (r) setForm({}); });
   return html`<p class="small muted">What you see in your working tree; Chitragupta inspects nothing. A result counts only for the state it was seen on. When one of these changes, it has to be checked again.</p>
-    <p class="small">Recorded now: ${c.observed_at ? [short(c.head) || 'no commit', c.worktree || 'working tree unknown', c.config || 'no configuration', c.environment || 'no environment'].join(' · ') + ' (' + fmtTs(c.observed_at) + ')' : 'nothing yet'}</p>
+    <p class="small">Recorded now: ${c.observed_at ? [short(c.head) || 'no commit', c.worktree || 'working tree unknown', c.config || (held('config') ? 'configuration hidden' : 'no configuration'), c.environment || (held('environment') ? 'environment hidden' : 'no environment')].join(' · ') + ' (' + fmtTs(c.observed_at) + ')' : 'nothing yet'}</p>
     ${input('head', 'HEAD commit', 'The commit you check, 7 to 64 characters.')}${tip ? offer('head', tip.sha, short(tip.sha) + ' ' + tip.subject) : null}
     ${input('branch', 'Branch')}
     <${Field} id=${id + 'worktree'} label="Working tree"><select id=${id + 'worktree'} value=${val('worktree') || 'unknown'} onChange=${(e) => put('worktree', e.currentTarget.value)}><option value="unknown">Unknown</option><option value="clean">Clean: nothing uncommitted</option><option value="dirty">Dirty: uncommitted changes</option></select></${Field}>
@@ -1183,11 +1188,13 @@ function ProofForm({ d, ver, act, busy, form, setForm, toContext }) {
   return html`<fieldset class="cmp-crit"><legend>What this result proves</legend>
       ${crit.map((r) => html`<label key=${r.criterion} class="cmp-check"><input type="checkbox" id=${'cmp-ob-' + r.criterion} checked=${!!(f.criteria || {})[r.criterion]} onChange=${tick('criteria', r.criterion)} /><span>${critLabel(r.criterion)} ${r.text}</span></label>`)}
       ${open.map((k) => html`<label key=${k.id} class="cmp-check"><input type="checkbox" id=${'cmp-ob-' + k.id} checked=${!!(f.checks || {})[k.id]} onChange=${tick('checks', k.id)} /><span>Listed check: ${k.text}</span></label>`)}
-      ${m.criteria ? html`<label class="cmp-check"><input type="checkbox" checked=${!!f.part} onChange=${(e) => put({ part: e.currentTarget.checked })} /><span>It covers only a part of the criterion</span></label>` : null}</fieldset>
+      ${m.criteria ? html`<label class="cmp-check"><input type="checkbox" checked=${!!f.part} onChange=${(e) => put({ part: e.currentTarget.checked })} /><span>It covers only a part of the criterion</span></label>` : null}
+      ${ver.more ? html`<p class="small muted" data-cut>${plural(ver.total - ver.rows.length, 'more criterion', 'more criteria')} can be ticked here after More criteria in the ledger above.</p>` : null}
+      <${CutNote} n=${(cl.more || {}).checks} what="listed check">${OPEN_FIRST}</${CutNote}></fieldset>
     ${ver.runs.length ? html`<fieldset class="cmp-radio"><legend>How you know</legend>
       <label><input type="radio" name="cmp-ob-how" checked=${f.how !== 'run'} onChange=${() => put({ how: 'own' })} /> I checked it myself</label>
       <label><input type="radio" name="cmp-ob-how" checked=${f.how === 'run'} onChange=${() => put({ how: 'run' })} /> A captured test or CI run</label></fieldset>` : null}
-    ${f.how === 'run' ? html`<${Field} id="cmp-ob-run" label="Captured run"><select id="cmp-ob-run" value=${f.run || ''} onChange=${(e) => put({ run: e.currentTarget.value })}><option value="">Choose</option>
+    ${f.how === 'run' ? html`<${Field} id="cmp-ob-run" label="Captured run" help=${ver.runs_total > ver.runs.length ? 'The newest ' + ver.runs.length + ' of ' + ver.runs_total + ' captured runs.' : null}><select id="cmp-ob-run" value=${f.run || ''} onChange=${(e) => put({ run: e.currentTarget.value })}><option value="">Choose</option>
         ${ver.runs.map((x) => html`<option key=${x.id} value=${x.id}>${cap(x.kind)} · ${x.outcome || 'no outcome'} · ${x.label} · ${x.observed_at ? fmtTs(x.observed_at) : 'time unknown'}</option>`)}</select></${Field}>`
       : html`<${Field} id="cmp-ob-o" label="What you observed"><select id="cmp-ob-o" value=${f.outcome || 'passed'} onChange=${(e) => put({ outcome: e.currentTarget.value })}><option value="passed">Passed</option><option value="failed">Failed</option></select></${Field}>
       <${Field} id="cmp-ob-r" label="Commit you checked"><input id="cmp-ob-r" value=${f.revision != null ? f.revision : c.head || ''} onInput=${(e) => put({ revision: e.currentTarget.value })} /></${Field}>
@@ -1197,14 +1204,19 @@ function ProofForm({ d, ver, act, busy, form, setForm, toContext }) {
     <button type="button" class="btn" disabled=${busy || !ready} aria-describedby=${why ? 'cmp-ob-why' : null} onClick=${() => act('record_evidence', { mapping: m }).then((r) => { if (r) setForm({}); })}>${why ? 'Record it anyway' : 'Record result'}</button>
     <p class="small muted">${ready ? '' : 'Tick what it proves' + (m.manual ? ', and fill in the commit, what you saw and what it does not cover' : ' and choose the run') + '. '}Your own observation is saved as self-reported. Nothing runs.</p>`;
 }
+/** An answer has a size limit. What a list leaves out is counted here, so nothing is missing without a word. */
+function CutNote({ n, what, many, children }) {
+  return n ? html`<p class="small muted" data-cut>${plural(n, 'more ' + what, many ? 'more ' + many : undefined)} not shown here: the answer has a size limit.${children ? ' ' : ''}${children}</p>` : null;
+}
+const OPEN_FIRST = 'The open ones come first, so the next ones appear when these are settled.';
 const CHECK_STATE = { open: ['warn', 'Open'], verified: ['ok', 'Settled'], not_needed: ['off', 'Not needed'], stale: ['warn', 'Out of date'], failing: ['bad', 'Failing'] };
 function Checks({ c, d, act, busy, prove, form, setForm, can }) {
   const f = form || {}, todo = {};
   c.limits.forEach((x) => (x.refs || []).forEach((id) => { todo[id] = x.repair; }));
   c.blockers.forEach((x) => { if (x.ref) todo[x.ref] = x.repair; });
-  const open = c.checks.filter((k) => !k.optional && ['open', 'stale', 'failing'].includes(k.state)).length;
+  const open = c.counts.open_checks;  // of the whole list, also when this answer holds only a part of it
   if (!c.checks.length) return html`<p class="small muted">No check is listed for this task${d.stage === 'in_development' ? '. You list them when you request verification.' : '.'}</p>`;
-  return html`${can && open ? html`<p class="small">${plural(open, 'mandatory check')} still ${open === 1 ? 'needs' : 'need'} a result before this task can be closed, also when ${open === 1 ? 'it was' : 'they were'} listed long ago. Do ${open === 1 ? 'it' : 'each one'} now and record what you saw, or choose the captured run that shows it.</p>` : null}
+  return html`${can && open ? html`<p class="small">${plural(open, 'check')} still ${open === 1 ? 'needs' : 'need'} a result before this task can be closed, also when ${open === 1 ? 'it was' : 'they were'} listed long ago. Do ${open === 1 ? 'it' : 'each one'} now and record what you saw, or choose the captured run that shows it.</p>` : null}
     <ul class="cmp-ledger">${c.checks.map((k) => { const [kind, word] = CHECK_STATE[k.state] || ['off', k.state]; return html`<li key=${k.id}>
       <p><${Status} kind=${kind}>${word}</${Status}> ${k.text}${k.optional ? html` <span class="muted small">(optional)</span>` : null}</p>
       ${k.proof ? html`<p class="small">${proofText(k.proof)}</p>` : k.reason ? html`<p class="small">${k.reason}</p>` : null}
@@ -1214,7 +1226,7 @@ function Checks({ c, d, act, busy, prove, form, setForm, can }) {
         ${k.optional && k.state !== 'failing' && k.state !== 'not_needed' ? html`<details class="more"><summary>This check is not needed</summary>
           <${Field} id=${'cmp-nn-' + k.id} label="Why it is not needed"><input id=${'cmp-nn-' + k.id} value=${f[k.id] || ''} onInput=${(e) => setForm(Object.assign({}, f, { [k.id]: e.currentTarget.value }))} /></${Field}>
           <button type="button" class="btn" disabled=${busy || !(f[k.id] || '').trim()} onClick=${() => act('record_evidence', { mapping: { checks: [k.id], not_needed: f[k.id] } }).then((r) => { if (r) setForm(Object.assign({}, f, { [k.id]: '' })); })}>Set this check aside</button></details>` : null}` : null}</li>`; })}</ul>
-    ${(c.more || {}).checks ? html`<p class="small muted">${c.more.checks} more checks are not shown.</p>` : null}`;
+    <${CutNote} n=${(c.more || {}).checks} what="listed check">${OPEN_FIRST}</${CutNote}>`;
 }
 /** What closing this task sends. `digest`: it is closed only if what you read here still holds. */
 export function closeBody(how, f, c) {
@@ -1232,7 +1244,7 @@ function CloseForm({ how, c, act, busy, form, setForm, first }) {
   const left = [[f.decision, 'your decision'], needs.includes('rationale') && [f.rationale, 'why the rest may stay open'], needs.includes('pr_not_required') && [f.nopr, 'why no pull request is needed']]
     .filter((x) => x && !(x[0] || '').trim()).map((x) => x[1]);
   return html`<div class="cmp-choice" data-close=${how}><h4>${label}</h4><p class="small">${about}</p>
-    ${!c.allowed[how] ? html`<p class="small"><${Status} kind="off">Not possible now</${Status}> ${why ? why.text + ' ' + why.repair + (stops.length > 1 ? ' ' + (stops.length - 1) + ' more.' : '') : c.reason || ''}</p>` : html`
+    ${!c.allowed[how] ? html`<p class="small"><${Status} kind="off">Not possible now</${Status}> ${why ? why.text + ' ' + why.repair + (stops.length > 1 ? ((c.more || {}).blockers ? ' At least ' : ' ') + (stops.length - 1) + ' more.' : '') : c.reason || ''}</p>` : html`
       <${Field} id=${'cmp-done-' + how} label="Your decision"><textarea id=${'cmp-done-' + how} rows="2" data-focus=${first ? '' : null} value=${f.decision || ''} onInput=${put('decision')} /></${Field}>
       ${needs.includes('rationale') ? html`<${Field} id="cmp-rest" label="Why the rest of the ticket may stay unconfirmed"><textarea id="cmp-rest" rows="2" value=${f.rationale || ''} onInput=${put('rationale')} /></${Field}>` : null}
       ${needs.includes('pr_not_required') ? html`<${Field} id=${'cmp-nopr-' + how} label="No merged pull request is recorded. Why is none needed?"><input id=${'cmp-nopr-' + how} value=${f.nopr || ''} onInput=${put('nopr')} /></${Field}>` : null}
@@ -1244,7 +1256,7 @@ function CloseForm({ how, c, act, busy, form, setForm, first }) {
 // What is proven, what stops a closure and what stays unconfirmed (verificationstatus.decide). Nothing here is worked out by the
 // page, and an answer it can't read allows nothing.
 function Closing({ d, c, act, busy, goTab, forms, setForms }) {
-  const done = c.closed, limits = (done ? done.limits : c.limits) || [], can = ['awaiting_verification', 'pr_review'].includes(d.stage);
+  const done = c.closed, limits = (done ? done.limits : c.limits) || [], cut = c.more || {}, can = ['awaiting_verification', 'pr_review'].includes(d.stage);
   const how = c.allowed.verified ? 'verified' : c.allowed.known_work ? 'known_work' : '';
   // What stops the closure that is within reach: with an open scope that is the known work.
   const near = how || ((c.scope || {}).state === 'complete' ? 'verified' : 'known_work'), stops = done || !can ? [] : c.blockers.filter((b) => b.stops.includes(near));
@@ -1254,14 +1266,17 @@ function Closing({ d, c, act, busy, goTab, forms, setForms }) {
       ${[[true, 'bad', 'A later result contradicts the proof'], [false, 'info', 'Something came in since. It does not contradict the proof']].map(([speaks, kind, words]) => {
         const rows = done.contradicted.filter((x) => !!x.contradicts === speaks);
         return rows.length ? html`<div key=${words}><p><${Status} kind=${kind}>${words}</${Status}></p><ul class="small">${rows.map((x, i) => html`<li key=${i}>${x.text}</li>`)}</ul></div>` : null; })}
+      <${CutNote} n=${cut.contradicted} what="result that came in since" many="results that came in since" />
       <button type="button" class=${'btn' + (done.contradicted.length ? '' : ' quiet')} onClick=${() => goTab('resume', 'actions')}>${done.reopen ? 'Look at reopening it' : 'Go to Reopen'}</button>` : null}
-    ${!done && c.scope ? html`<p class="small">${c.scope.label}${c.scope.gaps.length ? ': ' + c.scope.gaps.join(' ') : ''}</p>` : null}
+    ${!done && c.scope ? html`<p class="small">${c.scope.label}${c.scope.gaps.length ? ': ' + c.scope.gaps.join(' ') : ''}</p><${CutNote} n=${cut.gaps} what="gap in the requirements" many="gaps in the requirements" />` : null}
     ${c.reopened && !done ? html`<p class="small"><${Status} kind="info">Reopened ${fmtTs(c.reopened.at)}</${Status}> ${c.reopened.reason}</p>` : null}
     ${stops.length ? html`<h4>What still stops it</h4><ul class="cmp-ledger">${stops.map((b, i) => html`<li key=${i}><p>${b.text}</p><p class="small">${b.repair}</p>
       ${b.step ? html`<${StepControl} n=${b.step} wid=${d.workflow} goTab=${goTab} here="verify/closure" kind="quiet" />` : null}</li>`)}</ul>
-      ${(c.more || {}).blockers ? html`<p class="small muted">${c.more.blockers} more below.</p>` : null}` : null}
-    ${limits.length ? html`<h4>What stays unconfirmed</h4><ul class="cmp-plain small" data-limits>${limits.map((x, i) => html`<li key=${i}>${x.text} <span class="muted">${x.repair}</span></li>`)}</ul>` : null}
-    ${c.scope && c.scope.left_out.length ? html`<details class="more"><summary>Left out on purpose (${c.scope.left_out.length})</summary><ul class="small">${c.scope.left_out.map((x, i) => html`<li key=${i}>${cap(x.what)}: ${x.ids.join(', ')}${x.reason ? '. ' + x.reason : ''}</li>`)}</ul></details>` : null}
+      <${CutNote} n=${cut.blockers} what="thing that stops it" many="things that stop it" />` : null}
+    ${limits.length ? html`<h4>What stays unconfirmed</h4><ul class="cmp-plain small" data-limits>${limits.map((x, i) => html`<li key=${i}>${x.text} <span class="muted">${x.repair}</span></li>`)}</ul>
+      <${CutNote} n=${done ? cut.closed_limits : cut.limits} what="thing unconfirmed" many="things unconfirmed" />` : null}
+    ${c.scope && c.scope.left_out.length ? html`<details class="more"><summary>Left out on purpose (${c.scope.left_out.length + (cut.left_out || 0)})</summary><ul class="small">${c.scope.left_out.map((x, i) => html`<li key=${i}>${cap(x.what)}: ${x.ids.join(', ')}${x.reason ? '. ' + x.reason : ''}</li>`)}</ul>
+      <${CutNote} n=${cut.left_out} what="entry" many="entries" /></details>` : null}
     ${can && c.state === 'known' ? html`<div class="cmp-two">${['verified', 'known_work'].map((k) => html`<${CloseForm} key=${k} how=${k} c=${c} act=${act} busy=${busy} first=${k === how} form=${forms('close-' + k)} setForm=${setForms('close-' + k)} />`)}</div>` : null}
   </section>`;
 }
@@ -1276,7 +1291,7 @@ function VerifyTab({ d, ver, act, busy, more, forms, setForms, section, goTab })
   return html`<div class="cmp-verify">
     ${d.stage === 'paused' && !c.closed ? null : html`<${Closing} d=${d} c=${c} act=${act} busy=${busy} goTab=${goTab} forms=${forms} setForms=${setForms} />`}
     ${settle ? html`<section class="sec" aria-labelledby="cmp-cx-h" data-section="context"><h3 id="cmp-cx-h">The state you check</h3>
-      <details class="more" open=${lacks > 0 || section === 'context'}><summary data-focus>${lacks ? 'Missing: ' + listOf(d.context.missing) : 'Current context: ' + [short(d.context.head), d.context.config, d.context.environment].join(' · ')}</summary>
+      <details class="more" open=${lacks > 0 || section === 'context'}><summary data-focus>${lacks ? 'Missing: ' + listOf(d.context.missing) : 'Current context: ' + [short(d.context.head), d.context.config || 'configuration hidden', d.context.environment || 'environment hidden'].join(' · ')}</summary>
         <${ContextForm} d=${d} act=${act} busy=${busy} form=${forms('context')} setForm=${setForms('context')} id="cmp-ev-" /></details></section>` : null}
     <section class="sec" aria-labelledby="cmp-vl-h" data-section="ledger"><h3 id="cmp-vl-h">Requirement ledger</h3>
       <ul class="cmp-ledger">${ver.rows.map((r) => html`<li key=${r.criterion}><p><strong>${r.criterion}</strong> · <${Status} kind=${r.status === 'Verified' ? 'ok' : r.failing ? 'bad' : 'warn'}>${r.status}</${Status}> ${r.text}</p>
@@ -1288,6 +1303,7 @@ function VerifyTab({ d, ver, act, busy, more, forms, setForms, section, goTab })
           · <strong>${e.applicability === 'current' ? 'current' : e.applicability === 'historical' ? 'historical' : 'applicability unknown'}</strong>${e.reason ? ' (' + e.reason + ')' : ''}</li>`)}
           ${r.evidence_total > r.evidence.length ? html`<li>${r.evidence_total - r.evidence.length} more not shown</li>` : null}</ul></details>` : null}
         ${settle && !r.excluded && r.status !== 'Verified' ? html`<button type="button" class="btn quiet" aria-label=${'Record a result for ' + critLabel(r.criterion)} onClick=${() => prove('criteria', r.criterion)}>Record a result</button>` : null}</li>`)}</ul>
+      ${(c.more || {}).criteria ? html`<p class="small muted" data-cut>What proves ${plural(c.more.criteria, 'more criterion', 'more criteria')} is not shown beside ${c.more.criteria === 1 ? 'it' : 'them'}: the answer has a size limit. The source events are.</p>` : null}
       ${ver.more ? html`<button type="button" class="btn" onClick=${more}>More criteria</button>` : null}
       <button type="button" class="btn" disabled=${busy || !can} onClick=${() => act('verify', {})}>Recheck saved evidence</button>
       <p class="small muted">${can ? 'Recomputes the requirement ledger from evidence already recorded. It does not run tests or read any source.' : 'Available after development starts.'}</p>
@@ -1379,6 +1395,7 @@ function ResumeTab({ d, changes, moreChanges, act, busy, goTab, form, setForm, c
   const f = form || {};
   const set = (k, v) => setForm(Object.assign({}, f, { [k]: v }));
   const names = d.actions.map((a) => a.name);
+  const unseen = !!d.summary_hidden && !(f.summary || '').trim();  // privacy mode: a saved note this page can't show or keep
   const blocking = d.recovery.filter((r) => r.blocking), cont = d.continuation;
   const resumable = names.includes('Resume Execution');
   // A plan revised while the work was paused goes on only through the continuation that approves it.
@@ -1421,8 +1438,9 @@ function ResumeTab({ d, changes, moreChanges, act, busy, goTab, form, setForm, c
     <${Impact} im=${d.impact} />
     <section class="sec" aria-labelledby="cmp-ac-h" data-section="actions"><h3 id="cmp-ac-h">Task actions</h3>
       ${names.includes('Pause') ? html`<${Field} id="cmp-pause" label="Where you stopped (optional)"><input id="cmp-pause" value=${f.summary || ''} onInput=${(e) => set('summary', e.currentTarget.value)} /></${Field}>
-        <button type="button" class="btn" disabled=${busy} onClick=${() => act('pause', { summary: f.summary || d.summary || 'Paused' })}>Pause task (capture keeps running)</button>
-        <button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('checkpoint', { summary: f.summary || d.summary || '' })}>Save checkpoint</button>
+        ${unseen ? html`<p class="small" id="cmp-unseen"><${Status} kind="warn">Your saved note is hidden</${Status}> Both buttons replace it, so write where you stopped first.</p>` : null}
+        <button type="button" class="btn" disabled=${busy || unseen} aria-describedby=${unseen ? 'cmp-unseen' : null} onClick=${() => act('pause', { summary: f.summary || d.summary || 'Paused' })}>Pause task (capture keeps running)</button>
+        <button type="button" class="btn quiet" disabled=${busy || unseen} aria-describedby=${unseen ? 'cmp-unseen' : null} onClick=${() => act('checkpoint', { summary: f.summary || d.summary || '' })}>Save checkpoint</button>
         <p class="small muted">A checkpoint reads the ticket's recorded evidence now and notes where you stopped; it acknowledges nothing.</p>` : null}
       ${d.stage === 'in_development' ? html`<${AskVerification} act=${act} busy=${busy} c=${d.closure} form=${f.ask} setForm=${(v) => set('ask', v)} />` : null}
       ${names.includes('Complete') ? html`<p class="small">What is proven, and the two ways to close this task, are on Evidence. <button type="button" class="btn quiet" onClick=${() => goTab('verify', 'closure')}>Go to closing</button></p>` : null}
@@ -1472,7 +1490,7 @@ function StageGuide({ d, rev, goTab }) {
   const impl = m.implementation_progress, fv = m.functional_verification;
   const versions = (d.plan_versions || []).slice().reverse();
   return html`<section class="cmp-guide" aria-labelledby="cmp-guide-h" data-section="guide">
-    <p class="cmp-guide-k">Task · ${stageLabel(d.stage)} · ${d.repository}</p>
+    <p class="cmp-guide-k">Task · ${d.repository}</p>
     <h3 id="cmp-guide-h" class="cmp-guide-h" tabindex="-1">${d.stage_label}${cov ? ' · plan ' + cov.version : ''}</h3>
     <${StepBody} n=${d.next_action} wid=${d.workflow} goTab=${goTab} named />
     ${cov ? html`<p class="cmp-guide-cov"><strong>${cov.covered} of ${plural(cov.total, 'requirement')} covered by plan ${cov.version}</strong>
@@ -1858,7 +1876,8 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
     ${otherTicket ? html`<p class="small" role="status"><${Status} kind="warn">That task belongs to ${d.ticket}</${Status}> <a href=${'#/tickets/' + encodeURIComponent(d.ticket) + '?tab=plan&w=' + encodeURIComponent(on)}>Open it on ${d.ticket}</a></p>` : null}
     ${!updates && d && !otherTicket ? html`${embedded ? html`<${StageGuide} d=${d} rev=${rev} goTab=${goTab} />` : null}
       <section class="sec cmp-task" aria-labelledby="cmp-task-h">
-      <div class="sec-head"><h2 id="cmp-task-h">${embedded ? 'Task views' : taskTitle}</h2><p class="sub">${d.repository} · ${stageLabel(d.stage)} · ${d.situation_label}${d.archived ? ' · archived' : ''}</p></div>
+      <div class="sec-head"><h2 id="cmp-task-h">${embedded ? 'Task views' : taskTitle}</h2><p class="sub">${d.repository} · ${d.stage_label} · ${d.situation_label}${d.archived ? ' · archived' : ''}</p></div>
+      ${d.privacy ? html`<p class="small muted" data-privacy>Privacy mode: words that you, Jira or a tool wrote are hidden here. A plan's full text opens under Plan. Set companion.privacy to false in config.json to see everything.</p>` : null}
       <${Tabs} tabs=${TABS} active=${tab} onChange=${(id) => goTab(id)} label="Task views" idBase="cmp" />
       <${TabPanel} idBase="cmp" active=${tab}>
         ${loadedTab !== tab ? html`<${Skeleton} lines=${4} />` : html`

@@ -63,20 +63,37 @@ def closing_lines(c, checks=True):
     """What closing the task may claim (verificationstatus.decide): what is proven, what stops it and what stays unconfirmed."""
     if not c:
         return []
-    done = c.get("closed") or {}
+    done, cut = c.get("closed") or {}, c.get("more") or {}
+
+    def rest(name, what):  # an answer is bounded: what it leaves out is said, never dropped silently
+        if cut.get(name):
+            lines.append("  %d more %s: see the dashboard's Evidence" % (cut[name], what))
     lines = ["Closing: " + (done.get("label") or c.get("label") or c.get("reason") or "unknown")]
     for x in done.get("contradicted") or []:
         lines.append("  %s: %s" % ("Speaks against it" if x.get("contradicts") else "Came in since", x["text"]))
+    rest("contradicted", "came in since")
     for k in c.get("checks") or [] if checks else []:
         lines.append("  Check, %s%s: %s%s" % (CHECK_STATE.get(k["state"], k["state"]), " (optional)" if k["optional"] else "", k["text"],
                                                " (%s)" % k["reason"] if k["reason"] and k["state"] != "verified" else ""))
+    if checks:
+        rest("checks", "listed checks")
     if not done:
         ways = [label for how, label in (("verified", "completed as verified"), ("known_work", "closed for its known work")) if c["allowed"].get(how)]
         top = next(iter(c.get("blockers") or []), None)
         lines.append("  It can be %s now." % " or ".join(ways) if ways else "  It can't be closed now%s" % (
             ". %s %s" % (top["text"], top["repair"]) if top else "."))
+        others = len(c.get("blockers") or []) - 1 + (cut.get("blockers") or 0)
+        if top and others > 0 and not ways:
+            lines.append("  %d more %s it: see the dashboard's Evidence" % (others, "thing stops" if others == 1 else "things stop"))
+        scope = c.get("scope") or {}
+        lines += ["  Requirements: " + g for g in scope.get("gaps") or []]
+        rest("gaps", "gaps in the requirements")
     for x in (done.get("limits") if done else c.get("limits")) or []:
         lines.append("  Unconfirmed: " + x["text"])
+    rest("closed_limits" if done else "limits", "things unconfirmed")
+    for x in (c.get("scope") or {}).get("left_out") or []:
+        lines.append("  Left out on purpose, %s: %s%s" % (x["what"], ", ".join(x["ids"]), " (%s)" % x["reason"] if x["reason"] else ""))
+    rest("left_out", "left out on purpose")
     return lines
 
 

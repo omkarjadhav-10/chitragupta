@@ -669,7 +669,7 @@ def saved(rec):
            "history": [{"at": h.get("at")} for h in last("history")], "jobs": {}, "plan": None, "steps": None,
            "child": child_state(rec)}
     if stage in PLANNING:
-        out["plan"] = plan_state(rec)
+        out["plan"] = plan_state(rec, bare=True)
         jobs = sorted((str(j.get("at") or ""), k) for k, j in (rec.get("jobs") or {}).items()
                       if isinstance(j, dict) and j.get("kind") in ("generate", "improve"))
         out["jobs"] = {k: pick(rec["jobs"][k], ("kind", "status", "at")) for _, k in jobs[-1:]}
@@ -693,9 +693,18 @@ def child_state(rec):
     return {"needed": not current(approved), "saved": current(rec.get("child_plan"))}
 
 
-def plan_state(rec, quality=None):
+# Gaps whose sentence names something from the plan itself; every other one is made of step and criterion IDs.
+_NAMED = {"unrecorded_file": "A file the plan names is not known from recorded work.", "unstated_section": "The generated plan leaves a section unanswered."}
+
+
+def gap_text(row, bare):
+    return _NAMED.get(row["code"], row["text"]) if bare else row["text"]
+
+
+def plan_state(rec, quality=None, bare=False):
     """What the selected version leaves open before an approval, from its quality report: the first error and gap in their
-    own words, how many there are, and the parts and candidates to choose from. None without a saved plan."""
+    own words, how many there are, and the parts and candidates to choose from. None without a saved plan. `bare`: nothing
+    from the plan's own text."""
     from . import planquality
     plans = rec.get("plans") or {}
     version = plans.get(rec.get("selected_plan"))
@@ -709,6 +718,6 @@ def plan_state(rec, quality=None):
         q = quality or planquality.report(version, rec["baselines"][rec["baseline"]], plans=plans)
         out["parts"] = len(q["parts"])
         for k in ("errors", "gaps"):
-            out[k] = [{f: r[f] for f in ("code", "text", "repair")} for r in q[k][:1]]
+            out[k] = [{"code": r["code"], "text": gap_text(r, bare), "repair": r["repair"]} for r in q[k][:1]]
             out["more_" + k] = max(0, len(q[k]) - 1)
     return out

@@ -643,10 +643,18 @@ function closingBlock(k, d, act, sel) {
   const done = c.closed;
   const left = (done ? done.limits : c.limits) || [];
   const against = (done && done.contradicted) || [];
+  const cut = c.more || {};
+  const hiddenLimits = Math.max(0, left.length - 3) + ((done ? cut.closed_limits : cut.limits) || 0);
+  const hiddenNews = Math.max(0, against.length - 2) + (cut.contradicted || 0);
+  const aside = (c.scope && c.scope.left_out) || [];
+  const asideMore = Math.max(0, aside.length - 1) + (cut.left_out || 0);
   return [k.strong('closing-label', scrub((done && done.label) || c.label || c.reason, 200)),
     ...against.slice(0, 2).map((x, i) => k.line('closing-against-' + i, (x.contradicts ? 'Speaks against it: ' : 'Came in since: ') + scrub(x.text, 200))),
+    hiddenNews ? k.line('closing-news', count(hiddenNews, 'more result') + ' came in since; see them in the browser.') : null,
     ...left.slice(0, 3).map((x, i) => k.dim('closing-limit-' + i, 'Unconfirmed: ' + scrub(x.text, 200))),
-    left.length > 3 ? k.dim('closing-more', count(left.length - 3, 'more limit') + ' in the browser.') : null,
+    hiddenLimits ? k.dim('closing-more', count(hiddenLimits, 'more limit') + ' in the browser.') : null,
+    aside.length ? k.dim('closing-aside', 'Left out on purpose: ' + scrub(aside[0].what + ' (' + (aside[0].ids || []).join(', ') + ')', 200)
+      + (asideMore ? '. ' + count(asideMore, 'more entry', 'more entries') + ' in the browser.' : '')) : null,
     k.browser('closing', done ? 'View closing details' : 'Open closing', act.browser('evidence', { workflow: sel.workflow, section: 'closure' }, 'Evidence'), undefined, 'Closing')];
 }
 
@@ -706,7 +714,7 @@ function evidenceScreen(k, view, p, act) {
   return out;
 }
 
-function changesScreen(k, view, act) {
+function changesScreen(k, view, p, act) {
   const req = viewReads(view).find(r => r.operation === 'changes');
   const d = cachedRead(req);
   const err = readError(req);
@@ -718,7 +726,8 @@ function changesScreen(k, view, act) {
   out.push(k.line('changes-count', d.total ? count(d.total, 'saved change') + ' to review' : clean(d.label || 'No new changes since your last review', 80)));
   const task = peekTask();
   const pg = pageOf(task.pages, 'changes', items);
-  pg.slice.forEach((c, i) => out.push(k.line('change-' + i, scrub(c.label || c.id, 160) + ' · ' + when(c.observed_at))));
+  // This read can't ask for a masked answer, so the pane itself leaves the wording out.
+  pg.slice.forEach((c, i) => out.push(k.line('change-' + i, (p.privacy ? clean(c.kind, 20) || 'change' : scrub(c.label || c.id, 160)) + ' · ' + when(c.observed_at))));
   if (d.total) {
     out.push(pager(k, 'changes-page', (d.offset || 0) + pg.sub * NATIVE_PAGE + 1, pg.slice.length, d.total,
       pg.hasPrevLocal ? act.page(view, 'changes', 'prev', d, 'task') : null,
@@ -837,7 +846,7 @@ export function pane(table, e, mod, act) {
   else if (screen === 'updates') body = updatesScreen(k, view, local, p, act, af('filter-all'));
   else if (screen === 'more') body = moreScreen(k, view, act, af('more-database'));
   else if (screen === 'evidence') body = evidenceScreen(k, view, p, act);
-  else if (screen === 'changes') body = changesScreen(k, view, act);
+  else if (screen === 'changes') body = changesScreen(k, view, p, act);
   else if (screen === 'next_step') body = nextStepScreen(k, view, act);
   else if (screen === 'pr_status') body = prScreen(k, view, p, act);
   else if (screen === 'alert') body = alertScreen(k, local, act);

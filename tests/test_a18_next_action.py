@@ -25,7 +25,7 @@ from tests.support import ROOT, write_config
 from tests.test_companion_state import HEAD1, HEAD2, JIRA, THREE, criteria, plan_body
 from tests.test_companion_views import ViewBase, tree
 from chitragupta import (cli, common, companion, companionexecution as execution, companionjobs, companionnav, companionviews as views,
-                         configstore, nextaction, planquality, profile, sessionproof, store, workflowstore)
+                         configstore, nextaction, planquality, profile, sessionproof, store, verificationstatus, workflowstore)
 from chitragupta.dashboard import companion_api
 
 DOC = os.path.join(ROOT, "docs", "changes", "A18.md")
@@ -178,7 +178,8 @@ function nameOf(el) {
 }
 const controls = () => body.querySelectorAll('a[href], button, input, select, textarea, summary').filter((el) => !shut(el));
 function find(what) {
-  const el = what[0] === '#' ? document.getElementById(what.slice(1)) : controls().find((x) => nameOf(x) === what);
+  const named = what[0] === '#' ? [document.getElementById(what.slice(1))] : controls().filter((x) => nameOf(x) === what);
+  const el = named.find((x) => x && x.localName !== 'summary') || named[0];  // a section and its button may share a name
   if (!el || shut(el)) throw Error('not there: ' + what + ' | ' + controls().map(nameOf).join(' | '));
   if (el.hasAttribute('disabled')) throw Error('disabled: ' + what);
   return el;
@@ -192,7 +193,7 @@ const focusOf = () => { const a = document.activeElement; return { tag: a.localN
 function look(inside) {
   const root = inside ? body.querySelector(inside) : body;
   if (!root) return { text: '', controls: [], focus: focusOf(), hash, status: '' };
-  return { text: tidy(words(root)), hash, focus: focusOf(), clipboard: clip.slice(),
+  return { text: tidy(words(root)), title: String(document.title || ''), hash, focus: focusOf(), clipboard: clip.slice(),
     status: tidy(body.querySelectorAll('[role="status"]').filter((x) => !shut(x) && !x.matches('.skeleton')).map((x) => x.textContent).join(' ')),
     controls: root.querySelectorAll('a[href], button, input, select, textarea, summary').filter((x) => !shut(x)).map((el) => ({ tag: el.localName, name: nameOf(el), id: el.id,
       href: el.getAttribute('href'), off: el.hasAttribute('disabled'), primary: el.matches('.primary'), checked: !!el.checked, value: String(el.value == null ? '' : el.value) })) };
@@ -206,7 +207,7 @@ const web = await import(app + 'pages/companion.js');
 const today = await import(app + 'pages/today.js');
 const { pane, band } = await import(root + 'companion/hooks/render.js');
 const { MODULES, freshLocal } = await import(root + 'companion/hooks/panes.js');
-const { S } = await import(root + 'companion/hooks/session.js');
+const { S, readKey, viewReads } = await import(root + 'companion/hooks/session.js');
 function App() { const r = useStore(route); return r.name === 'tickets' ? h(web.TicketTask, { ticket: r.arg, params: r.params }) : h(web.CompanionPage); }
 let shown = null;
 const TABLE = Object.fromEntries(['Box', 'Text', 'Button', 'Input'].map((type) => [type, (props) => ({ type, props, children: props.children })]));
@@ -225,6 +226,23 @@ function draw(m) {
   const line = (key) => text(all.filter((x) => x.props && x.props.key === key));
   return { label: b ? b.props.label : '', does: did, why: line('next-text'), first: line('next-first'), also: line('next-also'), buttons: all.filter((x) => x.type === 'Button').map((x) => x.props.label),
     text: tidy(text(all) + ' ' + all.filter((x) => x.type === 'Button').map((x) => x.props.label).join(' ')), band: text(flat(band(TABLE, { props: { bodyColumns: 160 } }, null))) };
+}
+/** Every screen of the pane as text, titles hidden, from the given answers. */
+function screens(m) {
+  const view = { id: 'cg-companion', kind: 'companion', open: true, placed: true }, out = {};
+  Object.assign(S, { generation: 'g', snapshot: m.snapshot, problem: null, notice: null, pending: null, select: m.select, options: { prompt_band: true }, override: { privacy: true } });
+  S.views.set(view.id, view); S.reads.clear();
+  const act = new Proxy({}, { get: () => () => () => null });
+  for (const screen of ['task', 'tasks', 'updates', 'alert', 'evidence', 'changes', 'next_step', 'pr_status', 'plan_details', 'more', 'sources', 'appearance']) {
+    const local = Object.assign(freshLocal(MODULES.companion), { screen, alert: m.reads.attention.items[0] || null, taskDetails: 'ABC-1001' });
+    S.local.set(view.id, local);
+    viewReads(view).forEach((r) => { if (m.reads[r.operation]) S.reads.set(readKey(r), m.reads[r.operation]); });
+    const all = flat(pane(TABLE, { surface: 'terminal', props: { bodyColumns: m.columns } }, MODULES.companion, act));
+    out[screen] = tidy(all.filter((x) => typeof x === 'string').join(' ') + ' ' + all.filter((x) => x.type === 'Button').map((x) => x.props.label).join(' '));
+  }
+  out.band = flat(band(TABLE, { props: { bodyColumns: 160 } }, null)).filter((x) => typeof x === 'string').join(' ');
+  S.override = {}; S.reads.clear();
+  return out;
 }
 const DO = {
   async open(m) { if (shown) location.hash = m.hash; else { hash = m.hash; route.set((await import(app + 'lib/core.js')).parseRoute(m.hash)); shown = new El('div'); body.appendChild(shown); render(h(App), shown); } },
@@ -246,6 +264,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (m.rpc) { answer(m); continue; }
   (async () => {
     if (m.do === 'pane') return draw(m);
+    if (m.do === 'screens') return screens(m);
     if (m.do === 'home') return today.taskRows(m.attention);
     if (m.do === 'call') return web[m.name](...m.args);
     await DO[m.do](m);
@@ -1538,7 +1557,7 @@ class Closing(PageBase, States):
         rec = self.save(rec, earlier)
         self.task(rec["id"], "verify", "checks")
         seen = self.look('[data-section="checks"]')
-        self.assertIn("2 mandatory checks still need a result before this task can be closed, also when they were listed long ago.", seen["text"])
+        self.assertIn("2 checks still need a result before this task can be closed, also when they were listed long ago.", seen["text"])
         self.assertEqual(seen["text"].count("What to do: Record its result: a test or CI run, or your own acceptance observation."), 2)
         self.assertEqual(seen["text"].count("It is mandatory, so it can’t be set aside."), 2)
         seen = self.click("Record a result for the check: Ask the support team")
@@ -1751,3 +1770,297 @@ class CommandLine(States):
         planner = self.run_("planner")
         self.assertIn("Closed: 1 (collapsed", planner)
         self.assertIn("Known work closed · priority", self.run_("planner", "--group", "completed"))
+
+
+class Masked(PageBase, States):
+    """Privacy mode: a mark in every text a person, Jira or a tool can write, and a walk through every string of every answer."""
+    WORDS = ("title", "summary", "description", "comment", "criterion", "excluded", "assumed", "lineage", "gap", "plantext", "section", "step", "supporting",
+             "disposition", "risk", "reviewnote", "paused", "check", "optional", "aside", "saw", "limits", "config", "environment", "branch", "decision",
+             "rationale", "nopr", "reopen", "cancel", "archive", "commit", "command", "prtitle", "item", "alert", "reminder", "jobreason", "omitted", "assess")
+
+    @staticmethod
+    def mark(word):
+        return "ZQ%sQZ" % word.upper()
+
+    def everywhere(self):
+        """The ticket, its card and its history, each text with its own mark."""
+        m = self.mark
+        self.put(title=m("title"), title_source="jira", summary=m("summary"), branches=["feature/ABC-1001-" + m("branch")],
+                 commits={"c1": {"sha": "c1c1c1c1", "subject": m("commit"), "date": self.stamp(), "repo_name": "scratch"}},
+                 release=dict(MAPPING, reminders=[dict(MAPPING["reminders"][0], text=m("reminder"))]),
+                 git={"alerts": [{"kind": "gap", "repo": "scratch", "text": m("alert")}], "repos": {"scratch": {"branches": [], "prs": [
+                     {"number": 7, "state": "closed", "source": "feature/ABC-1001", "target": "main", "title": m("prtitle"), "head": HEAD1}]}}})
+        tk = self.tk()
+        tk["tests"]["t1"] = {"id": "t1", "at": self.stamp(), "day": "2026-11-08", "session": "sess-1", "command": "python " + m("command"), "status": "failed"}
+        tk["items"]["it-d"] = {"id": "it-d", "kind": "decision", "title": m("item"), "detail": m("item"), "date": "2026-11-08", "ref": "raw/2026-11-08/s.jsonl:1"}
+        common.write_json(store.ticket_path("ABC-1001"), tk)
+        common.write_json(common.hp("data", "jira", "ABC-1001.json"), {"instance": JIRA, "fetched_at": self.stamp(), "card": {
+            "key": "ABC-1001", "summary": m("title"), "status": "To Do", "description": m("description"),
+            "comments": [{"id": "1", "text": m("comment"), "at": "2026-11-01"}]}})
+
+    def body(self):
+        m = self.mark
+        return {"text": m("plantext"), **{k: m("section") for k in ("approach", "components", "database", "testing", "verification")}, "risks": "- " + m("risk"),
+                "assumptions": [m("assumed")], "dispositions": {"ac3": {"state": "deferred", "reason": m("disposition")}},
+                "steps": [{"id": "one", "text": m("step"), "criteria": ["ac1"]}, {"id": "help", "text": m("step"), "supporting": m("supporting"), "criteria": []},
+                          {"id": "two", "text": m("step"), "kind": "verification", "criteria": ["ac1"], "depends_on": ["one", "help"]}]}
+
+    def planned_(self):
+        m = self.mark
+        rows = [{"id": "ac1", "text": m("criterion")}, {"id": "ac2", "text": m("criterion"), "excluded": True, "rationale": m("excluded")},
+                {"id": "ac3", "text": m("criterion")}]
+        rec = companion.create("ABC-1001", self.repo, JIRA, rows[:1], "partial", [m("assumed")], {"gaps": [m("gap")]})
+        rec = execution.requirements(rec["id"], rec["revision"], rows, "partial", m("lineage"), [m("assumed")])
+        rec = companion.save_plan(rec["id"], rec["revision"], self.body())
+        rec = self.job(rec, "failed", reason=m("jobreason"), omitted=[m("omitted")], history=[{"state": "failed", "at": self.stamp(), "reason": m("jobreason")}])
+        rec = companionjobs.manual_assessment(rec["id"], rec["revision"], rec["selected_plan"], {"ac1": "Partial"}, m("assess"))
+        return companion.review(rec["id"], rec["revision"], m("reviewnote"))
+
+    def tasks(self):
+        """One task after another in the states whose answers hold the most texts."""
+        m = self.mark
+        self.everywhere()
+        rec = self.planned_()
+        yield "reviewed", rec["id"]
+        rec = self.save(rec, lambda r: r["overlays"].update(blocked={"reason": m("cancel"), "recovery": m("cancel"), "at": self.stamp(), "stage": r["stage"]}))
+        yield "blocked", rec["id"]
+        rec = self.save(rec, lambda r: r["overlays"].update(blocked=None))
+        rec = self.approve(rec)
+        self.advance(minutes=6)
+        yield "expired", rec["id"]
+        rec = companion.approve(rec["id"], rec["revision"], rec["selected_plan"], companion.resume(rec["id"])["context_digest"], True, "reviewed-copy")
+        rec = self.associate(rec)
+        rec = companion.checkpoint(rec["id"], rec["revision"], m("paused"))
+        rec = companion.observe_context(rec["id"], rec["revision"], {"head": HEAD1, "worktree": "clean", "branch": m("branch"), "config": m("config"),
+                                                                     "environment": m("environment")})
+        yield "working", rec["id"]
+        rec = companion.request_verification(rec["id"], rec["revision"], [m("check")], optional=[m("optional")])
+        yield "checks open", rec["id"]
+        checks = [c["id"] for c in companion.resume(rec["id"])["closure"]["checks"]]
+        rec = companion.record_evidence(rec["id"], rec["revision"], {"criteria": ["ac1", "ac3"], "checks": checks[:1], "coverage": "complete", "manual": {
+            "kind": "acceptance", "outcome": "passed", "text": m("saw"), "limits": m("limits"), "revision": HEAD1}})
+        rec = companion.record_evidence(rec["id"], rec["revision"], {"checks": checks[1:], "not_needed": m("aside")})
+        yield "provable", rec["id"]
+        rec = companion.complete(rec["id"], rec["revision"], m("decision"), m("nopr"), "known_work", m("rationale"))
+        yield "closed", rec["id"]
+        rec = companion.reopen(rec["id"], rec["revision"], "awaiting_verification", m("reopen"))
+        yield "reopened", rec["id"]
+        rec = companion.archive(rec["id"], rec["revision"], m("archive"))
+        yield "archived", rec["id"]
+
+    def leaks(self, value, path=""):
+        if isinstance(value, dict):
+            return [x for k, v in value.items() for x in self.leaks(k, path + ".key") + self.leaks(v, "%s.%s" % (path, k))]
+        if isinstance(value, (list, tuple)):
+            return [x for v in value for x in self.leaks(v, path + "[]")]
+        return ["%s: %s" % (path, w) for w in re.findall(r"ZQ([A-Z]+)QZ", value)] if isinstance(value, str) else []
+
+    def screens(self, wid, snap):
+        """Every screen of the pane with titles hidden, from the reads it makes (two of them can't ask for a masked answer)."""
+        detail, review = (self.read(op, workflow=wid, privacy=True) for op in ("detail", "review"))
+        reads = {"detail": detail, "review": review, "verification": self.read("verification", workflow=wid), "changes": self.read("changes", workflow=wid),
+                 "planner": self.read("planner", privacy=True), "attention": self.read("attention", privacy=True)}
+        return self.tell("screens", snapshot=snap, select={"ticket": "ABC-1001", "workflow": wid}, reads=reads, columns=80)
+
+    def test_no_answer_holds_a_word_somebody_wrote(self):
+        found, seen = [], set()
+        for name, wid in self.tasks():
+            for op in ("snapshot", "planner", "detail", "review", "verification", "changes", "jobs", "attention", "handoff"):
+                args = {} if op in ("planner", "attention") else {"workflow": wid}
+                if op == "handoff":
+                    self.assertEqual(self.read(op, **args)["state"], "unavailable", "a copy itself holds the approved text")
+                found += ["%s %s%s" % (name, op, x) for x in self.leaks(self.read(op, privacy=True, **args))]
+                seen |= {x.split(": ")[1] for x in self.leaks(self.read(op, **args))}
+            for argv in (("resume", wid), ("review", wid), ("verification", wid), ("changes", wid), ("handoff", wid), ("planner",)):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(cli.main(["companion", *argv, "--privacy"]), 0)
+                found += ["%s cli %s: %s" % (name, argv[0], x) for x in re.findall(r"ZQ([A-Z]+)QZ", out.getvalue())]
+            for screen, text in self.screens(wid, self.read("snapshot", workflow=wid, privacy=True)).items():
+                found += ["%s pane %s: %s" % (name, screen, x) for x in re.findall(r"ZQ([A-Z]+)QZ", text)]
+        self.assertEqual(sorted(set(found)), [])
+        # The marks are really in the answers without privacy: this test looks at what it claims to look at.
+        self.assertLessEqual({"TITLE", "CRITERION", "GAP", "STEP", "RISK", "REVIEWNOTE", "PAUSED", "CHECK", "OPTIONAL", "ASIDE", "SAW", "LIMITS", "CONFIG",
+                              "ENVIRONMENT", "BRANCH", "DECISION", "RATIONALE", "NOPR", "REOPEN", "CANCEL", "COMMIT", "COMMAND", "PRTITLE", "ITEM",
+                              "ALERT", "REMINDER", "JOBREASON", "OMITTED", "ASSESS", "EXCLUDED", "LINEAGE", "DISPOSITION", "ARCHIVE"}, seen)
+
+    def test_a_masked_closing_decision_keeps_only_what_is_listed(self):
+        """Whatever verificationstatus adds later is left out until somebody says it holds no words."""
+        from tests.test_a17_verification_scope import FIXTURES, decision
+
+        def grown(v):
+            if isinstance(v, dict):
+                return dict({k: grown(x) for k, x in v.items()}, added_later=self.mark("later"))
+            return [grown(x) for x in v] if isinstance(v, list) else v
+        for name in FIXTURES:
+            d = decision(name)
+            bare = views._quiet(grown(d))
+            self.assertNotIn("LATER", json.dumps(bare), name)
+            self.assertEqual((bare["digest"], bare["allowed"], bare["counts"], bare["label"], bare["needs"]),
+                             (d["digest"], d["allowed"], d["counts"], d["label"], d["needs"]), "the closing forms still work")
+            self.assertEqual([(c["id"], c["state"]) for c in bare["checks"]], [(c["id"], c["state"]) for c in d["checks"]])
+            self.assertEqual([b["code"] for b in bare["blockers"]], [b["code"] for b in d["blockers"]])
+            for words in ("Changed the page twice", "Searched for a word", "Chrome, two accounts", "Run the UAT checklist", "UAT reported a regression",
+                          "I checked what is listed", "Local training task", "waits for the importer", "Description cut"):
+                self.assertNotIn(words, json.dumps(bare), name)
+
+    # ---- the dashboard itself with companion.privacy on
+    def masked(self):
+        write_config(common.home(), dict(self.cfg, companion={"privacy": True}))
+
+    def test_the_page_shows_no_wording_and_says_so(self):
+        found = []
+        for name, wid in self.tasks():
+            self.masked()
+            for view in ("resume", "plan", "review", "verify", "handoff"):
+                seen = self.task(wid, view)
+                self.assertIn("Privacy mode: words that you, Jira or a tool wrote are hidden here.", seen["text"])
+                found += ["%s page %s: %s" % (name, view, x) for x in self.leaks([seen["text"], seen["title"], seen["controls"]])]
+            found += ["%s page list: %s" % (name, x) for x in self.leaks(self.open("#/companion?view=updates")["text"])]
+        self.assertEqual(sorted(set(found)), [])
+        self.assertEqual(self.posts, [], "looking at a task writes nothing")
+        self.task(wid, "handoff", "drafts")
+        self.assertIn(self.mark("title"), self.click("Show draft text")["text"], "a text somebody asks for is shown")
+
+    def test_an_approval_names_the_risks_it_hides(self):
+        wid = next(self.tasks())[1]
+        self.masked()
+        seen = self.task(wid, "review", "approval")
+        self.assertIn("1 risk recorded, hidden here (privacy mode). Read the saved version before you approve it.", seen["text"])
+        self.assertIn("view=plan&section=versions", self.click("Read it on Plan")["hash"])
+        self.assertIn(self.mark("plantext"), self.click("View version 1")["text"], "a text somebody asks for is shown")
+
+    def test_no_placeholder_is_ever_sent_back(self):
+        m = self.mark
+        states = self.tasks()
+        wid = next(w for name, w in states if name == "working")
+        self.masked()
+        seen = self.task(wid)
+        off = {c["name"]: c["off"] for c in seen["controls"]}
+        self.assertTrue(off["Pause task (capture keeps running)"] and off["Save checkpoint"], "either would replace a note nobody can see")
+        self.assertIn("Your saved note is hidden", seen["text"])
+        self.assertEqual(companion.get(wid)["summary"], m("paused"))
+        self.fill(cmp__pause="Stopped at the export")
+        self.click("Save checkpoint")
+        self.assertEqual((self.posts[-1]["summary"], companion.get(wid)["summary"]), ("Stopped at the export", "Stopped at the export"))
+        # What was recorded and is hidden is neither filled in nor sent; the form says it is missing.
+        seen = self.task(wid, "resume", "context")
+        self.assertIn("configuration hidden · environment hidden", seen["text"])
+        self.assertIn("Not enough for a proof", seen["text"])
+        self.assertEqual([c["value"] for c in seen["controls"] if c["id"] in ("cmp-oc-branch", "cmp-oc-config", "cmp-oc-environment")], ["", "", ""])
+        self.fill(cmp__oc__config="defaults", cmp__oc__environment="local")
+        self.click("Record current context")
+        self.assertEqual(self.posts[-1]["observation"], {"head": HEAD1, "worktree": "clean", "config": "defaults", "environment": "local"})
+        self.assertNotRegex(json.dumps(self.posts), "(?i)hidden|privacy mode")
+
+    def test_a_task_closes_on_the_masked_decision_too(self):
+        wid = next(w for name, w in self.tasks() if name == "provable")
+        self.masked()
+        self.task(wid, "verify", "closure")
+        self.fill(cmp__done__known_work="Closing what is known", cmp__rest="The rest is with another team", cmp__nopr__known_work="Local training task")
+        self.click("Close the known work")
+        rec = companion.get(wid)
+        self.assertEqual((rec["stage"], rec["completions"][-1]["closure"]["as"]), ("completed", "known_work"))
+        self.assertEqual(self.posts[-1]["digest"], rec["completions"][-1]["closure"]["digest"])
+        self.assertNotRegex(json.dumps(self.posts), "(?i)hidden|privacy mode")
+        # Reopening starts from an empty reason: the prepared one would hold the wording.
+        card = self.read("detail", workflow=wid)
+        self.assertEqual(card["closure"]["closed"]["reopen"], None)
+
+    def test_a_refusal_never_quotes_the_plan(self):
+        """A plan with something that looks like a secret: the refusal quotes a masked line, which stays out in privacy mode."""
+        rec = self.planned()
+        rec = self.save(rec, lambda r: r["plans"][r["selected_plan"]].update(text="ZQPLANTEXTQZ password = hunter2hunter2 ZQSTEPQZ"))
+        full, bare = (self.read("review", workflow=rec["id"], privacy=p) for p in (False, True))
+        self.assertEqual([x["execute"]["text"]["code"] for x in (full, bare)], ["sensitive_content"] * 2)
+        self.assertNotEqual(self.leaks(full["execute"]["text"]), [], "without privacy the line is named, masked")
+        self.assertEqual(self.leaks(bare), [])
+        self.assertEqual(bare["execute"]["text"]["reason"], "the approved text can't be handed over as it is (sensitive content)")
+
+
+class Bounded(PageBase, States):
+    """An answer has a size limit. Every surface that shows a list says how much of it is missing."""
+    CUT = {"criteria": 11, "checks": 12, "blockers": 13, "limits": 14, "gaps": 15, "left_out": 16, "closed_limits": 17, "contradicted": 18}
+
+    def everywhere(self, wid):
+        """What the Evidence tab, the command line and the pane's Evidence screen say about closing this task."""
+        self.task(wid, "verify")
+        self.click("Refresh saved data")
+        self.open_all()
+        page = self.look()["text"]
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(cli.main(["companion", "verification", wid]), 0)
+        reads = {op: self.read(op, workflow=wid) for op in ("detail", "review", "verification", "changes")}
+        reads.update(planner=self.read("planner"), attention=self.read("attention"))
+        screens = self.tell("screens", snapshot=self.read("snapshot", workflow=wid), select={"ticket": "ABC-1001", "workflow": wid}, reads=reads, columns=80)
+        return page, out.getvalue(), screens["evidence"]
+
+    def open_all(self):
+        for name in ("Left out on purpose", "Record a result (your own check or a captured run)"):
+            for c in self.look()["controls"]:
+                if c["tag"] == "summary" and c["name"].startswith(name):
+                    self.click(c["name"])
+
+    def test_each_cut_list_is_counted_on_each_surface(self):
+        real = verificationstatus.trim
+
+        def cut(found, **limits):
+            return dict(real(found, **limits), more=dict(self.CUT))
+        rec = companion.create("ABC-1001", self.repo, JIRA, [{"id": "ac1", "text": "Expected behavior 1"},
+                                                             {"id": "ac2", "text": "Not here", "excluded": True, "rationale": "Another ticket"}],
+                               "partial", [], {"gaps": ["The description was cut"]})
+        rec = companion.save_plan(rec["id"], rec["revision"], plan_body([{"id": "one", "text": "Step one", "criteria": ["ac1"]}]))
+        rec = self.associate(self.approve(companion.review(rec["id"], rec["revision"], "Reviewed")))
+        rec = self.observe(rec)
+        rec = companion.request_verification(rec["id"], rec["revision"], ["Run the UAT checklist"])
+        with mock.patch.object(views.verificationstatus, "trim", cut):
+            page, text, pane = self.everywhere(rec["id"])
+            for said in ("What proves 11 more criteria is not shown beside them", "12 more listed checks not shown here: the answer has a size limit. The open ones come first",
+                         "13 more things that stop it not shown here", "14 more things unconfirmed not shown here", "15 more gaps in the requirements not shown here",
+                         "16 more entries not shown here", "Left out on purpose (17)"):
+                self.assertIn(said, page)
+            for said in ("12 more listed checks: see", "more things stop it: see", "14 more things unconfirmed: see", "15 more gaps in the requirements: see",
+                         "16 more left out on purpose: see", "Left out on purpose, criterion excluded from the requirements: ac2 (Another ticket)",
+                         "Requirements: The description was cut"):
+                self.assertIn(said, text)
+            self.assertRegex(pane, r"1[4-9] more limits in the browser")
+            self.assertIn("Left out on purpose: criterion excluded from the requirements (ac2). 16 more entries in the browser.", pane)
+        checks = [c["id"] for c in companion.resume(rec["id"])["closure"]["checks"]]
+        rec = companion.record_evidence(rec["id"], rec["revision"], {"criteria": ["ac1"], "checks": checks, "coverage": "complete", "manual": {
+            "kind": "acceptance", "outcome": "passed", "text": "Changed the page twice", "limits": "Chrome only", "revision": HEAD1}})
+        rec = companion.complete(rec["id"], rec["revision"], "Done", "Local training task", "known_work", "The rest waits")
+        with mock.patch.object(views.verificationstatus, "trim", cut):
+            page, text, pane = self.everywhere(rec["id"])
+            for said in ("17 more things unconfirmed not shown here", "18 more results that came in since not shown here", "16 more entries not shown here"):
+                self.assertIn(said, page)
+            for said in ("17 more things unconfirmed: see", "18 more came in since: see", "16 more left out on purpose: see"):
+                self.assertIn(said, text)
+            self.assertIn("18 more results came in since; see them in the browser.", pane)
+            self.assertRegex(pane, r"1[7-9] more limits in the browser")
+
+    def test_a_task_with_a_long_list_of_everything(self):
+        """120 criteria, 40 of them left out for a reason, and the longest list of checks: nothing is missing without a word."""
+        rows = [{"id": "ac%d" % i, "text": "Expected behavior %d" % i} for i in range(1, 121)]
+        rows = [dict(r, excluded=True, rationale="Goes with another ticket " * 20) if i >= 80 else r for i, r in enumerate(rows)]
+        rec = companion.create("ABC-1001", self.repo, JIRA, rows, "partial")
+        steps = [{"id": "s%d" % n, "text": "Step %d" % n, "criteria": ["ac%d" % i for i in range(n * 10 + 1, n * 10 + 11)]} for n in range(8)]
+        rec = companion.save_plan(rec["id"], rec["revision"], plan_body(steps))
+        rec = self.associate(self.approve(companion.review(rec["id"], rec["revision"], "Reviewed")))
+        rec = self.observe(rec)
+        rec = companion.request_verification(rec["id"], rec["revision"], ["Check %d %s" % (i, "x" * 400) for i in range(50)])
+        found = companion.resume(rec["id"])["closure"]
+        got = self.read("verification", workflow=rec["id"])
+        self.assertEqual(len(found["checks"]), 50)
+        cut = got["closure"]["more"]
+        self.assertEqual(len(got["closure"]["checks"]) + cut["checks"], 50)
+        self.assertEqual(got["closure"]["counts"]["open_checks"], 50)
+        page, text, pane = self.everywhere(rec["id"])
+        self.assertIn("50 checks still need a result before this task can be closed", page)
+        self.assertIn("%d more listed checks not shown here" % cut["checks"], page)
+        self.assertIn("%d more criteria can be ticked here after More criteria" % (got["total"] - len(got["rows"])), page)
+        self.assertIn("and 20 more", page, "one entry stands for all left-out criteria")
+        self.assertIn("%d more listed checks: see" % cut["checks"], text)
+        self.assertIn("and 20 more", text)
+        self.assertIn("50 checks open", pane)
+        self.assertLessEqual(len(json.dumps(got, ensure_ascii=False).encode()), views.MAX_BYTES)

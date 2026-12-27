@@ -58,6 +58,31 @@ RECOVERY_HINT = {"ok": "", "stale": "Open Health to see why the background run i
                  "failing": "Run /cg:check or open Health; earlier results are kept",
                  "never": "Waits for the next background run", "off": "Turn it on in Setup"}
 HIDDEN = "Title hidden (privacy mode)"
+VEILED = "Hidden (privacy mode)"
+# Privacy mode, by answer: the texts a person, Jira or a tool wrote, each replaced whole. What stays are IDs, states, codes, counts,
+# times and this program's own words. The next step is worked out from facts without wording (task_facts), and of a closing decision
+# only what _quiet names is kept. tests/test_a18_next_action.Masked walks through every string of every answer.
+WRITTEN = {
+    "snapshot": ("workflow_context.summary", "items[].blockers[]", "items[].branches[]", "attention_summary.items[].text"),
+    "planner": ("items[].blockers[]", "items[].branches[]"),
+    "attention": ("items[].text",),
+    "changes": ("items[].label",),
+    "jobs": tuple("%s[].%s" % (rows, text) for rows in ("jobs", "active") for text in ("reason", "omitted[]", "history[].reason")),
+    "verification": ("rows[].text", "runs[].label"),
+    "detail": ("baseline.criteria[].text", "baseline.gaps[]", "decisions[].text", "prs[].label", "ci[].text", "changes.items[].label",
+               "verification.rows[].text", "delivery.reminders[].text", "jobs.active[].reason", "jobs.active[].omitted[]",
+               "jobs.active[].history[].reason"),
+    "review": ("criteria[].text", "execute.risks[]", "execute.target.location", "assessment.note", "evaluation.note", "drafts[].reason",
+               "candidates[].diff.text", "candidates[].changes.summary", "choices[].modes.claude.advice") + tuple(
+        "candidates[].changes.%s[]" % k for k in ("checks_added", "checks_removed", "tests_added", "tests_removed", "risks_added",
+                                                  "gaps_closed", "gaps_new", "gaps_unchanged")),
+}
+# Recovery rows whose sentences are this program's own (companionevidence.recovery); the others may quote a branch or a note.
+_OWN_RECOVERY = {"repository_missing", "location_moved", "different_repository", "detached_head", "dirty_worktree",
+                 "requirements_unavailable", "requirements_changed"}
+# Why a handoff can't be used, in words without content (handoffpacket). `sensitive_content` quotes a masked line of the plan.
+_OWN_REFUSAL = {"expired", "profile_changed", "plan_changed", "baseline_changed", "context_changed", "repository_unavailable", "no_approval",
+                "review_required", "too_large", "legacy_approval", "packet_changed", "missing_content", "plan_blocked"}
 _WID = re.compile(r"^w_[a-f0-9]{64}$")
 _PID = re.compile(r"^p_[a-f0-9]{64}$")
 _KEY = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
@@ -185,8 +210,39 @@ def _envelope(operation, cfg, privacy=False):
             "generated_at": _utc(moment), "generated_local": local, "day": day, "day_bounds": bounds, "timezone": safe(tz, 60), "privacy": bool(privacy)}
 
 
+def _veil(at, names):
+    """Replace every text at the end of a path ("rows[].text"); what isn't there is left alone."""
+    key, many = (names[0][:-2], True) if names[0].endswith("[]") else (names[0], False)
+    found = at.get(key) if isinstance(at, dict) else None
+    if not found:
+        return
+    if len(names) == 1:
+        at[key] = [VEILED] * len(found) if many else VEILED
+    else:
+        for row in found if many else [found]:
+            _veil(row, names[1:])
+
+
+def _told(rows, privacy):
+    """Recovery rows as an answer may say them: in privacy mode the state of a row that can quote somebody, without its text."""
+    if not privacy:
+        return [dict(r) for r in rows]
+    return [dict(r) if r["state"] in _OWN_RECOVERY else
+            dict(r, reason="Recorded as %s." % r["state"].replace("_", " "), action="Open the task to see it.") for r in rows]
+
+
+def _why_not(code, text, privacy):
+    """Why a handoff can't be used, for this answer."""
+    if not text or not privacy or code in _OWN_REFUSAL or str(code or "").startswith("handoff_"):
+        return safe(text, 600) if text else text
+    return "the approved text can't be handed over as it is (%s)" % str(code or "unknown").replace("_", " ")
+
+
 def _finish(out, shrink=()):
     """Bound the envelope, then recheck the profile generation: a concurrent profile edit publishes nothing."""
+    if out.get("privacy"):
+        for path in WRITTEN.get(out.get("operation"), ()):
+            _veil(out, path.split("."))
     for step in shrink:
         if _size(out) <= MAX_BYTES:
             break
@@ -476,7 +532,7 @@ def _shown_cards(cards, data, idx, privacy):
     owners, out = data.owners(), []
     for c in cards:
         key, recs = c["ticket"], [r for r in idx.get(c["ticket"]) or [] if not r.get("archived")]
-        facts = _listed(recs[0], data, owners, _source(key)) if len(recs) == 1 else None
+        facts = _listed(recs[0], data, owners, _source(key), privacy) if len(recs) == 1 else None
         out.append(_card_view(c, privacy, nextaction.card(facts, len(recs)), facts))
     return out
 
@@ -494,6 +550,12 @@ def _step_link(key, wid, step):
     return step["href"]
 
 
+def _reason_listed(card, privacy, limit=300):
+    """Why a card stands where it does. A blocker is the only part of it somebody may have written."""
+    why = card["why"]
+    return scrub(why.replace(card["blockers"][0], VEILED) if privacy and card["blockers"] else why, limit)
+
+
 def _card_view(card, privacy, step=None, facts=None):
     """`step`: the card's next step (nextaction.card), which the list's own button names too; `facts`: what it was decided from."""
     out = {k: copy.deepcopy(card[k])  # the reader owns its answer; the card may be shared with other readers
@@ -502,7 +564,7 @@ def _card_view(card, privacy, step=None, facts=None):
                      "reconstruction")}
     out.update(id="card:" + card["ticket"], source={"type": "ticket record + cached Jira card",
                                                      "ref": "tickets:" + card["ticket"]},
-               title=HIDDEN if privacy else card["title"], why=scrub(card["why"], 300),
+               title=HIDDEN if privacy else card["title"], why=_reason_listed(card, privacy),
                group_label=GROUP_LABELS.get(card["group"], card["group"]),
                attempts=[dict(a) for a in card["attempts"]][:10],
                coverage={"jira": "partial" if card["freshness"]["state"] == "cached" else "unavailable",
@@ -700,7 +762,7 @@ def attention(args):
     tasks, steps = {r["id"]: r for recs in idx.values() for r in recs}, {}
     for wid in {(i.get("task") or {}).get("workflow") for i in page} & set(tasks):  # several facts, one task: one next step
         r = tasks[wid]
-        step = nextaction.card(_listed(r, data, data.owners(), _source(r["binding"]["ticket"])))
+        step = nextaction.card(_listed(r, data, data.owners(), _source(r["binding"]["ticket"]), out["privacy"]))
         steps[wid] = dict(step, link=_step_link(r["binding"]["ticket"], wid, step))
     own = lambda i: steps.get((i.get("task") or {}).get("workflow"))  # noqa: E731
     out.update(status=status, ticket=key, active_total=len(active), quiet_total=len(quiet), total=len(pool),
@@ -828,7 +890,7 @@ def _missing(ctx):
     return [word for k, word in verificationstatus.PARTS.items() if k not in ("repo_id", "location") and model._unknown(ctx.get(k))]
 
 
-def _plan_job(rec):
+def _plan_job(rec, privacy=False):
     """The last plan job while it matters to the next step: it runs, nobody knows how it ended and nothing was decided
     since, or it ended without a plan. Only that job's file is read, and nothing is reconciled."""
     from . import companionjobs as jobs
@@ -854,7 +916,8 @@ def _plan_job(rec):
             return None
     limit = job.get("reservation_expires" if state == "queued" else "deadline_epoch")
     return {"id": refs[-1][1], "kind": ref["kind"], "state": state, "since": job.get("created_at") or ref.get("at"),
-            "updated": job.get("updated_at"), "reserved": job.get("reservation_usd"), "reason": safe(job.get("reason"), 200),
+            "updated": job.get("updated_at"), "reserved": job.get("reservation_usd"),
+            "reason": "" if privacy else safe(job.get("reason"), 200),
             "silent": state in jobs.ACTIVE and limit is not None and jobs.clock() > float(limit)}
 
 
@@ -869,21 +932,22 @@ def _steps_left(rec, res, privacy):
             "text": "" if privacy else scrub(said, 140)}
 
 
-def _release(row):
+def _release(row, privacy=False):
     """The open question which branch a ticket's work has to reach, or None. Acknowledging it does not settle it."""
     if not row or not _yours(row):
         return None
     asked = [r for r in row.get("reminders") or [] if REMINDER_LABEL.get(r["kind"]) == RELEASE_QUESTION]
-    return scrub(asked[0]["text"], 240) or RELEASE_QUESTION if asked else None
+    plain = "The release plan of this ticket has an open question."
+    return (plain if privacy else scrub(asked[0]["text"], 240) or plain) if asked else None
 
 
-def _handoff(rec, res):
+def _handoff(rec, res, privacy=False):
     """The state of the last approval, with until when it holds and whether it continues started work."""
     intent, h = companion.latest_intent(rec), res.get("handoff") or {}
     if rec["stage"] not in nextaction.HANDED or not intent:
         return None
-    return dict({k: h.get(k) for k in ("attempt", "dispatch", "copied", "problem", "code")}, until=intent.get("expires_at"),
-                continuation=intent.get("resume_stage"))
+    return dict({k: h.get(k) for k in ("attempt", "dispatch", "copied", "code")}, problem=_why_not(h.get("code"), h.get("problem"), privacy),
+                until=intent.get("expires_at"), continuation=intent.get("resume_stage"))
 
 
 def _closure(found, rec, privacy=False, **limits):
@@ -898,15 +962,29 @@ def _closure(found, rec, privacy=False, **limits):
 
 
 def _quiet(found):
-    """A closure without the wording of checks, results and requirements (privacy mode): codes and IDs only."""
-    bare = lambda rows: [dict(r, detail="", repair="", text=str(r.get("code") or "").replace("_", " ") + (  # noqa: E731
-        ": " + str(r["ref"]) if r.get("ref") else "")) for r in rows or []]
-    closed = found.get("closed")
-    return dict(found, blockers=bare(found["blockers"]), limits=bare(found["limits"]),
-                criteria=[dict(r, reason="", proof=None, was=None) for r in found["criteria"]],
-                checks=[dict(r, text="", reason="", proof=None, was=None) for r in found["checks"]],
-                closed=dict(closed, limits=bare(closed["limits"]), contradicted=bare(closed["contradicted"]), decision="", rationale="",
-                            reopen=None) if closed else None)
+    """A closing decision without any wording (privacy mode): codes, IDs, states, counts, times and the labels made of them. It is
+    built from what is named here, so a field added to the decision later stays out until somebody adds it."""
+    keep = lambda row, *names: {k: row[k] for k in names if k in row}  # noqa: E731
+    say = lambda r: dict(keep(r, "code", "ref", "refs", "stops", "contradicts"), detail="", repair="",  # noqa: E731
+                         text=str(r.get("code") or "").replace("_", " ") + (": " + str(r["ref"]) if r.get("ref") else ""))
+    counts = lambda c: keep(c, "applicable", "verified", "excluded", "failing", "stale", "partial", "unverified", "checks", "open_checks")  # noqa: E731
+    prs = lambda p: keep(p, "state", "merged", "open", "other", "reason_needed")  # noqa: E731
+    scope, done, again = found["scope"], found.get("closed"), found.get("reopened")
+    out = keep(found, "v", "baseline", "revision", "digest", "label")
+    out.update(allowed=keep(found["allowed"], *verificationstatus.CLOSURES), needs=keep(found["needs"], *verificationstatus.CLOSURES),
+               counts=counts(found["counts"]), pr=prs(found["pr"]), blockers=[say(r) for r in found["blockers"]],
+               limits=[say(r) for r in found["limits"]],
+               scope=dict(keep(scope, "state", "confirmed", "label"), gaps=[VEILED] * len(scope["gaps"]),
+                          left_out=[dict(keep(r, "code", "what", "ids"), reason="") for r in scope["left_out"]]),
+               criteria=[dict(keep(r, "id", "state", "evidence"), reason="", proof=None, was=None) for r in found["criteria"]],
+               checks=[dict(keep(r, "id", "optional", "state", "at", "evidence"), text="Check %s (text hidden)" % r["id"][:10], reason="", by=None,
+                            proof=None, was=None) for r in found["checks"]],
+               reopened=dict(keep(again, "at", "to", "closed_as", "reviewed"), reason=VEILED) if again else None, closed=None)
+    if done:
+        out["closed"] = dict(keep(done, "as", "at", "label", "scope"), counts=counts(done.get("counts") or {}), decision=VEILED, rationale="",
+                             pr=keep(done.get("pr") or {}, "merged"), limits=[say(r) for r in done["limits"]],
+                             contradicted=[say(r) for r in done["contradicted"]], reopen=None)
+    return out
 
 
 def task_facts(rec, res, data, privacy=False, quality=None):
@@ -921,15 +999,15 @@ def task_facts(rec, res, data, privacy=False, quality=None):
             "archived": (not privacy and safe(gone.get("reason"), 160) or True) if gone else None,
             "revision": rec["revision"], "saved_at": rec.get("updated_at"), "behind": res["delta"]["unprocessed_total"],
             "recovery": [{"state": r["state"], "reason": safe(r["reason"], 300), "action": safe(r["action"], 300),
-                          "blocking": r["blocking"]} for r in res["recovery"]],
-            "owners": owners, "handoff": _handoff(rec, res), "attempt": _standing(rec, bool(owners)) if open_ else None,
-            "job": _plan_job(rec), "release": _release(data.row(rec["binding"]["ticket"])),
-            "unread": 0 if res["delta"]["first_use"] else res["unread_total"], "plan": nextaction.plan_state(rec, quality),
+                          "blocking": r["blocking"]} for r in _told(res["recovery"], privacy)],
+            "owners": owners, "handoff": _handoff(rec, res, privacy), "attempt": _standing(rec, bool(owners)) if open_ else None,
+            "job": _plan_job(rec, privacy), "release": _release(data.row(rec["binding"]["ticket"]), privacy),
+            "unread": 0 if res["delta"]["first_use"] else res["unread_total"], "plan": nextaction.plan_state(rec, quality, bare=privacy),
             "child": nextaction.child_state(rec), "steps": _steps_left(rec, res, privacy),
             "closure": _quiet(closure) if privacy and closure else closure}
 
 
-def _listed(slim, data, owners, source):
+def _listed(slim, data, owners, source, privacy=False):
     """task_facts for one row of a list, from its summary and what this answer read anyway: the same rules over the few
     fields the summary keeps (`next`, nextaction.saved). A summary without them gives `coarse` facts. `source`: the ticket's
     cached Jira card. No checkpoint is opened; a job file and the captured sessions only where the step depends on them."""
@@ -937,15 +1015,15 @@ def _listed(slim, data, owners, source):
     held = [o for o in owners.get(common.norm_path(slim["binding"]["location"]), []) if o["workflow"] != slim["id"]]
     out = {"ticket": key, "workflow": slim["id"], "stage": stage, "resume_stage": slim.get("resume_stage"), "archived": None,
            "revision": slim["revision"], "saved_at": slim.get("updated_at"), "behind": 0, "owners": held,
-           "release": _release(data.row(key)), "recovery": [], "handoff": None, "attempt": None, "job": None, "unread": 0,
+           "release": _release(data.row(key), privacy), "recovery": [], "handoff": None, "attempt": None, "job": None, "unread": 0,
            "plan": {"saved": bool(slim.get("selected_plan")), "current": True}, "steps": {"remaining": [""]},
            "closure": None, "closed": slim.get("closed")}
     if not isinstance(more, dict) or more.get("v") != nextaction.V:
         busy = [k for k, j in (slim.get("jobs") or {}).items() if isinstance(j, dict) and j.get("status") in nextaction.JOB_OPEN]
         unsure = (slim.get("overlays") or {}).get("execution_status_unknown") and stage in nextaction.HANDED
-        return dict(out, coarse=True, recovery=[
+        return dict(out, coarse=True, recovery=_told([
             {"state": k, "reason": o.get("reason"), "action": o.get("recovery"), "blocking": True}
-            for k, o in (slim.get("overlays") or {}).items() if isinstance(o, dict) and k in ("blocked", "stale")],
+            for k, o in (slim.get("overlays") or {}).items() if isinstance(o, dict) and k in ("blocked", "stale")], privacy),
                     job={"id": busy[-1], "state": "running", "kind": None} if busy else None,
                     handoff={"dispatch": "unknown"} if unsure else None)
     from . import companionevidence as evidence
@@ -961,8 +1039,8 @@ def _listed(slim, data, owners, source):
                           "continuation": intent.get("resume_stage")}
         if state in model.OPEN_DISPATCH:
             out["attempt"] = _standing(rec, bool(held))
-    return dict(out, recovery=evidence.recovery(rec, ctx, data.records.get(key) or {}, {}, bool(source.get("card"))),
-                job=_plan_job(rec), unread=more["unread"], plan=more["plan"], steps=more["steps"], child=more["child"])
+    return dict(out, recovery=_told(evidence.recovery(rec, ctx, data.records.get(key) or {}, {}, bool(source.get("card"))), privacy),
+                job=_plan_job(rec, privacy), unread=more["unread"], plan=more["plan"], steps=more["steps"], child=more["child"])
 
 
 def _words(rec, res, handoff):
@@ -1015,7 +1093,7 @@ def _short_closure(found, rec, privacy):
                              for x in (done.get("contradicted") or [])[:3]]}
 
 
-def suggestion(sel, cards, idx):
+def suggestion(sel, cards, idx, privacy=False):
     """Without a selection: one labelled suggestion from authorized durable work (an evidenced execution owner, else
     the top unfinished saved workflow or recorded activity). Never a selection: Use selects it, for viewing only."""
     if sel.get("state") == "evidenced":
@@ -1031,11 +1109,11 @@ def suggestion(sel, cards, idx):
         if c["group"] == "completed" or not (c.get("workflow") or c.get("attempts") or c["stage"] == "legacy"):
             continue
         r = next((r for r in idx.get(c["ticket"]) or [] if r["id"] == c.get("workflow")), None)
-        return {"ticket": c["ticket"], "workflow": c.get("workflow"), "basis": scrub(c["why"], 200),
+        return {"ticket": c["ticket"], "workflow": c.get("workflow"), "basis": _reason_listed(c, privacy, 200),
                 "source": "planner", "legacy": c["stage"] == "legacy", "attempts": len(c.get("attempts") or []),
                 "stage": c["stage"], "stage_label": STAGE_LABEL.get(c["stage"], c["stage"].replace("_", " ")),
                 "repository": _repo(r["binding"]["location"]) if r else None,
-                "saved_at": r.get("updated_at") if r else None, "why": c["why"]}
+                "saved_at": r.get("updated_at") if r else None, "why": _reason_listed(c, privacy)}
     return None
 
 
@@ -1096,7 +1174,7 @@ def snapshot(args=None):
                         "facts": said[:3], "jira_status": safe(row.get("jira_status"), 60) or "Unavailable",
                         "links": {"ticket": "#/tickets/" + sel["ticket"], "delivery": delivery_link(sel["ticket"]),
                                   "companion": "#/companion?w=%s" % (sel.get("workflow") or "")}}
-    out["suggestion"] = suggestion(sel, cards, idx)
+    out["suggestion"] = suggestion(sel, cards, idx, privacy)
     if not rows:
         out.update(state="empty", empty="No recorded work yet. Work in a repository in your scope with Claude Code; "
                                         "captured tickets, plans and evidence appear here.")
@@ -1309,14 +1387,16 @@ def detail(wid, args=None):
                  "first_use": res["delta"]["first_use"], "watermark": res["delta"]["watermark"],
                  "unprocessed_total": res["delta"]["unprocessed_total"],
                  "label": "No previous checkpoint" if res["delta"]["first_use"] and not res["delta"]["total"] else None},
-        context={"head": ctx.get("head"), "branch": safe(ctx.get("branch"), 200) or None, "worktree": ctx.get("worktree"),
-                 "config": safe(ctx.get("config"), 200) or None, "environment": safe(ctx.get("environment"), 200) or None,
-                 "missing": _missing(ctx), "last_commit": _last_commit(tk, rec["binding"]["location"]),
+        context={"head": ctx.get("head"), "worktree": ctx.get("worktree"),
+                 # Hidden values are left out, never replaced: the context form starts from them and sends what it shows.
+                 **{k: None if out["privacy"] else safe(ctx.get(k), 200) or None for k in ("branch", "config", "environment")},
+                 "hidden": [k for k in ("branch", "config", "environment") if out["privacy"] and ctx.get(k)],
+                 "missing": _missing(ctx), "last_commit": None if out["privacy"] else _last_commit(tk, rec["binding"]["location"]),
                  "observation": ctx.get("observation"), "observed_at": ctx.get("observed_at"),
                  "repository_available": ctx.get("repository_available"), "coverage": ctx.get("coverage"),
                  "reason": safe(ctx.get("reason"), 200), "changed": res["changes"][:10]},
-        recovery=[dict(r, label=RECOVERY_LABEL.get(r["state"], "Review")) for r in res["recovery"]][:10],
-        handoff=res["handoff"], ownership=res.get("ownership"), switch=res["switch"],
+        recovery=[dict(r, label=RECOVERY_LABEL.get(r["state"], "Review")) for r in _told(res["recovery"], out["privacy"])][:10],
+        handoff=dict(res["handoff"], problem=_why_not(res["handoff"].get("code"), res["handoff"].get("problem"), out["privacy"])), ownership=res.get("ownership"), switch=res["switch"],
         prs=[{k: (safe(v, 200) if isinstance(v, str) else v) for k, v in p.items()} for p in res["prs"]][:10],
         ci=[{k: (safe(v, 200) if isinstance(v, str) else v) for k, v in c.items()} for c in res.get("ci") or []][:10],
         plan_versions=[{"id": p, "source": rec["plans"][p]["source"], "parent": rec["plans"][p]["parent"],
@@ -1338,9 +1418,10 @@ def detail(wid, args=None):
               or "Unavailable", "coverage": baseline["completeness"]},
         decisions=[{"text": safe(d.get("text"), 300), "source": d.get("source"), "at": d.get("at"),
                     "kind": d.get("kind")} for d in rec["decisions"][-5:]],
-        knowledge=companiondrafts.decisions(rec, tk, companion.observation(rec).get("environment")),
-        impact=companionimpact.suggestions(rec, tk, cfg),
-        summary=safe(rec.get("summary"), 1000),
+        knowledge=_bare_lists(companiondrafts.decisions(rec, tk, companion.observation(rec).get("environment")), out["privacy"]),
+        impact=_bare_lists(companionimpact.suggestions(rec, tk, cfg), out["privacy"], keep=("limits",)),
+        # Left out, not replaced: Pause and Save checkpoint start from it and would save what they are given.
+        summary=None if out["privacy"] else safe(rec.get("summary"), 1000), summary_hidden=bool(out["privacy"] and rec.get("summary")),
         sessions=companionexecution.observed_sessions(rec) if rec["stage"] in {"approved", "execution_ready"} else [],
         jobs={"active": [_job(j) for j in active][:3], "total": len(jobs)},
         delivery={"release": safe((rel.get("v") and brief_release(rel)) or "", 200) or None,
@@ -1349,7 +1430,7 @@ def detail(wid, args=None):
                                 if isinstance(r, dict)],
                   "guidance": "Open the ticket's delivery details for repository-specific base, PR target, QA and UAT"},
         rollup=_rollup(data, key),
-        overlays={k: v for k, v in rec["overlays"].items() if v},
+        overlays={k: dict(v, reason=VEILED, recovery=VEILED) if out["privacy"] else v for k, v in rec["overlays"].items() if v},
         database_context=database_context(cfg, args),
         links={"ticket": "#/tickets/" + key, "delivery": delivery_link(key), "database": "#/db"})
     if out["rollup"]:
@@ -1368,6 +1449,11 @@ def detail(wid, args=None):
                          lambda o: o["knowledge"].update(current=o["knowledge"]["current"][:2],
                                                          history=o["knowledge"]["history"][:2],
                                                          rejected=o["knowledge"]["rejected"][:2])))
+
+
+def _bare_lists(view, privacy, keep=()):
+    """A view of recorded knowledge; in privacy mode its counts and its own words, without the items it lists."""
+    return {k: [] if isinstance(v, list) and k not in keep else v for k, v in view.items()} if privacy else view
 
 
 def brief_release(rel):
@@ -1414,7 +1500,7 @@ def review(args):
     wid = rec["id"]
     current = companion.context(rec)
     tk, rows = evidence.current_sources(rec)
-    recovery = evidence.recovery(rec, current, tk, rows, bool(brief.jira_card(rec["binding"]["ticket"])))
+    recovery = _told(evidence.recovery(rec, current, tk, rows, bool(brief.jira_card(rec["binding"]["ticket"]))), out["privacy"])
     sel = rec["selected_plan"]
     plan = rec["plans"].get(sel) if sel else None
     base = rec["baselines"][rec["baseline"]]
@@ -1427,7 +1513,7 @@ def review(args):
         "state": "unavailable", "label": "Evaluation unavailable", "reason": reason, "origin": jev.ORIGINS["jev"],
         "percent": None, "requested": False}
     gaps = planning.gap_review(base, plan, usable)["open"] if plan else []
-    quality = _quality(rec, plan, out["profile_generation"]) if plan else None
+    quality = _quality(rec, plan, out["profile_generation"], out["privacy"]) if plan else None
     compare = None
     if plan and plan.get("parent"):
         old = companionjobs.latest_evaluation(rec, plan["parent"])
@@ -1464,7 +1550,7 @@ def review(args):
         exec_reason = "Repository unavailable; resolve its location first"
     elif blocking:
         exec_reason = "Resolve first: " + safe(blocking[0]["reason"], 200)
-    covers = _covered(rec, sel) if plan and rec["stage"] not in model.ACTIVE | {"paused", "completed"} else None
+    covers = _covered(rec, sel, out["privacy"]) if plan and rec["stage"] not in model.ACTIVE | {"paused", "completed"} else None
     if covers and not exec_reason and covers["state"] != "complete":
         exec_reason = covers["reason"]
     execute = {"action": "Execute Plan", "available": not exec_reason, "reason": exec_reason}
@@ -1490,7 +1576,7 @@ def review(args):
                selected_plan=sel, approved_plan=rec["approved_plan"] or None,
                versions=[{"id": p, "source": rec["plans"][p]["source"], "parent": rec["plans"][p]["parent"],
                           "selected": p == sel, "number": i + 1} for i, p in enumerate(companion.plan_order(rec))][-10:],
-               gemini=geminireview.view(rec, geminireview.PLAN, cfg),
+               gemini=_gemini(geminireview.view(rec, geminireview.PLAN, cfg), out["privacy"]),
                evaluation=evaluation, assessment=_evaluation_view(dev_rows[-1]) if dev_rows else None,
                assessment_label="Developer assessment (yours; never a Jev score)",
                comparison=compare, gaps=gaps[:50], quality=quality, choices=[improve, execute],
@@ -1518,12 +1604,12 @@ def review(args):
                          lambda o: o["evaluation"].update(answers=o["evaluation"].get("answers", [])[:10])))
 
 
-def _quality(rec, plan, generation):
+def _quality(rec, plan, generation, privacy=False):
     """planquality.report of the selected version, for display: what blocks its approval first, then what it leaves open,
     then the parts it falls into when it is larger than one session. Each part names the read that opens it as a draft."""
     from . import planquality
     q = planquality.report(plan, rec["baselines"][rec["baseline"]], plans=rec["plans"])
-    say = lambda rows, n: [{"code": r["code"], "step": r["step"], "criterion": r["criterion"], "text": safe(r["text"], 300),  # noqa: E731
+    say = lambda rows, n: [{"code": r["code"], "step": r["step"], "criterion": r["criterion"], "text": safe(nextaction.gap_text(r, privacy), 300),  # noqa: E731
                             "repair": safe(r["repair"], 300)} for r in rows[:n]]
     return {"state": q["state"], "errors": say(q["errors"], 10), "errors_total": len(q["errors"]),
             "gaps": say(q["gaps"], 20), "gaps_total": len(q["gaps"]),
@@ -1555,6 +1641,13 @@ def part(args):
                note="A draft of its own. Nothing is saved before you press Save new plan version; the full plan stays.")
     companion.authorize(rec)
     return _finish(out)
+
+
+def _gemini(view, privacy):
+    """The advisory review; in privacy mode its answers by criterion ID, without the wording it was given or a job's reason."""
+    if not privacy:
+        return view
+    return dict(view, reason=VEILED if view.get("reason") else None, report=dict(view["report"], labels={}) if view.get("report") else None)
 
 
 def _comparison(found):
@@ -1589,12 +1682,12 @@ def _renewal(rec, intent):
     return "review_continuation" if intent.get("resume_stage") else "review_plan"
 
 
-def _covered(rec, plan_id):
+def _covered(rec, plan_id, privacy=False):
     """What approving this version would hand over: size, digest and open gaps, or why it can't be handed over whole."""
     try:
         got = handoffpacket.bind(rec, plan_id)
     except handoffpacket.Refusal as exc:
-        return {"state": "blocked", "code": exc.code, "reason": safe(exc, 600)}
+        return {"state": "blocked", "code": exc.code, "reason": _why_not(exc.code, str(exc), privacy)}
     return {"state": "complete", "code": None, "reason": None, "digest": got["digest"], "length": got["length"],
             "length_unit": got["unit"], "open_gaps": got["open_gaps"]}
 
@@ -1685,7 +1778,7 @@ def verification(args):
     offset = read_cursor(args.get("cursor"), "verification", rec["id"], out["profile_generation"], gen)
     last = rec["verifications"][-1] if rec.get("verifications") else None
     out.update(workflow=rec["id"], revision=rec["revision"], ticket=rec["binding"]["ticket"], stage=rec["stage"],
-               gemini=geminireview.view(rec, geminireview.COMPLETION, cfg),
+               gemini=_gemini(geminireview.view(rec, geminireview.COMPLETION, cfg), out["privacy"]),
                baseline=led["baseline"], plan=led["plan"], context_digest=led["context_digest"],
                measures=led["measures"],
                definitions={"plan_coverage": "Advisory plan coverage from the latest evaluation; never verification",
@@ -1693,7 +1786,7 @@ def verification(args):
                             "functional_verification": "Verified criterion weight / applicable criterion weight"},
                recorded={"id": last["id"], "at": last["at"]} if last else None,
                closure=_closure(verificationstatus.decide(rec, led, sources), rec, out["privacy"], criteria=50, checks=50, others=20),
-               runs=_runs(sources, evidence.applicable(ctx)),
+               runs=_runs(sources, evidence.applicable(ctx)), runs_total=sum(1 for r in sources.values() if r["kind"] in ("test", "ci")),
                note="Recomputed for display; Recheck saved evidence records an immutable result. Nothing runs tests.")
     if _size(out) > MAX_BYTES * 3 // 4:  # the ledger page keeps its room; what is open stays first
         out.update(closure=_closure(verificationstatus.decide(rec, led, sources), rec, out["privacy"]), runs=out["runs"][:10])
@@ -1777,7 +1870,7 @@ def handoff(args):
 def _no_handoff(rec, intent, out, exc):
     way = _renewal(rec, intent) if intent and rec["stage"] in {"approved", "execution_ready"} else None
     label, view, section = RENEWAL.get(way) or (None, None, None)
-    out.update(state="unavailable", label="No current approved handoff", reason=safe(exc, 600), code=exc.code,
+    out.update(state="unavailable", label="No current approved handoff", reason=_why_not(exc.code, str(exc), out["privacy"]), code=exc.code,
                dispatch=companion.intent_state(intent) if intent else None,
                attempt=companion.attempt_id(intent) if intent else None,
                recovery={"action": way, "label": label, "view": view, "section": section} if way else None)
@@ -1801,7 +1894,7 @@ def _preview(cfg, rec, out, args):
     try:
         text, _ = handoffpacket.represent(rec, pid)
     except handoffpacket.Refusal as exc:
-        out.update(state="unavailable", label="No complete handoff text", reason=safe(exc, 600), code=exc.code)
+        out.update(state="unavailable", label="No complete handoff text", reason=_why_not(exc.code, str(exc), out["privacy"]), code=exc.code)
         return _finish(out)
     out["packet_digest"] = handoffpacket.sha(text)
     _packet_page(out, rec, args, text, "handoff-preview:" + pid)
