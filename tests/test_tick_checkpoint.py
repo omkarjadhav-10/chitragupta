@@ -36,6 +36,7 @@ class TickCase(Isolated, unittest.TestCase):
         self.answer = lambda kind, n: ({"items": [dict(ITEM, title="%s (%s)" % (ITEM["title"], n))]}
                                        if kind.startswith("extract") else {}, 0.01)
         self._call = extract.call_claude
+        self.addCleanup(setattr, extract, "call_claude", self._call)  # after every patch a subclass puts over it
 
         def fake(kind, text, cfg, timeout=None, **kw):
             self.calls.append(kind)
@@ -47,10 +48,6 @@ class TickCase(Isolated, unittest.TestCase):
                                                                              return_value=False)):
             p.start()
             self.addCleanup(p.stop)
-
-    def tearDown(self):
-        from chitragupta import extract
-        extract.call_claude = self._call
 
     def session(self, sid, ticket="ABC-1001", minutes_ago=30):
         from chitragupta import common
