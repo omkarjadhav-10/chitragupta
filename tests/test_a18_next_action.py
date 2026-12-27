@@ -907,7 +907,7 @@ class Matrix(PageBase, States):
 
 class Lists(States):
     """A list names the same step as the task's own page, without opening a checkpoint."""
-    IN_FULL_ONLY = ("proof_out_of_date", "reopened", "closed_and_contradicted", "state_of_the_code_unknown", "checks_remain",
+    IN_FULL_ONLY = ("proof_out_of_date", "linked_run_taken_back", "reopened", "closed_and_contradicted", "state_of_the_code_unknown", "checks_remain",
                     "listed_check_open", "everything_proven", "known_part_proven", "archived")
 
     def with_facts(self):
@@ -1004,6 +1004,15 @@ class Lists(States):
         self.assertEqual(snap["workflow_context"]["stage_label"], "Known work closed")
         self.assertIn("full scope unconfirmed", snap["workflow_context"]["closure"]["label"])
         self.assertNotIn("Completed", json.dumps([snap["workflow_context"], snap["next_action"], c]))
+
+    def test_updates_names_the_step_of_the_task_beside_each_alert(self):
+        self.with_facts()
+        wid = self.s_outcome_unknown()["workflow"]
+        n = self.read("snapshot", workflow=wid)["next_action"]
+        rows = [i for i in self.read("attention")["items"] if i.get("task")]
+        self.assertEqual({(i["next"]["id"], i["next"]["opens"]) for i in rows}, {(n["id"], n["opens"])})
+        for i in rows:
+            self.assertEqual(i["links"]["next"], "#/tickets/ABC-1001?tab=plan&w=%s&view=%s&section=%s" % (wid, n["place"]["view"], n["place"]["section"]))
 
     def test_one_row_per_task_on_home(self):
         rec = self.dispatch(self.approve(self.planned()), "unknown")
@@ -1316,6 +1325,19 @@ class Choosing(PageBase, States):
 
 class Trouble(PageBase, States):
     """AC03: what is safe to do next, said once, and a blocker that stays reachable."""
+
+    def test_updates_shows_where_an_alert_s_task_goes_on(self):
+        wid = self.s_outcome_unknown()["workflow"]
+        n = self.read("snapshot", workflow=wid)["next_action"]
+        seen = self.open("#/companion?view=updates")
+        self.assertIn("Next step of the task in scratch: " + n["opens"], seen["text"])
+        seen = self.click(n["opens"])
+        self.assertIn("#/tickets/ABC-1001?tab=plan&w=%s&view=%s&section=%s" % (wid, n["place"]["view"], n["place"]["section"]), seen["hash"])
+        reads = {"attention": self.read("attention"), "planner": self.read("planner")}
+        pane = self.tell("screens", snapshot=self.read("snapshot", workflow=wid), select={"ticket": "ABC-1001", "workflow": wid}, reads=reads, columns=80)
+        self.assertIn("Next: " + n["opens"], pane["updates"])
+        self.assertIn("Next step of its task: " + n["opens"], pane["alert"])
+        self.assertEqual(self.posts, [])
 
     def test_a_poll_without_news_says_nothing_moves_nothing_and_starts_nothing(self):
         rec = self.job(self.planned(), "running")

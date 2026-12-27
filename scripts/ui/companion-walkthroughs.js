@@ -1233,6 +1233,42 @@ async function a18_5(w) {
   w.actual = 'The unknown handoff was settled first; only then a new review was offered.';
 }
 
+async function a18_6(w) {
+  w.expected = 'Fifteen minutes on an open task, then fifteen on another page: the open page reads saved data every 15 s and does nothing else, the page that was left reads nothing, the home is unchanged, the focus and the status line stay as they were.';
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, colorScheme: 'light', bypassCSP: true });
+  const page = await context.newPage();
+  Object.assign(page, { errors: [], expected: [], external: [], theme: 'light' });
+  page.on('pageerror', (e) => page.errors.push(e.message));
+  w.pages.push(page);
+  await page.clock.install();
+  const seen = [];
+  page.on('request', (r) => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/')) seen.push(r.method() + ' ' + (u.searchParams.get('operation') || u.pathname)); });
+  const wid = info['ABC-1002'];
+  await open(page, '#/companion?w=' + wid);
+  await page.locator('#cmp-na-h').waitFor();
+  await page.locator('#cmp-pause').focus();
+  await page.waitForTimeout(500);
+  const tree0 = await ctl('tree'), text0 = await text(page, '.cmp-main');
+  const quarter = async () => { seen.length = 0; for (let i = 0; i < 60; i++) { await page.clock.runFor(15000); await page.waitForTimeout(60); } return seen.slice(); };
+  const open15 = await quarter();
+  const count = (l) => Object.entries(l.reduce((n, x) => { n[x] = (n[x] || 0) + 1; return n; }, {})).map(([k, n]) => k + ' ×' + n).join(', ');
+  w.did('15 minutes open: ' + count(open15));
+  w.check(open15.length > 0 && open15.every((r) => r.startsWith('GET ')), 'only reads while it is open (' + open15.length + ')');
+  w.check(!open15.some((r) => /generate|improve|evaluate|approve|copy|handoff|planner/.test(r)), 'no planner, job or copy among them');
+  w.check(open15.filter((r) => r === 'GET detail').length <= 61, 'the task is read at most every 15 s (' + open15.filter((r) => r === 'GET detail').length + ' times)');
+  w.check((await focused(page)).id === 'cmp-pause' && await text(page, '.cmp-main') === text0, 'focus and content are unchanged');
+  w.check(!await text(page, 'p.cmp-status'), 'nothing was announced: "' + await text(page, 'p.cmp-status') + '"');
+  await page.evaluate(() => { location.hash = '#/tickets'; });
+  await settle(page);
+  await page.waitForTimeout(500);
+  const away15 = await quarter();
+  w.did('15 minutes away: ' + (count(away15) || 'no request'));
+  w.check(!away15.some((r) => !/\/api\//.test(r)), 'the Companion reads nothing once you left it');
+  const tree1 = await ctl('tree');
+  w.check(tree0.digest === tree1.digest, 'nothing in the home was written (' + tree1.files + ' files)');
+  w.actual = 'Open: ' + count(open15) + '. Away: ' + (count(away15) || 'nothing') + '.';
+}
+
 // ================================================================== run
 async function start() {
   if (process.env.CG_UI_BROWSER) browser = await chromium.launch({ executablePath: process.env.CG_UI_BROWSER });
@@ -1270,6 +1306,7 @@ async function start() {
       await run(new Walk('A18.3', 'Keyboard replay: the approval ran out', 'work'), a18_3);
       await run(new Walk('A18.4', 'Keyboard replay: the wrong task, a failed and a late choice', 'work'), a18_4);
       await run(new Walk('A18.5', 'A handoff nobody knows the outcome of', 'work'), a18_5);
+      await run(new Walk('A18.6', 'Fifteen minutes open, fifteen minutes away', 'work'), a18_6);
     }
   } finally { await browser.close(); }
   results.sort((a, b) => a.id.localeCompare(b.id));

@@ -289,6 +289,7 @@ function Updates({ params, get, act, busy, revoke, refreshSeq, onBack }) {
           class=${'cmp-att-item' + (st !== 'active' ? ' quiet' : '') + (a.id === hl ? ' hl' : '')}>
           <p><span class="tkey">${a.ticket}</span> · <strong>${a.label}</strong>${a.required ? html` <span class="muted small">(required)</span>` : null}</p>
           <p class="small">${a.text}</p>
+          ${a.next && a.links.next ? html`<p class="small">Next step of the task in ${a.task.repository}: <a href=${a.links.next}>${a.next.opens}</a></p>` : null}
           <p class="small muted">${a.source}${st !== 'active' && a.presentation.label ? ' · ' + a.presentation.label : ''}${a.links && a.links.ticket ? html` · <a href=${a.links.ticket}>Open ${a.ticket}</a>` : null}</p>
           ${a.presentation && a.presentation.changed && st === 'active' ? html`<p class="small"><${Status} kind="warn">${a.presentation.label}</${Status}></p>` : null}
           <div class="btnline">${st === 'active' ? html`

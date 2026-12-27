@@ -20,6 +20,7 @@ refused. Writes walkthroughs.json, walkthroughs.md (the record table) and the sc
 scripts/ui/node_modules; nothing is installed.
 """
 import datetime as dt
+import hashlib
 import importlib.util
 import json
 import os
@@ -615,6 +616,18 @@ class Runner:
                 "closed": [(c.get("closure") or {}).get("as") for c in rec.get("completions") or []],
                 "checks": len((rec.get("verification_request") or {}).get("checks") or [])}
 
+    def tree(self, args):
+        """One digest over every file of the synthetic home but its logs: equal digests mean that nothing was written."""
+        found = {}
+        for folder, _, names in os.walk(common.home()):
+            for name in names:
+                path = os.path.join(folder, name)
+                rel = os.path.relpath(path, common.home()).replace("\\", "/")
+                if not rel.startswith(".worklog/logs/") and not rel.endswith(".log"):
+                    with open(path, "rb") as f:
+                        found[rel] = hashlib.sha256(f.read()).hexdigest()
+        return {"files": len(found), "digest": model.digest(found)}
+
     def cli(self, args):
         """The text fallback in a fresh process against the same home (read-only by contract)."""
         argv = [sys.executable, "-B", "-m", "chitragupta.cli"] + [str(a) for a in args["argv"]]
@@ -633,6 +646,8 @@ class Runner:
             return counters(self.fx)
         if op == "inspect":
             return self.inspect(args)
+        if op == "tree":
+            return self.tree(args)
         if op == "cli":
             return self.cli(args)
         if op == "mutate":

@@ -442,6 +442,7 @@ function updatesScreen(k, view, local, p, act, af) {
   items.forEach((it, i) => out.push(k.col('alert-' + i, [
     k.text(clean(it.ticket || 'Profile', 40) + ' · ' + clean(it.label, 60) + (it.required ? ' (required)' : ''), { bold: true }),
     k.text(scrub(it.text, 200)),
+    it.next ? k.dim('alert-next-' + i, 'Next: ' + clean(it.next.opens || it.next.label, 60)) : null,
     it.presentation && it.presentation.label ? k.dim('alert-state-' + i, clean(it.presentation.label, 120)) : null,
     k.button('view-' + i, 'View issue', act.alert(view, it, 'view-' + i)),
   ])));
@@ -466,6 +467,7 @@ function alertScreen(k, local, act) {
     k.line('alert-source', 'Source: ' + clean(it.source || 'unknown', 60)),
     k.line('alert-state', 'State: ' + state + (pr.changed ? ' (changed since you last acted)' : '')),
     k.line('alert-time', 'Time: not recorded for this alert'),
+    it.next ? k.line('alert-next', 'Next step of its task: ' + clean(it.next.opens || it.next.label, 60) + (it.next.text ? '. ' + scrub(it.next.text, 200) : '')) : null,
     it.required ? k.dim('alert-required', 'Required: it stays listed until its evidence resolves it.') : null,
     k.browser('manage', 'Manage alert', act.browser('updates', { alert: it.id }, 'Updates')),
     k.dim('alert-note', 'Viewing changes nothing: the selected task, its evidence and delivery stay as they are.'),
