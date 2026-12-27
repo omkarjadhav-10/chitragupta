@@ -581,7 +581,10 @@ def install_block(cfg=None, run_id=None):
     if not block:
         return {"ok": False, "detail": "CLAUDE.md block template not found (%s)" % ", ".join(BLOCK_TEMPLATES)}
     path = plugin.claude_md_path()
-    cur = common.read_text(path)
+    try:
+        cur = common.read_text(path, strict=True)
+    except common.Unreadable as e:  # never replaced by a file with only our block in it
+        return {"ok": False, "detail": "%s; nothing was changed, run setup again" % e}
     problem = check_markers(cur)
     if problem:
         return {"ok": False, "detail": "%s: %s; fix the chitragupta markers by hand" % (path, problem)}

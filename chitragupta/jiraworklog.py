@@ -165,7 +165,7 @@ def cal_path():
 
 
 def load_cal():
-    return common.read_json(cal_path(), {}) or {}
+    return common.read_json(cal_path(), strict=True) or {}  # never "no leave" because it couldn't be read
 
 
 def sheet_path(day):
@@ -173,7 +173,7 @@ def sheet_path(day):
 
 
 def load_sheet(day):
-    return common.read_json(sheet_path(day), {}) or {}
+    return common.read_json(sheet_path(day), strict=True) or {}  # never "not sent yet" because it couldn't be read
 
 
 def save_sheet(day, sh):
@@ -1783,6 +1783,8 @@ def _locked(wait_s, fn):
         a = agentmod.Agent()
         a.lock = lock
         return fn(a)
+    except agentmod.LockLost:
+        return {"ok": False, "skipped": "another run took over; try again in a minute"}
     finally:
         if a and not _held(lock):
             common.log("agent", "the agent lock was taken over by another run: this run's state is not saved")
@@ -1862,7 +1864,7 @@ _REQUESTS = threading.Lock()
 def append_inbox(line, repeat=False, today=None):
     """Append one line to inbox.md. Skip duplicates except repeatable actions and time edits since undone."""
     path = common.hp("inbox.md")
-    existing = common.read_text(path)
+    existing = common.read_text(path, strict=True)  # else a line could be glued to the one before, or added twice
     if not repeat and any(l.strip() == line for l in existing.splitlines()):
         from . import sources
         if not sources.repeat_time_edit(existing, line, today):

@@ -247,7 +247,17 @@ class Rebuild:
             self.failed.append(sd["key"])
             common.log("agent", "rebuild: extraction failed for %s: %s" % (sd["key"], traceback.format_exc()))
             return "error"
+        if self.all:
+            self.now_extracted(sd)
         return None
+
+    def now_extracted(self, sd):
+        """A part the background run had left out (Agent._leave_out) went through this time."""
+        dd = self.store.day(sd["day"])
+        for k in [k for k, rec in (dd.get("fallback") or {}).items()
+                  if (rec or {}).get("left_out") and rec.get("session") == sd["sid"]]:
+            dd["fallback"].pop(k)
+            self.store.touch_day(sd["day"])
 
     def breadcrumbs(self, scope):
         """An Epic's page lists the tickets a pasted breadcrumb put under it (tk.crumb_parents, additive)."""
@@ -390,10 +400,13 @@ def run(keys, all_=False, dry_run=False, cap_usd=None, brief=True, wait_s=None):
         return {"skipped": "the agent is busy (a tick holds the lock); run the rebuild again in a few minutes"}
     try:
         a = agentmod.Agent(force=True)
+        a.lock = lock
         res = Rebuild(a, keys, all_, cap_usd, brief, lock).run(False)
         if not res.get("refused"):
             agentmod.save_state(a)
         return res
+    except agentmod.LockLost:
+        return {"skipped": "another run took over, so nothing more was saved; run the rebuild again in a few minutes"}
     finally:
         lock.release()
 

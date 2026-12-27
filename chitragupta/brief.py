@@ -634,6 +634,7 @@ def refresh(key, wait_s=None, force=False):
     a = None
     try:
         a = agentmod.Agent()
+        a.lock = lock
         res = generate(key, store=a.store, cfg=a.cfg, health=a.health, force=force)
         if res.get("skipped") == "no such ticket":
             return res
@@ -642,6 +643,9 @@ def refresh(key, wait_s=None, force=False):
             render.render_all(a.store, a.cfg, a.health, tickets={key})
         res["view"] = view(a.store.ticket(key), key, a.cfg)
         return res
+    except agentmod.LockLost:
+        a = None  # another run owns the data now
+        return {"ok": False, "skipped": "another run took over; try again in a minute"}
     finally:
         if a:
             try:

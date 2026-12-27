@@ -53,6 +53,8 @@ LOCK_RETRY_S = (0.01, 0.02, 0.04, 0.08, 0.1)  # waits while Windows refuses a lo
 LOCK_WAIT_S = 300  # how long CLI commands that change state wait for a running tick
 LOCK_POLL_S = 10
 LOOP_INTERVAL_S = 300
+EXTRACT_TRIES = 6  # failures of one part of a session before the rest of it goes on (Agent._extraction_failed)
+NOTICE_DAYS = 7  # how long health names a part left out or a damaged file
 SUMMARY_BATCH = 50  # missing planner summaries one run writes
 REFERENCE_S = 2.0  # one run's time for session references it has to read again (SessionReferences)
 BLOCK_GAP_MIN = 20  # the old block model (blocks_minutes), kept for reference
@@ -155,8 +157,7 @@ class Lock:
         if self.token is None:
             return False
         try:
-            with open(self.path, encoding="utf-8", errors="replace") as f:
-                return f.read() == self.token
+            return common.read_bytes(self.path) == self.token.encode()
         except OSError:
             return False
 
@@ -580,8 +581,19 @@ def _dup_key(e):
 
 
 def fallback_keys(dd, sid):
-    """The day's "AI summary pending" keys of one session (see Agent.set_fallback)."""
-    return [k for k in dd.get("fallback") or {} if k == sid or k.startswith(sid + "|")]
+    """The day's "AI summary pending" keys of one session (see Agent.set_fallback), without the parts left out for good."""
+    return [k for k, rec in (dd.get("fallback") or {}).items()
+            if (k == sid or k.startswith(sid + "|")) and not (rec or {}).get("left_out")]
+
+
+def _more_todos(have, new):
+    """`have` and the TODOs of `new` whose text is not in it."""
+    out, seen = list(have or []), {supersede.todo_text(x) for x in have or []}
+    for x in new or []:
+        if supersede.todo_text(x) not in seen:
+            seen.add(supersede.todo_text(x))
+            out.append(x)
+    return out
 
 
 def _before_resume(e, rs):
@@ -667,13 +679,19 @@ class SessionReferences:
 # --------------------------------------------------------------------------- agent
 
 class Agent:
+    lock = None  # the agent lock this run holds, checked and refreshed at each step and save (owned)
+
     def __init__(self, force=False):
+        """Raises when config.json, state.json or health.json can't be read: a run that took them for empty would file
+        work by the wrong rules, read everything again and write its own start over them. The next run tries again."""
+        common.clear_marks()
         self.force = force
-        self.cfg = common.load_config()
+        self.cfg = common.load_config(strict=True)
         self.cfg_base = copy.deepcopy(self.cfg)  # what changed since load is all a save writes (see save_config)
-        self.state = common.read_json(common.wl("state.json"))
-        self.health = common.read_json(common.wl("health.json"))
+        self.state = common.read_json(common.wl("state.json"), strict=True)
+        self.health = common.read_json(common.wl("health.json"), strict=True)
         self.store = Store()
+        self.store.guard = self.owned
         self.session_ended = False
         self.day_closed = False
         self.extras = []  # commit-message extras
@@ -684,8 +702,8 @@ class Agent:
         self.deadline = time.monotonic() + TICK_BUDGET_S  # the tick's time budget (time_up)
         self.hard_deadline = time.monotonic() + HARD_LIMIT_S if hard_limited() else float("inf")  # (no_time_for)
         self.ran_model = False  # this run extracted: a store save that works now clears health.store_failed
+        self.save_error = ""
         self.store_failed = False  # the store could not be saved: state.json keeps the offsets it had (save_state)
-        self.lock = None  # the agent lock this run holds (cmd_tick), refreshed at each checkpoint
         from . import jiraworklog
         from . import kbjobs
         self.jwl = jiraworklog.JiraWorklog(self)
@@ -694,6 +712,14 @@ class Agent:
     @property
     def prefixes(self):
         return self.cfg.get("ticket_prefixes") or []
+
+    def owned(self):
+        """Stop here (LockLost) when another run took the lock over, as after the computer slept: the data is that run's
+        now. Else keep the lock fresh."""
+        if self.lock is not None:
+            if not self.lock.held():
+                raise LockLost("another run took the agent lock over")
+            self.lock.refresh()
 
     def ensure_tslot(self, day, t, repo=None, branch=None):
         storemod.touch_ticket_meta(self.store, t, day, repo, branch)
@@ -720,6 +746,9 @@ class Agent:
                 continue
             if st is None:
                 st = tstate[key] = {"offset": 0, "sid": sid}
+                known = (self.state.get("sessions") or {}).get(sid) or {}
+                if known.get("source") == "transcript":  # recorded from here before, but its read position is gone
+                    st.update(captured=True, after=known.get("last_event"))
             if sid in hook_sids and not st.get("captured"):
                 st["offset"] = size
                 continue
@@ -735,6 +764,10 @@ class Agent:
             cwd = meta.get("cwd") or st.get("cwd")
             st["cwd"] = cwd
             st["offset"] = new_off
+            after = common.parse_ts(st.pop("after", None))
+            if after:
+                # recorded times have whole seconds
+                events = [e for e in events if (common.parse_ts(e.get("ts")) or after).replace(microsecond=0) > after]
             full = timed = 0
             turn, carry, own_repo = (None, None), None, None
             for e in events:
@@ -781,13 +814,13 @@ class Agent:
                     days.append(d)
                     self.state["safety_net_days"] = days[-10:]
         self.state["transcripts_baselined"] = True
-        # forget transcripts not touched in 7 days
+        # forget transcripts not touched in 7 days, but never one recorded from here: it may be resumed later
         cutoff = common.now().timestamp() - 7 * 86400
         live = {common.norm_path(p) for p, _, _ in recent}
         for k in list(tstate):
             if k not in live:
                 try:
-                    if os.path.getmtime(k) < cutoff:
+                    if os.path.getmtime(k) < cutoff and not tstate[k].get("captured"):
                         del tstate[k]
                 except OSError:
                     del tstate[k]
@@ -951,11 +984,13 @@ class Agent:
         return memo[key]
 
     def _apply_carry(self, day):
+        """The TODOs still open when an earlier day closed go on this day's list, beside the ones already there."""
         carry = self.state.get("carry_todos")
         if carry and carry.get("from", "") < day:
             dd = self.store.day(day)
-            if not dd.get("carried_todos"):
-                dd["carried_todos"] = carry.get("todos") or []
+            if dd.get("closed"):
+                return
+            dd["carried_todos"] = _more_todos(dd.get("carried_todos"), carry.get("todos"))
             self.state.pop("carry_todos", None)
 
     def day_events(self, day, files=None, note=None):
@@ -1126,16 +1161,20 @@ class Agent:
         common.log("agent", "tick time budget used: %s left for the next run" % what)
 
     def save_store(self):
-        """Write the store. -> False (logged) when it can't be written; state.json then keeps the session offsets it
-        has on disk (save_state), so that work is read and extracted again rather than lost."""
+        """Write the store. -> False (logged) when it can't be written, or a record this run needed could not be read;
+        state.json then keeps the session offsets it has on disk (save_state), so that work is read and extracted again
+        rather than lost. Another run's lock raises LockLost, before anything is written."""
         try:
             self.store.save()  # every file changed this run (the dirty sets are kept), so a later save catches up
             self.store_failed = False
             if self.ran_model:
                 self.health.pop("store_failed", None)
             return True
-        except Exception:
+        except LockLost:
+            raise
+        except Exception as e:
             self.store_failed = True
+            self.save_error = "%s: %s" % (e.__class__.__name__, str(e)[:160])
             common.log("agent", "store save failed: " + traceback.format_exc())
             sf = self.health.get("store_failed") if isinstance(self.health.get("store_failed"), dict) else {}
             n = int(sf.get("n") or 0) + (0 if getattr(self, "save_fail_counted", False) else 1)  # once per run
@@ -1148,15 +1187,14 @@ class Agent:
     def checkpoint(self):
         """Store first, then state.json and health.json (with the model spend so far). Keeps the agent lock fresh; a
         run whose lock another run took over stops here (LockLost) and writes nothing more."""
-        if self.lock is not None and not self.lock.held():
-            raise LockLost("another run took the agent lock over")
+        self.owned()
         if self.save_store():
             try:
                 save_state(self)
+            except LockLost:
+                raise
             except Exception:
                 common.log("agent", "state save failed: " + traceback.format_exc())
-        if self.lock is not None:
-            self.lock.refresh()
 
     def extract_session(self, sid, s):
         """Extract a session's unread events, one work day at a time; each day that succeeds is marked extracted at
@@ -1178,6 +1216,7 @@ class Agent:
         if not by_day:
             s["pending_chars"] = 0
             return True
+        failed = False
         for i, (day, evs) in enumerate(sorted(by_day.items())):
             if i and self.time_up():
                 self.deferred("extraction of session %s from %s" % (sid[:8], day))
@@ -1201,7 +1240,7 @@ class Agent:
             already = storemod.already_recorded(self.store, cands)
             meta = {"session": sid, "day": day, "repo": ctx["repo"], "branch": ctx["branch"],
                     "lines": self.jwl.current_lines(day, cands, common.parse_ts(evs[0].get("ts")))}
-            cost, stopped = 0.0, False
+            cost, stopped, chunks, n = 0.0, False, [], 0
             timeout = int(self.cfg.get("extract_timeout_s") or 600)
             try:
                 chunks = extract.build_digests(all_evs, meta, cands, already)
@@ -1216,6 +1255,7 @@ class Agent:
                         chunk = extract.with_already(chunk, storemod.already_recorded(self.store, cands))
                     self.ran_model = True
                     res, c = extract.call_claude("extract", chunk, self.cfg)
+                    self.state["extract_ok_at"] = common.now_iso()  # the model answers (_extraction_failed)
                     cost += c
                     cctx = dict(ctx, default=chunk.default, turns=chunk.turns)  # untagged items: their turn's ticket
                     storemod.merge_extraction(self.store, res, cctx, self.prefixes)
@@ -1238,15 +1278,20 @@ class Agent:
                     dd["fallback"].pop(k, None)
                 self._day_extracted(s, keys[day])
                 common.log("agent", "extracted %s day %s cands=%s cost=$%.4f" % (sid[:8], day, cands, cost))
-            except extract.ExtractError as e:
-                self._extraction_failed(sid, s, day, evs, ctx, str(e), e.limit)
-                return False
             except LockLost:
                 raise
             except Exception as e:  # never let one session wedge the agent
-                self._extraction_failed(sid, s, day, evs, ctx, "unexpected: %r" % e, False)
-                common.log("agent", traceback.format_exc())
-                return False
+                if not isinstance(e, extract.ExtractError):
+                    common.log("agent", traceback.format_exc())
+                then = self._extraction_failed(sid, s, day, evs, ctx, e, chunks, n)
+                if then == "later days":
+                    failed = True
+                elif then != "left out":
+                    return False
+                elif self._leave_out(sid, s, day, keys[day], evs, ctx, e, chunks, n):
+                    return None  # the day's next chunks: the next run
+        if failed:
+            return False
         for f in s["files"].values():
             f["extracted"] = f["read"]
             f.pop("resume", None)
@@ -1265,7 +1310,7 @@ class Agent:
     @staticmethod
     def _resume_at(s, keys, evs, chunk):
         """Remember where a day stopped midway: the first turn of the chunk not run (its first event's time), for the
-        lines read so far, so the next run starts there. Without a turn to start from, the whole day runs again."""
+        lines read so far, so the next run starts there. Without a turn to start from, the whole day runs again (-> None)."""
         first = (chunk.turns or [None])[0]
         ln = first[3] if first and len(first) > 3 else None
         at = next((e.get("ts") for e in evs if ln and e.get("_ln") == ln), None)
@@ -1274,8 +1319,16 @@ class Agent:
             for key in keys:
                 f = s["files"][key]
                 f["resume"] = {"from": f["extracted"], "ts": at, "ln": top}
+            return {"ts": at, "ln": top}
 
-    def _extraction_failed(self, sid, s, day, evs, ctx, msg, limit):
+    def _extraction_failed(self, sid, s, day, evs, ctx, err, chunks, n):
+        """Note a failed extraction; the session is tried again after a wait. -> what to do with the rest of it now:
+        "wait"; "later days" once this part failed EXTRACT_TRIES times, which also shows whether the model answers at
+        all; or "left out" when it did answer since this part's first failure, so the part itself is the cause. A usage
+        limit or an unreadable file says nothing about the part and doesn't count; nor does a model that can't be reached
+        (signed out, offline) ever leave anything out."""
+        limit = getattr(err, "limit", False)
+        msg = str(err) if isinstance(err, extract.ExtractError) else "unexpected: %r" % err
         fail = s.setdefault("fail", {"n": 0})
         fail["n"] = fail.get("n", 0) + 1
         delay = min(5 * 2 ** (fail["n"] - 1), 360)
@@ -1285,23 +1338,66 @@ class Agent:
             self.state["global_backoff_until"] = (common.now() + _dt.timedelta(minutes=30)).isoformat(timespec="seconds")
         dd = self.store.day(day)
         dd["stats"]["errors"] = (dd["stats"].get("errors") or 0) + 1
+        cost = getattr(err, "cost", 0)
+        if cost:
+            dd["stats"]["cost_usd"] = round((dd["stats"].get("cost_usd") or 0) + cost, 4)
+            self._add_cost(day, cost)
         self.set_fallback(day, sid, evs, ctx, "extraction failed, retry %s" % common.hhmm(fail["next"]))
         self.health["errors_total"] = int(self.health.get("errors_total") or 0) + 1
         self.health["last_error"] = "%s extract %s: %s" % (common.now_iso(), sid[:8], msg[:200])
         common.log("agent", "extraction failed %s: %s" % (sid[:8], msg))
+        if limit or isinstance(err, OSError):
+            return "wait"
+        part = fail.setdefault("parts", {}).setdefault("%s|%s" % (day, _first_line(chunks, n)),
+                                                       {"n": 0, "since": common.now_iso()})
+        part["n"] += 1
+        if part["n"] < EXTRACT_TRIES:
+            return "wait"
+        answered = common.parse_ts(self.state.get("extract_ok_at"))
+        return "left out" if answered and answered >= common.parse_ts(part["since"]) else "later days"
 
-    def set_fallback(self, day, sid, evs, ctx, reason):
-        """The "AI summary pending" entries of a session: one per turn ticket (key <sid>, or <sid>|<ticket> when the
-        pending events span several tickets), so each ticket shows only its own turns' files, commands and SQL."""
+    def _leave_out(self, sid, s, day, keys, evs, ctx, err, chunks, n):
+        """Go on without a part that can't be extracted. The day's page keeps saying so, with what a pattern search finds
+        in it (files, commands, SQL); health names it; its raw lines are kept as long as any other (raw_retention_days).
+        -> True when later chunks of the day are left to run."""
+        rest = self._resume_at(s, keys, evs, chunks[n + 1]) if n + 1 < len(chunks) else None
+        if not rest:
+            self._day_extracted(s, keys)
+        s.pop("fail", None)
+        dd = self.store.day(day)
+        for k in fallback_keys(dd, sid):
+            dd["fallback"].pop(k)
+        why = " ".join(str(err).split())[:160]
+        gone = [e for e in evs if not rest or _before_resume(e, rest)]
+        reason = "the model call failed %d times, so it was left out" % EXTRACT_TRIES
+        for t, rec in self._fallback_records(sid, gone, ctx, reason, empty=True).items():
+            dd["fallback"]["%s|%s|%s" % (sid, t or "-", _first_line(chunks, n))] = dict(rec, left_out=True)
+            if t:
+                self.ensure_tslot(day, t, ctx.get("repo"), ctx.get("branch"))
+        self.store.touch_day(day)
+        self.health["left_out"] = (self.health.get("left_out") or [])[-19:] + [
+            {"at": common.now_iso(), "day": day, "session": sid[:8], "error": why}]
+        common.log("agent", "extraction of session %s on %s left out after %d tries: %s" % (sid[:8], day, EXTRACT_TRIES, why))
+        return bool(rest)
+
+    @staticmethod
+    def _fallback_records(sid, evs, ctx, reason, empty=False):
+        """{turn ticket: entry} of what a pattern search finds in the events; `empty`: also where it finds nothing."""
         groups = {}
         for e in evs:
             groups.setdefault(e.get("_t"), []).append(e)
         recs = {}
         for t, gevs in groups.items():
             fb = extract.fallback_summary(gevs)
-            if fb["files"] or fb["commands"] or fb["sql"]:
+            if empty or fb["files"] or fb["commands"] or fb["sql"]:
                 recs[t] = dict(fb, session=sid, reason=reason, ticket=t,
                                group=storemod.group_key(ctx.get("repo"), ctx.get("branch")))
+        return recs
+
+    def set_fallback(self, day, sid, evs, ctx, reason):
+        """The "AI summary pending" entries of a session: one per turn ticket (key <sid>, or <sid>|<ticket> when the
+        pending events span several tickets), so each ticket shows only its own turns' files, commands and SQL."""
+        recs = self._fallback_records(sid, evs, ctx, reason)
         new = {(sid if len(recs) == 1 else "%s|%s" % (sid, t or "-")): r for t, r in recs.items()}
         dd = self.store.day(day)
         old = {k: dd["fallback"][k] for k in fallback_keys(dd, sid)}
@@ -1425,6 +1521,8 @@ class Agent:
             try:
                 fn(it)
                 done.append(it)
+            except LockLost:
+                raise
             except Exception:
                 bad = traceback.format_exc()
                 common.log("agent", "%s: one item failed and was skipped: %s" % (label, bad))
@@ -1675,6 +1773,8 @@ class Agent:
                 break
             try:
                 self._close_day(day)
+            except LockLost:
+                raise
             except Exception:
                 failed.append(day)
                 common.log("agent", "closing %s failed: %s" % (day, traceback.format_exc()))
@@ -1782,6 +1882,9 @@ class Agent:
                 dd["stats"]["cost_usd"] = round((dd["stats"].get("cost_usd") or 0) + cost, 4)
                 self._add_cost(day, cost)
             except extract.ExtractError as e:
+                if e.cost:
+                    dd["stats"]["cost_usd"] = round((dd["stats"].get("cost_usd") or 0) + e.cost, 4)
+                    self._add_cost(day, e.cost)
                 dd["consolidate_fail"] = fails + 1
                 dd["consolidate_next"] = (common.now() + _dt.timedelta(minutes=min(15 * 2 ** fails, 360))).isoformat(timespec="seconds")
                 dd["stats"]["errors"] = (dd["stats"].get("errors") or 0) + 1
@@ -1831,11 +1934,14 @@ class Agent:
         dd.pop("consolidate_next", None)
         still = [x for x in dd["open_todos"] if not x.get("closed_by")]  # done ones stay in the day, not carried
         if still:
-            self.state["carry_todos"] = {"from": day, "todos": still}
-            today = common.workday(common.now(), self.cfg)
-            if os.path.exists(storemod.day_path(today)):
-                self._apply_carry(today)
-                self.store.touch_day(today)
+            waiting = self.state.get("carry_todos") or {}
+            self.state["carry_todos"] = {"from": max(day, waiting.get("from") or ""),
+                                         "todos": _more_todos(waiting.get("todos"), still)}
+            # the next day still open, not today at once: a day that closes in the same run passes them on
+            nxt = next((d for d in Store.all_days() if d > day and not self.store.day(d).get("closed")), None)
+            if nxt:
+                self._apply_carry(nxt)
+                self.store.touch_day(nxt)
         self.store.touch_day(day)
         self.day_closed = True
         self.extras.append("closed %s" % day)
@@ -1873,6 +1979,17 @@ class Agent:
             if isinstance(e, dict):
                 warnings.append("Worklog recorder status: the %s step failed in the last run (%s); details in agent.log."
                                 % (e.get("label") or name, e.get("error") or "error"))
+        since = (common.now() - _dt.timedelta(days=NOTICE_DAYS)).isoformat(timespec="seconds")
+        out = [x for x in h.get("left_out") or [] if (x.get("at") or "") >= since]
+        if out:
+            warnings.append("Worklog recorder status: %d part(s) of sessions could not be summarised and were left out (%s); "
+                            "their raw events are kept for %d days." % (
+                                len(out), ", ".join("%s session %s" % (x.get("day"), x.get("session")) for x in out[-3:]),
+                                int(self.cfg.get("raw_retention_days") or 30)))
+        damaged = damaged_copies(since)
+        if damaged:
+            warnings.append("Worklog recorder status: %d damaged file(s) had to be started again (%s); copies are in "
+                            ".worklog/backups/damaged." % (len(damaged), ", ".join(damaged[-3:])))
         h["warnings"] = warnings
         today = common.workday(common.now(), self.cfg)
         dd = self.store.day(today) if os.path.exists(storemod.day_path(today)) else None
@@ -1934,6 +2051,7 @@ class Agent:
 
     # ------------------------------------------------------------------ main
     def _timed(self, name, fn, *args, **kwargs):
+        self.owned()  # no step starts on data another run has taken over
         begin = time.monotonic()
         try:
             return fn(*args, **kwargs)
@@ -1995,7 +2113,7 @@ class Agent:
             common.save_config(self.cfg, base=self.cfg_base)
             self.cfg_base = copy.deepcopy(self.cfg)
         if not self._timed("save",self.save_store):
-            raise RuntimeError("the knowledge base could not be saved (details in agent.log)")
+            raise RuntimeError("the knowledge base could not be saved (%s)" % self.save_error)
         if not paused:
             # the canonical database-flow records from saved files: no query, no model
             self._guarded("dbingest", "db ingest", lambda: _mod("dbingest").tick(self.cfg, self.state))
@@ -2030,6 +2148,23 @@ class Agent:
         return changed
 
 
+def _first_line(chunks, n):
+    """The raw line chunk `n` starts at, 0 when it names none (or the day could not be cut into chunks)."""
+    first = ((chunks[n].turns if n < len(chunks) else None) or [None])[0]
+    return first[3] if first and len(first) > 3 and first[3] else 0
+
+
+def damaged_copies(since):
+    """Names of the damaged files copied since then (safety.paths.before_replace)."""
+    root = common.wl("backups", "damaged")
+    out = []
+    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        at = common.parse_ts("%s-%s-%sT%s:%s:%s" % (name[:4], name[4:6], name[6:8], name[9:11], name[11:13], name[13:15]))
+        if at and at >= common.parse_ts(since):
+            out.append(name[16:])
+    return out
+
+
 def _mod(name):
     """A tick step's module, imported inside its guard so an import failure is recorded like any other step failure."""
     import importlib
@@ -2047,7 +2182,7 @@ def _graph_tick(cfg, touched):
 
 
 SCAN_STATE = ("inbox_hashes", "inbox_retries", "commits_seen", "last_commit_scan", "bruno_mtimes", "bruno_baselined",
-              "sql_hashes")
+              "sql_hashes", "sql_mtimes", "sql_baselined")
 
 
 def save_state(agent):
@@ -2060,7 +2195,7 @@ def save_state(agent):
         raise LockLost("another run took the agent lock over")
     state = agent.state
     if getattr(agent, "store_failed", False):
-        disk = common.read_json(common.wl("state.json")) or {}
+        disk = common.read_json(common.wl("state.json"), strict=True)
         state = dict(state, sessions=disk.get("sessions") if isinstance(disk.get("sessions"), dict) else {})
         for k in SCAN_STATE:  # what the source scans read: their store changes weren't saved either
             if k in disk:
@@ -2106,7 +2241,10 @@ def cmd_tick(force=False):
         if agent:
             agent.health["last_error"] = common.now_iso() + " tick: " + traceback.format_exc().splitlines()[-1][:200]
             if hasattr(agent, "save_store") and not lock_lost:
-                agent.save_store()  # what the run did before the failure is kept, before state.json moves past it
+                try:
+                    agent.save_store()  # what the run did before the failure is kept, before state.json moves past it
+                except LockLost:
+                    common.log("agent", "not saved: another run took the agent lock over")
         return 1
     finally:
         if agent:
@@ -2131,9 +2269,12 @@ def cmd_branch_check(key=None, wait_s=None):
     agent = None
     try:
         agent = Agent(force=True)
+        agent.lock = lock
+        unsaved = {"skipped": "the knowledge base could not be saved; try again in a few minutes (details in agent.log)"}
         applied = agent.apply_git_directives()  # a link / abandon / release-map / uat: line counts in this check
         if applied:
-            agent.store.save()
+            if not agent.save_store():
+                return unsaved
             save_state(agent)  # the inbox lines read are recorded with the data they changed
         cfg = agent.cfg
         forced = set(agent.git_force)
@@ -2161,12 +2302,19 @@ def cmd_branch_check(key=None, wait_s=None):
         if release.enabled(cfg):
             release.refresh(agent.store, rx, cfg, tickets, phase="evaluate")
         agent.store.branches_dirty = True
-        agent.store.save()
+        if not agent.save_store():
+            return unsaved
         render.render_all(agent.store, cfg, agent.health, days=set(), tickets=set(t for t in tickets if t in agent.store.tickets))
         errors = {n: (r.data.meta.get("fetch_error") or r.data.meta.get("pr_error")) for n, r in rx.items()
                   if r.data.meta.get("fetch_error") or r.data.meta.get("pr_error")}
         fetched = sorted(n for n, r in rx.items() if (r.data.meta.get("fetched_at") or "") >= started)
         return {"tickets": tickets, "repos": sorted(rx), "fetched": fetched, "errors": errors, "applied": applied}
+    except LockLost as e:
+        agent = None  # another run owns the data now
+        return {"skipped": "%s; try again in a few minutes" % e}
+    except common.Unreadable as e:
+        agent = None  # nothing of this check is recorded, so inbox.md's lines are offered again
+        return {"skipped": "%s; try again in a few minutes" % e}
     finally:
         if agent:
             try:
@@ -2185,14 +2333,21 @@ def cmd_backfill(llm=True, sids=None):
     agent = None
     try:
         agent = Agent(force=True)
+        agent.lock = lock
         cost = agent.features.backfill(sids=set(sids) if sids else None, llm=llm)
         agent.features.process_artifacts()
         agent.features.curate_and_generate(force=True)
-        agent.store.save()
+        if not agent.save_store():
+            print("the knowledge base could not be saved (%s); run it again" % agent.save_error)
+            return 1
         render.render_all(agent.store, agent.cfg, agent.health, days=Store.all_days(), tickets=Store.all_ticket_ids(), everything=True)
         agent._add_cost(common.workday(common.now(), agent.cfg), cost)
         print("backfill cost $%.2f" % cost)
         return 0
+    except LockLost as e:
+        agent = None  # another run owns the data now
+        print("stopped: %s" % e)
+        return 1
     finally:
         if agent:
             save_state(agent)
@@ -2342,7 +2497,7 @@ def cmd_loop(max_ticks=None, interval=None, sleep=time.sleep):
 def main(argv):
     try:
         return _main(argv)
-    except LockUnavailable as e:  # every command that takes a lock: a plain reason instead of a traceback
+    except (LockUnavailable, LockLost, common.Unreadable) as e:  # a plain reason instead of a traceback
         common.log("agent", "%s not run: %s" % (argv[0] if argv else "tick", e))
         print("not run: %s" % e, file=sys.stderr)
         return 1

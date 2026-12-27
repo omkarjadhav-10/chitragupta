@@ -1040,7 +1040,8 @@ def agent_main(cmd, argv):
             res = dbflows.run_refresh(dbconnector.McpJobTransport(), cfg, health)
             print("%d discovery request(s) run" % len(res))
         modelbudget.drain(health, cfg)
-        common.write_json(common.wl("health.json"), health)
+        if lock.held():  # else health.json is another run's now
+            common.write_json(common.wl("health.json"), health)
         return 0
     finally:
         lock.release()

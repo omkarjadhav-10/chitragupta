@@ -198,22 +198,47 @@ def makedirs(p, caller=""):
 def write_text(path, text, caller="", newline="\n"):
     """Atomic UTF-8 (no BOM) write. Returns True if the content changed."""
     check(path, caller=caller)
+    data = encode(text if newline in ("\n", "") else text.replace("\n", newline or os.linesep))
     try:
-        with open(path, encoding="utf-8", newline="") as f:
-            if f.read() == text:
+        with open(path, "rb") as f:
+            if f.read() == data:
                 return False
     except OSError:
         pass
-    makedirs(os.path.dirname(path), caller)
-    tmp = _tmp_name(path)
-    with open(tmp, "w", encoding="utf-8", newline=newline) as f:
-        f.write(text)
-    _replace_retry(tmp, path)
+    _publish(path, data, caller)
     return True
+
+
+def encode(text):
+    """UTF-8 bytes. Half of a surrogate pair (a cut emoji in captured text) has none: "?" instead of a failed write."""
+    return text.encode("utf-8", "replace")
+
+
+def before_replace(path):
+    """What a file held is never lost to a failed read (common.read_json, read_text) in the same thread: one that could
+    not be read is not replaced (Unreadable), and a damaged one is copied to .worklog/backups/damaged first."""
+    why = common.path_mark(path)
+    if why == common.UNREAD:
+        raise common.Unreadable("%s could not be read, so it is not replaced" % path)
+    if why == common.DAMAGED:
+        if os.path.isfile(path) and not common.path_within(path, common.wl("cache")):
+            kept = first = common.wl("backups", "damaged", "%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), os.path.basename(path)))
+            n = 1
+            while os.path.exists(kept):  # a day and its worklog sheet have the same file name
+                n += 1
+                kept = "%s.%d" % (first, n)
+            copy(path, kept, caller="damaged")
+            common.log("agent", "%s was damaged; a copy is kept in .worklog/backups/damaged" % path)
+        common.clear_mark(path)
 
 
 def write_bytes(path, data, caller=""):
     check(path, caller=caller)
+    _publish(path, data, caller)
+
+
+def _publish(path, data, caller):
+    before_replace(path)
     makedirs(os.path.dirname(path), caller)
     tmp = _tmp_name(path)
     try:
@@ -243,10 +268,35 @@ def _replace_retry(tmp, path):
 
 
 def append_text(path, text, caller=""):
+    """Append in one write at the end of the file, wherever that is by then: hooks of parallel tool calls write to one
+    file at the same moment, and none of their lines may replace or split another."""
     check(path, caller=caller)
     makedirs(os.path.dirname(path), caller)
-    with open(path, "a", encoding="utf-8", newline="\n") as f:
-        f.write(text)
+    data = encode(text)
+    fd = _open_append(path)
+    try:
+        while data:
+            data = data[os.write(fd, data):]
+    finally:
+        os.close(fd)
+
+
+def _open_append(path):
+    if os.name != "nt":
+        return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
+    # The C runtime's append mode looks up the end and then writes there, so two processes can pick the same place. With
+    # append access only, Windows puts each write at the end itself.
+    import _winapi
+    import msvcrt
+    append, synchronize, share_read_write, open_always, normal = 0x4, 0x100000, 0x3, 4, 0x80
+    for wait in common.READ_WAIT_S + (None,):
+        try:
+            h = _winapi.CreateFile(path, append | synchronize, share_read_write, 0, open_always, normal, 0)
+            return msvcrt.open_osfhandle(h, os.O_NOINHERIT)
+        except PermissionError:  # held by another program for a moment
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 def open_write(path, mode="w", caller="", **kw):

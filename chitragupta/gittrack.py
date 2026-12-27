@@ -61,7 +61,7 @@ class RepoData:
 
     def _load(self, attr, fname, default):
         if getattr(self, attr) is None:
-            setattr(self, attr, common.read_json(gdir(self.name, fname), None) or default)
+            setattr(self, attr, common.read_json(gdir(self.name, fname), strict=True) or default)
         return getattr(self, attr)
 
     @property

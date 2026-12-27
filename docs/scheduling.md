@@ -41,6 +41,24 @@ When Claude Code hooks recorded events in the last hour but no background run ha
 
 **The lock.** One run at a time writes the data home. A run that finds `.worklog/locks/agent.lock` held leaves at once; commands you type wait for it. Windows can refuse the file for a moment while another run is still deleting it: that is tried again for a quarter of a second, then counts as busy. When the file or its folder can't be written at all (permissions, a full disk, an old lock that can't be removed), nobody is busy and waiting doesn't help: commands stop at once with "the lock file agent.lock can't be written", and the background run records `lock-unavailable`, which the stale-run warning lists. Hooks take no lock and keep capturing.
 
+A run that goes quiet for a long time, as when the computer sleeps, can lose the lock to the next one. It then stops at its next step and saves nothing more: the data is the other run's.
+
+### Files that can't be read
+
+On Windows another program (a virus scanner, a backup, a sync client) can hold a file for a moment. Chitragupta waits up to 0.8 seconds for it. A file that still can't be read is never taken for an empty one and never replaced:
+
+| What can't be read | What happens |
+|---|---|
+| `config.json`, `state.json` or `health.json` | The background run ends at once and changes nothing. The next one tries again. |
+| A ticket, a day or a catalog in `data/` | The other records are saved. What the run read from the raw events is read again by the next run, and Health shows that the knowledge base could not be saved. |
+| A page with your notes | The page keeps its content until its next change. |
+| A file in `_drop/`, a watched folder, an SQL or Bruno file | It is offered again by the next run; the other files are handled. |
+| The list of posted worklogs, a day's worklog sheet, your calendar | The command or action stops with that reason. Nothing is posted or sent. |
+
+A file that can be read but is **damaged** (not valid JSON) is copied to `.worklog/backups/damaged/<time>-<name>` before a new one replaces it, and Health names it for 7 days. Two are never started again: a damaged `config.json` stops the background run, and a damaged list of posted worklogs (`data/jira/worklog-posted.json`) stops posting, until you repair it or move it away.
+
+Text files don't have to be UTF-8. UTF-16 files with a byte order mark are read as such, and a line that isn't UTF-8 is read in the system's older code page. Pages Chitragupta writes are always UTF-8.
+
 ## When Jira is read for the worklog
 
 With Jira-aware attribution on, the background run reads your tickets in one read-only job (`jira-worklog-tickets`) when there is a reason to:
