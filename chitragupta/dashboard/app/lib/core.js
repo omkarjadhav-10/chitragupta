@@ -70,7 +70,8 @@ export function write(method, path, body) {
   }).then((r) => r.json().catch(() => ({})).then((j) => {
     if (!r.ok) {
       const e = new ApiError(j.error || 'The dashboard answered ' + r.status, r.status);
-      e.fields = j.fields || null;
+      // Why, where the server says it: the refused fields, a stable code, what stops a closure, or a session's match.
+      Object.assign(e, { fields: j.fields || null, code: j.code || '', blockers: j.blockers || null, decision: j.decision || null });
       throw e;
     }
     return j;

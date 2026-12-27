@@ -70,12 +70,26 @@ def digest(value):
                                      separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
 
 
-def text(value, limit=16000):
+_CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _sendable(value, what):
+    """Refuse what no saved text may hold. The answer names the field and shows the masked place, never the value."""
+    if redact(value) != value:
+        from .handoffpacket import masked_line
+        raise ValueError("%s contains something that looks like a secret or personal data: \"%s\". Remove it, then save again"
+                         % (what, masked_line(value)))
+    bad = _CONTROLS.search(value)
+    if bad:
+        line = value[:bad.start()].count("\n") + 1
+        raise ValueError("%s contains a control character in line %d. Remove it, then save again" % (what, line))
+
+
+def text(value, limit=16000, what="This text"):
+    """`what` names the field in a refusal, in the words of the form."""
     if not isinstance(value, str) or len(value.encode("utf-8")) > limit:
-        raise ValueError("text missing or exceeds its size limit")
-    # Preserve exact accepted text. Never silently redact a developer's approved plan.
-    if redact(value) != value or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", value):
-        raise ValueError("remove sensitive data or terminal controls before saving")
+        raise ValueError("%s is missing or exceeds its size limit" % what)
+    _sendable(value, what)  # exact accepted text is kept; a developer's approved plan is never redacted silently
     return value
 
 
@@ -85,15 +99,14 @@ def identifier(value):
     return value
 
 
-def bounded(value, limit=32768):
+def bounded(value, limit=32768, what="A structured detail"):
     """An optional structured field (lineage, source coverage, plan details): JSON, finite, sanitized, size-capped."""
     if not isinstance(value, dict):
         raise ValueError("structured detail must be an object")
     raw = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
     if len(raw.encode("utf-8")) > limit:
         raise ValueError("structured detail exceeds its size limit")
-    if redact(raw) != raw or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", raw):
-        raise ValueError("remove sensitive data or terminal controls before saving")
+    _sendable(raw, what)
     return json.loads(raw)
 
 
@@ -128,13 +141,13 @@ def baseline(criteria, completeness="partial", source_revision="", assumptions=N
         weight = row.get("weight", 1)
         if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not math.isfinite(weight) or weight <= 0:
             raise ValueError("criterion weights must be positive finite numbers")
-        wording = text(row.get("text"), 8000)
+        wording = text(row.get("text"), 8000, "Criterion " + cid)
         if not wording.strip():
             raise ValueError("empty criterion")
         excluded = row.get("excluded", False)
         if not isinstance(excluded, bool):
             raise ValueError("excluded must be boolean")
-        rationale = text(row.get("rationale", ""), 2000)
+        rationale = text(row.get("rationale", ""), 2000, "The reason why %s is left out" % cid)
         if excluded and not rationale.strip():
             raise ValueError("excluded criterion needs developer rationale")
         rows.append({"id": cid, "text": wording, "weight": weight, "excluded": excluded,
@@ -143,7 +156,8 @@ def baseline(criteria, completeness="partial", source_revision="", assumptions=N
     if not math.isfinite(sum(row["weight"] for row in rows)):
         raise ValueError("total criterion weight must remain finite")
     out = {"schema_version": SCHEMA, "criteria": rows, "completeness": completeness,
-           "source_revision": text(source_revision, 200), "assumptions": [text(s, 2000) for s in (assumptions or [])],
+           "source_revision": text(source_revision, 200), "assumptions": [text(s, 2000, "Assumption %d" % n) for n, s in
+                                                                         enumerate(assumptions or [], 1)],
            "rubric": "coverage-v1"}
     # Optional: absent fields keep the identity of baselines saved before them.
     if lineage is not None:
@@ -255,7 +269,7 @@ def _dispositions(value, criteria):
             raise ValueError("the disposition of %s must be one of: %s" % (cid, ", ".join(DISPOSITIONS)))
         if not meaningful(row.get("reason")):
             raise ValueError("say why %s stays open in this plan" % cid)
-        out[cid] = {"state": row["state"], "reason": text(row["reason"], 1000)}
+        out[cid] = {"state": row["state"], "reason": text(row["reason"], 1000, "The reason why %s stays open" % cid)}
     return out
 
 
@@ -286,7 +300,7 @@ def plan(body, requirements, parent=None, source="developer"):
     criterion is refused for a manual and for a generated plan alike. Saved versions are never validated again."""
     if source not in {"developer", "claude"} or not isinstance(body, dict):
         raise ValueError("invalid plan source/body")
-    sections = {s: text(body.get(s), 8000) for s in REQUIRED_SECTIONS}
+    sections = {s: text(body.get(s), 8000, "The plan section " + s.capitalize()) for s in REQUIRED_SECTIONS}
     if any(not value.strip() for value in sections.values()):
         raise ValueError("all plan sections required; record unknown/not applicable explicitly")
     raw = body.get("steps")
@@ -303,18 +317,18 @@ def plan(body, requirements, parent=None, source="developer"):
         if kind not in ("implementation", "verification"):
             raise ValueError("step %s: the kind must be implementation or verification" % step["id"])
         wording = "" if step.get("text") is None else step["text"]
-        steps.append({"id": step["id"], "text": text(wording, 4000), "kind": kind, "criteria": maps, "depends_on": deps})
+        steps.append({"id": step["id"], "text": text(wording, 4000, "Step " + step["id"]), "kind": kind, "criteria": maps, "depends_on": deps})
         if step.get("supporting") is not None:  # optional: absent fields keep the identity of earlier plans
-            steps[-1]["supporting"] = text(step["supporting"], 1000)
+            steps[-1]["supporting"] = text(step["supporting"], 1000, "Why step %s is needed" % step["id"])
     part = _part(body["part"], steps) if body.get("part") else None
     problems = [p for p in step_problems(steps, requirements, part) if p["code"] != "unlinked_step"]
     if problems:
         raise PlanRefused(problems)
-    out = {"schema_version": SCHEMA, "text": text(body.get("text"), 64000), "sections": sections,
+    out = {"schema_version": SCHEMA, "text": text(body.get("text"), 64000, "The plan text"), "sections": sections,
            "steps": steps, "baseline": requirements["id"], "parent": parent, "source": source,
-           "assumptions": [text(s, 2000) for s in body.get("assumptions", [])]}
+           "assumptions": [text(s, 2000, "Assumption %d" % n) for n, s in enumerate(body.get("assumptions", []), 1)]}
     if body.get("details") is not None:  # structured files/tests/mapping/unknowns of a generated plan
-        out["details"] = bounded(body["details"], 65536)
+        out["details"] = bounded(body["details"], 65536, "A detail of the plan")
     if body.get("dispositions"):
         out["dispositions"] = _dispositions(body["dispositions"], {c["id"] for c in requirements["criteria"]})
     if part:
