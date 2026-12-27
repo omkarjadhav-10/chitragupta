@@ -992,7 +992,8 @@ def _short_closure(found, rec, privacy):
     return {"state": c["state"], "label": safe(done.get("label") or c["label"] or c.get("reason"), 200), "allowed": c["allowed"],
             "closed": done.get("as"), "limits": [{"code": x["code"], "text": scrub(x["text"], 200)}
                                                  for x in (done.get("limits") if done else c["limits"])[:5]],
-            "contradicted": [{"code": x["code"], "text": scrub(x["text"], 200)} for x in (done.get("contradicted") or [])[:3]]}
+            "contradicted": [{"code": x["code"], "text": scrub(x["text"], 200), "contradicts": bool(x.get("contradicts"))}
+                             for x in (done.get("contradicted") or [])[:3]]}
 
 
 def suggestion(sel, cards, idx):

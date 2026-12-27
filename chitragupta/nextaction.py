@@ -296,7 +296,7 @@ def _outdated(t):
     c = _closure(t)
     if not c:
         return None
-    against = (c.get("closed") or {}).get("contradicted") or []
+    against = [r for r in (c.get("closed") or {}).get("contradicted") or [] if r.get("contradicts")]
     if t["stage"] == "completed" and against:
         return _Found("reopen_task", sentence(against[0].get("text")), ["closure:" + str(against[0].get("code"))])
     if not _verifying(t) or t["stage"] == "paused":
@@ -437,7 +437,10 @@ def _verify_step(t):
         if c["allowed"].get("known_work"):
             return _Found("close_known_work", sentence(c.get("label"), "What is known is settled, and no more than that can be claimed"),
                           ["closure:known_work"])
-    top = next((b for b in (c or {}).get("blockers") or [] if b.get("code") not in _OUTDATED and b.get("code") != "wrong_stage"), None)
+    stops = [b for b in (c or {}).get("blockers") or [] if b.get("code") not in _OUTDATED and b.get("code") != "wrong_stage"]
+    # In PR review the open pull request comes before new proof: merging it changes the state any proof is for. A failure doesn't wait.
+    top = next((b for b in stops if pr and str(b["code"]).endswith("_failing")), None) \
+        or next((b for b in stops if pr and b["code"] == "pr_open"), stops[0] if stops else None)
     if top:
         action, section = _SETTLE_BY.get(top["code"], ("review_checks", "ledger"))
         return _Found(action, sentence(top.get("text"), top.get("repair")), ["closure:" + str(top["code"])],
@@ -459,8 +462,10 @@ def step(t):
             "continuation") else "Your approved plan is ready to hand over. Nothing was submitted.") + until, ["checkpoint"])
     if stage == "completed":
         done = (_closure(t) or {}).get("closed") or t.get("closed") or {}
+        news = [x.get("text") for x in done.get("contradicted") or [] if isinstance(x, dict)]
         left = [x.get("text") for x in done.get("limits") or [] if isinstance(x, dict)]
-        return _Found("view_completion", sentence(done.get("label") or "This task is closed", left[0] if left else ""), ["checkpoint"])
+        return _Found("view_completion", sentence(done.get("label") or "This task is closed", *((
+            "Something came in since", news[0]) if news else left[:1])), ["checkpoint"])
     if work in ("awaiting_verification", "pr_review"):
         return _verify_step(t)
     if work == "in_development":
@@ -513,6 +518,9 @@ def _ways(t, lead):
         add(("record_outcome", s.label, s.short, s.dest, s.section, s.then))
         if lead.id == "check_attempt":
             add(WAYS["again"])
+    elif lead.id == "view_completion" and ((_closure(t) or {}).get("closed") or {}).get("reopen"):
+        s = ACTIONS["reopen_task"]
+        add(("reopen_task", s.label, s.short, s.dest, s.section, "It is filled in from what came in; nothing reopens by itself."))
     elif lead.id == "complete_task" or lead.id == "close_known_work":
         s = ACTIONS["review_checks"]
         add(("review_checks", s.label, s.short, s.dest, s.section, "Look at every check and its proof first."))

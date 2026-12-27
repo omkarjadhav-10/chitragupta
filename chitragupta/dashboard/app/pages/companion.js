@@ -1199,17 +1199,22 @@ function ProofForm({ d, ver, act, busy, form, setForm, toContext }) {
 }
 const CHECK_STATE = { open: ['warn', 'Open'], verified: ['ok', 'Settled'], not_needed: ['off', 'Not needed'], stale: ['warn', 'Out of date'], failing: ['bad', 'Failing'] };
 function Checks({ c, d, act, busy, prove, form, setForm, can }) {
-  const f = form || {};
+  const f = form || {}, todo = {};
+  c.limits.forEach((x) => (x.refs || []).forEach((id) => { todo[id] = x.repair; }));
+  c.blockers.forEach((x) => { if (x.ref) todo[x.ref] = x.repair; });
+  const open = c.checks.filter((k) => !k.optional && ['open', 'stale', 'failing'].includes(k.state)).length;
   if (!c.checks.length) return html`<p class="small muted">No check is listed for this task${d.stage === 'in_development' ? '. You list them when you request verification.' : '.'}</p>`;
-  return html`<ul class="cmp-ledger">${c.checks.map((k) => { const [kind, word] = CHECK_STATE[k.state] || ['off', k.state]; return html`<li key=${k.id}>
+  return html`${can && open ? html`<p class="small">${plural(open, 'mandatory check')} still ${open === 1 ? 'needs' : 'need'} a result before this task can be closed, also when ${open === 1 ? 'it was' : 'they were'} listed long ago. Do ${open === 1 ? 'it' : 'each one'} now and record what you saw, or choose the captured run that shows it.</p>` : null}
+    <ul class="cmp-ledger">${c.checks.map((k) => { const [kind, word] = CHECK_STATE[k.state] || ['off', k.state]; return html`<li key=${k.id}>
       <p><${Status} kind=${kind}>${word}</${Status}> ${k.text}${k.optional ? html` <span class="muted small">(optional)</span>` : null}</p>
       ${k.proof ? html`<p class="small">${proofText(k.proof)}</p>` : k.reason ? html`<p class="small">${k.reason}</p>` : null}
       ${k.was ? html`<p class="small muted">Before: ${proofText(k.was)}</p>` : null}
+      ${can && todo[k.id] && !['verified', 'not_needed'].includes(k.state) ? html`<p class="small"><strong>What to do:</strong> ${todo[k.id]}${k.optional ? '' : ' It is mandatory, so it can’t be set aside.'}</p>` : null}
       ${can && k.state !== 'verified' ? html`<div class="btnline"><button type="button" class="btn quiet" onClick=${() => prove('checks', k.id)} aria-label=${'Record a result for the check: ' + k.text}>Record a result</button></div>
         ${k.optional && k.state !== 'failing' && k.state !== 'not_needed' ? html`<details class="more"><summary>This check is not needed</summary>
           <${Field} id=${'cmp-nn-' + k.id} label="Why it is not needed"><input id=${'cmp-nn-' + k.id} value=${f[k.id] || ''} onInput=${(e) => setForm(Object.assign({}, f, { [k.id]: e.currentTarget.value }))} /></${Field}>
           <button type="button" class="btn" disabled=${busy || !(f[k.id] || '').trim()} onClick=${() => act('record_evidence', { mapping: { checks: [k.id], not_needed: f[k.id] } }).then((r) => { if (r) setForm(Object.assign({}, f, { [k.id]: '' })); })}>Set this check aside</button></details>` : null}` : null}</li>`; })}</ul>
-    ${(c.more || {}).checks ? html`<p class="small muted">${c.more.checks} more settled checks are not shown.</p>` : null}`;
+    ${(c.more || {}).checks ? html`<p class="small muted">${c.more.checks} more checks are not shown.</p>` : null}`;
 }
 /** What closing this task sends. `digest`: it is closed only if what you read here still holds. */
 export function closeBody(how, f, c) {
@@ -1220,6 +1225,7 @@ export function closeBody(how, f, c) {
 const CLOSE = { verified: ['Complete as verified', 'Everything the ticket asks is confirmed and proven on the current state of the code.'],
   known_work: ['Close the known work', 'What is known is proven. The rest of the ticket stays unconfirmed, and the task always says so.'] };
 function CloseForm({ how, c, act, busy, form, setForm, first }) {
+  const [refused, setRefused] = useState(null);  // the server's answer to the last press: {text, blockers}
   const f = form || {}, put = (k) => (e) => setForm(Object.assign({}, f, { [k]: e.currentTarget.value }));
   const [label, about] = CLOSE[how], needs = (c.needs || {})[how] || [], stops = (c.blockers || []).filter((b) => (b.stops || []).includes(how));
   const left = [[f.decision, 'your decision'], needs.includes('rationale') && [f.rationale, 'why the rest may stay open'], needs.includes('pr_not_required') && [f.nopr, 'why no pull request is needed']]
@@ -1229,7 +1235,9 @@ function CloseForm({ how, c, act, busy, form, setForm, first }) {
       <${Field} id=${'cmp-done-' + how} label="Your decision"><textarea id=${'cmp-done-' + how} rows="2" data-focus=${first ? '' : null} value=${f.decision || ''} onInput=${put('decision')} /></${Field}>
       ${needs.includes('rationale') ? html`<${Field} id="cmp-rest" label="Why the rest of the ticket may stay unconfirmed"><textarea id="cmp-rest" rows="2" value=${f.rationale || ''} onInput=${put('rationale')} /></${Field}>` : null}
       ${needs.includes('pr_not_required') ? html`<${Field} id=${'cmp-nopr-' + how} label="No merged pull request is recorded. Why is none needed?"><input id=${'cmp-nopr-' + how} value=${f.nopr || ''} onInput=${put('nopr')} /></${Field}>` : null}
-      <button type="button" class="btn primary" disabled=${busy || left.length > 0} onClick=${() => act('complete', closeBody(how, f, c)).then((r) => { if (r) setForm({}); })}>${label}</button>
+      ${refused ? html`<div role="alert"><p class="small"><${Status} kind="warn">Not closed</${Status}> ${refused.text} Your text is kept; what is known now is shown above.</p>
+        ${(refused.blockers || []).length ? html`<ul class="small">${refused.blockers.map((b, i) => html`<li key=${i}>${b.text} ${b.repair}</li>`)}</ul>` : null}</div>` : null}
+      <button type="button" class="btn primary" disabled=${busy || left.length > 0} onClick=${() => { setRefused(null); act('complete', closeBody(how, f, c), undefined, (text, e) => setRefused({ text: text.replace(/\.?$/, '.'), blockers: e.blockers })).then((r) => { if (r) setForm({}); }); }}>${label}</button>
       ${left.length ? html`<p class="small muted">Still to write: ${listOf(left)}.</p>` : null}`}</div>`;
 }
 // What is proven, what stops a closure and what stays unconfirmed (verificationstatus.decide). Nothing here is worked out by the
@@ -1241,8 +1249,10 @@ function Closing({ d, c, act, busy, goTab, forms, setForms }) {
   return html`<section class="sec" aria-labelledby="cmp-cl-h" data-section="closure"><h3 id="cmp-cl-h" tabindex="-1" data-focus=${how ? null : ''}>${done ? done.label : c.label || 'Nothing can be claimed now'}</h3>
     ${c.state !== 'known' ? html`<p><${Status} kind="warn">Can’t be completed now</${Status}> ${c.reason}</p>` : null}
     ${done ? html`<p class="small">Closed ${fmtTs(done.at)}. Your decision: ${done.decision || 'not recorded'}</p>${done.rationale ? html`<p class="small">Why the rest stayed open: ${done.rationale}</p>` : null}
-      ${done.contradicted.length ? html`<p><${Status} kind="bad">Later news speaks against it</${Status}></p><ul class="small">${done.contradicted.map((x, i) => html`<li key=${i}>${x.text}</li>`)}</ul>` : null}
-      <button type="button" class=${'btn' + (done.contradicted.length ? '' : ' quiet')} onClick=${() => goTab('resume', 'actions')}>Go to Reopen</button>` : null}
+      ${[[true, 'bad', 'A later result contradicts the proof'], [false, 'info', 'Something came in since. It does not contradict the proof']].map(([speaks, kind, words]) => {
+        const rows = done.contradicted.filter((x) => !!x.contradicts === speaks);
+        return rows.length ? html`<div key=${words}><p><${Status} kind=${kind}>${words}</${Status}></p><ul class="small">${rows.map((x, i) => html`<li key=${i}>${x.text}</li>`)}</ul></div>` : null; })}
+      <button type="button" class=${'btn' + (done.contradicted.length ? '' : ' quiet')} onClick=${() => goTab('resume', 'actions')}>${done.reopen ? 'Look at reopening it' : 'Go to Reopen'}</button>` : null}
     ${!done && c.scope ? html`<p class="small">${c.scope.label}${c.scope.gaps.length ? ': ' + c.scope.gaps.join(' ') : ''}</p>` : null}
     ${c.reopened && !done ? html`<p class="small"><${Status} kind="info">Reopened ${fmtTs(c.reopened.at)}</${Status}> ${c.reopened.reason}</p>` : null}
     ${stops.length ? html`<h4>What still stops it</h4><ul class="cmp-ledger">${stops.map((b, i) => html`<li key=${i}><p>${b.text}</p><p class="small">${b.repair}</p>
@@ -1342,7 +1352,27 @@ function GraphDelta({ g, ticket }) {
 }
 
 // ------------------------------------------------------------------ Overview: the next step, then where the task stands
-const linesOf = (text) => String(text || '').split('\n').map((x) => x.trim()).filter(Boolean);
+/** What asking for verification sends: every typed check once, the ones that may not be needed as optional. */
+export function askBody(rows) {
+  const said = (rows || []).map((r) => ({ text: (r.text || '').trim(), optional: !!r.optional })).filter((r) => r.text);
+  return { checks: said.filter((r) => !r.optional).map((r) => r.text), optional: said.filter((r) => r.optional).map((r) => r.text) };
+}
+// What is left to check, one row each. A check is mandatory unless you say here that it may not be needed: later it can only be
+// settled by a result, and it stays on the list.
+function AskVerification({ act, busy, c, form, setForm }) {
+  const rows = form && form.length ? form : [{ text: '', optional: false }], body = askBody(rows);
+  const put = (i, patch) => setForm(rows.map((r, j) => (j === i ? Object.assign({}, r, patch) : r)));
+  const add = () => { setForm(rows.concat([{ text: '', optional: false }])); setTimeout(() => document.getElementById('cmp-ask-' + rows.length)?.focus(), 0); };
+  const listed = (c && c.checks) || [];
+  return html`<fieldset class="cmp-crit"><legend>What is left to check</legend>
+    <p class="small">Each check is <strong>mandatory</strong>: the task can’t be closed before it has a result, and it can’t be taken off the list later. Tick <em>May not be needed</em> while you write it if you may want to set it aside with a reason.</p>
+    ${listed.length ? html`<p class="small muted">Listed earlier, and still listed: ${listed.map((k) => k.text).join('; ')}</p>` : null}
+    ${rows.map((r, i) => html`<div key=${i} class="cmp-ask"><${Field} id=${'cmp-ask-' + i} label=${'Check ' + (i + 1)}><input id=${'cmp-ask-' + i} value=${r.text} onInput=${(e) => put(i, { text: e.currentTarget.value })} /></${Field}>
+      <label class="cmp-check"><input type="checkbox" checked=${!!r.optional} onChange=${(e) => put(i, { optional: e.currentTarget.checked })} /><span>May not be needed (optional)</span></label>
+      ${rows.length > 1 ? html`<button type="button" class="btn quiet" onClick=${() => { setForm(rows.filter((_, j) => j !== i)); setTimeout(() => document.getElementById('cmp-ask-' + Math.max(0, i - 1))?.focus(), 0); }}>Remove check ${i + 1}</button>` : null}</div>`)}
+    <div class="btnline"><button type="button" class="btn quiet" onClick=${add}>Add another check</button>
+      <button type="button" class="btn" disabled=${busy || !(body.checks.length || body.optional.length)} onClick=${() => act('request_verification', body).then((r) => { if (r) setForm(null); })}>Request verification</button></div></fieldset>`;
+}
 function ResumeTab({ d, changes, moreChanges, act, busy, goTab, form, setForm, context, setContext, db, section, embedded }) {
   const f = form || {};
   const set = (k, v) => setForm(Object.assign({}, f, { [k]: v }));
@@ -1392,12 +1422,10 @@ function ResumeTab({ d, changes, moreChanges, act, busy, goTab, form, setForm, c
         <button type="button" class="btn" disabled=${busy} onClick=${() => act('pause', { summary: f.summary || d.summary || 'Paused' })}>Pause task (capture keeps running)</button>
         <button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('checkpoint', { summary: f.summary || d.summary || '' })}>Save checkpoint</button>
         <p class="small muted">A checkpoint reads the ticket's recorded evidence now and notes where you stopped; it acknowledges nothing.</p>` : null}
-      ${d.stage === 'in_development' ? html`<${Field} id="cmp-checks" label="Remaining checks, one per line" help="Each has to be settled by a result before the task can be closed."><textarea id="cmp-checks" rows="2" value=${f.checks || ''} onInput=${(e) => set('checks', e.currentTarget.value)} /></${Field}>
-        <${Field} id="cmp-checks-opt" label="Optional checks, one per line"><textarea id="cmp-checks-opt" rows="1" value=${f.optional || ''} onInput=${(e) => set('optional', e.currentTarget.value)} /></${Field}>
-        <button type="button" class="btn" disabled=${busy || !(linesOf(f.checks).length || linesOf(f.optional).length)} onClick=${() => act('request_verification', { checks: linesOf(f.checks), optional: linesOf(f.optional) }).then((r) => { if (r) setForm(Object.assign({}, f, { checks: '', optional: '' })); })}>Request verification</button>` : null}
+      ${d.stage === 'in_development' ? html`<${AskVerification} act=${act} busy=${busy} c=${d.closure} form=${f.ask} setForm=${(v) => set('ask', v)} />` : null}
       ${names.includes('Complete') ? html`<p class="small">What is proven, and the two ways to close this task, are on Evidence. <button type="button" class="btn quiet" onClick=${() => goTab('verify', 'closure')}>Go to closing</button></p>` : null}
       ${names.includes('Reopen') ? html`<details class="more" open=${section === 'actions'}><summary>Reopen</summary>
-        ${back.explanation ? html`<p class="small muted">Filled in from what came in after the closure. Change it as you like; nothing reopens before you press the button.</p>` : null}
+        ${back.explanation ? html`<p class="small muted">Filled in from what came in since the closure. Change it as you like; nothing reopens before you press the button.</p>` : null}
         <${Field} id="cmp-ro-t" label="Reopen to"><select id="cmp-ro-t" value=${f.target || back.target || 'awaiting_verification'} onChange=${(e) => set('target', e.currentTarget.value)}>
           <option value="awaiting_verification">Testing</option><option value="pr_review">PR review</option><option value="paused">Development needed (paused)</option></select></${Field}>
         <${Field} id="cmp-ro-e" label="Why it reopens"><textarea id="cmp-ro-e" rows="2" value=${f.explanation != null ? f.explanation : back.explanation || ''} onInput=${(e) => set('explanation', e.currentTarget.value)} /></${Field}>
@@ -1768,7 +1796,7 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
       if (e.status === 403) { revoke(); return null; }
       say((here() ? '' : name + ': ') + e.message + (e.status === 409 ? ' Your entered text is kept; review the current state before retrying.' : ''));
       if (!here()) return null;
-      if (e.status === 409) setConflict(action); else if (refusal) refusal(e.message.replace(/^Plan not saved\. /, ''));
+      if (e.status === 409) setConflict(action); else if (refusal) refusal(e.message.replace(/^Plan not saved\. /, ''), e);
       if (e.status === 409 || e.status === 400) load(true, false, true);  // the refusal says the shown state is not the saved one, or why
       return null;
     } finally { setBusy(false); }
