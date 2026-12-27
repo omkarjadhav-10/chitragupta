@@ -6,6 +6,7 @@ network connection, MCP job and workflow save is a tripwire during reads.
 import io
 import json
 import os
+import re
 import socket
 import statistics
 import tempfile
@@ -89,7 +90,7 @@ class EnvelopeContract(ViewBase):
         self.assertEqual(out["profile_generation"], profile.signature(common.load_config()))
         self.assertEqual(out["context"]["state"], "explicit")
         self.assertEqual(out["workflow_context"]["stage"], "planned")
-        self.assertEqual(out["next_action"]["label"], "Review saved plan")
+        self.assertEqual(out["next_action"]["label"], "Review plan")
         self.assertEqual(out["capabilities"]["jev"]["available"], False)
         self.assertFalse(out["capabilities"]["direct_execution"]["available"])
         self.assertEqual(out["database_context"], {"available": False,
@@ -243,7 +244,7 @@ class PrivacyAndStates(ViewBase):
         out = self.read("snapshot")
         self.assertEqual(out["state"], "identity_unconfirmed")
         self.assertEqual(out["items"], [])
-        self.assertEqual(out["next_action"]["label"], "Open profile setup")
+        self.assertEqual(out["next_action"]["label"], "Set up profile")
         self.assertNotIn("ABC-1001", json.dumps(out))
         self.assertEqual(self.read("planner")["items"], [])
 
@@ -283,7 +284,7 @@ class ContextSelection(ViewBase):
         self.assertEqual(out["context"]["state"], "ambiguous")
         self.assertEqual(len(out["context"]["candidates"]), 2)
         card = [c for c in self.read("planner")["items"] if c["ticket"] == "ABC-1001"][0]
-        self.assertEqual(card["action"], "Choose attempt")
+        self.assertEqual(card["action"], "Choose an attempt")
         self.assertEqual(len(card["attempts"]), 2)
 
 
@@ -293,7 +294,7 @@ class WorkflowViews(ViewBase):
         out = self.read("planner")
         self.assertEqual([g["id"] for g in out["groups"]], list(views.GROUP_LABELS))
         card = [c for c in out["items"] if c["ticket"] == "ABC-1001"][0]
-        self.assertEqual((card["group"], card["action"]), ("planned", "Resume Task"))
+        self.assertEqual((card["group"], card["action"]), ("planned", "Review plan"))
         self.assertTrue(card["why"])
         self.assertTrue(out["completed"]["collapsed"])
         self.assertEqual(self.read("planner", group="planned")["items"][0]["ticket"], "ABC-1001")
@@ -496,7 +497,7 @@ class CliText(ViewBase):
             code, text = self.cli("resume", "ABC-1001")
             self.assertEqual(code, 0)
             self.assertIn("does not resume capture", text)
-            self.assertIn("Next action: Copy approved plan", text)
+            self.assertIn("Next action: Copy approved handoff", text)
             self.assertIn("Functional verification", text)
             code, text = self.cli("review", rec["id"])
             self.assertIn("Execute Plan: unavailable", text)
@@ -555,7 +556,7 @@ class CliText(ViewBase):
         code, text = self.cli("resume", "ABC-1001")
         self.assertEqual(code, 0)
         self.assertIn("2 task attempts; which one?", text)
-        self.assertNotIn("Next action", text)
+        self.assertEqual(re.findall("Next action: ([^.]+)", text), ["Choose an attempt"], "no attempt's own step is shown")
 
 
 # ---------------------------------------------------------------- A76 bounded scale

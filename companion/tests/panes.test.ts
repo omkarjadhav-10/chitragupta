@@ -2,7 +2,7 @@
 // page), alert detail, browser destinations and their failures, Evidence correctness, handoff copy, More, Database,
 // privacy, band, compatibility pane IDs and coexistence with another mod. Synthetic data only.
 import { expect, test } from 'claude-code/testing';
-import { FLOW, PLUGIN, START, W1, clean, controls, drawn, envelope, graphRow, graphSummary, host, mountPane, paneProps } from './host.ts';
+import { FLOW, PLUGIN, START, W1, W2, backend, clean, controls, drawn, envelope, graphRow, graphSummary, host, mountPane, paneProps } from './host.ts';
 
 const BAND = { hasSurvey: false, isWorking: false, maxRows: 6, scroll: { offset: 0, bodyRows: 5 }, view: {} };
 const band = ($: any, cols = 120, plugin = PLUGIN) => $.ui.mount({ plugin, component: 'AbovePrompt', surface: 'terminal',
@@ -359,5 +359,157 @@ test('narrow and wide: 40, 28 and 20 body columns keep every action, never short
   const desktop = await mountPane($, 'cg-companion', 'desktop', 80, 30);
   expect((await desktop.find({ key: 'title' }))?.text).toBe('Chitragupta · Task');
   await desktop.unmount();
+  clean(h);
+});
+
+// ---------------------------------------------------------------- the one next step, as the projection decides it
+
+/** A step as chitragupta/nextaction.py sends it. tests/test_a18_next_action.py draws the pane with the real ones. */
+function step(over: Record<string, unknown> = {}, place: Record<string, unknown> = {}) {
+  return { v: 1, id: 'review_handoff', label: 'Review handoff', short: 'Review handoff', opens: 'Review handoff', group: 'changed', kind: 'recovery',
+    text: 'Approval expired.', then: 'Read it again, tick the acknowledgement and prepare it once more.', enabled: true, disabled: '', gesture: 'open',
+    place: { screen: null, destination: 'review', view: 'review', section: 'approval', workflow: W1, ticket: 'ABC-1001', href: '#/companion', ...place },
+    waits: null, first: '', also: [], ways: [], fresh: { state: 'current', until: null }, ticket: 'ABC-1001', workflow: W1, ...over };
+}
+const answering = (h: any, next: any, more: Record<string, unknown> = {}) => {
+  const base = backend().snapshot;
+  h.state.data.snapshot = (args: any, gen: string) => ({ ...base(args, gen), next_action: next, ...more });
+};
+
+test('The step, its reason, why it comes first and its exact place come from the projection', async ($, on) => {
+  const h = host(on);
+  answering(h, step({ first: 'An approval that ran out can\'t be copied.', waits: { id: 'review_plan', label: 'Review plan' },
+    also: [{ id: 'resolve_release', label: 'Resolve release mapping' }, { id: 'review_changes', label: 'Review changes' }] }));
+  await $.command.run({ command: 'cg-panel', args: 'ABC-1001' });
+  const ui = await mountPane($, 'cg-companion');
+  expect((await ui.find({ key: 'next-text' }))?.text).toBe('Approval expired.');
+  expect((await ui.find({ key: 'next-first' }))?.text).toBe('Why first: An approval that ran out can\'t be copied. Then: Review plan.');
+  expect((await ui.find({ key: 'next-also' }))?.text).toBe('Also to settle: Resolve release mapping, Review changes');
+  expect((await ui.find({ key: 'primary' }))?.props.label).toBe('Review handoff (browser)');
+  await ui.press({ key: 'primary' });
+  expect(h.calls.navs.at(-1).args).toEqual({ destination: 'review', workflow: W1, section: 'approval', profile_generation: 'g1' });
+  // the step of a tree that another task holds opens that task, never this one
+  answering(h, step({ id: 'review_owner', label: 'Review other task', short: 'Review owner' }, { destination: 'task', section: 'actions', workflow: W2, ticket: 'ABC-1003' }));
+  await ui.press({ key: 'refresh' });
+  await ui.press({ key: 'primary' });
+  expect(h.calls.navs.at(-1).args).toEqual({ destination: 'task', workflow: W2, section: 'actions', profile_generation: 'g1' });
+  await ui.unmount();
+  clean(h);
+});
+
+test('A step with an unknown place is never guessed: the task is offered instead', async ($, on) => {
+  const h = host(on);
+  answering(h, step({ id: 'something_new', label: 'Delete everything' }, { destination: 'https://acme.test', section: 'x' }));
+  await $.command.run({ command: 'cg-panel', args: 'ABC-1001' });
+  const ui = await mountPane($, 'cg-companion');
+  expect((await ui.find({ key: 'primary' }))?.props.label).toBe('View task (browser)');
+  await ui.press({ key: 'primary' });
+  expect(h.calls.navs.at(-1).args).toMatchObject({ destination: 'task', workflow: W1 });
+  await ui.unmount();
+  clean(h);
+});
+
+test('Narrow panes keep the verb: the short label, and the browser named above it', async ($, on) => {
+  const h = host(on);
+  answering(h, step({ id: 'review_requirements', label: 'Review changed requirements', short: 'Review criteria' }, { destination: 'plan', section: 'requirements' }));
+  await $.command.run({ command: 'cg-panel', args: 'ABC-1001' });
+  for (const [cols, label, hint] of [[84, 'Review changed requirements (browser)', false], [44, 'Review changed requirements', true], [32, 'Review criteria', true],
+    [24, 'Review criteria', true]] as const) {
+    const ui = await mountPane($, 'cg-companion', 'terminal', cols);
+    expect((await ui.find({ key: 'primary' }))?.props.label).toBe(label);
+    expect(Boolean(await ui.find({ key: 'primary-hint' }))).toBe(hint);
+    await ui.unmount();
+  }
+  clean(h);
+});
+
+test('Stop copying ends before the clipboard, with nothing copied', async ($, on) => {
+  const h = host(on);
+  answering(h, step({ id: 'copy_handoff', label: 'Copy approved handoff', short: 'Copy handoff', gesture: 'copy', text: 'Ready.' },
+    { destination: 'handoff', section: 'copy' }));
+  await $.command.run({ command: 'cg-panel', args: 'ABC-1001' });
+  const ui = await mountPane($, 'cg-companion');
+  expect(await ui.find({ key: 'stop-copy' })).toBeUndefined();
+  h.state.late.handoff = [50];
+  const pressed = ui.press({ key: 'primary' });
+  await h.clock.advance(10);
+  expect((await ui.find({ key: 'stop-copy' }))?.props.label).toBe('Stop copying');
+  await ui.press({ key: 'stop-copy' });
+  await h.clock.advance(60);
+  await pressed;
+  expect(h.calls.copies).toEqual([]);
+  expect((await ui.find({ key: 'notice-text' }))?.text).toBe('Copying stopped. Nothing was copied.');
+  expect(await ui.find({ key: 'stop-copy' })).toBeUndefined();
+  await ui.press({ key: 'primary' }); // it can be copied again at once
+  expect(h.calls.copies).toHaveLength(1);
+  await ui.unmount();
+  clean(h);
+});
+
+test('A refused copy reads the task again at once: the step is no longer a copy', async ($, on) => {
+  const h = host(on);
+  answering(h, step({ id: 'copy_handoff', label: 'Copy approved handoff', short: 'Copy handoff', gesture: 'copy', text: 'Ready.' }, { destination: 'handoff', section: 'copy' }));
+  await $.command.run({ command: 'cg-panel', args: 'ABC-1001' });
+  const ui = await mountPane($, 'cg-companion');
+  h.state.data.handoff = (args: any, gen: string) => envelope('handoff', gen, { state: 'unavailable', code: 'expired', reason: 'approval expired', text: null });
+  answering(h, step());
+  await ui.press({ key: 'primary' });
+  expect(h.calls.copies).toEqual([]);
+  expect((await ui.find({ key: 'notice-text' }))?.text).toContain('approval expired. Nothing was copied.');
+  expect((await ui.find({ key: 'primary' }))?.props.label).toBe('Review handoff (browser)');
+  expect(await drawn(ui)).not.toContain('Copy approved handoff');
+  await ui.unmount();
+  clean(h);
+});
+
+test('After a changed profile nothing of the old task is drawn, also when the next read fails', async ($, on) => {
+  const h = host(on);
+  await $.command.run({ command: 'cg-panel', args: 'ABC-1001' });
+  const ui = await mountPane($, 'cg-companion');
+  expect(await drawn(ui)).toContain('Correct discount calculation');
+  h.state.errors.detail = ['profile changed during read; reload'];
+  const good = h.state.data.snapshot;
+  let reads = 0;
+  h.state.data.snapshot = (args: any, gen: string) => { reads += 1; if (reads > 1) throw new Error('no engine'); return good(args, gen); };
+  await ui.press({ key: 'refresh' });
+  const seen = await drawn(ui);
+  for (const gone of ['Correct discount calculation', 'ABC-1001', 'Discount fix saved', 'Review plan']) expect(seen).not.toContain(gone);
+  expect((await ui.find({ key: 'notice-text' }))?.text).toContain('Profile or scope changed');
+  await ui.unmount();
+  clean(h);
+});
+
+test('Evidence says what a closure claims, what speaks against it and what stays unconfirmed', async ($, on) => {
+  const h = host(on);
+  const base = h.state.data.detail;
+  h.state.data.detail = (args: any, gen: string) => ({ ...base(args, gen), closure: { state: 'known', label: '1 known criterion verified', allowed: {}, limits: [],
+    closed: { as: 'known_work', label: 'Known work closed · 1 known criterion verified · full scope unconfirmed',
+      contradicted: [{ code: 'pr_open', text: 'Pull request #8 is open since the closure.', contradicts: false }],
+      limits: [{ code: 'scope_partial', text: 'What else the ticket asks is not confirmed.' }, { code: 'later_results', text: 'Later results are seen here only when they were recorded on this ticket.' }] } } });
+  await $.command.run({ command: 'cg-panel', args: 'ABC-1001' });
+  const ui = await mountPane($, 'cg-companion');
+  await ui.press({ key: 'evidence' });
+  expect((await ui.find({ key: 'closing-label' }))?.text).toBe('Known work closed · 1 known criterion verified · full scope unconfirmed');
+  expect((await ui.find({ key: 'closing-against-0' }))?.text).toBe('Came in since: Pull request #8 is open since the closure.');
+  expect((await ui.find({ key: 'closing-limit-0' }))?.text).toBe('Unconfirmed: What else the ticket asks is not confirmed.');
+  expect(await drawn(ui)).not.toContain('Completed');
+  await ui.press({ key: 'closing' });
+  expect(h.calls.navs.at(-1).args).toEqual({ destination: 'evidence', workflow: W1, section: 'closure', profile_generation: 'g1' });
+  await ui.unmount();
+  clean(h);
+});
+
+test('Without any work the one button opens Setup with its reason', async ($, on) => {
+  const h = host(on);
+  h.state.data.snapshot = (args: any, gen: string) => envelope('snapshot', gen, { state: 'empty', empty: 'No recorded work yet.', context: { state: 'absent' }, sources: [],
+    attention_summary: { total: 0 }, items: [], suggestion: null, next_action: step({ id: 'open_setup', label: 'Open setup', short: 'Open setup',
+      text: 'Record your first session. Nothing is recorded yet.', ticket: null, workflow: null }, { destination: 'setup', section: null, workflow: null, ticket: null }) });
+  await $.command.run({ command: 'cg-panel' });
+  const ui = await mountPane($, 'cg-companion');
+  expect((await ui.find({ key: 'next-text' }))?.text).toBe('Record your first session. Nothing is recorded yet.');
+  expect((await ui.find({ key: 'primary' }))?.props.label).toBe('Open setup (browser)');
+  await ui.press({ key: 'primary' });
+  expect(h.calls.navs.at(-1).args).toEqual({ destination: 'setup', profile_generation: 'g1' });
+  await ui.unmount();
   clean(h);
 });

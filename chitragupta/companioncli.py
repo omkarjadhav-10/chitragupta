@@ -3,7 +3,8 @@
 Concise text rendered from the same companionviews projections the dashboard, MCP bridge and native mod read.
 Read-only: never writes, queues a job, acknowledges changes or touches global capture (`cli resume` /
 `/cg:pause resume` stay the capture controls). Generation, improvement and approval happen only in the dashboard
-Companion page or another explicit protected action.
+Companion page or another explicit protected action. The next step comes with the projection (nextaction.py); a command
+line can only say where it is done.
 """
 import json
 import re
@@ -30,6 +31,72 @@ def _num(v):
     return ("%g" % v) if isinstance(v, (int, float)) else "?"
 
 
+def step_lines(n, workflow=None):
+    """The one next step: its name and reason, where it is done, why it comes first and what else waits."""
+    if not n:
+        return []
+    lines = ["Next action: %s. %s" % (n["label"], n["text"])]
+    if n["then"]:
+        lines.append("  " + n["then"])
+    if n["first"]:
+        lines.append("  Why this comes first: %s%s" % (n["first"], " %s waits until then." % n["waits"]["label"] if n["waits"] else ""))
+    if n["also"]:
+        lines.append("  Also to settle: " + ", ".join(x["label"] for x in n["also"]))
+    if n["ways"]:
+        lines.append("  Or: " + ", ".join(x["label"] for x in n["ways"]))
+    if n["gesture"] == "copy" and workflow:
+        lines.append("  Print the approved text here: cli companion handoff " + workflow)
+    if n["place"]["href"]:
+        lines.append("  Where: the dashboard (/cg:dashboard), " + n["place"]["href"])
+    f = n.get("fresh") or {}
+    if f.get("waiting"):
+        lines.append("  %d captured record%s not read into the task yet" % (f["waiting"], "" if f["waiting"] == 1 else "s"))
+    if f.get("until"):
+        lines.append("  The approval holds until " + f["until"])
+    return lines
+
+
+CHECK_STATE = {"open": "open", "verified": "settled", "not_needed": "not needed", "stale": "out of date", "failing": "failing"}
+
+
+def closing_lines(c, checks=True):
+    """What closing the task may claim (verificationstatus.decide): what is proven, what stops it and what stays unconfirmed."""
+    if not c:
+        return []
+    done, cut = c.get("closed") or {}, c.get("more") or {}
+
+    def rest(name, what):  # an answer is bounded: what it leaves out is said, never dropped silently
+        if cut.get(name):
+            lines.append("  %d more %s: see the dashboard's Evidence" % (cut[name], what))
+    lines = ["Closing: " + (done.get("label") or c.get("label") or c.get("reason") or "unknown")]
+    for x in done.get("contradicted") or []:
+        lines.append("  %s: %s" % ("Speaks against it" if x.get("contradicts") else "Came in since", x["text"]))
+    rest("contradicted", "came in since")
+    for k in c.get("checks") or [] if checks else []:
+        lines.append("  Check, %s%s: %s%s" % (CHECK_STATE.get(k["state"], k["state"]), " (optional)" if k["optional"] else "", k["text"],
+                                               " (%s)" % k["reason"] if k["reason"] and k["state"] != "verified" else ""))
+    if checks:
+        rest("checks", "listed checks")
+    if not done:
+        ways = [label for how, label in (("verified", "completed as verified"), ("known_work", "closed for its known work")) if c["allowed"].get(how)]
+        top = next(iter(c.get("blockers") or []), None)
+        lines.append("  It can be %s now." % " or ".join(ways) if ways else "  It can't be closed now%s" % (
+            ". %s %s" % (top["text"], top["repair"]) if top else "."))
+        others = len(c.get("blockers") or []) - 1 + (cut.get("blockers") or 0)
+        if top and others > 0 and not ways:
+            lines.append("  %d more %s it: see the dashboard's Evidence" % (others, "thing stops" if others == 1 else "things stop"))
+        scope = c.get("scope") or {}
+        lines += ["  Requirements: " + g for g in scope.get("gaps") or []]
+        rest("gaps", "gaps in the requirements")
+    for x in (done.get("limits") if done else c.get("limits")) or []:
+        lines.append("  Unconfirmed: " + x["text"])
+    rest("closed_limits" if done else "limits", "things unconfirmed")
+    for x in (c.get("scope") or {}).get("left_out") or []:
+        lines.append("  Left out on purpose, %s: %s%s" % (x["what"], ", ".join(x["ids"]), " (%s)" % x["reason"] if x["reason"] else ""))
+    rest("left_out", "left out on purpose")
+    return lines
+
+
 def planner_text(env):
     if env.get("state") == "identity_unconfirmed":
         return [env["empty"], "Next: open profile setup (/cg:setup or the dashboard Profile page)."]
@@ -45,8 +112,9 @@ def planner_text(env):
             lines.append("")
             lines.append("## " + group)
         lines.append("- %s  %s" % (c["ticket"], c["title"] or "Untitled"))
-        lines.append("  %s · priority %s · Jira %s · %s" % (c["action"], c["priority"], c["jira_status"],
-                                                           c["criteria"]["label"]))
+        step = c.get("next") or {"label": c["action"], "text": ""}
+        lines.append("  Next: %s.%s" % (step["label"], " " + step["text"] if step["text"] else ""))
+        lines.append("  %s · priority %s · Jira %s · %s" % (c["stage_label"], c["priority"], c["jira_status"], c["criteria"]["label"]))
         lines.append("  Why: " + c["why"])
         for a in c["attempts"]:
             lines.append("  attempt %s · %s · %s" % (_short(a["workflow"]), a["stage"], a["repository"]))
@@ -55,7 +123,7 @@ def planner_text(env):
     done = env["completed"]["count"]
     if done and env.get("group") != "completed":
         lines.append("")
-        lines.append("Completed: %d (collapsed; --group completed lists them)" % done)
+        lines.append("Closed: %d (collapsed; --group completed lists them)" % done)
     if env.get("cursor"):
         lines.append("")
         group_arg = " --group " + env["group"] if env.get("group") not in (None, "all") else ""
@@ -106,11 +174,11 @@ def graph_lines(g):
 def detail_text(d, changes=None):
     m = d["measures"]
     lines = ["%s · %s · %s" % (d["ticket"], d["title"], d["repository"]),
-             "Task stage: %s (%s) · workflow %s · checkpoint revision %d %s" % (
-                 d["stage"].replace("_", " "), d["situation_label"], _short(d["workflow"]), d["revision"],
-                 d.get("last_checkpoint") or ""),
+             "Task stage: %s%s%s · workflow %s · checkpoint revision %d %s" % (
+                 d["stage_label"], "" if d["situation_label"] == d["stage_label"] else " (%s)" % d["situation_label"],
+                 " · archived" if d["archived"] else "", _short(d["workflow"]), d["revision"], d.get("last_checkpoint") or ""),
              "Approved: %s · selected %s" % (d["approved_label"], _short(d["selected_plan"]) or "none"),
-             "", "Next action: %s. %s" % (d["next_action"]["label"], d["next_action"]["text"])]
+             ""] + step_lines(d["next_action"], d["workflow"])
     blocking = [r for r in d["recovery"] if r["blocking"]]
     for r in blocking[:3]:
         lines.append("Recovery: %s — %s %s" % (r["label"], r["reason"], r["action"]))
@@ -120,6 +188,8 @@ def detail_text(d, changes=None):
     lines.append("Implementation progress: %s" % ("%d of %d evidenced steps (%d pending, %d uncertain)" % (
         impl["numerator"], impl["denominator"], impl["pending"], impl["uncertain"]) if impl else "no plan"))
     lines.append("Functional verification: %s" % _pct(m["functional_verification"]))
+    if d["stage"] in ("awaiting_verification", "pr_review", "completed"):
+        lines += closing_lines(d.get("closure"), checks=False)
     cont = d.get("continuation")
     if cont:
         if cont.get("carry_forward"):
@@ -214,7 +284,7 @@ def verification_text(v):
              "Implementation progress: %s" % ("%d of %d evidenced steps" % (
                  m["implementation_progress"]["numerator"], m["implementation_progress"]["denominator"])
                  if m["implementation_progress"] else "no plan"),
-             "Functional verification: %s" % _pct(m["functional_verification"]), ""]
+             "Functional verification: %s" % _pct(m["functional_verification"]), ""] + closing_lines(v.get("closure")) + [""]
     for row in v["rows"]:
         lines.append("- %s %s: %s" % (row["criterion"], row["status"], row["text"]))
         lines.append("  " + row["applicability"])
@@ -302,15 +372,18 @@ def run(a, out):
             if not recs:
                 env = views.read(dict(base, operation="snapshot", ticket=key))
                 card = next((c for c in env["items"] if c["ticket"] == key), None)
-                out("%s has no task workflow yet. %s" % (key, (card or {}).get("reconstruction") or
-                                                        "Start it from the Daily Planner."))
+                out("%s has no task workflow yet. %s" % (key, (card or {}).get("reconstruction") or "Nothing is planned or started."))
+                out("\n".join(step_lines(env["next_action"])))
                 out(DASHBOARD)
                 return 0
             if len(recs) > 1:
+                env = views.read(dict(base, operation="snapshot", ticket=key))
                 out("%s has %d task attempts; which one? (nothing was chosen for you)" % (key, len(recs)))
-                for r in recs:
-                    out("- %s · %s · %s · cli companion resume %s" % (_short(r["id"]), r["stage"].replace("_", " "),
-                                                                     views._repo(r["binding"]["location"]), r["id"]))
+                out("Next action: %s. %s" % (env["next_action"]["label"], env["next_action"]["text"]))
+                for r in env["context"]["candidates"]:
+                    out("- %s · %s · %s · %s · next: %s · cli companion resume %s" % (
+                        _short(r["workflow"]), r["stage_label"], r["repository"], "branch " + r["branch"] if r["branch"] else "no branch recorded",
+                        r["next"]["label"], r["workflow"]))
                 return 0
             target = recs[0]["id"]
         if not _WID.fullmatch(target):

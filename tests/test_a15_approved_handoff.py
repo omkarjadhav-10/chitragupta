@@ -359,22 +359,22 @@ class CurrentState(HandoffBase):
     def test_label_route_and_action_follow_the_approval(self):
         rec = self.approve(self.plan())
         wid = rec["id"]
-        self.assertEqual(self.next(wid), ("copy_handoff", "Copy approved plan", None, None))
+        self.assertEqual(self.next(wid), ("copy_handoff", "Copy approved handoff", None, None))
         self.advance(minutes=6)
-        self.assertEqual(self.next(wid), ("review_handoff", "Review handoff", "handoff", None))
+        self.assertEqual(self.next(wid), ("review_handoff", "Review handoff", "review", "approval"))
         out = self.refused(wid, "expired")
         self.assertEqual((out["recovery"]["view"], out["recovery"]["section"]), ("review", "approval"))
         execute = [c for c in self.read("review", workflow=wid)["choices"] if c["action"] == "Execute Plan"][0]
         self.assertTrue(execute["available"], execute["reason"])
         rec = self.approve(rec)
-        self.assertEqual(self.next(wid)[:2], ("copy_handoff", "Copy approved plan"))
+        self.assertEqual(self.next(wid)[:2], ("copy_handoff", "Copy approved handoff"))
         execute = [c for c in self.read("review", workflow=wid)["choices"] if c["action"] == "Execute Plan"][0]
         self.assertIn("Already approved", execute["reason"])
         # copied, then expired: the person says what happened before anything else is prepared
         rec = execution.record_dispatch(wid, rec["revision"], rec["approvals"][-1]["attempt"], "copied")
-        self.assertEqual(self.next(wid)[0], "copy_handoff")
+        self.assertEqual(self.next(wid), ("check_attempt", "Check last handoff", "handoff", "sessions"))
         self.advance(minutes=6)
-        self.assertEqual(self.next(wid), ("review_handoff", "Record handoff outcome", "handoff", "outcome"))
+        self.assertEqual(self.next(wid), ("record_outcome", "Record handoff outcome", "handoff", "outcome"))
         self.assertEqual(self.refused(wid, "expired")["recovery"]["action"], "record_outcome")
         rec = execution.record_dispatch(wid, rec["revision"], rec["approvals"][-1]["attempt"], "rejected")
         self.assertEqual(self.next(wid)[1], "Review handoff")

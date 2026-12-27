@@ -513,7 +513,7 @@ class ImportedTicket(A09Base):
         with stack:
             card = next(c for c in self.read("planner")["items"] if c["ticket"] == "ABC-3001")
             snap = self.read("snapshot", ticket="ABC-3001")
-        self.assertEqual((card["group"], card["stage"], card["workflow"], card["action"]), ("new", "new", None, "Generate Plan"))
+        self.assertEqual((card["group"], card["stage"], card["workflow"], card["action"]), ("new", "new", None, "Set up task"))
         self.assertEqual((card["priority"], card["jira_status"], card["criteria"]["count"]), ("High", "To Do", 2))
         self.assertEqual((snap["context"]["state"], snap["context"]["workflow"]), ("explicit", None))
         self.assertEqual((snap["next_action"]["id"], snap["workflow_context"]), ("setup_task", None))

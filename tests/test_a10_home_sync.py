@@ -618,7 +618,7 @@ class Planner(Http, Home):
         self.assertEqual((own["state"], own["account"]), ("you", ME))
         cards = self.planner()
         self.assertEqual(len(cards), 1)
-        self.assertEqual((cards[0]["group"], cards[0]["workflow"], cards[0]["action"]), ("new", None, "Generate Plan"))
+        self.assertEqual((cards[0]["group"], cards[0]["workflow"], cards[0]["action"]), ("new", None, "Set up task"))
         row = self.row(self.KEY)
         self.assertEqual((row["linked"], row["add"]), (True, "added"))
         self.assertEqual(self.add(generation=gen)[1]["state"], "added")
