@@ -1,9 +1,9 @@
-// Recorded UX-04 and UX-06 walkthroughs of the Companion (run through scripts/ui/companion_walk.py, which builds the
+// Recorded UX-04, UX-06 and A18 walkthroughs of the Companion (run through scripts/ui/companion_walk.py, which builds the
 // synthetic homes, serves them and answers `@@ctl` requests on our stdin). Every walkthrough performs its actions in
 // the dashboard (static layout is never task completion) and records path, state before / after, actions, keyboard
 // steps, stub model / job / process counts and dispatch / submit counts (always zero submits), then checks its final
 // view at 1440 light and 390 dark: screenshot, no root horizontal overflow, axe serious / critical, console errors.
-// node companion-walkthroughs.js <out dir> <results.json> [ux04-1,ux06-3]
+// node companion-walkthroughs.js <out dir> <results.json> [ux04-1,ux06-3,a18-2]
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
@@ -205,14 +205,14 @@ async function ux04_1(w) {
   const first = await text(page, '.cmp-focus');
   w.check(/Confirm your identity and scope in Setup/.test(first), 'setup explanation shown first: ' + first.split('\n').slice(0, 3).join(' / '));
   w.check(!(await body(page)).includes(info.other_ticket), 'no other person\'s ticket before setup');
-  const link = page.getByRole('link', { name: 'Open profile setup' });
+  const link = page.getByRole('link', { name: 'Set up profile' });
   const tabs = await tabTo(page, link);
-  w.check(tabs > 0 && await focusVisible(page), 'Tab reaches Open profile setup with a visible focus ring (' + tabs + ' Tab presses)');
+  w.check(tabs > 0 && await focusVisible(page), 'Tab reaches Set up profile with a visible focus ring (' + tabs + ' Tab presses)');
   await page.keyboard.press('Enter');
-  w.key('Tab ×' + tabs + ' to Open profile setup, Enter');
+  w.key('Tab ×' + tabs + ' to Set up profile, Enter');
   await page.waitForURL(/#\/profile/);
   await settle(page);
-  w.go('Open profile setup → #/profile?section=identity');
+  w.go('Set up profile → #/profile?section=identity');
   w.check(/Identity/.test(await body(page)), 'Profile opens at Identity');
   await page.locator('#pfs-emails > summary').click();
   await page.locator('#pf-add-email').fill(info.email);
@@ -269,12 +269,12 @@ async function ux04_2(w) {
   w.check(/^ABC-1001\b/.test(cur) && /service-api/.test(cur), 'Focus names the current ticket and repository: ' + cur);
   w.check(await page.locator('.cmp-focus .btn.primary').count() === 1, 'exactly one primary next action in Focus');
   const na = page.locator('.cmp-focus .btn.primary');
-  w.check(/Review Changes/.test(await na.innerText()), 'the next action is Review Changes (' + (await na.innerText()) + ')');
+  w.check(/Review changes/.test(await na.innerText()), 'the next action is Review changes (' + (await na.innerText()) + ')');
   const tabs = await tabTo(page, na);
   await page.keyboard.press('Enter');
   w.key('Tab ×' + tabs + ' to the next action, Enter');
   await page.locator('#cmp-task-h').waitFor();
-  w.go('Review Changes → task ABC-1001 · Resume');
+  w.go('Review changes → task ABC-1001 · Overview');
   const ch = page.locator('.cmp-changes li');
   const n = await ch.count();
   const firstRow = n ? await ch.first().innerText() : '';
@@ -302,7 +302,7 @@ async function ux04_2(w) {
   w.check(await page.locator('.cmp-changes li').count() === 0 && await btn(main(page), 'Mark changes reviewed').count() === 0, 'after reload they stay acknowledged');
   await showSide(page);
   const focus2 = await text(page, '.cmp-focus');
-  w.check(!/Review Changes/.test(focus2), 'Focus no longer asks to review those changes');
+  w.check(!/Review changes/.test(focus2), 'Focus no longer asks to review those changes');
   w.after = await ctl('inspect', { workflow: info.w1 });
   w.check(w.after.unread === 0 && w.after.acknowledged >= w.before.acknowledged + w.before.unread, 'record: unread ' + w.before.unread + ' → ' + w.after.unread + ', acknowledged ' + w.before.acknowledged + ' → ' + w.after.acknowledged);
   w.check(w.after.stage === w.before.stage, 'acknowledging changed no stage (' + w.after.stage + ')');
@@ -419,18 +419,18 @@ async function ux04_5(w) {
   w.check(/Plan coverage/.test(v) && /Implementation progress/.test(v) && /Functional verification/.test(v), 'three separate measures');
   w.check(/33\.3% \(1\/3\)/.test(v), 'functional verification shows its count: 33.3% (1/3)');
   w.check(/verified criterion weight|applicable criterion weight/i.test(v), 'the definition of the count is shown');
-  const rows = await page.locator('.cmp-ledger > li').allInnerTexts();
+  const rows = await page.locator('[data-section="ledger"] .cmp-ledger > li').allInnerTexts();
   const by = (id) => rows.find((r) => r.startsWith(id)) || '';
   w.check(/Verified/.test(by('ac1')) && /current applicable/.test(by('ac1')), 'ac1 Verified by current evidence: ' + by('ac1').replace(/\n/g, ' ').slice(0, 140));
   w.check(/earlier evidence no longer applies/.test(by('ac2')) && /head/.test(by('ac2')), 'ac2 historical (head changed): ' + by('ac2').replace(/\n/g, ' ').slice(0, 160));
   w.check(/applicability unknown|not captured/i.test(by('ac3')) && !/earlier evidence no longer applies/.test(by('ac3')), 'ac3 says applicability unknown, not "earlier evidence": ' + by('ac3').replace(/\n/g, ' ').slice(0, 160));
-  const ev = page.locator('.cmp-ledger > li').nth(1).locator('details summary');
+  const ev = page.locator('[data-section="ledger"] .cmp-ledger > li').nth(1).locator('details summary');
   if (await ev.count()) {
     await ev.focus();
     await page.keyboard.press('Enter');
     w.key('Enter opens ac2\'s source events');
     await page.waitForTimeout(200);
-    const det = await page.locator('.cmp-ledger > li').nth(1).innerText();
+    const det = await page.locator('[data-section="ledger"] .cmp-ledger > li').nth(1).innerText();
     w.check(/historical/i.test(det) && /9e8d7c6/.test(det), 'ac2\'s source event shows its revision and that it is historical: ' + det.replace(/\n/g, ' ').slice(0, 200));
   } else w.check(false, 'a ledger row opens its source events');
   await btn(main(page), 'Recheck saved evidence').click();
@@ -467,7 +467,7 @@ async function ux04_7(w) {
   w.check(/Git commits: Connected/.test(s), 'the current source stays Connected');
   w.check(/earlier results are kept/.test(s) && /Open Health/i.test(s), 'recovery hints name what to do');
   const snap = await apiGet(page, 'operation=snapshot');
-  w.check((snap.body.items || []).length === items0 && /Review Changes|Review continuation|Resume|Choose/.test((snap.body.next_action || {}).label || ''), 'valid tasks and the next action remain (' + (snap.body.items || []).length + ' tasks)');
+  w.check((snap.body.items || []).length === items0 && /Review changes|Review next step|Use ABC|Choose/.test((snap.body.next_action || {}).label || ''), 'valid tasks and the next action remain (' + (snap.body.items || []).length + ' tasks)');
   const health = page.locator('.cmp-sources').getByRole('link', { name: /Open Health/ }).first();
   w.healthProbes = true;
   w.limitations.push('Health (outside the Companion) runs its own setup probes on open (git / claude / py --version, claude mcp list); the walkthrough tripwire refused them and Health answered HTTP 502 for that request');
@@ -557,11 +557,9 @@ async function ux04_6(w) {
 }
 
 // ================================================================== UX-06
-const NEXT = { planned: 'Review saved plan', review_incomplete: 'Review saved plan', in_development: 'Review continuation', paused: 'Review continuation',
-  awaiting_verification: 'Verify Requirements', pr_review: 'Open PR Review', completed: 'View completion evidence', new: 'Generate Plan' };
 
 async function ux06_1(w) {
-  w.expected = 'The planner groups tasks as New, Planned, Review incomplete, In development, Paused, Testing, PR review and a collapsed Completed; each card says why; opening each one deliberately shows the next action of its stage and changes nothing.';
+  w.expected = 'The planner groups tasks as New, Planned, Review incomplete, In development, Paused, Testing, PR review and a collapsed Closed; each card says why; opening each one deliberately shows the next action of its stage and changes nothing.';
   const page = await newPage(w, 1440, 'light');
   const keys = ['ABC-1002', 'ABC-1001', 'ABC-1009', 'ABC-1004', 'ABC-1005', 'ABC-1006', 'ABC-1007', 'ABC-1008'];
   w.before = Object.fromEntries(await Promise.all(keys.map(async (k) => [k, (await ctl('inspect', { workflow: info[k] })).revision])));
@@ -569,7 +567,7 @@ async function ux06_1(w) {
   w.go('#/companion · Daily Planner');
   const pl = await text(page, '.cmp-planner');
   for (const g of ['New', 'Planned', 'Review incomplete', 'In development', 'Paused', 'Testing', 'PR review']) w.check(new RegExp('\\b' + g + '\\b').test(pl), 'planner group ' + g);
-  w.check(/Show completed \(1\)/.test(pl), 'completed tasks collapsed (Show completed (1))');
+  w.check(/Show closed \(1\)/.test(pl), 'closed tasks collapsed (Show closed (1))');
   const plan = await apiGet(page, 'operation=planner');
   w.check(await page.locator('.cmp-pick').count() === Math.min(8, plan.body.items.length), 'the planner previews eight loaded tasks at most');
   if (plan.body.items.length > 8) {
@@ -577,9 +575,8 @@ async function ux06_1(w) {
     w.check(await page.locator('.cmp-pick').count() === Math.min(16, plan.body.items.length), 'Show more reveals the next tasks');
   }
   for (const c of plan.body.items) {
-    const want = c.stage === 'new' ? /Generate Plan/ : /Resume Task|Choose attempt/;
     const why = c.stage === 'new' ? true : new RegExp(c.stage.replace(/_/g, ' ')).test(c.why);
-    w.check(want.test(c.action) && why, c.ticket + ' card: ' + c.action + ' · ' + c.stage + ' · Why: ' + c.why);
+    w.check(c.action && c.next && c.next.label === c.action && why, c.ticket + ' card: ' + c.action + ' · ' + c.stage + ' · Why: ' + c.why);
   }
   const first = page.locator('.cmp-pick').first();
   const n = await tabTo(page, first, 80);
@@ -587,11 +584,12 @@ async function ux06_1(w) {
   w.key('Tab ×' + n + ' to the first card, Enter');
   await page.locator('#cmp-task-h, #cmp-new-h').first().waitFor();
   for (const k of keys) {
-    if (k === 'ABC-1008') { await showSide(page); await btn(page, 'Show completed (1)').click(); await page.waitForTimeout(500); }
+    if (k === 'ABC-1008') { await showSide(page); await btn(page, 'Show closed (1)').click(); await page.waitForTimeout(500); }
     await pickTask(page, k);
     const st = (await ctl('inspect', { workflow: info[k] })).stage;
     const na = await text(page, '#cmp-na-h');
-    w.check(na === 'Next action: ' + NEXT[st], k + ' (' + st + '): ' + na);
+    const own = (await apiGet(page, 'operation=detail&workflow=' + info[k])).body.next_action, around = (await apiGet(page, 'operation=snapshot&workflow=' + info[k])).body.next_action;
+    w.check(na === 'Next action: ' + own.label && own.id === around.id && (await text(page, '.cmp-step-why')).includes(own.text), k + ' (' + st + '): ' + na + '. ' + own.text);
     w.go(k);
   }
   await page.getByRole('tab', { name: 'Overview', exact: true }).focus();
@@ -602,7 +600,6 @@ async function ux06_1(w) {
   w.after = Object.fromEntries(await Promise.all(keys.map(async (k) => [k, (await ctl('inspect', { workflow: info[k] })).revision])));
   w.check(JSON.stringify(w.after) === JSON.stringify(w.before), 'opening tasks saved nothing (revisions unchanged)');
   w.actual = plan.body.items.map((c) => c.ticket + ' ' + c.group_label).join(', ');
-  await btn(page, 'Show completed (1)').count() && await page.waitForTimeout(10);
   await finalViews(w, page, '#/companion');
 }
 
@@ -766,8 +763,8 @@ async function ux06_4(w) {
   const ch = await text(page, '.cmp-changes');
   w.check(/Change the filter persistence/.test(ch) && /filter_store\.py/.test(ch), 'the delta shows the new commit and file: ' + ch.replace(/\n/g, ' | ').slice(0, 200));
   await main(page).locator('summary', { hasText: 'Record current context' }).click();
-  await page.locator('#cmp-oc-h').fill('0f9e8d7c6b5a');
-  await page.locator('#cmp-oc-w').selectOption('clean');
+  await page.locator('#cmp-oc-head').fill('0f9e8d7c6b5a');
+  await page.locator('#cmp-oc-worktree').selectOption('clean');
   await btn(main(page), 'Record current context').click();
   await waitStatus(page, /Saved/);
   w.did('Record current context: HEAD 0f9e8d7c6b5a, clean');
@@ -960,6 +957,282 @@ async function ux06_7(w) {
   await finalViews(w, s1, '#/companion?w=' + wid, async (p) => { await openTab(p, 'Handoff'); });
 }
 
+// ================================================================== A18: one next step, with the keyboard and the page's own controls
+const HEAD = 'a1b2c3d4e5f6';
+/** Tab to a control and press a key on it: what a person without a mouse does. Fails when it can't be reached or shows no focus. */
+async function press(w, page, locator, name, key = 'Enter') {
+  const n = await tabTo(page, locator, 120);
+  w.check(n > 0 && await focusVisible(page), 'keyboard reaches "' + name + '" with a visible focus (' + n + ' Tab presses)');
+  if (!n) await locator.focus();
+  await page.keyboard.press(key);
+  w.key('Tab ×' + n + ' to ' + name + ', ' + key);
+}
+async function type(w, page, locator, name, words) {
+  const n = await tabTo(page, locator, 120);
+  if (!n) await locator.focus();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.type(words);
+  w.key('typed into ' + name + (n ? '' : ' (NOT reached with Tab)'));
+  return n > 0;
+}
+const focused = (page) => page.evaluate(() => { const a = document.activeElement; return { id: a.id, text: (a.innerText || a.value || '').trim().slice(0, 80), at: (a.closest('[data-section]') || { dataset: {} }).dataset.section || '' }; });
+const step = (page) => text(page, '#cmp-na-h');
+const settled = (page) => page.waitForFunction(() => !document.querySelector('.cmp-main .skeleton'), null, { timeout: 15000 });
+
+/** From a ticket without a task to a closed one: only what a person can press and type. `all`: the statement that these are all requirements. */
+async function wholeWay(w, key, repo, all) {
+  const page = await newPage(w, 1440, 'light');
+  await open(page, '#/companion?ticket=' + key);
+  await page.locator('#cmp-new-h').waitFor();
+  w.go('#/companion?ticket=' + key);
+  w.check(!await page.locator('#cmp-all').isChecked(), 'the statement about the requirements is not ticked beforehand');
+  if (all) await press(w, page, page.locator('#cmp-all'), 'the statement', 'Space');
+  else await type(w, page, page.locator('#cmp-extra'), 'the local criterion', 'The newest order comes first');
+  await page.locator('#cmp-repo').selectOption({ label: await page.locator('#cmp-repo option', { hasText: new RegExp('[\\\\/]' + repo + '$') }).first().innerText() });
+  await press(w, page, btn(main(page), 'Confirm baseline'), 'Confirm baseline');
+  await btn(main(page), 'Write a plan manually').waitFor();
+  await page.waitForTimeout(300);
+  w.check((await focused(page)).text === 'Write a plan manually', 'after the baseline the focus is on the free way to a plan: ' + (await focused(page)).text);
+  const wid = /w=(w_[0-9a-f]{64})/.exec(page.url())[1];
+  w.before = await ctl('inspect', { workflow: wid });
+  await page.keyboard.press('Enter');
+  await page.locator('#cmp-ed-text').waitFor();
+  for (const k of ['text', 'approach', 'components', 'database', 'risks', 'testing', 'verification']) await page.locator('#cmp-ed-' + k).fill(k === 'risks' ? '- An old address may hold no filter' : 'Written by hand: ' + k);
+  await btn(main(page), 'Save new plan version').click();
+  await waitStatus(page, /Saved/);
+  w.did('plan written and saved by hand');
+  await openTab(page, 'Overview');
+  w.check(await step(page) === 'Next action: Review plan', 'next: ' + await step(page));
+  await press(w, page, main(page).locator('.cmp-nextstep .btn.primary'), 'the step Review plan');
+  await page.locator('.cmp-choices input[type=checkbox]').waitFor();
+  await page.waitForTimeout(300);
+  w.check((await focused(page)).at === 'approval' || /approval/.test(page.url()), 'the step lands on the approval (' + page.url().split('&').slice(1).join('&') + ')');
+  await press(w, page, page.locator('.cmp-choices input[type=checkbox]'), 'the acknowledgement', 'Space');
+  await press(w, page, btn(main(page), 'Prepare coding handoff'), 'Prepare coding handoff');
+  await btn(main(page), 'Copy approved handoff').waitFor();
+  await press(w, page, btn(main(page), 'Copy approved handoff'), 'Copy approved handoff');
+  await waitStatus(page, /Prepared; not submitted/);
+  const clip = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n');
+  w.check(clip.includes('Attempt: x_') && clip.includes('END OF HANDOFF'), 'the clipboard holds the whole handoff (' + clip.length + ' characters)');
+  await btn(main(page), 'Record as copied').click();
+  await waitStatus(page, /Saved/);
+  await openTab(page, 'Overview');
+  w.check(await step(page) === 'Next action: Check last handoff', 'after the copy: ' + await step(page) + ', not another copy');
+  w.did('the person pasted it: ' + JSON.stringify(await ctl('mutate', { kind: 'session', key, repo })));
+  await reloadView(page);
+  w.check(await step(page) === 'Next action: Associate session', 'once work was captured: ' + await step(page));
+  await main(page).locator('.cmp-nextstep .btn.primary').click();
+  await main(page).getByRole('button', { name: /^Associate session/ }).click();
+  await waitStatus(page, /Saved/);
+  await openTab(page, 'Overview');
+  await page.locator('#cmp-ask-0').fill('Look at it at 390 px');
+  await btn(main(page), 'Add another check').click();
+  await page.waitForTimeout(150);
+  w.check((await focused(page)).id === 'cmp-ask-1', 'a new check takes the focus');
+  await page.keyboard.type('Ask for the old address');
+  await main(page).locator('.cmp-ask').nth(1).getByText('May not be needed (optional)').click();
+  await btn(main(page), 'Request verification').click();
+  await waitStatus(page, /Saved/);
+  w.did('two checks listed, one of them optional');
+  w.check(await step(page) === 'Next action: Record current context', 'next: ' + await step(page));
+  await main(page).locator('.cmp-nextstep .btn.primary').click();
+  await page.locator('#cmp-ev-head').waitFor();
+  w.check(/Not enough for a proof/.test(await text(page, '[data-section="context"]')), 'the form says what is missing before a result can count');
+  await page.locator('#cmp-ev-head').fill(HEAD);
+  await page.locator('#cmp-ev-worktree').selectOption('clean');
+  await btn(main(page), 'Use “default settings”').click();
+  await btn(main(page), 'Use “local”').click();
+  w.check(!/Not enough for a proof/.test(await text(page, '[data-section="context"]')), 'all four parts are there');
+  await btn(main(page), 'Record current context').click();
+  await waitStatus(page, /Saved/);
+  await main(page).getByRole('button', { name: /^Record a result for AC-1/ }).click();
+  await page.waitForTimeout(200);
+  const boxes = page.locator('[data-section="observation"] fieldset').first().locator('input[type=checkbox]');
+  for (let i = 0; i < await boxes.count(); i++) { const name = await boxes.nth(i).evaluate((el) => el.closest('label').innerText); if (!/only a part/.test(name)) await boxes.nth(i).check(); }
+  await page.locator('#cmp-ob-t').fill('Tried it by hand, also at 390 px');
+  await page.locator('#cmp-ob-l').fill('Chrome only');
+  await btn(main(page), 'Record result').click();
+  await waitStatus(page, /Saved/);
+  w.did('one own observation for the criteria and both checks');
+  const how = all ? 'verified' : 'known_work', other = all ? 'known_work' : 'verified';
+  w.check(/Not possible now/.test(await text(page, '[data-close="' + other + '"]')), 'the other closing form says why it is not possible: ' + (await text(page, '[data-close="' + other + '"]')).split('\n').slice(-1)[0].slice(0, 160));
+  await type(w, page, page.locator('#cmp-done-' + how), 'your decision', 'It does what was asked');
+  if (!all) await type(w, page, page.locator('#cmp-rest'), 'why the rest may stay open', 'The mail thread is not part of this task');
+  await type(w, page, page.locator('#cmp-nopr-' + how), 'why no pull request is needed', 'A training task');
+  await press(w, page, btn(main(page), all ? 'Complete as verified' : 'Close the known work'), all ? 'Complete as verified' : 'Close the known work');
+  await waitStatus(page, /Saved/);
+  const title = await text(page, '#cmp-cl-h');
+  w.after = await ctl('inspect', { workflow: wid });
+  w.check(w.after.stage === 'completed' && w.after.closed.join() === how, 'the record says how it was closed: ' + w.after.closed.join());
+  const closing = await text(page, '[data-section="closure"]');
+  w.check(all ? /^Completed · 2 criteria verified/.test(title) : /^Known work closed · .*full scope unconfirmed/.test(title) && !/Completed/.test(title), 'the page: ' + title);
+  w.check(/What stays unconfirmed/.test(closing) && /Your own observation/.test(closing), 'what stays unconfirmed is still shown after closing');
+  await showSide(page);
+  await page.getByRole('button', { name: /^Show closed/ }).click();
+  await page.waitForTimeout(600);
+  const card = page.locator('.cmp-card', { hasText: key });
+  await card.locator('.cmp-task-details > summary').click();
+  w.check((await card.innerText()).includes(all ? 'Completed' : 'Known work closed'), 'the planner says it too: ' + (await card.innerText()).replace(/\n/g, ' | ').slice(0, 200));
+  const c = await ctl('counters');
+  w.check(c.stub_model_calls === 0 && c.job_runs === 0, 'no model call and no job on the whole way');
+  w.actual = title + '; ' + w.after.revision + ' saved steps, ' + w.after.checks + ' listed checks.';
+  const hash = '#/companion?w=' + wid + '&view=verify&section=closure';
+  await open(page, hash);
+  await finalViews(w, page, hash);
+  await zoomed(w, hash);
+}
+/** 200 % zoom of a 1440 window: half the CSS pixels, twice the density. Nothing may be cut off or scroll sideways. */
+async function zoomed(w, hash) {
+  const context = await browser.newContext({ viewport: { width: 720, height: 500 }, deviceScaleFactor: 2, colorScheme: 'light', reducedMotion: 'reduce', bypassCSP: true });
+  const page = await context.newPage();
+  Object.assign(page, { errors: [], expected: [], external: [], theme: 'light' });
+  page.on('pageerror', (e) => page.errors.push(e.message));
+  w.pages.push(page);
+  await open(page, hash);
+  await settled(page);
+  w.check(!(await overflow(page)), '200 % zoom with reduced motion: no root horizontal overflow');
+  const cut = await page.evaluate(() => [...document.querySelectorAll('.cmp-main .btn, .cmp-main input, .cmp-main select')].filter((el) => el.offsetParent && el.getBoundingClientRect().right > innerWidth + 1).map((el) => el.innerText || el.id));
+  w.check(cut.length === 0, '200 % zoom: no control is cut off ' + cut.join(', '));
+  const moving = await page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length);
+  w.check(moving === 0, 'reduced motion: nothing is animated (' + moving + ')');
+  const file = slug(w.id) + '-zoom-200.png';
+  await page.screenshot({ path: path.join(out, file) });
+  w.shots.push(file);
+}
+async function a18_1(w) {
+  w.expected = 'A new ticket becomes a completed task with the page\'s own controls alone: requirements with the statement, a plan written by hand, one approval, one copy, the captured session, two checks, the context, one result, the closing form. No model call.';
+  await wholeWay(w, 'ABC-1003', 'badge-app', true);
+}
+async function a18_2(w) {
+  w.expected = 'Without the statement the same way ends at Known work closed, and no surface calls it Completed.';
+  await wholeWay(w, 'ABC-1004', 'sort-app', false);
+}
+
+async function a18_3(w) {
+  w.expected = 'Keyboard only: approve, step away until the approval has run out, come back. The old copy can\'t be made, the plan is kept, the step is Review handoff, and one new review leads to a fresh copy.';
+  const wid = info['ABC-1005'], page = await newPage(w, 1440, 'light');
+  w.before = await ctl('inspect', { workflow: wid });
+  await open(page, '#/companion?w=' + wid);
+  await page.locator('#cmp-na-h').waitFor();
+  w.go('#/companion?w=<ABC-1005>');
+  w.check(await step(page) === 'Next action: Prepare coding handoff', await step(page));
+  const approve = async () => {
+    await press(w, page, page.locator('.cmp-choices input[type=checkbox]'), 'the acknowledgement', 'Space');
+    await press(w, page, btn(main(page), 'Prepare coding handoff'), 'Prepare coding handoff');
+    await btn(main(page), 'Copy approved handoff').waitFor();
+    await page.waitForTimeout(300);
+  };
+  await press(w, page, main(page).locator('.cmp-nextstep .btn.primary'), 'the step (Go to the approval)');
+  await page.locator('.cmp-choices').waitFor();
+  await approve();
+  await page.evaluate(() => navigator.clipboard.writeText('what was there before'));
+  w.did('six minutes pass: ' + JSON.stringify(await ctl('advance', { minutes: 6 })));
+  await press(w, page, btn(main(page), 'Copy approved handoff'), 'Copy approved handoff');
+  const said = await waitStatus(page, /Nothing was copied/);
+  w.check(/approval expired/i.test(said), 'the refusal says why: ' + said);
+  w.check(await page.evaluate(() => navigator.clipboard.readText()) === 'what was there before', 'the clipboard is untouched');
+  await page.waitForTimeout(500);
+  w.check(await btn(main(page), 'Copy approved handoff').count() === 0, 'no button offers the old copy any more');
+  await page.screenshot({ path: path.join(out, slug(w.id) + '-expired-1440-light.png'), fullPage: true });
+  w.shots.push(slug(w.id) + '-expired-1440-light.png');
+  await press(w, page, page.getByRole('tab', { name: 'Handoff', exact: true }), 'the selected task view', 'Home');
+  await page.waitForTimeout(400);
+  w.check(await step(page) === 'Next action: Review handoff', 'the step after the expiry: ' + await step(page));
+  const t0 = Date.now();
+  await press(w, page, main(page).locator('.cmp-nextstep .btn.primary'), 'the step Review handoff');
+  await page.locator('.cmp-choices input[type=checkbox]').waitFor();
+  w.check(!await page.locator('.cmp-choices input[type=checkbox]').isChecked(), 'the acknowledgement has to be given again');
+  await approve();
+  await press(w, page, btn(main(page), 'Copy approved handoff'), 'Copy approved handoff');
+  await waitStatus(page, /Prepared; not submitted/);
+  const clip = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n');
+  w.after = await ctl('inspect', { workflow: wid });
+  w.check(clip.includes(w.after.approvals[1].attempt) && !clip.includes(w.after.approvals[0].attempt), 'the copy is the new approval\'s, not the old one\'s');
+  w.check(w.after.plans === w.before.plans && w.after.approved_plan === w.after.selected_plan, 'the plan was kept: ' + w.after.plans + ' version, approved again');
+  w.actual = 'After the expiry: "' + said + '"; from Review handoff to a fresh copy in ' + Math.round((Date.now() - t0) / 1000) + ' s (a script, not a person).';
+  await finalViews(w, page, '#/companion?w=' + wid + '&view=handoff');
+}
+
+async function a18_4(w) {
+  w.expected = 'Keyboard only: the wrong task is opened, left again without a trace, and the right ticket asks which of its two checkouts. A typed note stays with its task. A choice that can\'t be read keeps the earlier view, and a slow answer never replaces a later choice. Nothing is written.';
+  const page = await newPage(w, 1440, 'light');
+  const ids = ['ABC-1001', 'ABC-1001b', 'ABC-1002'];
+  const revisions = async () => (await Promise.all(ids.map(async (k) => (await ctl('inspect', { workflow: info[k] })).revision))).join();
+  w.before = { revisions: await revisions() };
+  await open(page, '#/companion');
+  w.go('#/companion');
+  await press(w, page, page.locator('.cmp-pick', { hasText: 'ABC-1002' }).first(), 'ABC-1002 (the wrong one)');
+  await page.locator('#cmp-task-h').waitFor();
+  w.check(/ABC-1002/.test(await text(page, '#cmp-task-h')), 'ABC-1002 is open');
+  await type(w, page, page.locator('#cmp-pause'), 'Where you stopped', 'Stopped at the export');
+  await press(w, page, btn(page, 'Change task'), 'Change task');
+  await press(w, page, page.locator('.cmp-pick', { hasText: 'ABC-1001' }).first(), 'ABC-1001 (the right one)');
+  await page.locator('#cmp-choose-h').waitFor();
+  w.go('ABC-1001: choose an attempt');
+  const list = await main(page).locator('.cmp-cands button').allInnerTexts();
+  w.check(list.length === 2 && list.some((t) => /web-app-2/.test(t)), 'the ticket asks which checkout: ' + list.join(' | '));
+  await shotChecks(w, page, 'choosing a checkout', slug(w.id) + '-choose-1440-light.png');
+  const right = main(page).locator('.cmp-cands button').filter({ hasText: /in web-app ·/ });
+  await press(w, page, right, 'the attempt in web-app');
+  await page.locator('#cmp-task-h').waitFor();
+  await page.waitForTimeout(300);
+  const head = await text(page, '.cmp-task > .sec-head');
+  w.check(/ABC-1001/.test(head) && /web-app ·/.test(head), 'the right task in the right checkout: ' + head.replace(/\n/g, ' '));
+  w.check(await step(page) === 'Next action: Recheck evidence', 'its step: ' + await step(page) + '. ' + (await text(page, '.cmp-step-why')).slice(0, 160));
+  w.check(!(await text(page, '.cmp-main')).includes('Export the order history'), 'nothing of ABC-1002 is left');
+  w.check(!(await main(page).locator('input, textarea').evaluateAll((l) => l.map((x) => x.value))).includes('Stopped at the export'), 'the note typed for ABC-1002 is not in this task');
+  // a choice that can't be read
+  const two = info['ABC-1002'], detail = (u) => u.href.includes('operation=detail') && u.href.includes(two);
+  await page.route(detail, (r) => r.abort());
+  await press(w, page, btn(page, 'Change task'), 'Change task');
+  await press(w, page, page.locator('.cmp-pick', { hasText: 'ABC-1002' }).first(), 'ABC-1002 while it can\'t be read');
+  const no = await waitStatus(page, /Could not open/);
+  w.check(/Still viewing ABC-1001/.test(no) && /ABC-1001/.test(await text(page, '#cmp-task-h')), no);
+  w.check(page.url().includes(info['ABC-1001']), 'the address is still the task on screen');
+  await page.unroute(detail);
+  page.expected.push(...page.errors.splice(0).filter((e) => !/ERR_FAILED/.test(e)));
+  await press(w, page, page.getByRole('button', { name: /^Try again/ }), 'Try again');
+  await page.waitForFunction(() => /ABC-1002/.test(document.querySelector('#cmp-task-h')?.textContent || ''));
+  w.check(await page.locator('#cmp-pause').inputValue() === 'Stopped at the export', 'back on ABC-1002 the note is still there');
+  // a slow answer for the task chosen first must not replace the one chosen last
+  const one = info['ABC-1001'], slow = (u) => u.href.includes('operation=detail') && u.href.includes(one);
+  await page.route(slow, async (r) => { await sleep(2500); await r.continue().catch(() => {}); });
+  await page.evaluate((h) => { location.hash = h; }, '#/companion?w=' + one);
+  await page.waitForTimeout(300);
+  await page.evaluate((h) => { location.hash = h; }, '#/companion?w=' + info['ABC-1005']);
+  await page.waitForFunction(() => /ABC-1005/.test(document.querySelector('#cmp-task-h')?.textContent || ''));
+  await page.waitForTimeout(3500);
+  w.check(/ABC-1005/.test(await text(page, '#cmp-task-h')) && page.url().includes(info['ABC-1005']), 'the slow answer for ABC-1001 did not replace ABC-1005');
+  await page.unroute(slow);
+  w.after = { revisions: await revisions() };
+  w.check(w.after.revisions === w.before.revisions, 'choosing saved nothing (' + w.before.revisions + ')');
+  w.actual = 'Wrong task opened and left; "' + no + '"; the right checkout is ' + head.split('\n').slice(-1)[0] + '.';
+  await finalViews(w, page, '#/companion?w=' + one);
+  await zoomed(w, '#/companion?w=' + one);
+}
+
+async function a18_5(w) {
+  w.expected = 'A handoff whose outcome nobody knows: the step names it, offers no copy and no new approval, and leads to where the outcome is recorded; after that a new review is offered.';
+  const wid = info['ABC-1006'], page = await newPage(w, 1440, 'light');
+  w.before = await ctl('inspect', { workflow: wid });
+  await open(page, '#/companion?w=' + wid);
+  await page.locator('#cmp-na-h').waitFor();
+  w.check(await step(page) === 'Next action: Record handoff outcome', await step(page) + '. ' + await text(page, '.cmp-step-why'));
+  w.check(await main(page).getByRole('button', { name: /Copy|Prepare/ }).count() === 0, 'neither a copy nor a new approval is offered');
+  await press(w, page, main(page).locator('.cmp-nextstep .btn.primary'), 'the step Record handoff outcome');
+  await page.locator('#cmp-out-h').waitFor();
+  await page.waitForTimeout(300);
+  w.check((await focused(page)).at === 'outcome', 'the focus lands on the outcome (' + JSON.stringify(await focused(page)) + ')');
+  await finalViews(w, page, '#/companion?w=' + wid + '&view=handoff&section=outcome');
+  await press(w, page, btn(main(page), 'Not submitted'), 'Not submitted');
+  await waitStatus(page, /Saved/);
+  await openTab(page, 'Overview');
+  w.check(await step(page) === 'Next action: Review handoff', 'then: ' + await step(page) + '. ' + await text(page, '.cmp-step-why'));
+  w.after = await ctl('inspect', { workflow: wid });
+  w.check(w.after.approvals.length === w.before.approvals.length && w.after.approvals.slice(-1)[0].dispatch === 'rejected', 'no second approval was made on the way');
+  w.actual = 'The unknown handoff was settled first; only then a new review was offered.';
+}
+
 // ================================================================== run
 async function start() {
   if (process.env.CG_UI_BROWSER) browser = await chromium.launch({ executablePath: process.env.CG_UI_BROWSER });
@@ -989,6 +1262,14 @@ async function start() {
       await run(new Walk('UX-06.5', 'Testing and an existing PR: verification scope, PR review, no second PR', 'plan'), ux06_5);
       await run(new Walk('UX-06.6', 'Pause A, work on B, restart, choose A: independent checkpoints', 'plan'), ux06_6);
       await run(new Walk('UX-06.7', 'Race, cancel, revoke and restore: no overwrite, false score or duplicate dispatch', 'plan'), ux06_7);
+    }
+    if (want('a18')) {
+      await phase('work');
+      await run(new Walk('A18.1', 'From a new ticket to Completed with the page\'s own controls', 'work'), a18_1);
+      await run(new Walk('A18.2', 'From a new ticket to Known work closed', 'work'), a18_2);
+      await run(new Walk('A18.3', 'Keyboard replay: the approval ran out', 'work'), a18_3);
+      await run(new Walk('A18.4', 'Keyboard replay: the wrong task, a failed and a late choice', 'work'), a18_4);
+      await run(new Walk('A18.5', 'A handoff nobody knows the outcome of', 'work'), a18_5);
     }
   } finally { await browser.close(); }
   results.sort((a, b) => a.id.localeCompare(b.id));
