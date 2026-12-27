@@ -129,8 +129,17 @@ def mutate(body):
     except PermissionError as exc:
         return 403, {"error": str(exc), "revoke": True}
     except (ValueError, TypeError, KeyError) as exc:
-        decision = getattr(exc, "decision", None)  # why a captured session can't start the attempt, for the surfaces
-        return 400, dict({"error": str(exc)}, **({"decision": decision} if isinstance(decision, dict) else {}))
+        # Why, for the surfaces: a stable code, what stops a closure (verificationstatus), or why a captured session can't
+        # start the attempt. The sentence in `error` stays the answer for everyone else.
+        code, blockers, decision = (getattr(exc, name, None) for name in ("code", "blockers", "decision"))
+        out = {"error": str(exc)}
+        if isinstance(code, str):
+            out["code"] = code
+        if isinstance(decision, dict):
+            out["decision"] = decision
+        if blockers:
+            out["blockers"] = [{k: b[k] for k in ("code", "ref", "text", "repair")} for b in blockers[:10]]
+        return 400, out
     except (TimeoutError, OSError):
         return 503, {"error": "Not saved. Keep your draft and reload the checkpoint before retrying. Nothing was sent.",
                      "retain_draft": True}

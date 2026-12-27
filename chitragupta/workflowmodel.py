@@ -61,7 +61,8 @@ VERIFYING = {"test", "ci", "acceptance"}
 MANUAL = {"acceptance", "code_inspection"}
 DEFAULTS = {"history": [], "observations": [], "verifications": [], "completions": [], "obligations": [],
             "verification_request": None, "archived": None, "owner": None, "ingested_at": None,
-            "legacy_ingested": [], "imported": {}, "child_plan": None, "pr_applied": [], "graph_checkpoint": None}
+            "legacy_ingested": [], "imported": {}, "child_plan": None, "pr_applied": [], "graph_checkpoint": None,
+            "reopenings": [], "check_dispositions": [], "requirement_words": {}}
 
 
 def digest(value):
@@ -487,11 +488,15 @@ def closed_as(record):
 
 
 def rollup(workflows):
-    """Per-repository workflows of one ticket. Never hides an unfinished repository."""
+    """Per-repository workflows of one ticket. Never hides an unfinished repository, nor one that is closed for its known work
+    only: that is no completion. One completed under the earlier rule counts as it was decided then, and the label says so."""
     rows = [{"repo_id": w["binding"]["repo_id"], "location": w["binding"]["location"], "stage": w["stage"],
-             "workflow": w["id"], "archived": bool(w.get("archived"))} for w in workflows]
+             "workflow": w["id"], "archived": bool(w.get("archived")), "closed_as": closed_as(w)} for w in workflows]
     open_rows = [r for r in rows if r["stage"] != "completed"]  # archived is not completion
-    done = sum(1 for r in rows if r["stage"] == "completed")
-    return {"total": len(rows), "completed": done, "unfinished": open_rows, "repositories": rows,
-            "complete": bool(rows) and not open_rows and done == len(rows),
-            "label": "%d of %d repositories completed" % (done, len(rows)) if rows else "No workflows"}
+    known, earlier = ([r for r in rows if r["closed_as"] == how] for how in ("known_work", "earlier_rule"))
+    done = len(rows) - len(open_rows) - len(known)
+    label = "%d of %d repositories completed" % (done, len(rows)) if rows else "No workflows"
+    label += "; %d closed for known work only, full scope unconfirmed" % len(known) if known else ""
+    label += "; %d under the earlier rule" % len(earlier) if earlier else ""
+    return {"total": len(rows), "completed": done, "unfinished": open_rows, "repositories": rows, "known_work": known,
+            "complete": bool(rows) and done == len(rows), "label": label}

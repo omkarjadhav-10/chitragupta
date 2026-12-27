@@ -19,6 +19,7 @@ from tests.support import PY, ROOT, Isolated, rmtree, write_config
 from chitragupta import (common, companion, companionevidence as evidence, companionexecution as execution,
                          companionviews, jev, profile, sessionproof, store, testruns, workflowmodel as model, workflowstore)
 from chitragupta.safety import commands, workflowio
+from chitragupta.verificationstatus import check_id
 
 T0 = dt.datetime(2026, 11, 8, 10, 0, tzinfo=dt.timezone.utc)
 HEAD1, HEAD2 = "a1b2c3d4e5f6", "0f9e8d7c6b5a"
@@ -98,11 +99,11 @@ class Base(Isolated, unittest.TestCase):
         tk.update(fields)
         common.write_json(store.ticket_path(key), tk)
 
-    def create(self, key="ABC-1001", repo=None, n=1):
-        return companion.create(key, repo or self.repo, JIRA, criteria(n))
+    def create(self, key="ABC-1001", repo=None, n=1, scope="partial"):
+        return companion.create(key, repo or self.repo, JIRA, criteria(n), scope)
 
-    def planned(self, key="ABC-1001", repo=None, steps=None, n=1):
-        rec = self.create(key, repo, n)
+    def planned(self, key="ABC-1001", repo=None, steps=None, n=1, scope="partial"):
+        rec = self.create(key, repo, n, scope)
         return companion.save_plan(rec["id"], rec["revision"], plan_body(steps))
 
     def approve(self, rec):
@@ -127,8 +128,8 @@ class Base(Isolated, unittest.TestCase):
         self.session(sid, key, repo)
         return execution.associate(rec["id"], rec["revision"], sid)
 
-    def started(self, key="ABC-1001", repo=None, steps=None, n=1, sid="sess-1"):
-        rec = self.approve(self.planned(key, repo, steps, n))
+    def started(self, key="ABC-1001", repo=None, steps=None, n=1, sid="sess-1", scope="partial"):
+        rec = self.approve(self.planned(key, repo, steps, n, scope))
         return self.associate(rec, sid, key, repo)
 
     def observe(self, rec, head=HEAD1, worktree="clean", **extra):
@@ -226,7 +227,7 @@ class A65Transitions(Base):
         self.assertEqual(workflowstore.load(rec["id"])["revision"], rec["revision"])
 
     def test_full_walk_through_the_table(self):
-        rec = self.create()
+        rec = self.create(scope="complete")
         steps = []
 
         def did(new, *expect):
@@ -275,6 +276,9 @@ class A65Transitions(Base):
         self.captured_test(rec, "t1")
         rec = self.map(rec, evidence="test:t1", criteria=["ac1"], coverage="complete")
         self.pr(state="merged", head=HEAD1)
+        with self.assertRaisesRegex(ValueError, 'listed check is open: "Run the order filter tests"'):
+            companion.complete(rec["id"], rec["revision"], "All criteria verified on the current revision")
+        rec = self.map(rec, evidence="test:t1", checks=[check_id("Run the order filter tests")])
         did(companion.complete(rec["id"], rec["revision"], "All criteria verified on the current revision"),
             "completed")
         self.assertEqual(len(rec["completions"]), 1)
@@ -312,10 +316,13 @@ class A65Transitions(Base):
         rec = companion.request_verification(rec["id"], rec["revision"], ["Manual QA"])
         rec = self.observe(rec)
         self.captured_test(rec, "t1")
-        rec = self.map(rec, evidence="test:t1", criteria=["ac1"], coverage="complete")
+        rec = self.map(rec, evidence="test:t1", criteria=["ac1"], checks=[check_id("Manual QA")], coverage="complete")
         with self.assertRaisesRegex(ValueError, "record why a PR is not required"):
             companion.complete(rec["id"], rec["revision"], "Verified")
-        rec = companion.complete(rec["id"], rec["revision"], "Verified", pr_not_required="Configuration-only repo")
+        with self.assertRaisesRegex(ValueError, "requirements are partial.*close only the known work"):
+            companion.complete(rec["id"], rec["revision"], "Verified", pr_not_required="Configuration-only repo")
+        rec = companion.complete(rec["id"], rec["revision"], "Verified", pr_not_required="Configuration-only repo",
+                                 closing="known_work", rationale="The ticket's text is cut")
         self.assertEqual(rec["completions"][-1]["pr"], {"not_required": "Configuration-only repo"})
         with self.assertRaisesRegex(ValueError, "explain"):
             companion.reopen(rec["id"], rec["revision"], "paused", "")
@@ -1261,12 +1268,12 @@ class LifecycleGates(Base):
         self.assertEqual(workflowstore.load(rec["id"])["stage"], "in_development")
 
     def test_multi_repository_rollup_never_hides_unfinished(self):
-        a = self.started()
+        a = self.started(scope="complete")
         b = self.create("ABC-1001", self.repo_b)
         a = companion.request_verification(a["id"], a["revision"], ["UAT"])
         a = self.observe(a)
         self.captured_test(a, "t1")
-        a = self.map(a, evidence="test:t1", criteria=["ac1"], coverage="complete")
+        a = self.map(a, evidence="test:t1", criteria=["ac1"], checks=[check_id("UAT")], coverage="complete")
         companion.complete(a["id"], a["revision"], "Verified", pr_not_required="Hotfix branch only")
         out = companion.rollup("ABC-1001")
         self.assertEqual(out["label"], "1 of 2 repositories completed")
@@ -1301,7 +1308,8 @@ class AgentTickStep(_V010):
 
 class Rollup(unittest.TestCase):
     def test_never_hides_an_unfinished_repository(self):
-        rows = [{"id": "w%d" % i, "stage": s, "binding": {"repo_id": "r%d" % i, "location": "/r%d" % i}}
+        rows = [{"id": "w%d" % i, "stage": s, "binding": {"repo_id": "r%d" % i, "location": "/r%d" % i},
+                 "completions": [{"closure": {"as": "verified"}}] if s == "completed" else []}
                 for i, s in enumerate(["completed", "completed", "in_development"])]
         out = model.rollup(rows)
         self.assertEqual(out["label"], "2 of 3 repositories completed")
@@ -1311,6 +1319,21 @@ class Rollup(unittest.TestCase):
         rows[1]["archived"] = {"reason": "x"}
         rows[1]["stage"] = "planned"
         self.assertFalse(model.rollup(rows[:2])["complete"])
+
+    def test_known_work_is_no_completion_and_an_earlier_one_says_so(self):
+        """From a full record (`completions`) and from its summary (`closed`) alike."""
+        row = lambda i, **how: dict({"id": "w%d" % i, "stage": "completed",  # noqa: E731
+                                     "binding": {"repo_id": "r%d" % i, "location": "/r%d" % i}}, **how)
+        for known in ({"completions": [{"closure": {"as": "known_work"}}]}, {"closed": {"as": "known_work"}}):
+            out = model.rollup([row(0, closed={"as": "verified"}), row(1, **known)])
+            self.assertEqual((out["completed"], out["complete"], out["label"]),
+                             (1, False, "1 of 2 repositories completed; 1 closed for known work only, full scope unconfirmed"))
+            self.assertEqual([r["workflow"] for r in out["known_work"]], ["w1"])
+        for old in ({}, {"completions": [{"decision": "Done"}]}, {"closed": {"as": "earlier_rule"}},
+                    {"completions": [{"closure": {"as": "something newer"}}]}):
+            out = model.rollup([row(0, **old)])
+            self.assertEqual((out["completed"], out["label"]),
+                             (1, "1 of 1 repositories completed; 1 under the earlier rule"))
 
 
 if __name__ == "__main__":

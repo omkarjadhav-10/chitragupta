@@ -335,3 +335,13 @@ attempt from an observation alone. Its input is `sessionproof.Index`: references
 it, which decide no ticket. The copy packet must keep the ticket key and `Attempt: x_…` before the plan's text. Tests that
 need a started task use `tests.test_companion_state.Base.session` (`turn=False`: an older record without a per-ticket time).
 Tests: `tests/test_a16_session_attribution.py`; the contract: [changes/A16.md](changes/A16.md).
+
+<!-- A17 --> Unreleased (closing a task): `verificationstatus.decide` is the one pure decision what closing a Companion task may
+claim; `companion.resume` carries it as `closure`, and `complete` asks it again inside the writer lock (`companion._decided`). Never
+work out elsewhere whether a task may be closed. Both closures, `verified` and `known_work`, use the stage `completed`: whoever shows,
+counts or skips completed tasks asks `workflowmodel.closed_as` (lists: `slim()["closed"]`). A listed check stays text until a result
+names its ID, which is a digest of its exact text: never change `check_id`. What came in after a closure is read from the ticket's live
+rows (`companionevidence.sources`), never ingested, and only a failing or taken-back result or changed requirement words contradicts it. A pin has
+one coverage for all its criteria, so `map_evidence` gives another coverage a pin of its own. Raise `verificationstatus.V` with the format of
+the decision and `workflowstore.SUMMARY` with `slim()`. Tests: `tests/test_a17_verification_scope.py` (`FIXTURES`); the contract:
+[verification-scope.md](verification-scope.md) and [changes/A17.md](changes/A17.md).

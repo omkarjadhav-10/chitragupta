@@ -12,6 +12,7 @@ A listed check stays text until such a result names it. Its ID comes from its ex
 existed get the same IDs.
 """
 import datetime as _dt
+import re
 
 from . import workflowmodel as model
 
@@ -20,6 +21,7 @@ VERIFIED, KNOWN_WORK, EARLIER = "verified", "known_work", "earlier_rule"
 CLOSURES = (VERIFIED, KNOWN_WORK)
 CLOSED_LABEL = {VERIFIED: "Completed", KNOWN_WORK: "Known work closed", EARLIER: "Completed under the earlier rule"}
 CLOSABLE = ("awaiting_verification", "pr_review")  # the stages a task can be closed from
+CUT = "[truncated]"  # how common.truncate ends a command that testruns.record could not keep whole
 PARTS = {"head": "commit", "worktree": "clean working tree", "config": "configuration", "environment": "environment",
          "repo_id": "repository", "location": "folder"}
 STAGE_REPAIR = {"in_development": "Request verification and list what is left to check.",
@@ -63,8 +65,7 @@ BLOCKERS = {
     "scope_complete": ((KNOWN_WORK,), "The requirements are confirmed as complete, so no part of the scope is left open.",
                        "Complete the task as verified."),
 }
-# What came in after a closure and speaks against it.
-AGAINST = ("criterion_failing", "check_failing", "pr_open", "uat_open", "requirements_changed")
+SCOPE = ("requirements_changed", "scope_partial", "scope_unavailable")  # what stops only a claim about the whole ticket
 # What stays unknown, also after a closure. code: (a sentence, what would settle it).
 LIMITS = {
     "scope_partial": ("What else the ticket asks is not confirmed.", "Confirm the full requirements."),
@@ -72,8 +73,8 @@ LIMITS = {
                           "Confirm the requirements once the ticket can be read."),
     "requirements_changed": ("The {detail} in Jira changed after these requirements were confirmed; the proof is for the "
                              "earlier wording.", "Compare the requirements with Jira and confirm them again."),
-    "requirements_unclear": ("The Jira card changed after these requirements were confirmed. Whether their wording changed "
-                             "was not recorded for this task.", "Compare the requirements with Jira."),
+    "requirements_unclear": ("The saved Jira card is not the one these requirements were confirmed from, and whether the "
+                             "wording differs is not known.", "Compare the requirements with Jira."),
     "requirements_unread": ("No Jira card is saved here, so a later change of the requirements can't be seen.",
                             "The background run saves the card once the Jira connection works."),
     "plan_part": ("The plan is one part of a larger one; {detail} stay in the full plan.",
@@ -83,8 +84,12 @@ LIMITS = {
     "optional_open": ("An optional check was not done: {detail}.", "Record its result, or say why it is not needed."),
     "not_needed": ("You set an optional check aside: {detail}.", "Record its result if it matters after all."),
     "no_pull_request": ("Closed without a merged pull request: {detail}", "Nothing to do if none was needed."),
+    "run_failed": ("A captured run failed after the newest proof was recorded and is linked to no criterion: {detail}.",
+                   "Link it if it matters for this task, or run it again."),
     "moved_on": ("The recorded state of the code changed after this closure; the proof is for the earlier one.",
                  "Reopen the task if that change matters for it."),
+    "later_results": ("Later results are seen here only when they were recorded on this ticket.",
+                      "Record what you learn elsewhere, or reopen the task."),
     "earlier_rule": ("It was completed before Chitragupta asked for a confirmed scope and settled checks.",
                      "Reopen the task and check it again to make a new claim."),
     "earlier_checks": ("Listed then and never settled: {detail}.", "Reopen the task to settle them."),
@@ -173,6 +178,16 @@ def stopping(found, how):
     return [b for b in found["blockers"] if how in b["stops"]]
 
 
+def asking(found):
+    """What a closure still has to say when it comes without a reason for a missing pull request: [] or one blocker row."""
+    if not found["pr"]["reason_needed"]:
+        return []
+    other = found["pr"]["other"]
+    text = ("PR not merged: %s; record why a PR is not required" % ", ".join(other)) if other else REFUSALS["pr_reason_missing"]
+    return [{"code": "pr_reason_missing", "ref": None, "detail": "", "text": text, "stops": list(CLOSURES),
+             "repair": "Say why this task needs no merged pull request."}]
+
+
 def _seal(found):
     found["allowed"] = {how: not stopping(found, how) for how in CLOSURES}
     found["digest"] = model.digest(found)
@@ -203,7 +218,8 @@ def _decide(rec, ledger, sources):
     base = rec["baselines"][rec["baseline"]]
     current = dict(ledger.get("context") or {})
     plan_id = rec.get("approved_plan") or rec.get("selected_plan")
-    results = _Results(rec, base["id"], current, sources)
+    runs = _newest_runs(sources)
+    results = _Results(rec, base["id"], current, sources, runs)
     known = {c["id"]: c for c in base["criteria"]}
     criteria = [_criterion(row, known[row["criterion"]], results) for row in ledger["rows"]]
     checks = [_check(c, rec, base["id"], plan_id, current, results) for c in listed(rec.get("verification_request"))]
@@ -225,12 +241,14 @@ def _decide(rec, ledger, sources):
     out = {"v": V, "baseline": base["id"], "revision": rec.get("revision"), "scope": scope, "counts": counts,
            "criteria": criteria, "checks": checks,
            "blockers": state if rec.get("archived") or rec["stage"] == "completed" else state + open_,
-           "limits": _limits(scope, drift, parts, criteria, checks),
+           "limits": _limits(scope, drift, parts, criteria, checks, _unlinked(runs, results, _proved_at(criteria), current)),
            "needs": {VERIFIED: asks, KNOWN_WORK: asks[:1] + ["rationale"] + asks[1:]}, "pr": prs, "reopened": reopened,
            "label": label(counts, scope["state"])}
-    out["closed"] = _closed(rec, out, open_)
+    out["closed"] = _closed(rec, out, open_, runs, results, current)
     if out["closed"]:
-        out["label"] = out["closed"]["label"] + (" · a later result contradicts it" if out["closed"]["contradicted"] else "")
+        since = out["closed"]["contradicted"]
+        out["label"] = out["closed"]["label"] + (" · a later result contradicts it" if any(r["contradicts"] for r in since)
+                                                 else " · something came in since" if since else "")
     return out
 
 
@@ -260,6 +278,8 @@ def _fits(saved, current):
         rest = _join(PARTS[k] for k in changed if k != "head")
         if "head" not in changed:
             return state, "the %s changed since" % rest
+        if _same_commit(saved["head"], current["head"]):
+            return state, "its commit and the current one are written in different lengths; record the full commit ID for both"
         return state, "it was seen on commit %s, the current one is %s%s" % (
             saved["head"][:12], current["head"][:12], ", and the %s changed too" % rest if rest else "")
     if state == "unknown":
@@ -267,6 +287,49 @@ def _fits(saved, current):
         return state, ("missing in the result: " + _join(own) if own else
                        "missing in the recorded state of the code: " + _join(_missing(current)))
     return state, ""
+
+
+def _same_commit(a, b):
+    return isinstance(a, str) and isinstance(b, str) and min(len(a), len(b)) >= 7 and (a.startswith(b) or b.startswith(a))
+
+
+def _elsewhere(context, current, commits=True):
+    """Whether a run is known to come from another folder, repository or (with `commits`) commit than the recorded one."""
+    context, both = context if isinstance(context, dict) else {}, lambda k: context.get(k) and current.get(k)
+    return any(both(k) and context[k] != current[k] for k in ("location", "repo_id")) or \
+        bool(commits and both("head") and not _same_commit(context["head"], current["head"]))
+
+
+def _what(row):
+    """What a captured run ran: (kind, the command) or (kind, the check, its pull request), without the attempt number. A
+    command longer than what is saved is like no other run: two of them may differ where they were cut."""
+    label = str(row.get("label") or "")
+    if row.get("kind") == "ci":
+        return "ci", re.sub(r" \(attempt \d+\)$", "", label), str(row.get("source_ref") or "").rsplit(":ci:", 1)[0]
+    return row.get("kind"), label, row.get("id") if label.endswith(CUT) or not label else ""
+
+
+def _newest_runs(sources):
+    """{what was run: its newest captured run that passed or failed}. Nothing here links a run to a criterion."""
+    out = {}
+    for row in sources.values():
+        if row.get("kind") in ("test", "ci") and row.get("outcome") in ("passed", "failed") and row.get("observed_at"):
+            what = _what(row)
+            if what not in out or _instant(row["observed_at"]) > _instant(out[what]["observed_at"]):
+                out[what] = row
+    return out
+
+
+def _unlinked(runs, results, since, current):
+    """Captured runs that failed after `since` here and are linked to nothing: known, and nobody has said what they mean."""
+    return [] if since is None else sorted(
+        (row for row in runs.values() if row["outcome"] == "failed" and row["id"] not in results.linked | results.contested
+         and _instant(row["observed_at"]) > since and not _elsewhere(row.get("context"), current)), key=lambda row: row["id"])
+
+
+def _proved_at(criteria):
+    """When the newest proof was seen, or None while nothing is proved."""
+    return max((_instant(c["proof"]["at"]) for c in criteria if c["proof"]), default=None)
 
 
 def _instant(value):
@@ -280,26 +343,44 @@ class _Results:
     """The saved results of a record, each judged once: does it apply to the recorded state of the code, and does the source
     it was copied from still say the same? Only kinds that can prove something are kept."""
 
-    def __init__(self, rec, baseline, current, sources):
+    def __init__(self, rec, baseline, current, sources, runs):
         self.criteria, self.earlier, self.checks = {}, {}, {}  # of this baseline, of earlier ones, by listed check
+        self.linked, self.ran = set(), set()  # the IDs of all results, and what the passing captured ones ran
+        self.back, self.contested = set(), set()  # results their source took back, and later runs that contest one
         for n, e in enumerate(rec.get("evidence") or []):
             if not isinstance(e, dict) or e.get("kind") not in model.VERIFYING:
                 continue
+            self.linked.add(e.get("id"))
             state, why = _fits(e.get("context"), current)
             if state == "current" and not model.scoped(e):
                 state, why = "unknown", "its actor, time, revision or limits are not recorded"
             r = {"e": e, "state": state, "why": why, "outcome": e.get("outcome"), "order": (_instant(e.get("observed_at")), n)}
-            now = (sources.get(e.get("id")) or {}).get("outcome")
-            if e["kind"] not in model.MANUAL and r["outcome"] == "passed" and now not in (None, "passed"):
-                # The copy says passed, its source no longer does: it proves nothing any more (AC03).
-                r["outcome"], r["taken"] = "failed" if now == "failed" else "taken back", True
-                r["why"] = "the run it came from is now recorded as " + str(now)
+            if e["kind"] not in model.MANUAL:
+                self._ask_the_source(r, sources, runs, current)
             place = self.criteria if e.get("baseline") == baseline else self.earlier
             for cid in e.get("criteria") or []:
                 place.setdefault(cid, []).append(r)
             marks = e.get("checks") if isinstance(e.get("checks"), dict) else {}
             for kid, mark in marks.items():
                 self.checks.setdefault(kid, []).append((r, mark if isinstance(mark, dict) else {}))
+
+    def _ask_the_source(self, r, sources, runs, current):
+        """A pinned copy that says passed proves nothing once its source says otherwise, or once a later run of the same
+        command or check failed on the same state of the code."""
+        e, what = r["e"], _what(r["e"])
+        if r["outcome"] != "passed":
+            return
+        self.ran.add(what)
+        now, last = (sources.get(e.get("id")) or {}).get("outcome"), runs.get(what)
+        if now not in (None, "passed"):
+            r["outcome"], r["taken"] = "failed" if now == "failed" else "taken back", True
+            r["why"] = "the run it came from is now recorded as " + str(now)
+            self.back.add(e.get("id"))
+        elif r["state"] == "current" and last and last["outcome"] == "failed" \
+                and _instant(last["observed_at"]) > r["order"][0] and not _elsewhere(last.get("context"), current):
+            self.contested.add(last["id"])
+            r["outcome"], r["taken"], r["later"] = "failed", True, last["id"]
+            r["why"] = "the same %s failed in a later run" % ("check" if e["kind"] == "ci" else "command")
 
 
 def _newest(rows):
@@ -347,7 +428,7 @@ def _criterion(row, criterion, results):
     old = [r for r in mine if r.get("taken") or (r["state"] == "historical" and r["outcome"] == "passed")]
     if bad or row.get("failing"):
         return dict(out, state="failing", reason=_failed(bad, good) if bad else "a current result failed",
-                    evidence=[r["e"].get("id") for r in bad])
+                    evidence=[i for r in bad for i in (r["e"].get("id"), r.get("later")) if i])
     if whole and row.get("status") == "Verified":  # never more than the ledger says
         best = _strongest(whole)
         return dict(out, state="verified", evidence=[r["e"].get("id") for r in whole], proof=_proof(best))
@@ -425,7 +506,8 @@ def _pending(check):
 def _drift(rec, base, sources):
     """What the saved Jira card says about the wording these requirements were confirmed from: ("same" | "changed" |
     "unclear" | "unread", the changed parts). The card's status and update time change all the time and say nothing, so the
-    words themselves are compared (`requirement_words`, kept since the baselines of this version)."""
+    words themselves are compared (companion.requirement_words, kept for each baseline since this version). A description
+    longer than what is saved may have changed further down."""
     row = sources.get("requirements:" + str((rec.get("binding") or {}).get("ticket")))
     if not row:
         return "unread", ""
@@ -434,9 +516,11 @@ def _drift(rec, base, sources):
     then, now = (rec.get("requirement_words") or {}).get(base["id"]), row.get("words")
     if not isinstance(then, dict) or not isinstance(now, dict):
         return "unclear", ""
-    changed = [k for k in sorted(then) if k in now and now[k] != then[k]]
+    changed = [k for k in sorted(then) if k != "cut" and k in now and now[k] != then[k]]
+    if not changed:
+        return "unclear" if then.get("cut") or now.get("cut") else "same", ""
     names = {"summary": "title", "description": "description"}
-    return ("changed", _join(names.get(k, "criteria field") for k in changed)) if changed else ("same", "")
+    return "changed", _join(dict.fromkeys(names.get(k, "criteria field") for k in changed))
 
 
 def _scope(rec, base, plan, drift, parts):
@@ -476,7 +560,7 @@ def _left_out(rec, base, plan):
     return out
 
 
-def _limits(scope, drift, parts, criteria, checks):
+def _limits(scope, drift, parts, criteria, checks, unlinked):
     out = [] if scope["confirmed"] == "complete" else [_limit("scope_" + scope["confirmed"])]
     if drift != "same":
         out.append(_limit("requirements_" + drift, parts))
@@ -494,6 +578,9 @@ def _limits(scope, drift, parts, criteria, checks):
             out.append(_limit("optional_open", _quote(c["text"]), [c["id"]]))
         elif c["state"] == "not_needed":
             out.append(_limit("not_needed", "%s (%s)" % (_quote(c["text"]), _quote(c["reason"])), [c["id"]]))
+    if unlinked:
+        out.append(_limit("run_failed", _join(_quote(r.get("label")) for r in unlinked[:3]) + (
+            " and %d more" % (len(unlinked) - 3) if len(unlinked) > 3 else ""), [r["id"] for r in unlinked]))
     return out
 
 
@@ -597,9 +684,34 @@ def _last(rec):
     return done if isinstance(done, dict) else {}
 
 
-def _closed(rec, found, open_):
-    """How a closed task was closed, from what was saved then, and what has come in since that speaks against it. Nothing
-    reopens by itself: `reopen` is only what the developer may send."""
+def _since(done, confirmed, found, open_, runs, results, current):
+    """What came in after a closure, read from the live records: [{"code", "ref", "text", "contradicts"}]. Only a failing or
+    taken-back result, or a requirement worded differently now, speaks against it. A pull request or a reminder is news."""
+    row = lambda b, against, text=None: {"code": b["code"], "ref": b["ref"], "text": text or b["text"],  # noqa: E731
+                                         "contradicts": against}
+    back = {c["id"] for c in found["criteria"] + found["checks"] if (c["was"] or {}).get("evidence") in results.back}
+    out = [row(b, True) for b in open_ if b["code"] in ("criterion_failing", "check_failing")
+           or b["code"] in ("criterion_stale", "check_stale") and b["ref"] in back
+           or b["code"] == "requirements_changed" and confirmed == "complete"]
+    at = _instant(done.get("at"))
+    for what, run in sorted(runs.items(), key=lambda kv: kv[1]["id"]) if at else ():
+        if run["outcome"] != "failed" or run["id"] in results.linked | results.contested \
+                or _instant(run["observed_at"]) <= at or _elsewhere(run.get("context"), current, commits=False):
+            continue  # passed, said already, earlier, or from another folder
+        same, moved = what in results.ran, _elsewhere(run.get("context"), current)
+        out.append({"code": "run_failed", "ref": run["id"], "contradicts": same and not moved, "text":
+                    "%s recorded after the closure failed%s: %s.%s" % (
+                        "A CI check" if run["kind"] == "ci" else "A test run",
+                        " on commit " + run["context"]["head"][:12] if moved else "", _quote(run.get("label")),
+                        "" if same else " It is linked to no criterion.")})
+    out += [row(b, False, "Pull request %s is open since the closure." % b["detail"]) for b in open_ if b["code"] == "pr_open"]
+    out += [row(b, False, "A UAT reminder came in since the closure: " + b["detail"]) for b in open_ if b["code"] == "uat_open"]
+    return sorted(out, key=lambda r: not r["contradicts"])
+
+
+def _closed(rec, found, open_, runs, results, current):
+    """How a closed task was closed, from what was saved then, and what has come in since. Nothing reopens by itself: `reopen`
+    is only what the developer may send."""
     how = model.closed_as(rec)
     if how is None:
         return None
@@ -607,17 +719,17 @@ def _closed(rec, found, open_):
     kept = done.get("closure") if how != EARLIER else None
     words, limits = (kept["label"], list(kept.get("limits") or [])) if kept else _earlier(rec, done)
     confirmed = (kept.get("scope") or {}).get("state") if kept else done.get("requirements_completeness")
-    against = [b for b in open_ if b["code"] in AGAINST and (b["code"] != "requirements_changed" or confirmed == "complete")]
+    since = _since(done, confirmed, found, open_, runs, results, current)
     limits += [x for x in found["limits"] if x["code"] == "requirements_changed" and confirmed != "complete"
                and x["code"] not in {y["code"] for y in limits}]
-    if found["counts"]["stale"]:
+    if any(c["state"] == "stale" and (c["was"] or {}).get("evidence") not in results.back for c in found["criteria"]):
         limits.append(_limit("moved_on"))
-    against = [{k: b[k] for k in ("code", "ref", "text")} for b in against]
+    limits.append(_limit("later_results"))
     return {"as": how, "at": done.get("at"), "label": words, "decision": done.get("decision") or "",
             "rationale": (kept or {}).get("rationale") or "", "scope": confirmed, "counts": (kept or {}).get("counts"),
-            "pr": done.get("pr"), "limits": limits, "contradicted": against,
-            "reopen": {"target": "pr_review" if against[0]["code"] == "pr_open" else "awaiting_verification",
-                       "explanation": " ".join(a["text"] for a in against)[:1500]} if against else None}
+            "pr": done.get("pr"), "limits": limits, "contradicted": since,
+            "reopen": {"target": "pr_review" if since[0]["code"] == "pr_open" else "awaiting_verification",
+                       "explanation": " ".join(r["text"] for r in since)[:1500]} if since else None}
 
 
 def closure(found, how, rationale="", no_pr=""):
@@ -648,16 +760,21 @@ _LEDGER = {"criterion_failing": "Missing", "criterion_partial": "Partial", "crit
            "criterion_unverified": "Unverified"}
 
 
-def refusal(blockers):
-    """The Refused of a closure that these blockers stop. The message names up to ten of them."""
+def refusal(blockers, how=VERIFIED):
+    """The Refused of a closure that these blockers stop. The message names up to ten of them and, when the open scope is one,
+    how to close what is known: that is all a client from before this rule can show."""
     def phrase(b):
         if b["code"] in _LEDGER:
             return "%s %s%s" % (b["ref"], _LEDGER[b["code"]], " (%s)" % b["detail"] if b["detail"] else "")
         return {"pr_open": "open PR %s" % b["ref"], "uat_open": "release: " + b["detail"][:120]}.get(
             b["code"], b["text"].rstrip("."))
-    more = " (and %d more)" % (len(blockers) - 10) if len(blockers) > 10 else ""
-    return Refused(blockers[0]["code"], "Not completed. Open mandatory gaps: " + "; ".join(map(phrase, blockers[:10])) + more,
-                   blockers)
+    text = "Not completed. Open mandatory gaps: " + "; ".join(map(phrase, blockers[:10])) + \
+        (" (and %d more)" % (len(blockers) - 10) if len(blockers) > 10 else "")
+    if how == VERIFIED and any(b["code"] in SCOPE for b in blockers):
+        text += (". You can close only the known work instead" if all(b["code"] in SCOPE for b in blockers) else
+                 ". Settle the other gaps first; then you can close only the known work") + \
+            ": as known_work, with the reason why the rest stays unconfirmed."
+    return Refused(blockers[0]["code"], text, blockers)
 
 
 def trim(found, criteria=20, checks=20, others=10):
