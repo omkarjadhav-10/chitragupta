@@ -14,15 +14,17 @@ runs under your normal Claude Code permissions; Chitragupta only notices its act
 ## The workflow
 
 1. **Daily Planner.** Lists your in-scope tickets and saved tasks, grouped as *New*, *Planned*, *Review incomplete*,
-   *In development*, *Paused*, *Awaiting verification*, *PR review* and *Completed* (collapsed). Each row says why it is
-   suggested (pinned, blocked, resumable, priority, recent activity). Jira status and the task stage are kept apart: a
+   *In development*, *Paused*, *Testing*, *PR review* and *Closed* (collapsed). Each row names its [next step](#the-next-step)
+   and why it is suggested (pinned, blocked, resumable, priority, recent activity). Jira status and the task stage are kept apart: a
    Done ticket or an open PR doesn't complete a task. Selecting a ticket changes only what you are looking at, never
    who did earlier work. When a configured repository uses a directory link or a Windows short path, the planner and Resume match the saved task by its resolved repository location.
 2. **Requirements.** A new task starts from a requirement baseline proposed from the cached Jira card: configured
    criteria fields first (`companion.criteria_fields`), then cited bullet lines under an *Acceptance criteria* heading.
    You confirm it before it counts. The card keeps at most 3,000 description characters and ten comments, so a
    criterion past the cut is listed as a gap and the baseline says *Requirements incomplete*; with no criteria at all
-   coverage is *unavailable*, never 100%. Comments and your clarifications stay *proposed* until you accept them into a
+   coverage is *unavailable*, never 100%. When you have read the whole ticket and the list is complete, tick *I have read
+   the ticket, and these are all of its requirements*; it is never ticked beforehand. Without it you can later close only
+   the known work ([what closing claims](verification-scope.md)). Comments and your clarifications stay *proposed* until you accept them into a
    new local baseline; Jira is never edited. Criterion IDs survive rewording and reordering, removed criteria stay in
    the baseline history, and a split criterion shares its parent's weight.
 3. **Plan.** Write a plan yourself (**Write a plan manually** has the focus on a new task), paste one Claude drafted,
@@ -31,14 +33,16 @@ runs under your normal Claude Code permissions; Chitragupta only notices its act
    (cited from recorded evidence, or labelled *proposed new file*), database considerations, the criterion-to-step
    mapping, risks and edge cases, tests with expected outcomes, and verification steps; assumptions and missing
    information are listed apart from confirmed requirements. Every save is a new immutable version with its parent; a
-   generated improvement is only a *candidate* until you select it. The editor lists the steps: change their text and
-   criteria, say why a supporting step is needed, or remove one. Which steps are refused, what is only named as a gap, and
+   generated improvement is only a *candidate* until you select it. The editor lists the steps: add one, change its text,
+   its criteria and which steps it waits for, say why a supporting step is needed, or remove one. Which steps are refused, what is only named as a gap, and
    how a large plan is split: [Plans for one session](session-plans.md).
 4. **Review.** The **Review** tab (formerly Jev Review) shows each criterion as *Covered*, *Partial*, *Missing* or
    *Unverified* and the coverage score with its numerator and denominator. It always offers both **Improve with
    Claude** (one Claude revision plus one evaluation attempt, never a loop) and **Prepare coding handoff**, with one of
    them recommended. While live Jev is unavailable, no evaluation request is offered; the unavailable reason is shown
-   and **Manual assessment** stays. See [Jev](#jev-evaluation). Each *candidate* lists the checks, tests and gaps it adds,
+   and **Manual assessment** stays. See [Jev](#jev-evaluation). *What this plan leaves open* comes first: problems that block an
+   approval, then gaps, which never do. A plan larger than one session offers its parts: **Open part 1 in the editor** fills the
+   editor with that part's steps, and only you save it. Each *candidate* lists the checks, tests and gaps it adds,
    removes or leaves open against the version it was made from.
 5. **Execute.** Shows the exact version and digest, the baseline, the target repository and location, the findings and
    the unresolved risks; your click saves the approval and a checkpoint first, then prepares the copy packet. The
@@ -67,8 +71,12 @@ runs under your normal Claude Code permissions; Chitragupta only notices its act
 8. **Verify.** **Recheck saved evidence** (formerly Verify Requirements; it runs no tests) recomputes a
    requirement-by-requirement ledger: *Verified*, *Partial*,
    *Missing* or *Unverified*, with the evidence, the revision it applies to and why older evidence stopped applying.
-   **Complete** is accepted only with an explicit decision and no open mandatory gap (failing or missing verification,
-   an open required PR, UAT still required).
+   There are two ways to close a task, each with its own form on **Evidence**: **Complete as verified**, when everything the
+   ticket asks is confirmed and proven, and **Close the known work**, when only the known part is. Above them you see what
+   still stops it and how to settle each point, and what stays unconfirmed. That stays visible after closing and in
+   the planner: only a task closed as verified ever reads *Completed*. Every check you list when you request
+   verification is mandatory and stays listed until it has a result; tick *May not be needed (optional)* while you type
+   one that you may set aside later. [What closing a task claims](verification-scope.md) has the rules.
 
 ## What counts as evidence
 
@@ -81,9 +89,10 @@ runs under your normal Claude Code permissions; Chitragupta only notices its act
 Evidence applies to the current code only when the repository, location, HEAD, working-tree, configuration and
 environment it was observed under are all known and equal the current observation. Captured test runs don't record
 their working-tree state yet, so they show *Applicability unknown* and can't verify a criterion on their own. You can
-record what you observed (**Record current context** on the Resume tab: HEAD commit, branch and working tree; labelled
-*developer-recorded*) and record a scoped acceptance check (**Record an acceptance observation (self-reported)** on the
-Verification tab) for the criteria it covers. Later
+record what you observed (**Record current context** on Overview and Evidence: HEAD commit, branch, working tree, configuration and
+environment; labelled *developer-recorded*) and what you checked yourself (**Record a result (your own check or a captured
+run)** on Evidence) for the criteria and listed checks it covers. No result counts until commit, clean working tree, configuration
+and environment are all recorded; the form names what is missing before you record it. Later
 changes make earlier evidence *historical*; it is never erased. Cited evidence is pinned into the task so pruning old
 test records can't remove it.
 
@@ -100,6 +109,35 @@ rather than verifying a criterion by itself.
 
 **Since your last checkpoint** lists ingested evidence you haven't acknowledged. Background ingestion, saving or
 reopening never marks it read; only **Mark changes reviewed** does.
+
+## The next step
+
+One decision says what a task needs next: its name, the reason, what happens there, and why it comes before what you may have expected. The planner
+row, Updates, Home, `/cg:plan`, `/cg:resume`, this page and the native pane show the same one. It is a suggestion about where to
+go: opening a page, polling or choosing a task never writes, starts, copies or acknowledges anything.
+
+The first of these that applies is the step. The others stay in sight below it (*2 more things to settle*, or *Also to settle* in the pane and as text):
+
+1. **Whose work, which task**: your profile isn't confirmed, nothing is selected, or the task is no longer in your scope.
+2. **Two possible truths**: the ticket has attempts in several repositories, the repository or its branch isn't clear, another task holds the working
+   tree, or the last handoff may have been used. A handoff you recorded as copied leads to **Check last handoff**, not to another copy.
+3. **What the next step rests on has changed**: the requirements, the plan, the approval (it holds for five minutes) or a proof; or news speaks against a
+   closed task.
+4. **A plan job** runs, is being cancelled, or nobody knows how it ended and what it cost.
+5. **The release mapping** is open, or changes arrived since your last review.
+6. **The ordinary step of the stage**, from **Create plan** to **Complete as verified**.
+7. **History** of a closed or archived task.
+
+A button that only takes you to a place says so: *Open captured sessions* leads to the list where **Associate session** is. When the step changes
+while you read, the page says it once; the same step is never announced again.
+
+**Choosing a task** changes only what you look at. The task on screen stays until the other one has been read, then the text, the address, your drafts
+and the keyboard focus change together. If it can't be read you keep the earlier view: *Could not open ABC-1002 … Still viewing ABC-1001*, with **Try again**. After
+a changed account or scope nothing of the old task stays on screen.
+
+**Privacy mode** (`companion.privacy`, `--privacy`, or the pane's option) hides titles and every text that you, Jira or a tool wrote, and keeps steps, IDs, states,
+counts and times. What you ask for by name still opens: a plan's text, a draft, an approved handoff. *Pause* and *Save checkpoint* then ask
+for a new note, because the saved one can't be shown or kept.
 
 ## Decisions, impact, attention and drafts
 
@@ -193,12 +231,12 @@ baseline form, `…&new_attempt=1` the form for another repository (no attempt i
 route never writes.
 
 **Refresh saved data** rereads the cached projections and resets paged lists (*Saved data reloaded. External sources
-were not checked.*); a failure keeps the earlier view, labelled, with Retry. **Plan → Requirements** shows the
+were not checked.*); a failure keeps the earlier view, labelled, with Retry. An answer has a size limit: a list that was cut says how many entries are missing. **Plan → Requirements** shows the
 baseline's criteria, completeness and gaps and the cached proposal; **Save revised requirements** uses the existing
 requirements action (a reason is required; criterion IDs, weights and exclusions are kept, a new criterion never
 reuses an ID from an earlier baseline, and the previous baseline's lineage and coverage carry forward, as do its assumptions unless you change them).
 Its stage gates show the prerequisite instead: wait for or cancel a planning job, pause active work, resolve a
-handoff outcome, or reopen a completed task. A failed or outcome-unknown plan job can be retried only from its job
+handoff outcome, or reopen a closed task. A failed or outcome-unknown plan job can be retried only from its job
 status, with the duplicate-cost acknowledgement and budget shown; a refresh never retries.
 
 ## Native pane (optional)
@@ -211,9 +249,10 @@ MCP server's read-only `companion_read` tool, and opens an exact dashboard page 
 model or provider, and never submits a prompt. Without it, everything above works in the dashboard and through
 `/cg:plan` and `/cg:resume`.
 
-Selection, suggestion and execution ownership stay separate. The snapshot's `next_action` always concerns the
-selected task (a ticket selected without a workflow gets its own **Set up task**, never another ticket's card) and
-carries a stable `id`, `destination` and `section` beside the older `label` and `kind`. Without a selection, the
+Selection, suggestion and execution ownership stay separate. The snapshot's `next_action` is [the next step](#the-next-step) of the
+selected task (a ticket selected without a workflow gets its own **Set up task**, never another ticket's card). It carries a
+stable `id`, `label`, a `short` label for narrow panes, the reason and its `place`; [the contract](changes/A18.md#the-answer) lists
+every field and every state. Without a selection, the
 snapshot's `suggestion` names one task from saved, authorized work (an evidenced execution owner, else the top
 unfinished workflow or recorded activity); it is never selected until you press **Use**.
 
@@ -228,11 +267,9 @@ A ticket's **Plan & verify** tab (`#/tickets/KEY?tab=plan`) is the same task wor
 protected action path, the same drafts), limited to that ticket and driven by the ticket address: `w=` the attempt,
 `view=` the task view, `section=` the section, `new_attempt=1` the another-repository form. Without `view` it opens on
 the view where the task's stage is decided (Plan for a new task, Review for a drafted plan, Handoff once approved,
-Evidence while verifying, Overview otherwise). A stage guide leads: the current stage, the version, the unresolved
-decision and one action in the workflow's own verb (**Confirm requirements**, **Review plan**, **Edit plan** or **Review
-a candidate improvement**, **Prepare coding handoff**, **Copy prompt for Claude Code**, **Inspect verification evidence**);
-each only opens a view, where confirming a baseline, generating a candidate, approving a version and copying a handoff
-stay separate buttons, the optional paid calls with their budget beside them. It shows *2 of 3 requirements covered by
+Evidence while verifying, Overview otherwise). A stage guide leads: the current stage, the version and [the next step](#the-next-step)
+with its reason and one button. The button only opens the place; confirming a baseline, generating a candidate, approving a
+version and copying a handoff stay separate buttons there, the optional paid calls with their budget beside them. It shows *2 of 3 requirements covered by
 plan v2* and the first unresolved requirement, *Implementation evidence* and *Verification* apart, and earlier stages
 and plan versions in folds. The copy button there reads **Copy prompt for Claude Code** and confirms *Prompt copied*
 once the clipboard accepts it; you paste it into your own Claude Code session. The ledger says *No test run recorded for
@@ -244,8 +281,8 @@ clears them. A ticket without a task shows the requirement-baseline form. Every 
 is unchanged.
 
 Attention items about a task attempt (blocked, stale, a handoff or plan job outcome unknown) carry the attempt
-(`task`: workflow, repository, view and section) and `links.task`, the ticket's Plan & verify address for it, so
-Today and Updates open the exact attempt.
+(`task`: workflow, repository, view and section), the attempt's next step (`next`) and its address on the ticket's Plan & verify tab
+(`links.next`, `links.task`). Home shows one row per task, however many alerts it has.
 
 ## Known limits
 

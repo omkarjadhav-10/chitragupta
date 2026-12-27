@@ -345,3 +345,13 @@ rows (`companionevidence.sources`), never ingested, and only a failing or taken-
 one coverage for all its criteria, so `map_evidence` gives another coverage a pin of its own. Raise `verificationstatus.V` with the format of
 the decision and `workflowstore.SUMMARY` with `slim()`. Tests: `tests/test_a17_verification_scope.py` (`FIXTURES`); the contract:
 [verification-scope.md](verification-scope.md) and [changes/A17.md](changes/A17.md).
+
+<!-- A18 --> Unreleased (the next step): `nextaction.decide` is the one pure decision which step a Companion task has now, with its label, reason, place,
+what waits and what else there is to settle. `companionviews.task_facts` collects its facts for one task, `_listed` for a list, which may open no
+checkpoint: what a list needs beyond `workflowstore.slim` is `nextaction.saved(rec)`. Never add a rule for a next step to a page, hook or command, and never
+word one there: add an `ACTIONS` entry with its label, a short label with the same verb and a place that `companionnav.DESTINATIONS` knows. A surface that can only
+open a place uses `opens`, not the label. The page and the pane change the task on screen only when the new one has been read, and drop an answer that
+started before the one they show. In privacy mode a new text field in an answer has to be listed in `companionviews.WRITTEN` (in a closing decision it
+stays out by itself, `_quiet`), and a value a form starts from is left out, never replaced. Run `python -m tests.test_a18_next_action` after a change
+of a state or label: it writes the matrix in [changes/A18.md](changes/A18.md), and a test keeps it current. Tests: `tests/test_a18_next_action.py` runs the page
+and the pane in Node against the real API.

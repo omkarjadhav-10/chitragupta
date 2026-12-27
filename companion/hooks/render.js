@@ -374,7 +374,7 @@ function tasksScreen(k, el, view, local, p, act, af) {
   out.push(pager(k, 'tasks-page', start, pg.slice.length, total + (needle ? ' loaded matches' : ''),
     pg.hasPrevLocal ? act.page(view, 'tasks', 'prev', d) : null, more ? act.page(view, 'tasks', 'next', d) : null));
   if (group !== 'completed' && d.completed && d.completed.count) {
-    out.push(k.dim('tasks-completed', count(d.completed.count, 'completed task') + ' hidden; Filter tasks, Completed shows them.'));
+    out.push(k.dim('tasks-completed', count(d.completed.count, 'closed task') + ' hidden; Filter tasks, Closed shows them.'));
   }
   return out;
 }
@@ -802,7 +802,7 @@ function appearanceScreen(k, p, act) {
   return [
     k.head('appearance-head', 'Appearance'),
     k.button('privacy', p.privacy ? 'Show titles' : 'Hide titles for this session', act.appearance({ privacy: !p.privacy })),
-    k.dim('privacy-note', 'Hides ticket and pull request titles in this pane only; your transcript is unchanged.'),
+    k.dim('privacy-note', 'Hides titles and everything you, Jira or a tool wrote, in this pane only; your transcript is unchanged.'),
     k.row('density', [
       k.button('density-compact', (p.density === 'compact' ? '› ' : '') + 'Compact', act.appearance({ density: 'compact' })),
       k.button('density-comfortable', (p.density === 'comfortable' ? '› ' : '') + 'Comfortable', act.appearance({ density: 'comfortable' })),
