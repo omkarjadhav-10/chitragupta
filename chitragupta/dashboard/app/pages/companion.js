@@ -408,7 +408,8 @@ function Requirements({ d, jobs, act, busy, goTab, form, setForm, revoke, gen, s
       if (ed.profile_generation !== gen.current) { revoke(); return; }
       const bl = ed.baseline;
       setForm({ editing: true, dirty: false, revision: ed.revision, baseline: bl.id, completeness: bl.completeness,
-        rows: bl.criteria.map((c) => Object.assign({}, c)), rationale: '', add: '' });
+        rows: bl.criteria.map((c) => Object.assign({}, c)), rationale: '', add: '',
+        assumed: (bl.assumptions || []).join('\n') });
       loadProposal();
     } catch (e) { if (e.status === 403) revoke(); else say(e.message); }
   }
@@ -421,7 +422,8 @@ function Requirements({ d, jobs, act, busy, goTab, form, setForm, revoke, gen, s
   }
   async function save() {
     const criteria = f.rows.map((r) => { const o = {}; KEEP.forEach((k) => { if (r[k] !== undefined && r[k] !== null) o[k] = r[k]; }); return o; });
-    const ok = await act('requirements', { criteria, completeness: f.completeness, rationale: f.rationale }, f.revision);
+    const ok = await act('requirements', { criteria, completeness: f.completeness, rationale: f.rationale,
+      assumptions: f.assumed == null ? undefined : f.assumed.split('\n').map((x) => x.trim()).filter(Boolean) }, f.revision);
     if (ok) setForm({});
   }
   const problems = [];
@@ -430,7 +432,7 @@ function Requirements({ d, jobs, act, busy, goTab, form, setForm, revoke, gen, s
       if (!String(r.text || '').trim()) problems.push(r.id + ' needs wording');
       if (r.excluded && !String(r.rationale || '').trim()) problems.push('say why ' + r.id + ' is excluded');
     });
-    if (!f.dirty) problems.push('change a criterion, its inclusion or the completeness');
+    if (!f.dirty) problems.push('change a criterion, its inclusion, an assumption or the completeness');
     if (!String(f.rationale || '').trim()) problems.push('write why the requirements change');
   }
   const p0 = prop && prop.proposals ? prop.proposals.find((x) => x.available) : null;
@@ -455,6 +457,7 @@ function Requirements({ d, jobs, act, busy, goTab, form, setForm, revoke, gen, s
             : html`<p class="small muted">Every proposed criterion is already in this baseline.</p>`}`}</section>
     <${Field} id="cmp-rq-add" label="Add a local criterion"><textarea id="cmp-rq-add" rows="2" value=${f.add || ''} onInput=${(e) => setForm(Object.assign({}, f, { add: e.currentTarget.value }))} /></${Field}>
     <button type="button" class="btn quiet" disabled=${!(f.add || '').trim()} onClick=${() => change({ rows: f.rows.concat([{ id: nextId(f.rows), text: f.add.trim(), weight: 1, excluded: false, rationale: '', source: 'local clarification' }]), add: '' })}>Add criterion</button>
+    <${Field} id="cmp-rq-assumed" label="Assumptions, one per line"><textarea id="cmp-rq-assumed" rows="2" value=${f.assumed || ''} onInput=${(e) => change({ assumed: e.currentTarget.value })} /></${Field}>
     <${Field} id="cmp-rq-comp" label="Completeness"><select id="cmp-rq-comp" value=${f.completeness} onChange=${(e) => change({ completeness: e.currentTarget.value })}>
       <option value="complete">Complete: every requirement is listed</option><option value="partial">Partial: some may be missing</option><option value="unavailable">Unavailable</option></select></${Field}>
     <${Field} id="cmp-rq-why" label="Why the requirements change (required)"><textarea id="cmp-rq-why" rows="2" value=${f.rationale || ''} onInput=${(e) => setForm(Object.assign({}, f, { rationale: e.currentTarget.value }))} /></${Field}>
@@ -535,6 +538,8 @@ function StepEditor({ draft, change, refused }) {
 function PlanTab({ d, jobs, rev, act, busy, draft, setDraft, revoke, gen, say, goTab, form, setForm, reqForm, setReqForm, section, conflict }) {
   const [view, setView] = useState(null), [refused, setRefused] = useState('');
   const caps = rev ? rev.capabilities : null;
+  const improving = rev && ((rev.choices.find((c) => c.action === 'Improve Plan') || {}).modes || {}).claude;
+  const advice = improving && improving.suggested === false ? improving.advice : '';
   const active = jobs && jobs.active && jobs.active[0];
   const editable = EDITABLE.includes(d.stage) || d.stage === 'new' || (d.stage === 'paused' && d.approved_plan);
   const f = form || {};
@@ -604,7 +609,8 @@ function PlanTab({ d, jobs, rev, act, busy, draft, setDraft, revoke, gen, say, g
             !v.selected && v.baseline_current && EDITABLE.includes(d.stage) ? html`<button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('select_plan', { plan_id: v.id })}>Select for review</button>` : null}</span></li>`)}</ul>
       <div class="btnline" data-section="manual"><button type="button" class="btn" data-focus disabled=${busy || !editable} onClick=${() => edit(d.selected_plan)}>Edit a new version</button>
         <button type="button" class="btn" disabled=${busy || !!active || !(caps && caps.improve_plan.available) || !EDITABLE.includes(d.stage)} onClick=${() => act('improve_plan', {})}>Improve with Claude</button></div>
-      ${caps && !caps.improve_plan.available ? html`<p class="small muted">Improve with Claude unavailable: ${caps.improve_plan.reason}</p>` : html`<p class="small muted">Improve with Claude: ${budget}. The result is a candidate you select explicitly.</p>`}
+      ${caps && !caps.improve_plan.available ? html`<p class="small muted">Improve with Claude unavailable: ${caps.improve_plan.reason}</p>` : html`<p class="small muted">Improve with Claude: ${(jobs && jobs.budget && (jobs.budget.improve_estimate || {}).text) || budget + '.'} The result is a candidate you select explicitly.</p>`}
+      ${advice ? html`<p class="small" data-section="advice">${advice} Another paid improvement is not suggested: edit a new version yourself, or clarify the requirement.</p>` : null}
     </section>` : null}
     <${Requirements} d=${d} jobs=${jobs} act=${act} busy=${busy} goTab=${goTab} form=${reqForm} setForm=${setReqForm} revoke=${revoke} gen=${gen} say=${say} open=${section === 'requirements'} conflict=${conflict} />
     ${view ? html`<section class="sec" aria-labelledby="cmp-view-h"><div class="sec-head"><h3 id="cmp-view-h">Plan ${view.plan.slice(0, 14)}</h3><p class="sub">Digest ${view.digest.slice(0, 16)} · exact saved text</p></div>
@@ -646,6 +652,19 @@ function GeminiReview({ review, kind, allowed, act, busy }) {
       <ul class="small">${Object.entries(report.answers).map(([id, status]) => html`<li key=${id}><strong>${status}</strong> · ${id} ${report.labels && report.labels[id]}</li>`)}</ul>` : null}
     ${!review.setup && allowed ? html`<button type="button" class="btn" disabled=${busy || (running && !retry)} onClick=${request}>${retry ? 'Retry Gemini review' : 'Request Gemini review'}</button>` : null}
   </section>`;
+}
+
+// What a candidate adds, removes and leaves open against the version it was made from (planquality.changes).
+const COMPARED = [['checks_removed', 'Checks it removes'], ['tests_removed', 'Tests it removes'], ['gaps_new', 'New gaps'],
+  ['gaps_unchanged', 'Gaps it leaves open'], ['gaps_closed', 'Gaps it closes'], ['checks_added', 'Checks it adds'],
+  ['tests_added', 'Tests it adds'], ['risks_added', 'Risks it adds']];
+function Comparison({ c }) {
+  if (!c) return null;
+  const shown = COMPARED.filter(([k]) => (c[k] || []).length);
+  return html`<div data-section="comparison">
+    ${c.summary ? html`<p class="small">${c.regression || c.unhelpful ? html`<${Status} kind="warn">Look first</${Status}> ` : null}${c.summary}</p>` : null}
+    ${shown.length ? html`<dl class="kv">${shown.map(([k, label]) => html`<dt key=${k}>${label}${c.counts[k] > c[k].length ? ' (' + c.counts[k] + ')' : ''}</dt>
+      <dd><ul>${c[k].map((x, i) => html`<li key=${i}>${x}</li>`)}</ul></dd>`)}</dl>` : null}</div>`;
 }
 
 // The exact text an approval of this version would cover, read before approving. A preview: nothing here copies it.
@@ -715,6 +734,7 @@ function ReviewTab({ rev, act, busy, goTab, ack, setAck, assess, setAssess, jev,
     </section>
     ${rev.candidates.length ? html`<section class="sec" aria-labelledby="cmp-cand-h"><h3 id="cmp-cand-h">Candidates</h3>${rev.candidates.map((c) => html`<div key=${c.plan}>
       <p class="small">${c.plan.slice(0, 14)} · ${c.state}${c.selectable ? '' : ' · not selectable'}</p>
+      <${Comparison} c=${c.changes} />
       ${c.diff ? html`<pre class="cmp-pre" tabindex="0" aria-label="Candidate diff">${c.diff.text}</pre>` : null}
       ${c.selectable ? html`<button type="button" class="btn" disabled=${busy} onClick=${() => act('select_candidate', { plan_id: c.plan })}>Select candidate</button>` : null}</div>`)}</section>` : null}
     ${rev.drafts.length ? html`<p class="small">${rev.drafts.map((x) => x.label + ': ' + x.reason).join('; ')}</p>` : null}

@@ -352,7 +352,8 @@ def approve_continuation(wid, revision, candidate_id, acknowledged_risks, sessio
     return service._change(wid, revision, change, "continuation approved; not submitted")
 
 
-def requirements(wid, revision, criteria, completeness, rationale):
+def requirements(wid, revision, criteria, completeness, rationale, assumptions=None):
+    """`assumptions`: the new list, or None to carry the earlier baseline's forward."""
     def change(rec):
         if rec["stage"] in model.ACTIVE | {"execution_ready", "completed", "planning"}:
             raise ValueError("active execution needs reconciliation (or wait for planning) before replacing its "
@@ -371,7 +372,8 @@ def requirements(wid, revision, criteria, completeness, rationale):
                                 for r in criteria], current, rec["baselines"].values())
         lineage.update(reason=reason, previous=current["id"])
         baseline = model.baseline(rows, completeness, service.source_revision(rec["binding"]["ticket"]),
-                                  current.get("assumptions"), lineage=lineage, coverage=current.get("coverage"))
+                                  current.get("assumptions") if assumptions is None else assumptions, lineage=lineage,
+                                  coverage=current.get("coverage"))
         if rec["stage"] == "approved":
             service.supersede(rec, "requirements baseline changed before dispatch")
         if rec["stage"] not in {"new", "paused"}:  # paused: the approved plan needs a reviewed child version
@@ -416,7 +418,8 @@ def action(body):
         return approve_continuation(wid, rev, body.get("candidate"), body.get("acknowledged_risks"),
                                     body.get("session", "reviewed-copy"), body.get("target_stage"), body.get("plan_id"))
     if name == "requirements":
-        return requirements(wid, rev, body.get("criteria"), body.get("completeness", "partial"), body.get("rationale", ""))
+        return requirements(wid, rev, body.get("criteria"), body.get("completeness", "partial"), body.get("rationale", ""),
+                            body.get("assumptions"))
     if name == "review_again":
         return review_again(wid, rev)
     if name == "record_dispatch":

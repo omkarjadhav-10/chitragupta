@@ -1226,11 +1226,12 @@ def review(args):
             compare = {"comparable": False, "reasons": ["no usable evaluation of both versions"], "direction":
                        "not comparable", "advisory": "Advisory only; 100% is never required to execute"}
     ceiling, why = modelbudget.call_ceiling(cfg, "companion_improve")
-    editable = rec["stage"] in companionjobs.EDITABLE
+    editable, advice = rec["stage"] in companionjobs.EDITABLE, companionjobs.improve_advice(rec)
     improve = {"action": "Improve Plan", "available": bool(plan) and editable,
                "reason": "" if plan and editable else "Save a plan first" if not plan else
                "Execution has started; revise through Pause and a child plan",
-               "modes": {"claude": {"available": bool(plan) and editable and ceiling is not None, "reason": why},
+               "modes": {"claude": {"available": bool(plan) and editable and ceiling is not None, "reason": why,
+                                    "suggested": advice["suggest"], "advice": safe(advice["reason"], 600)},
                          "manual": {"available": bool(plan) and editable, "reason": ""}}}
     blocking = [r for r in recovery if r["blocking"]]
     exec_reason = ""
@@ -1268,7 +1269,7 @@ def review(args):
         risks = (plan.get("details") or {}).get("risks") or [ln.strip("- ").strip() for ln in
                                                               plan["sections"]["risks"].splitlines() if ln.strip()]
     candidates = [{"plan": pid, "parent": c.get("parent"), "state": c.get("state"), "at": c.get("at"),
-                   "attempt": c.get("attempt"), "diff": {"text": safe((c.get("diff") or {}).get("text"), 4000),
+                   "attempt": c.get("attempt"), "changes": _comparison(c.get("changes")), "diff": {"text": safe((c.get("diff") or {}).get("text"), 4000),
                                                           "truncated": bool((c.get("diff") or {}).get("truncated"))}
                    if c.get("diff") else None, "selectable": c.get("state") == "candidate"
                    and rec["plans"].get(pid, {}).get("baseline") == rec["baseline"] and editable}
@@ -1299,8 +1300,21 @@ def review(args):
                                            "unavailable Jev evaluation and the unknown working-tree state.",
                         "text": covers, "outcome": "Prepared; not submitted"},
                capabilities=capabilities(cfg))
-    return _finish(out, (lambda o: [c.update(diff=None) for c in o["candidates"]],
+    return _finish(out, (lambda o: [c.update(changes=None) for c in o["candidates"]],
+                         lambda o: [c.update(diff=None) for c in o["candidates"]],
                          lambda o: o["evaluation"].update(answers=o["evaluation"].get("answers", [])[:10])))
+
+
+def _comparison(found):
+    """What a candidate changes against its parent (planquality.changes), for display: its sentence, the full counts and
+    the lists a person has to see before choosing it. None for a candidate of an earlier version."""
+    if not isinstance(found, dict):
+        return None
+    words = lambda rows: [safe(r.get("text") if isinstance(r, dict) else r, 300) for r in rows or []]  # noqa: E731
+    return {"summary": safe(found.get("summary"), 600), "counts": dict(found.get("counts") or {}),
+            **{k: bool(found.get(k)) for k in ("no_change", "regression", "unhelpful")},
+            **{k: words(found.get(k)) for k in ("checks_added", "checks_removed", "tests_added", "tests_removed", "risks_added",
+                                                "gaps_closed", "gaps_new", "gaps_unchanged")}}
 
 
 def _renewal_problem(rec, current):
@@ -1443,7 +1457,7 @@ def jobs(args):
               and (rec["jobs"].get(j["id"]) or {}).get("status") != "cancelled"]
     try:
         budget = modelbudget.companion_summary(cfg)
-        budget = {k: budget.get(k) for k in ("day", "cap", "remaining", "plan_call_ceiling", "plan_reason")} | \
+        budget = {k: budget.get(k) for k in ("day", "cap", "remaining", "plan_call_ceiling", "plan_reason", "improve_estimate")} | \
             {"unknown": len(budget.get("unknown") or []), "jev": {k: (budget.get("jev") or {}).get(k)
                                                                  for k in ("daily", "per_task", "used", "reason")},
                                          "gemini": {k: (budget.get("gemini") or {}).get(k)
