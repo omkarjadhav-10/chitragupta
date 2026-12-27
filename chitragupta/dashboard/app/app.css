@@ -1300,6 +1300,8 @@ details.reveal { margin: 0; padding: 0; border: 0; border-top: 1px solid var(--r
 .cmp-task .btn, .cmp-guide .btn, .cmp-cands .btn, .cmp-taskbar .btn { white-space: normal; text-align: left; overflow-wrap: anywhere; }
 .cmp-main .status, .cmp-side .status { white-space: normal; }
 .cmp-main .btnline { margin: var(--s2) 0; }
+/* A step lands on a section and Shift+Tab goes back up: what has the focus stays clear of the sticky header. */
+:is(.cmp-layout, .cmp-embed) :is(h2, h3, h4, a, button, input, select, textarea, summary) { scroll-margin-top: calc(var(--top-h) + 16px); }
 .cmp-cands li { padding: var(--s1) 0; }
 .cmp-step-why { margin: 0 0 var(--s2); }
 .cmp-step-go { flex-wrap: wrap; align-items: center; margin: var(--s2) 0; }

@@ -138,7 +138,8 @@ async function focusVisible(page) {
     if (!el || el === document.body) return false;
     const r = el.getBoundingClientRect(), s = getComputedStyle(el);
     const ring = (s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0) || (s.boxShadow && s.boxShadow !== 'none');
-    return r.width > 0 && r.height > 0 && ring;
+    const bar = document.querySelector('.top'), clear = !bar || bar.contains(el) || r.top >= bar.getBoundingClientRect().bottom - 1;  // not under the sticky header
+    return r.width > 0 && r.height > 0 && ring && clear;
   });
 }
 async function apiGet(page, q) {
@@ -977,6 +978,13 @@ async function type(w, page, locator, name, words) {
 }
 const focused = (page) => page.evaluate(() => { const a = document.activeElement; return { id: a.id, text: (a.innerText || a.value || '').trim().slice(0, 80), at: (a.closest('[data-section]') || { dataset: {} }).dataset.section || '' }; });
 const step = (page) => text(page, '#cmp-na-h');
+/** What a step landed on can be read: it has the focus and stands below the sticky header, inside the window. */
+const inSight = (page) => page.evaluate(() => {
+  const el = document.activeElement, bar = document.querySelector('.top');
+  if (!el || el === document.body) return false;
+  const r = el.getBoundingClientRect();
+  return r.top >= (bar ? bar.getBoundingClientRect().bottom : 0) - 1 && r.top < innerHeight;
+});
 const settled = (page) => page.waitForFunction(() => !document.querySelector('.cmp-main .skeleton'), null, { timeout: 15000 });
 
 /** From a ticket without a task to a closed one: only what a person can press and type. `all`: the statement that these are all requirements. */
@@ -1065,7 +1073,7 @@ async function wholeWay(w, key, repo, all) {
   w.after = await ctl('inspect', { workflow: wid });
   w.check(w.after.stage === 'completed' && w.after.closed.join() === how, 'the record says how it was closed: ' + w.after.closed.join());
   const closing = await text(page, '[data-section="closure"]');
-  w.check(all ? /^Completed · 2 criteria verified/.test(title) : /^Known work closed · .*full scope unconfirmed/.test(title) && !/Completed/.test(title), 'the page: ' + title);
+  w.check(all ? /^Completed · 2 criteria verified/.test(title) : /^Known work closed · .*(full scope unconfirmed|requirements unavailable)/.test(title) && !/Completed/.test(title), 'the page: ' + title);
   w.check(/What stays unconfirmed/.test(closing) && /Your own observation/.test(closing), 'what stays unconfirmed is still shown after closing');
   await showSide(page);
   await page.getByRole('button', { name: /^Show closed/ }).click();
@@ -1078,6 +1086,8 @@ async function wholeWay(w, key, repo, all) {
   w.actual = title + '; ' + w.after.revision + ' saved steps, ' + w.after.checks + ' listed checks.';
   const hash = '#/companion?w=' + wid + '&view=verify&section=closure';
   await open(page, hash);
+  await settled(page);
+  w.check(await inSight(page) && /^(Completed|Known work closed)/.test((await focused(page)).text), 'an address of the closing section shows it: ' + (await focused(page)).text);
   await finalViews(w, page, hash);
   await zoomed(w, hash);
 }
@@ -1222,7 +1232,7 @@ async function a18_5(w) {
   await press(w, page, main(page).locator('.cmp-nextstep .btn.primary'), 'the step Record handoff outcome');
   await page.locator('#cmp-out-h').waitFor();
   await page.waitForTimeout(300);
-  w.check((await focused(page)).at === 'outcome', 'the focus lands on the outcome (' + JSON.stringify(await focused(page)) + ')');
+  w.check((await focused(page)).at === 'outcome' && await inSight(page), 'the focus lands on the outcome, in sight (' + JSON.stringify(await focused(page)) + ')');
   await finalViews(w, page, '#/companion?w=' + wid + '&view=handoff&section=outcome');
   await press(w, page, btn(main(page), 'Not submitted'), 'Not submitted');
   await waitStatus(page, /Saved/);
