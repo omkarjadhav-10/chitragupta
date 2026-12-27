@@ -307,3 +307,12 @@ to its state (`available`, `unknown`, `disabled`, `blocked`), its meaning and it
 sign-in is never proof that a connection works. `setup apply` leaves `.worklog/cache/setup-state.json` (how far it came, and whether
 you wanted the scheduled task). Anything new in `export_text` must be a code, a version or a time. Tests:
 `tests/test_a13_first_run.py` and `scripts/ui/first-use.js`; the contract: [changes/A13.md](changes/A13.md).
+
+<!-- A14 --> Unreleased (plan quality): `workflowmodel.plan` refuses steps nobody can act on, for every writer; `step_problems` holds
+those rules once. `planquality.py` is pure (no I/O, clock or model) and is the only judge of a saved version: `report` (errors
+stop an approval, gaps never do, scores are no input), `split` / `part_body` (a group of steps is a suggestion until it is saved as a
+version that names its full plan) and `changes` (two versions). Never judge a version when it is loaded, listed or shown. What the parser
+adds to a generated plan is derived from that plan only and recorded in `details.derived`. New optional plan fields must stay absent when
+unused, because a plan's ID is the digest of its content. `companionjobs.improve_advice` decides whether another paid improvement
+may be suggested. Tests: `tests/test_a14_plan_quality.py`; the contract: [session-plans.md](session-plans.md),
+[changes/A14.md](changes/A14.md).
