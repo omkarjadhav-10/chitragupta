@@ -152,14 +152,14 @@ class Pasted(Captured):
 class Priced(Service):
     """The real caller, with only the Claude Code process replaced."""
 
-    def answers(self, rec, **data):
-        """One Improve whose process returns `data` as its JSON answer. -> (job, its reservation)."""
+    def answers(self, rec, rc=0, **data):
+        """One Improve whose process ends with `rc` and, if that is 0, `data` as its JSON answer. -> (job, its reservation)."""
         out = dict({"type": "result", "subtype": "success", "usage": {"input_tokens": 9, "output_tokens": 9}}, **data)
         self.addCleanup(modelbudget._PENDING.clear)
         self.addCleanup(modelbudget.forget, jobfix.jobs.PROMPT)
         job = self.act(companion.get(rec["id"]), "improve_plan")["job"]
         with mock.patch.object(extract, "resolve_claude", return_value=["claude.exe"]), \
-                mock.patch.object(commands, "run", return_value=(0, json.dumps(out), "")):
+                mock.patch.object(commands, "run", return_value=(rc, "" if rc else json.dumps(out), "no such model" if rc else "")):
             done = jobfix.jobs.run(job["id"])
         return done, self.ledger()[done["reservation"]]
 
@@ -178,6 +178,9 @@ class Priced(Service):
         rec = self.planned()
         done, res = self.answers(rec, result="not a plan")
         self.assertEqual((done["state"], res["state"], res["actual"]), ("failed", "unknown", None))
+        done, res = self.answers(rec, rc=1)
+        self.assertEqual((done["state"], res["state"], res["actual"]), ("failed", "settled", 0.0),
+                         "no answer at all, as before: the last call's missing price doesn't stick")
         done, res = self.answers(rec, result="not a plan", total_cost_usd=0.03)
         self.assertEqual((done["state"], res["state"], res["actual"]), ("failed", "settled", 0.03))
 
