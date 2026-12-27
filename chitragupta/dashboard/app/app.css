@@ -1299,6 +1299,8 @@ details.reveal { margin: 0; padding: 0; border: 0; border-top: 1px solid var(--r
 /* Companion: a task's next step, the checks you list and an attempt's state. A long label wraps at 390 px and at 200 % zoom. */
 .cmp-task .btn, .cmp-guide .btn, .cmp-cands .btn, .cmp-taskbar .btn { white-space: normal; text-align: left; overflow-wrap: anywhere; }
 .cmp-main .status, .cmp-side .status { white-space: normal; }
+.cmp-main .btnline { margin: var(--s2) 0; }
+.cmp-cands li { padding: var(--s1) 0; }
 .cmp-step-why { margin: 0 0 var(--s2); }
 .cmp-step-go { flex-wrap: wrap; align-items: center; margin: var(--s2) 0; }
 .cmp-ask { border-bottom: 1px solid var(--rule); padding: 0 0 var(--s2); margin: 0 0 var(--s3); }

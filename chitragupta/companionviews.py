@@ -63,7 +63,7 @@ VEILED = "Hidden (privacy mode)"
 # times and this program's own words. The next step is worked out from facts without wording (task_facts), and of a closing decision
 # only what _quiet names is kept. tests/test_a18_next_action.Masked walks through every string of every answer.
 WRITTEN = {
-    "snapshot": ("workflow_context.summary", "items[].blockers[]", "items[].branches[]", "attention_summary.items[].text"),
+    "snapshot": ("workflow_context.summary", "context.candidates[].branch", "items[].blockers[]", "items[].branches[]", "attention_summary.items[].text"),
     "planner": ("items[].blockers[]", "items[].branches[]"),
     "attention": ("items[].text",),
     "changes": ("items[].label",),
@@ -211,7 +211,7 @@ def _envelope(operation, cfg, privacy=False):
 
 
 def _veil(at, names):
-    """Replace every text at the end of a path ("rows[].text"); what isn't there is left alone."""
+    """Replace every text at the end of a path ("rows[].text"); what isn't there, or has no text, is left alone."""
     key, many = (names[0][:-2], True) if names[0].endswith("[]") else (names[0], False)
     found = at.get(key) if isinstance(at, dict) else None
     if not found:
@@ -830,10 +830,29 @@ def _select(args, scope, idx):
         return {"state": "ambiguous", "ticket": None, "workflow": None,
                 "reason": "Several tasks have observed execution activity; choose one",
                 "candidates": [{"workflow": r["id"], "ticket": r["binding"]["ticket"], "stage": r["stage"],
-                                "repository": _repo(r["binding"]["location"]),
+                                "repository": _repo(r["binding"]["location"]), "saved_at": r.get("updated_at"),
+                                "seen_at": safe(o.get("observed_at"), 40) or None,
                                 "evidence": "observed execution activity %s" % safe(o.get("observed_at"), 40)}
                                for r, o in owned][:10]}
     return {"state": "absent", "reason": "No task selected", "candidates": []}
+
+
+def _attempts(sel, data, privacy):
+    """The attempts offered to choose from, each with what tells it from the others: its branch, how far it is and its next step. At most ten
+    saved tasks, and only when somebody has to choose between them; a list of many tasks never reads them."""
+    flat, out = {r["id"]: r for recs in data.index().values() for r in recs}, []
+    for c in sel["candidates"]:
+        r = flat[c["workflow"]]
+        seen = (r.get("next") or {}).get("observations")
+        if seen is None:
+            try:
+                seen = ((workflowstore.load(r["id"]) or {}).get("observations") or [])[-1:]
+            except ValueError:  # damaged: the choice still names its repository
+                seen = []
+        facts = _listed(r, data, data.owners(), _source(c["ticket"]), privacy)
+        out.append(dict(c, branch=safe((seen or [{}])[-1].get("branch"), 120) or None, next=_step_listed(nextaction.card(facts), c["workflow"]),
+                        stage_label=nextaction.stage_label(r["stage"], facts.get("handoff"), model.closed_as(r))))
+    return out
 
 
 # ---------------------------------------------------------------- the next step: nextaction decides, these collect
@@ -1170,6 +1189,8 @@ def snapshot(args=None):
     out["cursor"] = make_cursor("planner:all", "", n, out["profile_generation"], gen) if out["more"] else None
     out["attention_summary"] = _attention(cfg, rows, idx, out["profile_id"])
     sel = _select(args, data.scope, idx)
+    if sel["candidates"]:
+        sel["candidates"] = _attempts(sel, data, privacy)
     out["context"] = sel
     res = facts = None
     if sel.get("workflow"):

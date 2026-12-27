@@ -449,6 +449,12 @@ class States(ViewBase):
         return companion.complete(rec["id"], rec["revision"], "Checked what is listed", "Local training task", how,
                                   "The rest waits for the importer" if how == "known_work" else None)
 
+    def cli(self, *argv):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = cli.main(["companion", *argv])
+        return code, out.getvalue()
+
     # ---- scope
     def s_nothing_selected(self):
         self.planned()
@@ -714,12 +720,6 @@ def place(n):
 class Matrix(PageBase, States):
     """AC01: per state one action ID, label, reason and place on the snapshot, detail, card, command line, page and pane."""
     maxDiff = None
-
-    def cli(self, *argv):
-        out = io.StringIO()
-        with redirect_stdout(out):
-            code = cli.main(["companion", *argv])
-        return code, out.getvalue()
 
     def pane(self, snap, columns=80):
         ctx = snap["context"]
@@ -1022,6 +1022,44 @@ class Lists(States):
         self.assertEqual(len(rows), 2, "two facts are recorded about the task")
         self.assertEqual({(i["next"]["label"], i["links"]["next"]) for i in rows},
                          {("Record handoff outcome", "#/tickets/ABC-1001?tab=plan&w=%s&view=handoff&section=outcome" % rec["id"])})
+
+
+class Checkouts(PageBase, States):
+    """Two attempts of one ticket (T4): each says which checkout it is, how far it is and what it needs, before anybody chooses."""
+
+    def two(self):
+        one = self.observe(self.started(), branch="fix/filter")
+        self.planned(repo=self.repo_b)
+        return one["id"]
+
+    def test_each_attempt_says_what_tells_it_from_the_other(self):
+        wid = self.two()
+        snap = self.read("snapshot", ticket="ABC-1001")
+        rows = {c["repository"]: (c["branch"], c["stage_label"], c["next"]["label"], bool(c["saved_at"])) for c in snap["context"]["candidates"]}
+        self.assertEqual(rows, {"scratch": ("fix/filter", "In development", "Review next step", True), "other": (None, "Plan saved; review needed", "Review plan", True)})
+        seen = self.open("#/companion?ticket=ABC-1001")
+        self.assertIn("Attempt in scratch · In development branch fix/filter · saved 8 Nov 15:30 · next: Review next step", seen["text"])
+        self.assertIn("Attempt in other · Plan saved; review needed no branch recorded", seen["text"])
+        self.assertEqual(len([c for c in seen["controls"] if "scratch" in c["name"]]), 1, "offered once, not twice")
+        self.assertIn("w=" + wid, self.click("Attempt in scratch · In development")["hash"])
+        code, text = self.cli("resume", "ABC-1001")
+        self.assertEqual(code, 0)
+        self.assertRegex(text, r"In development · scratch · branch fix/filter · next: Review next step · cli companion resume " + wid)
+        self.assertEqual(self.posts, [])
+
+    def test_a_branch_is_a_name_somebody_gave(self):
+        self.two()
+        bare = self.read("snapshot", ticket="ABC-1001", privacy=True)
+        self.assertNotIn("fix/filter", json.dumps(bare))
+        self.assertEqual({c["repository"]: c["branch"] for c in bare["context"]["candidates"]}, {"scratch": views.VEILED, "other": None})
+
+    def test_with_the_summary_s_own_facts_no_record_is_read(self):
+        real = workflowstore.slim
+        with mock.patch.object(workflowstore, "slim", lambda rec: dict(real(rec), next=nextaction.saved(rec))):
+            self.two()  # each save keeps its summary
+            with mock.patch.object(workflowstore, "load", side_effect=AssertionError("a record was read")):
+                rows = self.read("snapshot", ticket="ABC-1001")["context"]["candidates"]
+        self.assertEqual({c["branch"] for c in rows}, {"fix/filter", None})
 
 
 class Attempts(States):

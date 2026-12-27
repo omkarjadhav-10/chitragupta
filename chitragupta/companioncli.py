@@ -381,7 +381,9 @@ def run(a, out):
                 out("%s has %d task attempts; which one? (nothing was chosen for you)" % (key, len(recs)))
                 out("Next action: %s. %s" % (env["next_action"]["label"], env["next_action"]["text"]))
                 for r in env["context"]["candidates"]:
-                    out("- %s · %s · %s · cli companion resume %s" % (_short(r["workflow"]), r["stage_label"], r["repository"], r["workflow"]))
+                    out("- %s · %s · %s · %s · next: %s · cli companion resume %s" % (
+                        _short(r["workflow"]), r["stage_label"], r["repository"], "branch " + r["branch"] if r["branch"] else "no branch recorded",
+                        r["next"]["label"], r["workflow"]))
                 return 0
             target = recs[0]["id"]
         if not _WID.fullmatch(target):

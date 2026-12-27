@@ -115,10 +115,12 @@ function StepControl({ n, wid, goTab, here, kind }) {
   return c.href ? html`<a class=${cls} href=${c.href}>${c.label}</a>`
     : html`<button type="button" class=${cls} onClick=${() => goTab(c.view, c.section)}>${c.label}</button>`;
 }
-const timeOf = (ts) => { const at = new Date(ts); return isNaN(at) ? '' : at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
+/** What tells one attempt from another: its branch, when it was saved, when work was seen, and what it needs next. */
+const attemptFacts = (c) => [c.branch ? 'branch ' + c.branch : 'no branch recorded', c.saved_at ? 'saved ' + fmtTs(c.saved_at) : '',
+  c.seen_at ? 'work seen ' + fmtTs(c.seen_at) : '', c.next ? 'next: ' + (c.next.opens || c.next.label) : ''].filter(Boolean).join(' · ');
 function freshText(f) {
   return [f.saved_at ? 'Saved ' + fmtTs(f.saved_at) : '', f.waiting ? plural(f.waiting, 'captured record') + ' not read into the task yet' : '',
-    f.until ? 'the approval holds until ' + timeOf(f.until) : ''].filter(Boolean).join(' · ');
+    f.until ? 'the approval holds until ' + fmtTs(f.until) : ''].filter(Boolean).join(' · ');
 }
 /** The one step of a task: why, one control, other ways to go on, why it comes first and what else waits. */
 export function StepBody({ n, wid, goTab, here, kind = 'primary', named }) {
@@ -160,7 +162,7 @@ function SourceStatus({ snap }) {
 }
 
 // ------------------------------------------------------------------ focus: next action, sources, updates summary
-function Focus({ snap, onPick, selected, act, busy }) {
+function Focus({ snap, onPick, selected, act, busy, listed }) {  // listed: the attempts to choose from already stand beside it
   if (!snap) return html`<${Skeleton} lines=${3} />`;
   const n = snap.next_action, pick = n && n.gesture === 'select';
   // One primary action per context (UX-01): with a task open, its own panel holds the primary action.
@@ -177,9 +179,9 @@ function Focus({ snap, onPick, selected, act, busy }) {
       ${pick ? html`<button type="button" class=${'btn' + (lead ? ' primary' : '')} onClick=${() => onPick(n)}>${n.label}</button>`
         : c ? html`<a class=${'btn' + (lead ? ' primary' : '')} href=${c.href}>${c.label}</a>` : html`<p><strong>${n.label}</strong></p>`}
       ${n.text ? (pick ? html`<details class="cmp-why"><summary>Why this task?</summary><p class="small">${n.text}</p></details>` : html`<p class="small">${n.text}</p>`) : null}</div>` : null}
-    ${snap.context.state === 'ambiguous' ? html`<ul class="cmp-cands">${snap.context.candidates.map((c) => html`<li key=${c.workflow}>
-      <button type="button" class="btn" onClick=${() => onPick({ ticket: c.ticket, workflow: c.workflow })}>${c.ticket} · ${stageLabel(c.stage)} · ${c.repository}</button>
-      <span class="muted small"> ${c.evidence}</span></li>`)}</ul>` : null}
+    ${snap.context.state === 'ambiguous' && !listed ? html`<ul class="cmp-cands">${snap.context.candidates.map((c) => html`<li key=${c.workflow}>
+      <button type="button" class="btn" onClick=${() => onPick({ ticket: c.ticket, workflow: c.workflow })}>${c.ticket} · ${c.stage_label} · ${c.repository}</button>
+      <span class="muted small"> ${attemptFacts(c)}</span></li>`)}</ul>` : null}
     ${snap.focus ? html`<ul class="cmp-facts">${snap.focus.facts.map((f, i) => html`<li key=${i}>${f}</li>`)}</ul>` : null}
     <details class="more"><summary>Data sources</summary><p class="small">${sourceSummary(snap.sources)}</p><${SourceList} sources=${snap.sources} /></details>
 
@@ -353,8 +355,8 @@ function Chooser({ ctx, onPick, onNew }) {
   return html`<section class="sec" aria-labelledby="cmp-choose-h"><h2 id="cmp-choose-h">${ctx.ticket}: choose an attempt</h2>
     <p class="small">This ticket has a task in more than one repository. Choosing one only changes what you look at.</p>
     <ul class="cmp-cands">${ctx.candidates.map((c) => html`<li key=${c.workflow}>
-      <button type="button" class="btn" onClick=${() => onPick(c)}>Attempt in ${c.repository} · ${stageLabel(c.stage)}</button>
-      <span class="muted small"> ${c.evidence}</span></li>`)}</ul>
+      <button type="button" class="btn" onClick=${() => onPick(c)}>Attempt in ${c.repository} · ${c.stage_label}</button>
+      <span class="muted small"> ${attemptFacts(c)}</span></li>`)}</ul>
     <button type="button" class="btn quiet" onClick=${onNew}>Start an attempt in another repository</button></section>`;
 }
 // The attempts a ticket already has, shown under the another-repository form: viewing one is a separate choice.
@@ -1911,7 +1913,7 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
       <button type="button" class="btn quiet" aria-expanded=${showPlanner ? 'true' : 'false'} aria-controls="cmp-side" onClick=${() => setShowPlanner(!showPlanner)}>${showPlanner ? 'Hide task list' : 'Change task'}</button></div>` : null}
     <div class=${'cmp-layout' + (sideShown && (taskOpen || sel.ticket) ? '' : ' solo')}>
       <div class="cmp-side" id="cmp-side" hidden=${!sideShown}>
-        ${sideShown ? html`<${Focus} snap=${snap} onPick=${pick} selected=${on} act=${act} busy=${busy} />` : null}
+        ${sideShown ? html`<${Focus} snap=${snap} onPick=${pick} selected=${on} act=${act} busy=${busy} listed=${choose} />` : null}
         <${Planner} visible=${sideShown} data=${plan} sel=${sel} onSelect=${select} onMore=${more} busy=${busy}
           onGroup=${(g) => { setPlan(null); setGroup(g); }} group=${group} filter=${filter} setFilter=${setFilter} />
       </div>

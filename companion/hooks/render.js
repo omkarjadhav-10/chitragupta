@@ -390,6 +390,7 @@ function attemptsScreen(k, view, local, act, af) {
   if (!cands.length) out.push(k.line('attempts-none', 'No saved attempts to choose from.'));
   cands.forEach((c, i) => out.push(k.col('attempt-row-' + i, [
     k.line('attempt-text-' + i, clean(c.repository || 'repository unknown', 60) + ' · ' + clean(c.stage_label || String(c.stage || '').replace(/_/g, ' '), 60)),
+    k.line('attempt-branch-' + i, (c.branch ? 'Branch ' + clean(c.branch, 80) : 'No branch recorded') + (c.next ? ' · Next: ' + clean(c.next.opens || c.next.label, 60) : '')),
     k.dim('attempt-saved-' + i, 'Last saved: ' + when(c.saved_at)),
     k.button('attempt-' + i, 'Use this attempt', act.select({ ticket: c.ticket || ticket, workflow: c.workflow }, 'attempt-' + i),
       i === 0 && af ? { autoFocus: true } : undefined),
