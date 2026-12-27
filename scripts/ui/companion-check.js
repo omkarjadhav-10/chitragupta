@@ -492,6 +492,9 @@ async function walkthrough(page, tag) {
   check(await m.getByRole('button', { name: 'Save revised requirements', exact: true }).isDisabled(), tag + ': an exclusion without a reason cannot be saved');
   await lastRow.getByLabel('Why ' + lastId + ' is excluded').fill('Tracked in a separate accessibility task');
   await m.getByLabel('Why the requirements change (required)').fill('Narrow this task to the visible badge');
+  const assumed = m.locator('#cmp-rq-assumed');
+  check(await assumed.isVisible() && await m.locator('label[for="cmp-rq-assumed"]').innerText() === 'Assumptions, one per line', tag + ': the assumptions of the requirements can be edited');
+  await assumed.fill('One badge per list');
   await m.getByRole('button', { name: 'Save revised requirements', exact: true }).click();
   await waitStatus(page, /baseline|Saved/);
   await page.waitForTimeout(500);
@@ -538,6 +541,12 @@ async function walkthrough(page, tag) {
   await refresh();
   await m.getByRole('button', { name: 'Select candidate', exact: true }).first().waitFor({ timeout: 15000 });
   check(true, tag + ': improvement is a candidate, not auto-selected');
+  await openTab(page, 'Review');
+  const compared = page.locator('[data-section="comparison"]').first();
+  await compared.waitFor({ timeout: 15000 });
+  check(/Tests it adds/.test(await compared.innerText()) && /Filter by a status without orders/.test(await compared.innerText()), tag + ': Review lists what the candidate adds and removes');
+  await shot('4-comparison');
+  await openTab(page, 'Plan');
   await m.getByRole('button', { name: 'Select candidate', exact: true }).first().click();
   await waitStatus(page, /Saved/);
   // 5. evaluator unavailable + developer assessment, then Prepare coding handoff with acknowledgement -> copy
