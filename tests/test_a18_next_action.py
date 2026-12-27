@@ -815,3 +815,880 @@ class Matrix(PageBase, States):
                                                                   "`%s`" % where if where[0] == "#" else where, press, n["text"]))
             self.again()
         return "\n".join(rows)
+
+
+class Lists(States):
+    """A list names the same step as the task's own page, without opening a checkpoint."""
+    IN_FULL_ONLY = ("proof_out_of_date", "reopened", "closed_and_contradicted", "state_of_the_code_unknown", "checks_remain",
+                    "listed_check_open", "everything_proven", "known_part_proven", "archived")
+
+    def with_facts(self):
+        """workflowstore.slim as the handoff asks for it: `next` beside the fields it has."""
+        real = workflowstore.slim
+        patch = mock.patch.object(workflowstore, "slim", lambda rec: dict(real(rec), next=nextaction.saved(rec)))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def card(self, wid):
+        views._SLIM.clear()
+        for group in ("all", "completed"):
+            for c in self.read("planner", group=group)["items"]:
+                if c["workflow"] == wid:
+                    return c
+        return None
+
+    def test_a_card_names_the_step_of_the_task(self):
+        for name, (action, label, *_rest) in EXPECT.items():
+            if name in self.IN_FULL_ONLY or name in ("nothing_selected", "ticket_without_a_task", "two_attempts"):
+                continue
+            with self.subTest(name):
+                self.with_facts()
+                wid = getattr(self, "s_" + name)()["workflow"]
+                n = self.read("snapshot", workflow=wid)["next_action"]
+                with mock.patch.object(workflowstore, "_checkpoint", side_effect=AssertionError("a list opened a checkpoint")):
+                    c = self.card(wid)
+                self.assertEqual((c["next"]["id"], c["action"]), (action, label))
+                self.assertEqual({k: c["next"][k] for k in ("view", "section", "workflow")}, {k: n["place"][k] for k in ("view", "section", "workflow")})
+                # A list keeps no plan wording and works out no closure: there its reason is the shorter one.
+                if action == "review_next_step" or name == "pull_request_open":
+                    self.assertTrue(c["next"]["text"])
+                elif action == "view_completion":
+                    self.assertTrue(n["text"].startswith(c["next"]["text"]), n["text"])
+                else:
+                    self.assertEqual(c["next"]["text"], n["text"])
+            self.tearDown()
+            self.doCleanups()
+            self.setUp()
+
+    def test_what_only_the_full_record_shows_is_the_step_of_the_stage(self):
+        """Proof is judged against what is recorded now, which a list doesn't read: it names the stage's own step there."""
+        for name in self.IN_FULL_ONLY[:-1]:
+            with self.subTest(name):
+                self.with_facts()
+                wid = getattr(self, "s_" + name)()["workflow"]
+                c = self.card(wid)
+                self.assertEqual(c["next"]["id"], "view_completion" if name.startswith("closed") else "review_checks")
+                self.assertEqual(c["next"]["view"], "verify")
+            self.tearDown()
+            self.doCleanups()
+            self.setUp()
+
+    def test_a_summary_without_the_facts_never_promises_more_than_the_stage(self):
+        for name, want in (("approved", "review_handoff"), ("copied", "review_handoff"), ("outcome_unknown", "record_outcome"),
+                           ("in_development_with_news", "review_next_step"), ("release_question", "resolve_release"),
+                           ("paused_and_the_tree_is_taken", "review_owner"), ("improvement_running", "plan_progress"),
+                           ("closed_for_its_known_work", "view_completion")):
+            with self.subTest(name):
+                wid = getattr(self, "s_" + name)()["workflow"]
+                c = self.card(wid)
+                self.assertEqual((c["next"]["id"], c["next"]["text"]), (want, ""))
+            self.tearDown()
+            self.doCleanups()
+            self.setUp()
+
+    def test_the_saved_facts_hold_no_wording(self):
+        rec = self.started(steps=THREE, n=3)
+        text = json.dumps(nextaction.saved(workflowstore.load(rec["id"])))
+        for hidden in (plan_body()["text"], "Expected behavior", "Add order filter", "Recorded design detail", self.repo.replace("\\", "\\\\")):
+            self.assertNotIn(hidden, text)
+        rec = self.planned("ABC-1002", self.repo_b, n=2)
+        text = json.dumps(nextaction.saved(workflowstore.load(rec["id"])))
+        self.assertIn("ac2 has no implementation", text)
+        for hidden in ("Expected behavior", "Implement behavior", "Recorded design detail"):
+            self.assertNotIn(hidden, text)
+
+    def test_a_closed_task_says_how_it_was_closed_in_every_list(self):
+        wid = self.s_closed_for_its_known_work()["workflow"]
+        c = self.card(wid)
+        self.assertEqual((c["group_label"], c["stage_label"], c["action"]), ("Closed", "Known work closed", "View evidence"))
+        snap = self.read("snapshot", workflow=wid)
+        self.assertEqual(snap["workflow_context"]["stage_label"], "Known work closed")
+        self.assertIn("full scope unconfirmed", snap["workflow_context"]["closure"]["label"])
+        self.assertNotIn("Completed", json.dumps([snap["workflow_context"], snap["next_action"], c]))
+
+    def test_one_row_per_task_on_home(self):
+        rec = self.dispatch(self.approve(self.planned()), "unknown")
+        self.job(rec, "outcome_unknown")
+        att = self.read("attention")
+        rows = [i for i in att["items"] if i.get("task")]
+        self.assertEqual(len(rows), 2, "two facts are recorded about the task")
+        self.assertEqual({(i["next"]["label"], i["links"]["next"]) for i in rows},
+                         {("Record handoff outcome", "#/tickets/ABC-1001?tab=plan&w=%s&view=handoff&section=outcome" % rec["id"])})
+
+
+class Attempts(States):
+    """The answer about the last handoff is companionexecution.attempt_status's, without its search through every task."""
+
+    def test_equal_to_attempt_status(self):
+        seen = set()
+        for name in ("approved", "approval_expired", "copied", "copied_then_expired", "copied_and_work_captured", "outcome_unknown", "not_submitted"):
+            with self.subTest(name):
+                rec = companion.get(getattr(self, "s_" + name)()["workflow"])
+                want = execution.attempt_status(rec)
+                got = views._standing(rec, False)
+                self.assertEqual(got, {k: want[k] for k in got})
+                seen.add(got["code"])
+            self.tearDown()
+            self.doCleanups()
+            self.setUp()
+        rec = self.dispatch(self.approve(self.planned()), "copied")
+        self.started("ABC-1002", self.repo, sid="sess-2")
+        self.assertEqual(views._standing(rec, True)["code"], execution.attempt_status(rec)["code"])
+        self.assertLessEqual({"matched", "dispatch_unknown", "handoff_closed", "index_missing"}, seen)
+
+    def test_every_allowed_action_has_words_and_a_place(self):
+        rec = self.s_copied()["workflow"]
+        a = self.read("detail", workflow=rec)["attempt"]
+        self.assertEqual([w["action"] for w in a["ways"]], sessionproof.REASONS[a["code"]][2] and list(sessionproof.REASONS[a["code"]][2]))
+        self.assertTrue(all(w["label"] == sessionproof.ACTIONS[w["action"]] for w in a["ways"]))
+
+
+class Decision(unittest.TestCase):
+    """The rules themselves, on plain facts."""
+
+    def task(self, **more):
+        return dict({"ticket": "ABC-1001", "workflow": "w_" + "1" * 64, "stage": "planned", "revision": 3, "recovery": [], "owners": [],
+                     "plan": {"saved": True, "current": True, "errors": [], "gaps": [], "parts": 1, "candidates": 0}}, **more)
+
+    def test_the_order_of_everything_at_once(self):
+        """Every blocker is recorded; each one leads as soon as the ones before it are settled, and names what waits."""
+        t = self.task(stage="approved", unread=2, release="Release branch not confirmed", owners=[],
+                      handoff={"dispatch": "prepared", "copied": True, "problem": nextaction.EXPIRED, "code": "expired"},
+                      attempt={"result": "waiting", "code": "no_session", "text": "No captured session shows it yet.", "action": "wait"},
+                      recovery=[{"state": "requirements_changed", "reason": "Jira requirements changed", "action": "Record a new baseline", "blocking": True},
+                                {"state": "repository_missing", "reason": "No repository folder", "action": "Map it", "blocking": True}])
+        order = []
+        while True:
+            n = nextaction.decide({"task": t})
+            order.append(n["id"])
+            if n["group"] == "stage":
+                break
+            self.assertTrue(n["first"], n["id"])
+            if n["id"] == "resolve_location":
+                self.assertEqual([x["id"] for x in n["also"]], ["record_outcome", "review_requirements", "resolve_release"])
+                t["recovery"] = t["recovery"][:1]
+            elif n["id"] == "record_outcome":
+                t["handoff"]["copied"] = False
+            elif n["id"] == "review_requirements":
+                t["recovery"] = []
+            elif n["id"] == "review_handoff":
+                self.assertIsNone(n["waits"], "a copy that can't be made is not promised")
+                t["handoff"].update(problem=None, code=None)
+            elif n["id"] == "resolve_release":
+                self.assertEqual(n["waits"]["label"], "Copy approved handoff")
+                t["release"] = None
+            elif n["id"] == "review_changes":
+                t["unread"] = 0
+        self.assertEqual(order, ["resolve_location", "record_outcome", "review_requirements", "review_handoff", "resolve_release", "review_changes",
+                                 "copy_handoff"])
+
+    def test_one_label_per_action_and_a_short_one_with_the_same_verb(self):
+        verbs = {"record_outcome": "Record", "complete_task": "Complete"}
+        for aid, a in nextaction.ACTIONS.items():
+            self.assertLessEqual(len(a.short), 16, aid)
+            self.assertEqual(a.short.split()[0], verbs.get(aid, a.label.split()[0]), aid)
+            self.assertIn(a.group, nextaction.GROUPS)
+            self.assertIn(a.gesture, ("open", "copy", "select"))
+            if a.dest in nextaction.VIEW and a.section:
+                self.assertIn(a.section, companionnav.DESTINATIONS[a.dest][3], aid + ": the pane can open it")
+        self.assertEqual(len({a.label for a in nextaction.ACTIONS.values()}), len(nextaction.ACTIONS), "no label means two things")
+        self.assertEqual(set(nextaction.VIEW.items()), set(companionnav.VIEW.items()))
+
+    def test_the_addresses_are_the_navigation_actions_own(self):
+        w = "w_" + "1" * 64
+        for aid, a in nextaction.ACTIONS.items():
+            if not a.dest:
+                continue
+            given = {"workflow": w, "ticket": "ABC-1001", "section": a.section} if a.dest in nextaction.VIEW else {"ticket": "ABC-1001"}
+            self.assertEqual(nextaction.href(a.dest, a.section, "ABC-1001", w), "#/" + companionnav.route(a.dest, given), aid)
+
+    def test_facts_it_cannot_read_never_offer_an_action(self):
+        for facts in (None, [], {}, {"task": 3}, {"task": {}}, {"task": {"stage": "approved"}}, {"task": self.task(recovery=[{"blocking": True}])},
+                      {"task": self.task(stage="awaiting_verification", closure={"v": 9})}, {"task": self.task(plan=7)},
+                      {"task": self.task(stage="no such stage")}, {"selection": 5}):
+            n = nextaction.decide(facts)
+            self.assertIn((n or {}).get("id"), (None, "view_task", "choose_task", "review_checks", "resolve_blocker", "review_handoff"), str(facts)[:80])
+
+    def test_a_closure_nobody_can_read_allows_nothing_and_says_why(self):
+        for closure in (None, {}, {"v": 2, "allowed": {"verified": True}, "blockers": []}, {"v": 1}, "yes"):
+            n = nextaction.decide({"task": self.task(stage="awaiting_verification", closure=closure)})
+            self.assertEqual((n["id"], n["closing"]["allowed"], n["text"]), ("review_checks", [], nextaction.NO_CLOSURE))
+
+    def test_later_news_leads_only_when_it_contradicts_the_proof(self):
+        from tests.test_a17_verification_scope import decision
+        n = nextaction.decide({"task": self.task(stage="completed", closure=decision("contradicted"))})
+        self.assertEqual((n["id"], n["group"], n["place"]["section"]), ("reopen_task", "changed", "actions"))
+        n = nextaction.decide({"task": self.task(stage="completed", closure=decision("news"))})
+        self.assertEqual((n["id"], [w["id"] for w in n["ways"]]), ("view_completion", ["reopen_task"]))
+        self.assertIn("Something came in since", n["text"])
+
+    def test_every_closure_fixture_gets_one_step(self):
+        from tests.test_a17_verification_scope import FIXTURES, decision
+        want = {"complete": "complete_task", "partial": "review_checks", "partial_settled": "close_known_work", "unavailable": "close_known_work",
+                "stale": "recheck_evidence", "failed": "review_checks", "reopened": "recheck_evidence", "closed_verified": "view_completion",
+                "closed_known_work": "view_completion", "closed_earlier": "view_completion", "contradicted": "reopen_task", "news": "view_completion"}
+        self.assertEqual(set(want), set(FIXTURES))
+        for name, action in want.items():
+            c = decision(name)
+            stage = "completed" if c["closed"] else "awaiting_verification"
+            n = nextaction.decide({"task": self.task(stage=stage, closure=c)})
+            self.assertEqual(n["id"], action, name)
+            self.assertEqual(n["closing"]["allowed"] if n["closing"] else [], {"complete": ["complete_task"], "partial_settled": ["close_known_work"],
+                                                                               "unavailable": ["close_known_work"]}.get(name, []), name)
+
+    def test_every_blocker_leads_somewhere(self):
+        from chitragupta import verificationstatus as status
+        for code in status.BLOCKERS:
+            s = nextaction.settling(code, "ABC-1001", "w_" + "1" * 64)
+            if code in ("unreadable", "archived", "closed", "wrong_stage", "scope_complete"):
+                self.assertIsNone(s)
+            else:
+                self.assertTrue(s["place"]["href"], code)
+                if s["place"]["view"] == "verify":
+                    self.assertIn(s["place"]["section"], companionnav.DESTINATIONS["evidence"][3], code)
+
+
+class Choosing(PageBase, States):
+    """AC02: only the chosen task wins, a failed choice keeps the earlier view, and nothing of it is lost on the way."""
+
+    def two(self):
+        """Two attempts of one ticket in different checkouts, and a task of another ticket."""
+        a = self.started(steps=THREE, n=3)
+        b = self.planned(repo=self.repo_b)
+        c = self.planned("ABC-1002", self.repo_b)
+        self.put(title="Keep the filter", title_source="jira")
+        self.put("ABC-1002", title="Export orders", title_source="jira")
+        return a["id"], b["id"], c["id"]
+
+    def about(self, seen):
+        """The task the page is about: its heading, its address and the bar above it."""
+        head = re.search(r"Viewing (ABC-\d+) · (\w+)", seen["text"])
+        return (head.group(1), head.group(2)) if head else None
+
+    def test_the_last_choice_wins_whatever_arrives_when(self):
+        a, b, c = self.two()
+        seen = self.task(a)
+        self.assertEqual(self.about(seen), ("ABC-1001", "scratch"))
+        self.hold = lambda path: b in path
+        seen = self.open("#/companion?w=" + b)
+        self.assertEqual(self.about(seen), ("ABC-1001", "scratch"), "the first task stays while the second is read")
+        self.assertIn("Next unfinished step: one", seen["text"])
+        self.hold = lambda path: False
+        seen = self.open("#/companion?w=" + c)
+        self.assertEqual(self.about(seen), ("ABC-1002", "other"))
+        self.assertTrue(self.held, "the second task's answer is still on its way")
+        seen = self.deliver(b)
+        self.assertEqual((self.about(seen), seen["hash"]), (("ABC-1002", "other"), "#/companion?w=" + c), "its late answer changes nothing")
+        self.assertIn("Export orders", seen["text"])
+        self.assertNotIn("Keep the filter", seen["text"])
+
+    def test_a_failed_choice_keeps_the_earlier_view_its_address_and_its_text(self):
+        a, b, _ = self.two()
+        self.task(a)
+        self.fill(cmp__pause="Stopped at the badge")
+        self.click("Change task")
+        self.down = lambda path: b in path
+        seen = self.open("#/companion?w=" + b)
+        self.assertEqual((self.about(seen), seen["hash"]), (("ABC-1001", "scratch"), "#/companion?w=%s&view=resume" % a))
+        self.assertIn("Could not open that task.", seen["status"])
+        self.assertIn("Still viewing ABC-1001 · scratch.", seen["status"])
+        self.assertIn("Stopped at the badge", [x["value"] for x in seen["controls"]])
+        self.click("Pause task (capture keeps running)")
+        self.assertEqual((self.posts[-1]["workflow"], self.posts[-1]["summary"]), (a, "Stopped at the badge"), "its actions still act on it")
+        self.down = lambda path: False
+        self.open("#/companion?w=" + a)
+        self.down = lambda path: b in path
+        self.open("#/companion?w=" + b)
+        self.down = lambda path: False
+        seen = self.click("Try again")
+        self.assertEqual(self.about(seen), ("ABC-1001", "other"))
+
+    def test_a_task_you_may_not_see_is_refused_and_the_view_stays(self):
+        a, b, _ = self.two()
+        self.task(a)
+        seen = self.open("#/companion?w=w_" + "9" * 64)
+        self.assertEqual(self.about(seen), ("ABC-1001", "scratch"))
+        self.assertIn("Could not open that task.", seen["status"])
+
+    def test_a_choice_in_the_list_opens_it_and_takes_the_focus_along(self):
+        a, _, c = self.two()
+        self.open("#/companion")
+        seen = self.click("ABC-1002 Export orders")
+        self.assertEqual((self.about(seen), seen["focus"]["id"]), (("ABC-1002", "other"), "cmp-task-h"))
+        self.assertNotIn("Opening", seen["status"])
+        self.click("Change task")
+        seen = self.click("ABC-1001 Keep the filter")
+        self.assertIn("ABC-1001: choose an attempt", seen["text"])
+        self.assertEqual(seen["focus"]["id"], "cmp-choose-h")
+        seen = self.click("Attempt in scratch · In development")
+        self.assertEqual((self.about(seen), seen["focus"]["id"]), (("ABC-1001", "scratch"), "cmp-task-h"))
+        self.assertEqual(self.posts, [], "choosing writes nothing")
+
+    def test_a_poll_from_before_an_action_never_puts_the_old_state_back(self):
+        a, *_ = self.two()
+        self.task(a)
+        self.hold = lambda path: path.startswith("/api/companion?") and "fresh=" not in path
+        self.tell("poll")
+        self.assertTrue(self.held)
+        seen = self.click("Pause task (capture keeps running)")
+        self.assertIn("scratch · Paused", seen["text"])
+        seen = self.deliver("")
+        self.assertIn("scratch · Paused", seen["text"], "the poll read the task before it was paused")
+
+    def test_an_answer_belongs_to_the_task_it_was_asked_for(self):
+        a, _, c = self.two()
+        self.task(a)
+        self.hold = lambda path: "/actions/" in path
+        self.click("Pause task (capture keeps running)")
+        seen = self.open("#/companion?w=" + c)
+        self.assertEqual(self.about(seen), ("ABC-1002", "other"))
+        seen = self.deliver("/actions/")
+        self.assertEqual(self.about(seen), ("ABC-1002", "other"))
+        self.assertIn("ABC-1001: Saved.", seen["status"], "it says which task it was")
+        self.assertEqual(companion.get(a)["stage"], "paused")
+
+    def test_after_an_interruption_the_right_task_its_step_and_the_typed_text_are_there(self):
+        a, _, c = self.two()
+        self.task(c)
+        self.task(a)
+        self.fill(cmp__pause="Stopped at the badge")
+        address = self.look()["hash"]
+        self.tell("leave")  # the browser reloads the page
+        seen = self.open(address)
+        self.assertEqual(self.about(seen), ("ABC-1001", "scratch"))
+        self.assertIn("Next unfinished step: one", seen["text"])
+        self.assertIn("(revision %d)" % companion.get(a)["revision"], self.click("Plan, checkpoint and working tree")["text"])
+        self.assertIn("Remaining one, two, three", seen["text"])
+        self.assertIn("Stopped at the badge", [x["value"] for x in seen["controls"]])
+
+    def test_a_revoked_account_leaves_nothing(self):
+        a = self.planned(steps=THREE, n=3)["id"]
+        self.put(title=SECRET, title_source="jira", ownership={"state": "you", "account": "dev-a", "checked_at": self.stamp(), "history": []})
+        seen = self.task(a)
+        self.assertIn(SECRET, seen["text"])
+        self.task(a, "plan")
+        self.click("Edit a new version")
+        self.fill(cmp__ed__approach="A private note")
+        cfg = copy.deepcopy(self.cfg)  # another account on this machine: the ticket was the earlier one's
+        cfg["profile"].update(include_tickets={"ABC-1002": "Mine"}, accounts=[{"provider": "jira", "instance": JIRA, "id": "dev-b"}])
+        write_config(common.home(), cfg)
+        seen = self.tell("poll")
+        for gone in (SECRET, "A private note", "ABC-1001", "Add order filter", a):
+            self.assertNotIn(gone, json.dumps(seen), gone)
+        self.assertIn("Your view was cleared", seen["status"])
+        self.tell("leave")
+        self.assertNotIn("A private note", json.dumps(self.open("#/companion")))
+
+    def test_a_silent_server_labels_what_is_shown_and_keeps_the_text(self):
+        a, *_ = self.two()
+        self.task(a)
+        self.fill(cmp__pause="Stopped at the badge")
+        self.down = lambda path: True
+        first = self.tell("poll")
+        self.assertIn("The dashboard does not answer. You see what was read before", first["status"])
+        self.assertEqual(self.about(first), ("ABC-1001", "scratch"))
+        again = self.tell("poll")
+        self.assertEqual((again["status"], again["focus"]), (first["status"], first["focus"]), "said once, and the focus stays")
+        self.down = lambda path: False
+        seen = self.click("Retry")
+        self.assertIn("Saved data reloaded.", seen["status"])
+        self.assertIn("Stopped at the badge", [x["value"] for x in seen["controls"]])
+
+    def test_when_the_approval_runs_out_one_read_changes_the_step(self):
+        rec = self.approve(self.planned())
+        real = dt.datetime.now(dt.timezone.utc)
+        self.now = real  # the page waits by the browser's clock
+        rec = self.approve(execution.review_again(rec["id"], rec["revision"]))
+        seen = self.task(rec["id"])
+        self.assertIn("Next action: Copy approved handoff", seen["text"])
+        self.assertIn("the approval holds until", seen["text"])
+        [wait] = [ms for ms in seen["timers"] if ms > 60000]
+        self.assertTrue(290000 < wait < 302000, wait)
+        self.advance(minutes=6)
+        n = len(self.asked)
+        seen = self.tell("later")
+        self.assertIn("Next action: Review handoff", seen["text"])
+        self.assertIn("Next action changed: Review handoff.", seen["status"])
+        self.assertNotIn("Copy approved handoff", seen["text"])
+        self.assertLessEqual(len(self.asked) - n, 3, "one read of the view")
+        quiet = self.tell("poll")
+        self.assertEqual((quiet["status"], quiet["focus"]), (seen["status"], seen["focus"]))
+
+
+class Trouble(PageBase, States):
+    """AC03: what is safe to do next, said once, and a blocker that stays reachable."""
+
+    def test_a_poll_without_news_says_nothing_moves_nothing_and_starts_nothing(self):
+        rec = self.job(self.planned(), "running")
+        self.put(release=MAPPING)
+        first = self.task(rec["id"])
+        self.click("View plan progress")
+        before, files = self.look(), tree(self.home, self.user_dir)
+        for _ in range(5):
+            seen = self.tell("poll")
+        self.assertEqual((seen["status"], seen["focus"], seen["text"], seen["hash"]), (before["status"], before["focus"], before["text"], before["hash"]))
+        self.assertEqual((self.posts, tree(self.home, self.user_dir)), ([], files))
+        self.assertIn("ABC-1001", first["text"])
+
+    def test_a_running_a_cancelling_and_an_unknown_job_say_time_state_and_cost(self):
+        rec = self.job(self.planned(), "running", created_at=(dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=3)).isoformat())
+        seen = self.task(rec["id"], "plan", "job")
+        self.assertIn("Running in the background. For 3 minutes. Up to $0.05 is reserved for it.", seen["text"])
+        self.click("Cancel job")
+        self.assertEqual((self.posts[-1]["action"], self.posts[-1]["job"]), ("cancel_job", "cj_" + "1" * 32))
+        seen = self.look()
+        self.assertIn("Cancelling. The call was already sent and can’t be recalled; its answer will not be used. For 3 minutes. $0.05 stays reserved until "
+                      "the call ends.", seen["text"])
+        self.assertNotIn("Cancel job", [c["name"] for c in seen["controls"]], "a second cancel can do nothing")
+        n = self.read("detail", workflow=rec["id"])["next_action"]
+        self.assertEqual(n["id"], "plan_progress")
+        self.assertIn("Cancelling", n["text"])
+        self.assertIn("You can write a plan yourself meanwhile", n["text"])
+        self.assertEqual(n["job"]["reserved"], 0.05)
+
+    def test_a_silent_job_and_one_that_never_started(self):
+        rec = self.job(self.planned(), "running", deadline_epoch=1.0)
+        n = self.read("detail", workflow=rec["id"])["next_action"]
+        self.assertEqual(n["id"], "check_job")
+        self.assertIn("it may have been accepted", n["text"])
+        self.job(rec, "queued", reservation_expires=1.0)
+        n = self.read("detail", workflow=rec["id"])["next_action"]
+        self.assertEqual((n["id"], n["text"]), ("check_job", "The job never started, so nothing was sent."))
+
+    def test_an_unknown_cost_asks_for_no_second_payment_and_leaves_the_free_way_open(self):
+        rec = self.job(self.planned(), "outcome_unknown")
+        seen = self.task(rec["id"])
+        self.assertIn("Review plan stays possible.", seen["text"])
+        self.assertIn("Review plan", [c["name"] for c in self.look(".cmp-nextstep")["controls"]])
+        seen = self.click("Check plan job")
+        self.assertIn("$0.05 counts as used today.", seen["text"])
+        self.assertIn("Nothing is retried automatically", seen["text"])
+        self.assertEqual([c["name"] for c in seen["controls"] if c["name"].startswith("Retry:") and not c["off"]], [], "a second paid call is never one press away")
+        self.advance(minutes=1)
+        rec = companion.get(rec["id"])
+        companion.review(rec["id"], rec["revision"], "Goes without it")
+        self.assertEqual(self.read("detail", workflow=rec["id"])["next_action"]["id"], "prepare_handoff", "your decision settles it")
+
+    def test_a_failing_reviewer_and_an_offline_source_never_stand_in_the_way(self):
+        rec = self.planned(scope="complete")
+
+        def failed(r):
+            r["jobs"]["cj_" + "2" * 32] = {"kind": "gemini_plan", "status": "failed", "attempt": "at_2", "at": self.stamp(), "result": {}}
+            r["jobs"]["cj_" + "3" * 32] = {"kind": "evaluate", "status": "outcome_unknown", "attempt": "at_3", "at": self.stamp(), "result": {}}
+        rec = self.save(rec, failed)
+        n = self.read("snapshot", workflow=rec["id"])["next_action"]
+        self.assertEqual((n["id"], n["also"]), ("review_plan", []))
+        seen = self.task(rec["id"], "review")
+        self.assertIn("Your manual assessment below stays available.", seen["text"])
+        snap = self.read("snapshot", workflow=rec["id"])
+        self.assertTrue(all(s["recovery"] for s in snap["sources"] if s["state"] not in ("Connected",)), "every source that is not connected says what to do")
+
+    def test_a_blocker_is_the_step_also_when_its_alert_is_put_away_or_the_eleventh(self):
+        from chitragupta import companionattention as att
+        rec = self.planned()
+        self.put(release=MAPPING)
+        for i in range(12):  # required alerts of other tasks fill the first page
+            key = "ABC-%d" % (900 + i)
+            self.cfg["profile"]["include_tickets"][key] = "Mine"
+            common.write_json(store.ticket_path(key), dict(store.new_ticket(key), release=MAPPING))
+        write_config(common.home(), self.cfg)
+        rec = companion.reconcile_profile() and companion.get(rec["id"])
+        for state in ("active", "acknowledged", "snoozed"):
+            snap = self.read("snapshot", workflow=rec["id"])
+            self.assertNotIn("ABC-1001", [i["ticket"] for i in snap["attention_summary"]["items"]])
+            self.assertEqual(snap["next_action"]["id"], "resolve_release", state)
+            item = next(i for i in views.attention_items(common.load_config()) if i["ticket"] == "ABC-1001")
+            att.action({"action": "attention_ack" if state == "active" else "attention_snooze", "item": item["id"], "generation": item["generation"],
+                        "duration": "1w"})
+        quiet = self.read("attention", status="quiet", ticket="ABC-1001")
+        self.assertEqual([(i["label"], i["required"]) for i in quiet["items"]], [("Resolve release mapping", True)])
+
+    def test_an_alert_put_away_comes_back_with_new_evidence_only(self):
+        from chitragupta import companionattention as att
+        rec = self.dispatch(self.approve(self.planned()), "unknown")
+        item = next(i for i in views.attention_items(common.load_config()) if i["kind"] == "workflow")
+        att.action({"action": "attention_ack", "item": item["id"], "generation": item["generation"]})
+        self.assertEqual(self.read("attention")["items"], [])
+        self.assertEqual(self.read("snapshot", workflow=rec["id"])["next_action"]["id"], "record_outcome")
+        self.advance(minutes=1)
+        self.save(rec, lambda r: r["overlays"]["execution_status_unknown"].update(at=self.stamp(), reason="Asked again"))
+        [back] = self.read("attention")["items"]
+        self.assertEqual((back["presentation"]["changed"], back["next"]["label"]), (True, "Record handoff outcome"))
+
+    def test_an_unknown_handoff_says_what_is_safe_and_sends_nothing_again(self):
+        rec = self.dispatch(self.approve(self.planned()), "copied")
+        seen = self.task(rec["id"], "handoff", "sessions")
+        self.assertIn("Not linked yet", seen["text"])
+        self.assertIn("What you can do now:", seen["text"])
+        self.assertEqual(seen["focus"]["name"], "Associate captured session")
+        n = self.read("snapshot", workflow=rec["id"])["next_action"]
+        self.assertEqual([w["id"] for w in n["ways"] or n["also"]], [] if not n["ways"] else [w["id"] for w in n["ways"]])
+        self.assertIn("so no work is done twice", n["first"])
+        self.assertEqual(self.posts, [])
+
+
+class Privacy(PageBase, States):
+    """AC01: a masked view keeps the step and loses every wording."""
+
+    def test_masked_reasons_hold_ids_only(self):
+        for name in ("in_development", "archived", "listed_check_open", "closed_for_its_known_work", "reopened", "closed_and_contradicted"):
+            with self.subTest(name):
+                self.put(title=SECRET, title_source="jira")
+                wid = getattr(self, "s_" + name)()["workflow"]
+                bare = self.read("snapshot", workflow=wid, privacy=True)
+                full = self.read("snapshot", workflow=wid)
+                self.assertEqual(bare["next_action"]["id"], full["next_action"]["id"])
+                text = json.dumps([bare["next_action"], bare["workflow_context"]["closure"], bare["focus"]])
+                for hidden in (SECRET, "Add order filter", "No longer needed", "Run the UAT checklist", "The rest waits", "UAT found a regression",
+                               "Page three loses it"):
+                    self.assertNotIn(hidden, text)
+                self.assertTrue(bare["next_action"]["text"])
+                self.assertNotIn("None", bare["next_action"]["text"])
+            self.tell("close")
+            self.tearDown()
+            self.doCleanups()
+            self.setUp()
+
+    def test_after_expiry_no_surface_promises_or_holds_a_copy(self):
+        rec = self.approve(self.planned())
+        self.advance(minutes=6)
+        seen = self.task(rec["id"], "handoff")
+        self.assertNotIn("Copy approved handoff", [c["name"] for c in seen["controls"]])
+        self.assertNotIn(plan_body()["text"], seen["text"])
+        self.assertEqual(seen["clipboard"], [])
+        snap = self.read("snapshot", workflow=rec["id"])
+        self.assertNotIn("Copy", json.dumps(snap["next_action"]))
+        self.assertEqual(snap["workflow_context"]["stage_label"], "Approval ran out; not submitted")
+
+
+class Closing(PageBase, States):
+    """From a new task to a closed one with nothing but the page's own controls: every write below is what the page posted."""
+
+    def stage(self, wid):
+        return companion.get(wid)["stage"]
+
+    def to_development(self, all_read):
+        """A new task, its plan, the approval, the copy and the associated session, all on the page."""
+        self.open("#/companion?ticket=ABC-1001")
+        self.fill(cmp__extra="The list filter stays after a page change")
+        self.assertFalse(next(c for c in self.look()["controls"] if c["id"] == "cmp-all")["checked"], "nothing is ticked beforehand")
+        if all_read:
+            self.fill(cmp__all=True)
+        seen = self.click("Confirm baseline")
+        wid = re.search(r"w=(w_[0-9a-f]{64})", seen["hash"]).group(1)
+        self.assertEqual(seen["focus"]["name"], "Write a plan manually")
+        self.click("Write a plan manually")
+        for k in ("text", "approach", "components", "database", "risks", "testing", "verification"):
+            self.fill(**{"cmp__ed__" + k: "Keep the filter in the address"})
+        self.click("Save new plan version")
+        self.click("Review")
+        self.tell("set", what=self.read("review", workflow=wid)["execute"]["acknowledgement"], value=True)
+        self.click("Prepare coding handoff")
+        seen = self.click("Copy approved handoff")
+        self.assertEqual(seen["clipboard"], [companion.packet(wid)])
+        self.click("Record as copied")
+        self.session()  # the person pasted it; the background run read what was captured
+        self.click("Refresh saved data")
+        seen = self.click("Associate session sess-1")
+        self.assertEqual(self.stage(wid), "in_development")
+        return wid
+
+    def verify(self, wid):
+        self.click("Overview")
+        self.fill(cmp__ask__0="Run the UAT checklist")
+        self.click("Add another check")
+        self.fill(cmp__ask__1="Compare the old export")
+        boxes = [c for c in self.look()["controls"] if c["name"] == "May not be needed (optional)"]
+        self.assertEqual((len(boxes), [b["checked"] for b in boxes]), (2, [False, False]), "mandatory unless you say so")
+        self.click("Request verification")
+        return self.stage(wid)
+
+    def context(self, seen, missing="commit, clean working tree, configuration and environment"):
+        self.assertIn("Missing: " + missing, seen["text"])
+        self.fill(cmp__ev__head=HEAD1, cmp__ev__worktree="clean")
+        self.click("Use “default settings”")
+        seen = self.click("Use “local”")
+        self.assertNotIn("Not enough for a proof", self.look('[data-section="context"]')["text"])
+        self.assertEqual([p for p in self.posts if p["action"] == "observe_context"], [], "a suggestion fills the field, it sends nothing")
+        self.tell("click", what="Record current context")
+        sent = self.posts[-1]["observation"]
+        self.assertEqual(sent, {"head": HEAD1, "worktree": "clean", "config": "default settings", "environment": "local"})
+
+    def prove(self, wid):
+        self.click("Record a result for AC-1")
+        for k in self.read("verification", workflow=wid)["closure"]["checks"]:
+            self.tell("set", what="Listed check: " + k["text"], value=True)
+        self.fill(cmp__ob__t="Changed the page twice", cmp__ob__l="Chrome only")
+        self.assertNotIn("This will not count as proof", self.look()["text"])
+        return self.click("Record result")
+
+    def test_from_a_new_task_to_completed(self):
+        wid = self.to_development(all_read=True)
+        self.assertEqual(self.verify(wid), "awaiting_verification")
+        seen = self.click("Evidence")
+        self.assertIn("2 checks open", seen["text"])
+        self.context(seen)
+        seen = self.prove(wid)
+        self.assertIn("1 criterion verified", seen["text"])
+        close = self.look('[data-close="verified"]')
+        self.assertIn("Still to write: your decision and why no pull request is needed.", close["text"])
+        self.assertIn("Not possible now", self.look('[data-close="known_work"]')["text"])
+        self.fill(cmp__done__verified="The filter stays", cmp__nopr__verified="Local training task")
+        seen = self.click("Complete as verified")
+        rec = companion.get(wid)
+        self.assertEqual((rec["stage"], rec["completions"][-1]["closure"]["as"]), ("completed", "verified"))
+        self.assertIn("Completed · 1 criterion verified", seen["text"])
+        self.assertIn("Your own observation is the proof of 1 criterion and 2 listed checks", seen["text"], "what stays unconfirmed is still shown")
+        self.assertEqual([p["action"] for p in self.posts], ["create", "save_plan", "approve", "record_dispatch", "associate_execution",
+                                                             "request_verification", "observe_context", "record_evidence", "complete"])
+        self.assertEqual(self.posts[0]["completeness"], "complete")
+        self.assertEqual(self.posts[-1]["digest"], rec["completions"][-1]["closure"]["digest"], "closed on exactly what was shown")
+        self.assertEqual(rec["jobs"], {}, "no model call was asked for")
+        card = next(c for c in self.read("planner", group="completed")["items"] if c["workflow"] == wid)
+        self.assertEqual(card["stage_label"], "Completed")
+
+    def test_from_a_new_task_to_known_work_closed(self):
+        wid = self.to_development(all_read=False)
+        self.verify(wid)
+        self.context(self.click("Evidence"))
+        self.prove(wid)
+        verified = self.look('[data-close="verified"]')["text"]
+        self.assertIn("Not possible now", verified)
+        self.assertRegex(verified, "requirements (are partial|were not available)")
+        self.fill(cmp__done__known_work="Closing what is known", cmp__nopr__known_work="Local training task")
+        close = self.look('[data-close="known_work"]')
+        self.assertIn("Still to write: why the rest may stay open.", close["text"])
+        self.assertTrue(next(c for c in close["controls"] if c["tag"] == "button")["off"])
+        self.fill(cmp__rest="The ticket has no written criteria")
+        seen = self.click("Close the known work")
+        rec = companion.get(wid)
+        self.assertEqual((rec["stage"], rec["completions"][-1]["closure"]["as"]), ("completed", "known_work"))
+        self.assertIn("Known work closed · 1 known criterion verified", seen["text"])
+        self.assertIn("Why the rest stayed open: The ticket has no written criteria", seen["text"])
+        self.assertIn("What stays unconfirmed", seen["text"])
+        self.assertNotIn("Completed ·", seen["text"])
+        self.assertEqual((rec["jobs"], self.posts[0]["completeness"] != "complete"), ({}, True))
+
+    def test_a_result_that_cannot_count_is_said_before_it_is_recorded(self):
+        rec = self.started()
+        rec = companion.observe_context(rec["id"], rec["revision"], {"head": HEAD1, "worktree": "clean"})
+        seen = self.task(rec["id"], "verify", "observation")
+        self.assertIn("The recorded state of the code lacks configuration and environment.", seen["text"])
+        self.assertIn("a result recorded before that never counts", seen["text"])
+        names = [c["name"] for c in seen["controls"]]
+        self.assertIn("Record it anyway", names)
+        self.assertNotIn("Record result", names)
+        seen = self.click("Go to the current context")
+        self.assertEqual(seen["focus"]["id"], "cmp-ev-head")
+        self.assertEqual([c["value"] for c in seen["controls"] if c["id"] in ("cmp-ev-head", "cmp-ev-worktree")], [HEAD1, "clean"],
+                         "what was recorded last is there")
+        self.fill(cmp__ev__config="default settings", cmp__ev__environment="QA")
+        self.click("Record current context")
+        seen = self.click("Record a result for AC-1")
+        self.assertNotIn("This will not count as proof", seen["text"])
+        self.fill(cmp__ob__r=HEAD2)
+        self.assertIn("The recorded commit is %s. A result for another commit does not count for it." % HEAD1, self.look()["text"])
+        self.assertEqual([p["action"] for p in self.posts], ["observe_context"])
+
+    def test_what_changed_meanwhile_stops_the_closure_and_the_text_stays(self):
+        wid = self.s_everything_proven()["workflow"]
+        self.task(wid, "verify", "closure")
+        self.fill(cmp__done__verified="The filter stays", cmp__nopr__verified="Local training task")
+        rec = companion.get(wid)
+        companion.record_evidence(wid, rec["revision"], {"criteria": ["ac1"], "coverage": "complete", "manual": {
+            "kind": "acceptance", "outcome": "failed", "text": "Page three loses it", "limits": "Chrome only", "revision": HEAD1}})
+        seen = self.click("Complete as verified")
+        self.assertEqual(self.stage(wid), "awaiting_verification")
+        self.assertIn("ac1 fails", seen["text"], "the reload shows what came in")
+        self.assertIn("Your entered text is kept", seen["status"])
+        self.save(companion.get(wid), lambda r: r["evidence"].pop())
+        seen = self.click("Refresh saved data")
+        values = {c["id"]: c["value"] for c in seen["controls"]}
+        self.assertEqual((values["cmp-done-verified"], values["cmp-nopr-verified"]), ("The filter stays", "Local training task"))
+        self.click("Complete as verified")
+        self.assertEqual(self.stage(wid), "completed")
+
+    def test_a_decision_on_an_outdated_answer_is_refused_beside_the_form(self):
+        wid = self.s_everything_proven()["workflow"]
+        self.task(wid, "verify", "closure")
+        self.fill(cmp__done__verified="The filter stays", cmp__nopr__verified="Local training task")
+        self.put(commits={"c1": {"sha": "c1", "subject": "Work", "date": self.stamp(), "repo_name": "scratch"}})
+        tk = self.tk()
+        tk["tests"]["t9"] = {"id": "t9", "at": self.stamp(minutes=2), "day": "2026-11-08", "session": "sess-1", "command": "python -m unittest tests.test_other",
+                             "status": "failed"}
+        common.write_json(store.ticket_path("ABC-1001"), tk)  # the same revision, another answer
+        seen = self.click("Complete as verified")
+        self.assertEqual(self.stage(wid), "awaiting_verification")
+        form = self.look('[data-close="verified"]')
+        self.assertIn("Not closed", form["text"])
+        self.assertIn("Your text is kept", form["text"])
+        self.assertEqual({c["id"]: c["value"] for c in form["controls"]}["cmp-done-verified"], "The filter stays")
+        self.assertIn("A captured run failed", seen["text"])
+        self.click("Complete as verified")
+        self.assertEqual(self.stage(wid), "completed", "what is shown now is what it was closed on")
+
+    def test_checks_listed_long_ago_say_what_to_do_with_each(self):
+        rec = self.observe(self.started(scope="complete"))
+
+        def earlier(r):  # as a version before this rule saved it: texts only
+            r["stage"] = "awaiting_verification"
+            r["verification_request"] = {"checks": ["Run the UAT checklist", "Ask the support team"], "at": self.stamp(), "implementation": "not claimed"}
+        rec = self.save(rec, earlier)
+        self.task(rec["id"], "verify", "checks")
+        seen = self.look('[data-section="checks"]')
+        self.assertIn("2 mandatory checks still need a result before this task can be closed, also when they were listed long ago.", seen["text"])
+        self.assertEqual(seen["text"].count("What to do: Record its result: a test or CI run, or your own acceptance observation."), 2)
+        self.assertEqual(seen["text"].count("It is mandatory, so it can’t be set aside."), 2)
+        seen = self.click("Record a result for the check: Ask the support team")
+        self.assertTrue(next(c for c in seen["controls"] if c["name"] == "Listed check: Ask the support team")["checked"])
+        self.fill(cmp__ob__t="They agree", cmp__ob__l="One team")
+        self.click("Record result")
+        states = {c["text"]: c["state"] for c in self.read("verification", workflow=rec["id"])["closure"]["checks"]}
+        self.assertEqual(states, {"Run the UAT checklist": "open", "Ask the support team": "verified"})
+
+    def test_an_optional_check_can_be_set_aside_with_a_reason(self):
+        rec = self.observe(self.started(scope="complete"))
+        rec = companion.request_verification(rec["id"], rec["revision"], ["Run the UAT checklist"], optional=["Compare the old export"])
+        self.task(rec["id"], "verify", "checks")
+        seen = self.look('[data-section="checks"]')
+        self.assertEqual(seen["text"].count("This check is not needed"), 1, "only the optional one offers it")
+        self.click("This check is not needed")
+        kid = next(c["id"] for c in self.read("verification", workflow=rec["id"])["closure"]["checks"] if c["optional"])
+        self.tell("set", what="#cmp-nn-" + kid, value="The export is gone")
+        self.click("Set this check aside")
+        self.assertEqual(self.posts[-1]["mapping"], {"checks": [kid], "not_needed": "The export is gone"})
+        self.assertIn("Not needed", self.look('[data-section="checks"]')["text"])
+
+    def test_later_news_is_shown_apart_and_reopening_is_never_sent_by_itself(self):
+        wid = self.s_closed_and_contradicted()["workflow"]
+        seen = self.task(wid, "verify")
+        self.assertIn("A later result contradicts the proof", seen["text"])
+        self.assertNotIn("It does not contradict the proof", seen["text"])
+        seen = self.click("Look at reopening it")
+        values = {c["id"]: c["value"] for c in seen["controls"]}
+        self.assertEqual(values["cmp-ro-t"], "awaiting_verification")
+        self.assertIn("ac1 fails", values["cmp-ro-e"])
+        self.assertEqual((self.posts, self.stage(wid)), ([], "completed"))
+        self.fill(cmp__ro__e="UAT found it on page three")
+        seen = self.click("Reopen task")
+        self.assertEqual((self.posts[-1]["explanation"], self.stage(wid)), ("UAT found it on page three", "awaiting_verification"))
+        self.assertIn("Next action: Recheck evidence", seen["text"])
+        self.tell("close")
+        self.tearDown()
+        self.doCleanups()
+        self.setUp()
+        wid = self.s_closed_as_verified()["workflow"]
+        self.pr(8)
+        seen = self.task(wid, "verify")
+        self.assertIn("Something came in since. It does not contradict the proof", seen["text"])
+        self.assertNotIn("A later result contradicts", seen["text"])
+        n = self.read("detail", workflow=wid)["next_action"]
+        self.assertEqual((n["id"], [w["id"] for w in n["ways"]]), ("view_completion", ["reopen_task"]))
+
+    def test_what_the_forms_send(self):
+        call = lambda name, *args: self.tell("call", name=name, args=list(args))  # noqa: E731
+        card = {"available": True, "confirmable": {"criteria": [{"id": "ac1", "text": "A"}, {"id": "ac2", "text": "B"}], "completeness": "unavailable",
+                                                   "coverage": {"gaps": ["No acceptance criteria heading"], "state": "x"}}}
+        rows = card["confirmable"]["criteria"]
+        out = call("newTask", card, rows, " Own one \n\n", False)
+        self.assertEqual((out["completeness"], [c["id"] for c in out["criteria"]], out["coverage"]["gaps"]),
+                         ("unavailable", ["ac1", "ac2", "ac3"], ["No acceptance criteria heading"]), "without the statement the card's value stays")
+        out = call("newTask", card, rows, "", True)
+        self.assertEqual((out["completeness"], out["coverage"]["gaps"], out["coverage"]["card_gaps"]), ("complete", [], ["No acceptance criteria heading"]))
+        self.assertIn("I have read the ticket", out["coverage"]["stated"])
+        self.assertEqual(call("askBody", [{"text": " A "}, {"text": ""}, {"text": "B", "optional": True}]), {"checks": ["A"], "optional": ["B"]})
+        last = {"head": HEAD1, "worktree": "clean", "config": "cfg-1", "environment": None, "branch": None}
+        self.assertEqual(call("contextBody", {}, last), {"head": HEAD1, "worktree": "clean", "config": "cfg-1"})
+        self.assertEqual(call("contextBody", {"config": ""}, last), {"head": HEAD1, "worktree": "clean"}, "a value you removed is not sent")
+        self.assertEqual(call("contextBody", {}, None), {"worktree": "unknown"}, "nothing nobody saw")
+        c = {"digest": "d" * 64, "needs": {"verified": ["decision"], "known_work": ["decision", "rationale", "pr_not_required"]}}
+        f = {"decision": "Done", "rationale": "Rest later", "nopr": "Training"}
+        self.assertEqual(call("closeBody", "verified", f, c), {"as": "verified", "decision": "Done", "pr_not_required": None, "digest": "d" * 64})
+        self.assertEqual(call("closeBody", "known_work", f, c), {"as": "known_work", "decision": "Done", "pr_not_required": "Training", "digest": "d" * 64,
+                                                                 "rationale": "Rest later"})
+        self.assertEqual(call("mappingOf", {"checks": {"k_1": True, "k_2": False}, "how": "run", "run": "test:t1"}, HEAD1), {"checks": ["k_1"], "evidence": "test:t1"})
+
+
+class Plans(PageBase, States):
+    """A14 on the page: errors before gaps, parts opened as drafts, steps added, and a revised plan for started work."""
+
+    def test_the_plan_s_problems_come_before_its_gaps_and_can_be_repaired(self):
+        wid = self.s_plan_nobody_can_follow()["workflow"]
+        seen = self.task(wid, "review")
+        box = self.look('[data-section="quality"]')["text"]
+        self.assertLess(box.index("to repair before an approval"), box.index("open gap"))
+        seen = self.click("Repair the plan yourself")
+        self.assertEqual(seen["focus"]["id"], "cmp-step-prepare", "the step that has to be repaired")
+        self.assertIn("Step prepare has no text.", seen["text"])
+        self.fill(cmp__step__prepare="Keep the filter")
+        self.tell("set", what="AC-1 Expected behavior 1", value=True)
+        self.assertEqual(self.posts, [])
+        self.click("Save new plan version")
+        report = planquality.report(*self.selected(wid))
+        self.assertEqual((report["state"], report["errors"]), ("gaps", []))
+
+    def selected(self, wid):
+        rec = companion.get(wid)
+        return rec["plans"][rec["selected_plan"]], rec["baselines"][rec["baseline"]]
+
+    def test_add_a_step_with_the_keyboard_s_focus_and_let_it_wait_for_another(self):
+        wid = self.s_plan_with_a_gap()["workflow"]
+        self.task(wid, "plan", "steps")
+        seen = self.click("Add verification step")
+        self.assertEqual(seen["focus"]["id"], "cmp-step-step-3")
+        self.fill(**{"cmp__step__step__3": "Check the second behavior"})
+        inside = [c["name"] for c in self.look()["controls"]]
+        self.assertIn("After step one", inside + [c["name"] for c in self.click("Waits for no other step")["controls"]])
+        body = self.tell("call", name="planOf", args=[{"baseline": {"criteria": []}, "fields": {}, "steps": self.tell("call", name="draftOf", args=[
+            {"plan": dict(self.selected(wid)[0], sections={}), "revision": 1, "baseline": {}}])["steps"]}])
+        self.assertEqual([x["id"] for x in body["steps"]], ["one", "two"])
+
+    def test_a_suggested_part_opens_as_a_draft_and_is_saved_only_by_you(self):
+        steps = [{"id": "s%d" % i, "text": "Do part %d of the work" % i, "criteria": ["ac%d" % (1 + i % 3)]} for i in range(30)]
+        rec = self.planned(steps=steps, n=3, scope="complete")
+        q = self.read("review", workflow=rec["id"])["quality"]
+        self.assertGreater(q["parts_total"], 1)
+        self.task(rec["id"], "review", "parts")
+        seen = self.click("Open part 1 in the editor")
+        self.assertIn("Part 1 of %d. Read it, change what you want, then save it as a version of its own." % q["parts_total"], seen["text"])
+        self.assertIn("Not saved yet", seen["text"])
+        self.assertEqual((self.posts, len(companion.get(rec["id"])["plans"])), ([], 1), "nothing is saved by opening it")
+        self.click("Save new plan version")
+        rec = companion.get(rec["id"])
+        saved = rec["plans"][rec["selected_plan"]]
+        self.assertEqual([x["id"] for x in saved["steps"]], q["parts"][0]["steps"])
+        self.assertEqual(saved["part"]["of"], next(p for p in rec["plans"] if p != rec["selected_plan"]))
+        self.assertEqual(saved["text"], planquality.part_body(rec["plans"][saved["part"]["of"]], rec["baselines"][rec["baseline"]],
+                                                              planquality.report(rec["plans"][saved["part"]["of"]], rec["baselines"][rec["baseline"]])["parts"][0]["id"])["text"])
+        self.assertEqual(rec["stage"], "review_incomplete", "it still has to be reviewed and approved")
+
+    def test_a_part_of_an_older_plan_asks_for_a_reload(self):
+        steps = [{"id": "s%d" % i, "text": "Do part %d of the work" % i, "criteria": ["ac1"]} for i in range(30)]
+        rec = self.planned(steps=steps, scope="complete")
+        old = self.read("review", workflow=rec["id"])["quality"]["parts"][1]["cursor"]
+        self.assertEqual(self.read("part", workflow=rec["id"], cursor=old)["number"], 2)
+        for bad in (None, "x.y", old[:-1] + ("0" if old[-1] != "0" else "1")):
+            with self.assertRaises(ValueError):
+                self.read("part", workflow=rec["id"], **({"cursor": bad} if bad else {}))
+        companion.save_plan(rec["id"], rec["revision"], plan_body(steps[:20]))
+        with self.assertRaisesRegex(ValueError, "reload"):
+            self.read("part", workflow=rec["id"], cursor=old)
+
+    def test_work_paused_for_new_requirements_goes_on_with_the_revised_plan(self):
+        wid = self.s_paused_work_for_earlier_requirements()["workflow"]
+        seen = self.task(wid)
+        self.assertIn("Next action: Revise plan", seen["text"])
+        self.assertIn("The approved plan can’t be continued.", seen["text"])
+        self.assertNotIn("Prepare continuation", [c["name"] for c in seen["controls"]])
+        rec = companion.get(wid)
+        rec = companion.save_plan(wid, rec["revision"], plan_body([
+            {"id": "one", "text": "Add order filter", "criteria": ["ac1"]}, {"id": "two", "text": "Persist it", "criteria": ["ac2"]},
+            {"id": "check", "text": "Verify", "kind": "verification", "criteria": ["ac1", "ac2"], "depends_on": ["one", "two"]}]))
+        self.click("Refresh saved data")
+        seen = self.look()
+        self.assertIn("Your revised plan is saved. Preparing the continuation approves it.", seen["text"])
+        self.assertIn("Goes on with your revised version 2", seen["text"])
+        self.tell("set", what="I reviewed the continuation, repository differences and unresolved risks.", value=True)
+        self.click("Prepare continuation")
+        self.assertEqual(self.posts[-1]["plan_id"], rec["child_plan"])
+        self.assertEqual(companion.get(wid)["approved_plan"], rec["child_plan"])

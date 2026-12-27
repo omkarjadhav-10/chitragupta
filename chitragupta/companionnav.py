@@ -37,7 +37,7 @@ DESTINATIONS = {
              True),
     "plan": ("Plan", ("workflow",), ("ticket",), ("manual", "steps", "job", "requirements", "versions"), True),
     "review": ("Review", ("workflow",), ("ticket",), ("manual_assessment", "approval", "parts", "candidates"), True),
-    "evidence": ("Evidence", ("workflow",), ("ticket",), ("observation", "ledger", "checks", "closure"), True),
+    "evidence": ("Evidence", ("workflow",), ("ticket",), ("observation", "ledger", "checks", "context", "closure"), True),
     "handoff": ("Handoff", ("workflow",), ("ticket",), ("copy", "drafts", "outcome", "sessions"), True),
     "updates": ("Updates", (), ("ticket", "alert"), (), True),
     "delivery": ("Branches & PRs", ("ticket",), (), (), True),

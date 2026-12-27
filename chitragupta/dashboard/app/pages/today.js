@@ -261,20 +261,21 @@ function MyTickets() {
 function keyOf(c) { return c ? [c.kind, c.ticket || '', c.text].join('|') : ''; }
 
 // Companion attention items about a task attempt (blocked, stale, a handoff or job outcome unknown): the same bounded,
-// profile-scoped read the Updates list uses, one page. Each opens its ticket's Plan & verify tab at the exact attempt,
-// view and section. Branch and release items are left out: they are already the delivery alerts and next actions.
+// profile-scoped read the Updates list uses, one page. A task has one row, whatever is recorded about it: its next step
+// (nextaction.py), opening the ticket's Plan & verify tab at the exact attempt and place. Branch and release items are left out:
+// they are already the delivery alerts and next actions.
 export function taskRows(att) {
-  const seen = new Set(), out = [];
+  const rows = new Map();
   ((att && att.items) || []).forEach((i) => {
-    const t = i.task, link = i.links && i.links.task;
+    const t = i.task, n = i.next, link = i.links && (i.links.next || i.links.task);
     if (!t || !link || !i.ticket) return;
-    const k = i.ticket + '|' + t.workflow + '|' + i.label;
-    if (seen.has(k)) return;
-    seen.add(k);
-    out.push({ ticket: i.ticket, label: 'Task', text: i.label + ' · ' + t.repository + (i.text ? ': ' + i.text : ''), why: i.text,
-      target: { href: link, verb: i.label, external: false }, task: true });
+    const k = i.ticket + '|' + t.workflow, had = rows.get(k), why = i.text || '';
+    if (had) { if (why && !had.why.includes(why)) had.why += ' ' + why; return; }
+    const verb = n ? n.opens || n.label : i.label;
+    rows.set(k, { ticket: i.ticket, label: 'Task', text: (n ? n.label : i.label) + ' · ' + t.repository + (why ? ': ' + why : ''), why,
+      target: { href: link, verb, external: false }, task: true });
   });
-  return out;
+  return [...rows.values()];
 }
 
 function choices(p, att) {

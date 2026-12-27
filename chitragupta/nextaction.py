@@ -499,7 +499,8 @@ def settling(code, ticket, workflow):
     else:
         action, section = _SETTLE_BY.get(code, ("review_checks", "ledger"))
     s = ACTIONS[action]
-    return {"id": action, "label": s.label, "gesture": s.gesture, "place": place(s.dest, section or s.section, ticket, workflow, s.screen)}
+    return {"id": action, "label": s.label, "opens": s.opens, "gesture": s.gesture,
+            "place": place(s.dest, section or s.section, ticket, workflow, s.screen)}
 
 
 def _ways(t, lead):
@@ -551,7 +552,7 @@ def _answer(found, ticket=None, workflow=None, **more):
 
 def _brief(found, t):
     s, o = found.spec, found.over
-    return {"id": found.id, "label": s.label, "short": s.short, "text": cut(found.reason, 200),
+    return {"id": found.id, "label": s.label, "short": s.short, "opens": s.opens, "text": cut(found.reason, 200),
             "place": place(o.get("dest", s.dest), o.get("section", s.section), o.get("ticket", t["ticket"]),
                            o.get("workflow", t["workflow"]), s.screen)}
 
@@ -649,7 +650,7 @@ def card(t, attempts=0):
         d = decide({"task": t})
     return {"id": d["id"], "label": d["label"], "short": d["short"], "opens": d["opens"], "gesture": d["gesture"],
             "text": "" if (t or {}).get("coarse") else d["text"], "view": d["place"]["view"], "section": d["place"]["section"],
-            "destination": d["place"]["destination"], "workflow": d["place"]["workflow"]}
+            "destination": d["place"]["destination"], "workflow": d["place"]["workflow"], "href": d["place"]["href"]}
 
 
 def saved(rec):

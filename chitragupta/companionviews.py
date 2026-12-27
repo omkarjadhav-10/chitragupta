@@ -476,16 +476,26 @@ def _shown_cards(cards, data, idx, privacy):
     owners, out = data.owners(), []
     for c in cards:
         key, recs = c["ticket"], [r for r in idx.get(c["ticket"]) or [] if not r.get("archived")]
-        facts = None
-        if len(recs) == 1:
-            path = os.path.join(common.hp("data", "jira"), key + ".json")
-            facts = _listed(recs[0], data, owners, (_JIRA.get(path) or (None, {"card": {}}))[1])
-        out.append(_card_view(c, privacy, nextaction.card(facts, len(recs))))
+        facts = _listed(recs[0], data, owners, _source(key)) if len(recs) == 1 else None
+        out.append(_card_view(c, privacy, nextaction.card(facts, len(recs)), facts))
     return out
 
 
-def _card_view(card, privacy, step=None):
-    """`step`: the card's next step (nextaction.card), which the list's own button names too."""
+def _source(key):
+    """The ticket's Jira card as this answer has it: from the planner's cache, else read for this one ticket and not kept."""
+    hit = _JIRA.get(os.path.join(common.hp("data", "jira"), key + ".json"))
+    return hit[1] if hit else {"card": brief.jira_card(key) or {}}
+
+
+def _step_link(key, wid, step):
+    """Where a task's own next step is done, from anywhere: its place on the ticket's Plan & verify tab, or an address of its own."""
+    if step["view"] and step["workflow"] == wid:
+        return "#/tickets/%s?tab=plan&w=%s&view=%s%s" % (key, wid, step["view"], "&section=" + step["section"] if step["section"] else "")
+    return step["href"]
+
+
+def _card_view(card, privacy, step=None, facts=None):
+    """`step`: the card's next step (nextaction.card), which the list's own button names too; `facts`: what it was decided from."""
     out = {k: copy.deepcopy(card[k])  # the reader owns its answer; the card may be shared with other readers
            for k in ("ticket", "group", "stage", "workflow", "action", "pinned", "priority", "jira_status", "due",
                      "criteria", "history", "branches", "prs", "dependencies", "blockers", "freshness", "gaps",
@@ -498,6 +508,8 @@ def _card_view(card, privacy, step=None):
                coverage={"jira": "partial" if card["freshness"]["state"] == "cached" else "unavailable",
                          "ticket": "cached"},
                freshness=dict(card["freshness"], state="cached" if card["freshness"]["fetched_at"] else "unknown"))
+    f = facts or {}
+    out.update(stage_label=nextaction.stage_label(card["stage"], f.get("handoff"), (f.get("closed") or {}).get("as")))
     if step:
         out.update(action=step["label"], next=step)
     return out
@@ -673,7 +685,8 @@ def attention(args):
     status = args.get("status") or "active"
     key = args.get("ticket") or None
     data = _Read(cfg)
-    raw, left = _attention_items(cfg, data.rows(), data.index())
+    idx = data.index()
+    raw, left = _attention_items(cfg, data.rows(), idx)
     shown = att.present(raw, out["profile_id"])
     order = lambda i: (not i["required"], i["ticket"] or "", i["id"])  # noqa: E731
     active = sorted((i for i in shown if i["presentation"]["state"] == "active"), key=order)
@@ -684,10 +697,16 @@ def attention(args):
     view = "attention:%s:%s" % (status, key or "")
     offset = read_cursor(args.get("cursor"), view, "", out["profile_generation"], content)
     page = pool[offset:offset + ATTENTION_PAGE]
+    tasks, steps = {r["id"]: r for recs in idx.values() for r in recs}, {}
+    for wid in {(i.get("task") or {}).get("workflow") for i in page} & set(tasks):  # several facts, one task: one next step
+        r = tasks[wid]
+        step = nextaction.card(_listed(r, data, data.owners(), _source(r["binding"]["ticket"])))
+        steps[wid] = dict(step, link=_step_link(r["binding"]["ticket"], wid, step))
+    own = lambda i: steps.get((i.get("task") or {}).get("workflow"))  # noqa: E731
     out.update(status=status, ticket=key, active_total=len(active), quiet_total=len(quiet), total=len(pool),
                offset=offset, more=offset + len(page) < len(pool),
-               items=[dict(i, text=scrub(i["text"], 240), label=safe(i["label"], 80),
-                           links={"manage": "#/companion?view=updates&alert=" + i["id"],
+               items=[dict(i, text=scrub(i["text"], 240), label=safe(i["label"], 80), next=own(i),
+                           links={"manage": "#/companion?view=updates&alert=" + i["id"], "next": (own(i) or {}).get("link"),
                                   "ticket": "#/tickets/" + i["ticket"] if i.get("ticket") else None,
                                   "task": task_link(i["ticket"], i["task"]) if i.get("task") and i.get("ticket")
                                   else None})

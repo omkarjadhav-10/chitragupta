@@ -1228,10 +1228,11 @@ function CloseForm({ how, c, act, busy, form, setForm, first }) {
   const [refused, setRefused] = useState(null);  // the server's answer to the last press: {text, blockers}
   const f = form || {}, put = (k) => (e) => setForm(Object.assign({}, f, { [k]: e.currentTarget.value }));
   const [label, about] = CLOSE[how], needs = (c.needs || {})[how] || [], stops = (c.blockers || []).filter((b) => (b.stops || []).includes(how));
+  const why = stops.find((b) => b.stops.length === 1) || stops[0];  // the reason of this closure alone, before one both share
   const left = [[f.decision, 'your decision'], needs.includes('rationale') && [f.rationale, 'why the rest may stay open'], needs.includes('pr_not_required') && [f.nopr, 'why no pull request is needed']]
     .filter((x) => x && !(x[0] || '').trim()).map((x) => x[1]);
   return html`<div class="cmp-choice" data-close=${how}><h4>${label}</h4><p class="small">${about}</p>
-    ${!c.allowed[how] ? html`<p class="small"><${Status} kind="off">Not possible now</${Status}> ${stops.length ? stops[0].text + ' ' + stops[0].repair + (stops.length > 1 ? ' ' + (stops.length - 1) + ' more.' : '') : c.reason || ''}</p>` : html`
+    ${!c.allowed[how] ? html`<p class="small"><${Status} kind="off">Not possible now</${Status}> ${why ? why.text + ' ' + why.repair + (stops.length > 1 ? ' ' + (stops.length - 1) + ' more.' : '') : c.reason || ''}</p>` : html`
       <${Field} id=${'cmp-done-' + how} label="Your decision"><textarea id=${'cmp-done-' + how} rows="2" data-focus=${first ? '' : null} value=${f.decision || ''} onInput=${put('decision')} /></${Field}>
       ${needs.includes('rationale') ? html`<${Field} id="cmp-rest" label="Why the rest of the ticket may stay unconfirmed"><textarea id="cmp-rest" rows="2" value=${f.rationale || ''} onInput=${put('rationale')} /></${Field}>` : null}
       ${needs.includes('pr_not_required') ? html`<${Field} id=${'cmp-nopr-' + how} label="No merged pull request is recorded. Why is none needed?"><input id=${'cmp-nopr-' + how} value=${f.nopr || ''} onInput=${put('nopr')} /></${Field}>` : null}
@@ -1245,7 +1246,8 @@ function CloseForm({ how, c, act, busy, form, setForm, first }) {
 function Closing({ d, c, act, busy, goTab, forms, setForms }) {
   const done = c.closed, limits = (done ? done.limits : c.limits) || [], can = ['awaiting_verification', 'pr_review'].includes(d.stage);
   const how = c.allowed.verified ? 'verified' : c.allowed.known_work ? 'known_work' : '';
-  const stops = done || !can ? [] : c.blockers.filter((b) => !how || b.stops.includes(how));
+  // What stops the closure that is within reach: with an open scope that is the known work.
+  const near = how || ((c.scope || {}).state === 'complete' ? 'verified' : 'known_work'), stops = done || !can ? [] : c.blockers.filter((b) => b.stops.includes(near));
   return html`<section class="sec" aria-labelledby="cmp-cl-h" data-section="closure"><h3 id="cmp-cl-h" tabindex="-1" data-focus=${how ? null : ''}>${done ? done.label : c.label || 'Nothing can be claimed now'}</h3>
     ${c.state !== 'known' ? html`<p><${Status} kind="warn">Can’t be completed now</${Status}> ${c.reason}</p>` : null}
     ${done ? html`<p class="small">Closed ${fmtTs(done.at)}. Your decision: ${done.decision || 'not recorded'}</p>${done.rationale ? html`<p class="small">Why the rest stayed open: ${done.rationale}</p>` : null}
@@ -1611,12 +1613,12 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
   // -> true (read), false (failed; earlier sections stay), null (superseded or revoked). Reads only: never a write.
   // `now`: after an action or an explicit refresh, a read of its own instead of a poll that was already on its way.
   // A task is read and shown first, then the summary around it: its next step never waits for the rest.
-  async function load(silent, explicit, now) {
+  async function load(silent, explicit, now, news = silent && !now) {  // news: nobody asked for this read, so a changed step is said
     const n = token.current, mine = ++started.current, s = selRef.current, one = s.workflow && !updates;
     const read = (path) => get(now ? path + '&fresh=' + (++freshRead) : path);
     const old = () => n !== token.current || mine < applied.current;
     const moving = s.workflow !== onRef.current;
-    const took = () => { applied.current = mine; quiet.current = !!silent && !now; setLate(''); if (moving) setAgain(null); setMsg((m) => (/^Opening /.test(m) ? '' : m)); };
+    const took = () => { applied.current = mine; quiet.current = news; setLate(''); if (moving) setAgain(null); setMsg((m) => (/^Opening /.test(m) ? '' : m)); };
     try {
       let lost = null;
       if (one) {
@@ -1684,7 +1686,7 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
   useEffect(() => {
     const ms = until ? Date.parse(until) - Date.now() + 1500 : 0;
     if (!(ms > 0 && ms < 600000)) return undefined;
-    const t = setTimeout(() => load(true, false, true), ms);
+    const t = setTimeout(() => load(true, false, true, true), ms);
     return () => clearTimeout(t);
   }, [until, wid, view]);
   // A step that changed while you were reading is said once; the same step again says nothing.
