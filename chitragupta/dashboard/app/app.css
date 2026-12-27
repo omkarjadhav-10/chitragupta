@@ -185,6 +185,8 @@ a.tkey:hover { color: var(--accent-ink); }
 .btn.quiet:hover { background: var(--sunk); color: var(--ink); }
 .btn.icon { padding: 0; width: 32px; justify-content: center; }
 .btn.copy.done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--rule)); }
+/* On the filled button the green of "Copied" has no contrast (1.1 to 1.3 : 1): the word and its tick say it there. */
+.btn.primary.copy.done { color: var(--on-accent); border-color: var(--accent); }
 .btn.copy.quiet { width: 28px; min-height: 28px; padding: 0; justify-content: center; }
 .btn kbd { margin-left: 2px; }
 .btn.primary kbd { background: transparent; color: inherit; border-color: color-mix(in srgb, var(--on-accent) 50%, transparent); }
@@ -1293,3 +1295,10 @@ details.reveal { margin: 0; padding: 0; border: 0; border-top: 1px solid var(--r
   .reveal > summary { gap: 8px; }
   .reveal > summary .muted { max-width: 46%; text-align: right; }
 }
+
+/* Companion: a task's next step, the checks you list and an attempt's state. A long label wraps at 390 px and at 200 % zoom. */
+.cmp-task .btn, .cmp-guide .btn, .cmp-cands .btn, .cmp-taskbar .btn { white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.cmp-step-why { margin: 0 0 var(--s2); }
+.cmp-step-go { flex-wrap: wrap; align-items: center; margin: var(--s2) 0; }
+.cmp-ask { border-bottom: 1px solid var(--rule); padding: 0 0 var(--s2); margin: 0 0 var(--s3); }
+.cmp-attempt { border-left: 3px solid var(--rule-strong); padding-left: var(--s3); margin: var(--s3) 0; }

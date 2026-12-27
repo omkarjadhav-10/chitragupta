@@ -2131,3 +2131,28 @@ class Home(PageBase, States):
         before = self.homepage()["text"]
         self.down = lambda path: "attention" in path
         self.assertEqual(self.tell("changed")["text"], before)
+
+
+class Styles(unittest.TestCase):
+    @staticmethod
+    def ratio(a, b):
+        def light(h):
+            parts = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            parts = [x / 12.92 if x <= .03928 else ((x + .055) / 1.055) ** 2.4 for x in parts]
+            return .2126 * parts[0] + .7152 * parts[1] + .0722 * parts[2]
+        a, b = sorted((light(a), light(b)), reverse=True)
+        return (a + .05) / (b + .05)
+
+    def test_copied_is_readable_on_a_filled_button(self):
+        """The same button on every page (lib/ui.js CopyBtn): the wave-4 check saw it on the Companion page only."""
+        with open(os.path.join(ROOT, "chitragupta", "dashboard", "app", "app.css"), encoding="utf-8") as f:
+            css = f.read()
+        full = lambda c: "#" + "".join(x * 2 for x in c[1:]) if len(c) == 4 else c  # noqa: E731
+        schemes = [{k: full(v) for k, v in re.findall(r"--(accent|on-accent|ok): (#[0-9A-Fa-f]{3,6})", part)}
+                   for part in re.split(r"(?=--accent: )", css)[1:]]
+        self.assertGreaterEqual(len(schemes), 3, "light, dark and the exported page")
+        for c in schemes:
+            self.assertGreaterEqual(self.ratio(c["on-accent"], c["accent"]), 4.5)
+            self.assertLess(self.ratio(c["ok"], c["accent"]), 3, "why the green can't stay")
+        done = css.index(".btn.primary.copy.done { color: var(--on-accent)")
+        self.assertGreater(done, css.index(".btn.copy.done { color: var(--ok)"), "after the rule it overrides")
