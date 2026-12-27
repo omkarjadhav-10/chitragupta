@@ -66,6 +66,23 @@ def _listdir(path):
         return []
 
 
+def listed(folder):
+    """{name: its _stat_key} of a folder's JSON files, from one directory listing instead of one question per file."""
+    out = {}
+    try:
+        with os.scandir(folder) as entries:
+            for e in entries:
+                if e.name.endswith(".json"):
+                    try:
+                        st = e.stat()
+                    except OSError:
+                        continue
+                    out[e.name] = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        pass
+    return out
+
+
 def _tail_lines(path, n=20, max_bytes=65536):
     try:
         with open(path, "rb") as f:
@@ -176,16 +193,26 @@ def _alerts(tk, *, now=None, key=None):
 _SCOPE = {}
 
 
+_records = {}  # ticket record path -> (its stat in the folder's listing, record)
+
+
 def _ticket_records():
-    """{key: record} of every ticket record (each read through the mtime cache)."""
+    """{key: record} of every ticket record. One listing of the folder says which files changed, and only those are read
+    (through the mtime cache): every scope question asks here, a task's page about ten times."""
     d = common.hp("data", "tickets")
-    out = {}
-    for fn in _listdir(d):
-        if not fn.endswith(".json") or not TICKET_RE.match(fn[:-5]):
+    out, used = {}, set()
+    for fn, stat in sorted(listed(d).items()):
+        if not TICKET_RE.match(fn[:-5]):
             continue
-        tk = read_json_cached(os.path.join(d, fn))
-        if isinstance(tk, dict):
-            out[fn[:-5]] = tk
+        path = os.path.join(d, fn)
+        hit = _records.get(path)
+        if not hit or hit[0] != stat:
+            hit = _records[path] = (stat, read_json_cached(path))
+        used.add(path)
+        if isinstance(hit[1], dict):
+            out[fn[:-5]] = hit[1]
+    for path in [p for p in list(_records) if p not in used]:
+        _records.pop(path, None)
     return out
 
 

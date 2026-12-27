@@ -292,19 +292,8 @@ def visibility(cfg, any_generation=False, read=None):
 
 def _stats(folder):
     """{name: (mtime_ns, size)} of a folder's JSON files from one directory listing."""
-    out = {}
-    try:
-        with os.scandir(folder) as entries:
-            for e in entries:
-                if e.name.endswith(".json"):
-                    try:
-                        st = e.stat()
-                    except OSError:
-                        continue
-                    out[e.name] = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        pass
-    return out
+    from .dashboard import api
+    return api.listed(folder)
 
 
 def _keep(cache, used):
@@ -313,7 +302,7 @@ def _keep(cache, used):
 
 
 def _records():
-    """api._ticket_records from one listing instead of one stat per file."""
+    """api._ticket_records for one answer, kept apart so that _forget clears it."""
     from .dashboard import api
     folder = common.hp("data", "tickets")
     out, used = {}, set()

@@ -1,12 +1,15 @@
 """Closing a task (A17), the next step (A18) and what lies between them, on the real path: the page's own controls, the dashboard's
 POST, the saved summaries, the Evidence Graph and the drafts of one and the same task."""
+import json
 import os
 import re
 import unittest
 from unittest import mock
 
+from tests.support import write_config
 from tests.test_a18_next_action import PageBase, States
-from chitragupta import companion, companionviews as views, configstore, graphbuild, workflowmodel as model, workflowstore
+from chitragupta import common, companion, companionviews as views, configstore, graphbuild, workflowmodel as model, workflowstore
+from chitragupta.dashboard import api
 
 HIDDEN = "hunter2hunter2"
 
@@ -106,6 +109,60 @@ class OneTask(States):
             self.assertEqual((card["next"]["id"], card["next"]["text"], bool(read)),
                              (want, "Next unfinished step: one. 2 more after it.", opened), when)  # a list holds no wording of the plan
             workflowstore.write_summaries()
+
+
+class Scope(States):
+    """Whether a ticket is yours is asked about ten times for one page of a task (every access check), so asking must be cheap."""
+
+    def counted(self, fn):
+        """(answer, ticket files asked about one by one, listings of their folder)"""
+        folder, stat, scan = os.path.normcase(common.hp("data", "tickets")), os.stat, os.scandir
+        asked, listed = [], []
+
+        def one(path, *args, **kwargs):
+            if isinstance(path, (str, os.PathLike)) and os.path.normcase(os.path.dirname(os.fspath(path))) == folder:
+                asked.append(path)
+            return stat(path, *args, **kwargs)
+        with mock.patch.object(api.os, "stat", one), mock.patch.object(api.os, "scandir", lambda p: listed.append(os.path.normcase(p)) or scan(p)):
+            got = fn()
+        return got, len(asked), listed.count(folder)
+
+    def fill_folder(self, numbers):
+        for n in numbers:
+            common.write_json(os.path.join(common.hp("data", "tickets"), "ABC-%d.json" % n), dict(self.tk(), key="ABC-%d" % n, title="Task %d" % n))
+
+    def test_one_listing_answers_for_every_ticket_file(self):
+        self.fill_folder(range(3001, 3031))
+        want = api._ticket_records()
+        got, asked, listed = self.counted(api._ticket_records)
+        self.assertGreaterEqual(len(got), 30)
+        self.assertEqual((got, asked, listed), (want, 0, 1))
+        self.assertEqual(list(got), sorted(got), "in the order the lists rely on")
+
+    def test_what_changed_is_read_and_what_is_gone_is_forgotten(self):
+        self.fill_folder((3001, 3002, 3003))
+        first = api._ticket_records()
+        self.fill_folder((3009,))
+        common.write_json(os.path.join(common.hp("data", "tickets"), "ABC-3002.json"), dict(self.tk(), title="Another title of another length"))
+        os.unlink(os.path.join(common.hp("data", "tickets"), "ABC-3003.json"))
+        with open(os.path.join(common.hp("data", "tickets"), "notes.json"), "w", encoding="utf-8") as f:
+            f.write("{}")  # not a ticket
+        now = api._ticket_records()
+        self.assertEqual(set(now) - set(first), {"ABC-3009"})
+        self.assertEqual(set(first) - set(now), {"ABC-3003"})
+        self.assertEqual(now["ABC-3002"]["title"], "Another title of another length")
+        self.assertIs(now["ABC-3001"], first["ABC-3001"], "an unchanged file isn't read again")
+        self.assertEqual({os.path.basename(p)[:-5] for p in api._records}, set(now))
+
+    def test_a_changed_scope_takes_effect_on_the_next_question(self):
+        self.fill_folder((3001,))
+        self.assertFalse(api.scope_of("ABC-3001")["visible"])
+        cfg = json.loads(json.dumps(self.cfg))
+        cfg["profile"]["include_tickets"] = dict(cfg["profile"].get("include_tickets") or {}, **{"ABC-3001": "Added by hand"})
+        write_config(common.home(), cfg)
+        self.assertTrue(api.scope_of("ABC-3001")["visible"])
+        write_config(common.home(), self.cfg)
+        self.assertFalse(api.scope_of("ABC-3001")["visible"])
 
 
 if __name__ == "__main__":
