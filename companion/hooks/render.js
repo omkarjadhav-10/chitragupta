@@ -644,7 +644,7 @@ function closingBlock(k, d, act, sel) {
   const left = (done ? done.limits : c.limits) || [];
   const against = (done && done.contradicted) || [];
   return [k.strong('closing-label', scrub((done && done.label) || c.label || c.reason, 200)),
-    ...against.slice(0, 2).map((x, i) => k.line('closing-against-' + i, 'Speaks against it: ' + scrub(x.text, 200))),
+    ...against.slice(0, 2).map((x, i) => k.line('closing-against-' + i, (x.contradicts ? 'Speaks against it: ' : 'Came in since: ') + scrub(x.text, 200))),
     ...left.slice(0, 3).map((x, i) => k.dim('closing-limit-' + i, 'Unconfirmed: ' + scrub(x.text, 200))),
     left.length > 3 ? k.dim('closing-more', count(left.length - 3, 'more limit') + ' in the browser.') : null,
     k.browser('closing', done ? 'View closing details' : 'Open closing', act.browser('evidence', { workflow: sel.workflow, section: 'closure' }, 'Evidence'), undefined, 'Closing')];

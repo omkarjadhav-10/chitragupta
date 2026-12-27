@@ -718,12 +718,14 @@ class Matrix(PageBase, States):
             self.assertEqual((n["id"], n["label"], n["short"], place(n)), (action, label, short, where))
             self.assertTrue(n["text"].endswith((".", "!", "?", "…")) and n["enabled"], n["text"])
             self.assertLessEqual(len(short), 16)
-            wide, narrow = self.pane(snap), self.pane(snap, 24)
-            opens = press.startswith("browser")
+            wide, opens = self.pane(snap), press.startswith("browser")
             self.assertEqual(wide["label"], label + (" (browser)" if opens else ""))
-            self.assertEqual(narrow["label"], label if len(label) + 4 <= 24 else short)
+            for columns in (40, 28, 20):  # the whole label when it fits, else the short one with the same verb; never cut
+                narrow = self.pane(snap, columns)
+                full = label + " (browser)" if opens and len(label) + 14 <= columns else label if len(label) + 4 <= columns else short
+                self.assertEqual(narrow["label"], full, columns)
+                self.assertEqual("Opens in browser" in narrow["text"], opens and "(browser)" not in full, columns)
             self.assertEqual(" ".join(str(x) for x in wide["does"][:1 if press == "copyHandoff" else 2]) if press != "select" else "select", press)
-            self.assertEqual("Opens in browser" in narrow["text"], opens)
             if action not in ("use_suggestion", "choose_attempt", "setup_task"):
                 self.assertEqual(wide["why"], n["text"], "the pane gives the same reason")
                 self.assertIn("next: " + label, wide["band"])
