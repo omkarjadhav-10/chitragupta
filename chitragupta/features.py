@@ -409,9 +409,10 @@ class Features:
         for t in storemod.Store.all_ticket_ids() + list(self.store.tickets):
             tk = self.store.ticket(t)
             rp = tk.get("replay") or {}
-            if requests_on and rp.get("dirty") and replay.curation_due(tk, self.cfg, last_seen.get(t), force or rp.get("force")):
+            force_it = force or rp.get("force")
+            if requests_on and rp.get("dirty") and replay.curation_due(tk, self.cfg, last_seen.get(t), force_it, self.state):
                 try:
-                    cost = replay.curate(self.store, t, self.cfg)
+                    cost = replay.curate(self.store, t, self.cfg, state=self.state)
                     self.a._add_cost(common.workday(common.now(), self.cfg), cost)
                     rp.pop("force", None)
                     todo.add(t)
