@@ -147,7 +147,7 @@ class CompanionTest(Isolated, unittest.TestCase):
         view = companionviews.snapshot()
         self.assertLessEqual(len(json.dumps(view).encode()), 65536)
         self.assertNotIn(plan_body()["text"], json.dumps(view))
-        self.assertEqual(view["items"][0]["action"], "Resume Task")
+        self.assertEqual(view["items"][0]["action"], "Review plan")
 
 
 class EvidenceTest(unittest.TestCase):

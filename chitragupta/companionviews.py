@@ -965,8 +965,13 @@ def _quiet(found):
     """A closing decision without any wording (privacy mode): codes, IDs, states, counts, times and the labels made of them. It is
     built from what is named here, so a field added to the decision later stays out until somebody adds it."""
     keep = lambda row, *names: {k: row[k] for k in names if k in row}  # noqa: E731
-    say = lambda r: dict(keep(r, "code", "ref", "refs", "stops", "contradicts"), detail="", repair="",  # noqa: E731
-                         text=str(r.get("code") or "").replace("_", " ") + (": " + str(r["ref"]) if r.get("ref") else ""))
+
+    def say(r):
+        """The rule's own sentence and advice for a code, with what it names left out. An unknown code stands for itself."""
+        rule = verificationstatus.BLOCKERS.get(r.get("code")) or verificationstatus.LIMITS.get(r.get("code"))
+        text, repair = rule[-2:] if rule else (str(r.get("code") or "unknown").replace("_", " ") + ".", "")
+        return dict(keep(r, "code", "ref", "refs", "stops", "contradicts"), detail="", repair=repair,
+                    text=text.format(ref=r.get("ref") or "It", detail="(hidden)"))
     counts = lambda c: keep(c, "applicable", "verified", "excluded", "failing", "stale", "partial", "unverified", "checks", "open_checks")  # noqa: E731
     prs = lambda p: keep(p, "state", "merged", "open", "other", "reason_needed")  # noqa: E731
     scope, done, again = found["scope"], found.get("closed"), found.get("reopened")
@@ -987,7 +992,7 @@ def _quiet(found):
     return out
 
 
-def task_facts(rec, res, data, privacy=False, quality=None):
+def task_facts(rec, res, data, privacy=False):
     """What nextaction.decide has to know of one task, from what this answer read: its record, companion.resume's candidate
     of the same revision, who holds its working tree and its ticket's row. Nothing is written, started or acknowledged."""
     intent = companion.latest_intent(rec)
@@ -1002,7 +1007,7 @@ def task_facts(rec, res, data, privacy=False, quality=None):
                           "blocking": r["blocking"]} for r in _told(res["recovery"], privacy)],
             "owners": owners, "handoff": _handoff(rec, res, privacy), "attempt": _standing(rec, bool(owners)) if open_ else None,
             "job": _plan_job(rec, privacy), "release": _release(data.row(rec["binding"]["ticket"]), privacy),
-            "unread": 0 if res["delta"]["first_use"] else res["unread_total"], "plan": nextaction.plan_state(rec, quality, bare=privacy),
+            "unread": 0 if res["delta"]["first_use"] else res["unread_total"], "plan": nextaction.plan_state(rec, bare=privacy),
             "child": nextaction.child_state(rec), "steps": _steps_left(rec, res, privacy),
             "closure": _quiet(closure) if privacy and closure else closure}
 
@@ -1607,10 +1612,9 @@ def review(args):
 def _quality(rec, plan, generation, privacy=False):
     """planquality.report of the selected version, for display: what blocks its approval first, then what it leaves open,
     then the parts it falls into when it is larger than one session. Each part names the read that opens it as a draft."""
-    from . import planquality
-    q = planquality.report(plan, rec["baselines"][rec["baseline"]], plans=rec["plans"])
-    say = lambda rows, n: [{"code": r["code"], "step": r["step"], "criterion": r["criterion"], "text": safe(nextaction.gap_text(r, privacy), 300),  # noqa: E731
-                            "repair": safe(r["repair"], 300)} for r in rows[:n]]
+    q = nextaction.quality_of(plan, rec["baselines"][rec["baseline"]], rec["plans"])
+    say = lambda rows, n: [{"code": r.get("code"), "step": r.get("step"), "criterion": r.get("criterion"),  # noqa: E731
+                            "text": safe(nextaction.gap_text(r, privacy), 300), "repair": safe(r.get("repair") or "", 300)} for r in rows[:n]]
     return {"state": q["state"], "errors": say(q["errors"], 10), "errors_total": len(q["errors"]),
             "gaps": say(q["gaps"], 20), "gaps_total": len(q["gaps"]),
             "parts": [{"number": p["number"], "of": p["of"], "steps": p["steps"][:20], "steps_total": len(p["steps"]),

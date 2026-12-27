@@ -1636,6 +1636,29 @@ class Closing(PageBase, States):
 class Plans(PageBase, States):
     """A14 on the page: errors before gaps, parts opened as drafts, steps added, and a revised plan for started work."""
 
+    def test_a_plan_check_nobody_can_read_is_one_named_problem(self):
+        rec, good = self.planned(), planquality.report
+
+        def broken(kind):
+            def report(*a, **kw):
+                if kind == "raises":
+                    raise RuntimeError("no")
+                out = good(*a, **kw)
+                return {"none": None, "newer": dict(out, v=99), "other plan": dict(out, plan="p_" + "0" * 64), "no rows": dict(out, errors=None),
+                        "bare row": dict(out, state="blocked", errors=[{"code": "x", "text": "Step one has no text."}])}[kind]
+            return mock.patch.object(planquality, "report", report)
+        for kind in ("raises", "none", "newer", "other plan", "no rows", "bare row"):
+            with self.subTest(kind), broken(kind):
+                views._SLIM.clear()
+                want = "Step one has no text." if kind == "bare row" else nextaction.UNJUDGED["text"]
+                for n in (self.read("snapshot", workflow=rec["id"])["next_action"], self.read("detail", workflow=rec["id"])["next_action"],
+                          nextaction.decide({"task": {"ticket": "ABC-1001", "workflow": rec["id"], "stage": "planned", "plan": nextaction.saved(rec)["plan"]}})):
+                    self.assertEqual(n["id"], "repair_plan")
+                    self.assertTrue(n["text"].startswith(want), n["text"])
+                got = self.read("review", workflow=rec["id"])
+                self.assertEqual([(e["text"], e["step"]) for e in got["quality"]["errors"]], [(want, None)])
+                self.assertFalse(next(c for c in got["choices"] if c["action"] == "Execute Plan")["available"], "and nothing can be approved on it")
+
     def test_the_plan_s_problems_come_before_its_gaps_and_can_be_repaired(self):
         wid = self.s_plan_nobody_can_follow()["workflow"]
         seen = self.task(wid, "review")
@@ -1903,6 +1926,10 @@ class Masked(PageBase, States):
                              (d["digest"], d["allowed"], d["counts"], d["label"], d["needs"]), "the closing forms still work")
             self.assertEqual([(c["id"], c["state"]) for c in bare["checks"]], [(c["id"], c["state"]) for c in d["checks"]])
             self.assertEqual([b["code"] for b in bare["blockers"]], [b["code"] for b in d["blockers"]])
+            for row in bare["blockers"] + bare["limits"] + ((bare["closed"] or {}).get("limits") or []):
+                self.assertTrue(row["text"][:1].isupper() or row["ref"], row)
+                self.assertTrue(row["repair"], "what to do stays: it is the rule's own advice")
+                self.assertNotIn("{", row["text"] + row["repair"])
             for words in ("Changed the page twice", "Searched for a word", "Chrome, two accounts", "Run the UAT checklist", "UAT reported a regression",
                           "I checked what is listed", "Local training task", "waits for the importer", "Description cut"):
                 self.assertNotIn(words, json.dumps(bare), name)

@@ -697,15 +697,33 @@ def child_state(rec):
 _NAMED = {"unrecorded_file": "A file the plan names is not known from recorded work.", "unstated_section": "The generated plan leaves a section unanswered."}
 
 
+UNJUDGED = {"code": "unreadable", "text": "The plan check could not run or gave an answer this version can't read.",
+            "repair": "Save the plan as a new version; that runs the check again."}
+
+
 def gap_text(row, bare):
-    return _NAMED.get(row["code"], row["text"]) if bare else row["text"]
+    text = str(row.get("text") or row.get("code") or "Unnamed problem")
+    return _NAMED.get(row.get("code"), text) if bare else text
 
 
-def plan_state(rec, quality=None, bare=False):
+def quality_of(version, baseline, plans=None):
+    """planquality.report for a reader. A failing, foreign or unknown answer is one error, never a guess: an approval asks
+    again and refuses then (handoffpacket.quality)."""
+    from . import planquality
+    try:
+        q = planquality.report(version, baseline, plans=plans)
+        if q["v"] == planquality.VERSION and q["plan"] == version["id"]:
+            rows = {k: [r for r in q[k] if isinstance(r, dict)] for k in ("errors", "gaps", "parts")}
+            return dict(q, **rows)
+    except Exception:  # noqa: BLE001 - whatever it was, the plan can't be judged
+        pass
+    return {"state": "review_required", "errors": [dict(UNJUDGED)], "gaps": [], "parts": [], "split": None, "digest": ""}
+
+
+def plan_state(rec, bare=False):
     """What the selected version leaves open before an approval, from its quality report: the first error and gap in their
     own words, how many there are, and the parts and candidates to choose from. None without a saved plan. `bare`: nothing
     from the plan's own text."""
-    from . import planquality
     plans = rec.get("plans") or {}
     version = plans.get(rec.get("selected_plan"))
     if not version or rec["stage"] not in PLANNING:
@@ -715,9 +733,9 @@ def plan_state(rec, quality=None, bare=False):
     out = {"saved": True, "current": version["baseline"] == rec["baseline"], "candidates": len(waiting), "parts": 1,
            "errors": [], "gaps": [], "more_errors": 0, "more_gaps": 0}
     if out["current"]:
-        q = quality or planquality.report(version, rec["baselines"][rec["baseline"]], plans=plans)
+        q = quality_of(version, rec["baselines"][rec["baseline"]], plans)
         out["parts"] = len(q["parts"])
         for k in ("errors", "gaps"):
-            out[k] = [{"code": r["code"], "text": gap_text(r, bare), "repair": r["repair"]} for r in q[k][:1]]
+            out[k] = [{"code": r.get("code"), "text": gap_text(r, bare), "repair": str(r.get("repair") or "")} for r in q[k][:1]]
             out["more_" + k] = max(0, len(q[k]) - 1)
     return out
