@@ -1692,3 +1692,60 @@ class Plans(PageBase, States):
         self.click("Prepare continuation")
         self.assertEqual(self.posts[-1]["plan_id"], rec["child_plan"])
         self.assertEqual(companion.get(wid)["approved_plan"], rec["child_plan"])
+
+
+class CommandLine(States):
+    """The text commands say the same step, where it is done, and what a closure claims."""
+
+    def run_(self, *argv):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = cli.main(["companion", *argv])
+        self.assertEqual(code, 0, out.getvalue())
+        return out.getvalue()
+
+    def test_a_task_without_work_and_several_attempts(self):
+        text = self.run_("resume", "ABC-1001")
+        self.assertIn("Next action: Set up task. No task is saved for ABC-1001 yet.", text)
+        self.assertIn("Where: the dashboard (/cg:dashboard), #/companion?ticket=ABC-1001", text)
+        self.s_two_attempts()
+        text = self.run_("resume", "ABC-1001")
+        self.assertIn("Next action: Choose an attempt. ABC-1001 has 2 saved attempts in different repositories.", text)
+        self.assertEqual(text.count("cli companion resume w_"), 2)
+        self.assertEqual(self.run_("planner").count("Next: Choose an attempt."), 1)
+
+    def test_what_comes_first_and_what_waits(self):
+        wid = self.s_approval_expired_with_release_question_and_news()["workflow"]
+        text = self.run_("resume", wid)
+        self.assertIn("Task stage: Approval ran out; not submitted ·", text)
+        self.assertIn("Why this comes first: An approval that ran out or no longer fits can't be copied.", text)
+        self.assertIn("Also to settle: Resolve release mapping, Review changes", text)
+        self.assertIn("&view=review&section=approval", text)
+        self.assertNotIn("Copy approved", text.split("Actions here")[0])
+
+    def test_the_approved_copy_is_named_with_its_command_and_its_end(self):
+        wid = self.s_approved()["workflow"]
+        text = self.run_("resume", wid)
+        self.assertIn("Next action: Copy approved handoff.", text)
+        self.assertIn("Print the approved text here: cli companion handoff " + wid, text)
+        self.assertIn("The approval holds until 2026-11-08T10:05:00+00:00", text)
+
+    def test_closing_says_what_is_open_and_what_stays_unconfirmed(self):
+        wid = self.s_listed_check_open()["workflow"]
+        text = self.run_("verification", wid)
+        self.assertIn("Check, open: Run the UAT checklist", text)
+        self.assertIn("It can't be closed now. A listed check is open", text)
+        self.tearDown()
+        self.doCleanups()
+        self.setUp()
+        wid = self.s_known_part_proven()["workflow"]
+        self.assertIn("It can be closed for its known work now.", self.run_("resume", wid))
+        rec = self.close(companion.get(wid), "known_work")
+        text = self.run_("resume", rec["id"])
+        self.assertIn("Task stage: Known work closed ·", text)
+        self.assertIn("Closing: Known work closed · 1 known criterion verified · full scope unconfirmed", text)
+        self.assertIn("Unconfirmed: What else the ticket asks is not confirmed.", text)
+        self.assertNotIn("Completed", text)
+        planner = self.run_("planner")
+        self.assertIn("Closed: 1 (collapsed", planner)
+        self.assertIn("Known work closed · priority", self.run_("planner", "--group", "completed"))

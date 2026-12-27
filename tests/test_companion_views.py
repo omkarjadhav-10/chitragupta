@@ -6,6 +6,7 @@ network connection, MCP job and workflow save is a tripwire during reads.
 import io
 import json
 import os
+import re
 import socket
 import statistics
 import tempfile
@@ -555,7 +556,7 @@ class CliText(ViewBase):
         code, text = self.cli("resume", "ABC-1001")
         self.assertEqual(code, 0)
         self.assertIn("2 task attempts; which one?", text)
-        self.assertNotIn("Next action", text)
+        self.assertEqual(re.findall("Next action: ([^.]+)", text), ["Choose an attempt"], "no attempt's own step is shown")
 
 
 # ---------------------------------------------------------------- A76 bounded scale
