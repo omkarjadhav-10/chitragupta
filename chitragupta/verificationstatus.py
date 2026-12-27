@@ -799,21 +799,23 @@ def trim(found, criteria=20, checks=20, others=10, size=SIZE):
 
 
 def _cut(found, criteria, checks, others):
-    more = {}
+    more, scope, done = {}, found.get("scope") or {}, found.get("closed")
 
     def some(name, rows, limit):
+        rows = rows or []
         if len(rows) > limit:
             more[name] = len(rows) - limit
             if name in ("criteria", "checks"):
                 rows = sorted(rows, key=lambda r: r["state"] in ("verified", "excluded", "not_needed"))
         return [_short(r) for r in rows[:limit]]
-    scope, done = found["scope"], found["closed"]
-    out = dict(found, criteria=some("criteria", found["criteria"], criteria), checks=some("checks", found["checks"], checks),
-               blockers=some("blockers", found["blockers"], others), limits=some("limits", found["limits"], others),
-               scope=dict(scope, gaps=some("gaps", scope["gaps"], others), left_out=some("left_out", scope["left_out"], others)))
+    out = dict(found, criteria=some("criteria", found.get("criteria"), criteria),
+               checks=some("checks", found.get("checks"), checks), blockers=some("blockers", found.get("blockers"), others),
+               limits=some("limits", found.get("limits"), others),
+               scope=dict(scope, gaps=some("gaps", scope.get("gaps"), others),
+                          left_out=some("left_out", scope.get("left_out"), others)))
     if done:
-        out["closed"] = dict(done, limits=some("closed_limits", done["limits"], others),
-                             contradicted=some("contradicted", done["contradicted"], others))
+        out["closed"] = dict(done, limits=some("closed_limits", done.get("limits"), others),
+                             contradicted=some("contradicted", done.get("contradicted"), others))
     return dict(out, more=more)
 
 

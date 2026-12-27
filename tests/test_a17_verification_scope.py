@@ -283,6 +283,9 @@ class Decision(unittest.TestCase):
         self.assertEqual(small["more"], {"criteria": 40, "checks": 30, "blockers": 61})
         self.assertEqual((small["digest"], small["allowed"], small["counts"]), (d["digest"], d["allowed"], d["counts"]))
         self.assertLess(len(json.dumps(small)), 20000)
+        # A surface may hand over a copy it already took something out of, as in privacy mode.
+        bare = dict({k: d[k] for k in ("digest", "allowed", "blockers")}, scope={"state": "partial"}, closed={"as": "known_work"})
+        self.assertEqual((status.trim(bare)["scope"]["left_out"], status.trim(bare)["closed"]["limits"]), ([], []))
 
     def test_an_optional_check_stops_nothing_until_it_fails(self):
         row = dict(completeness="complete", evidence=BOTH_PROVED, checks=[UAT], optional=[EXPORT], sources=pull_request())
