@@ -14,7 +14,8 @@ written by `python -m tests.test_a18_next_action`.
            handoff {dispatch, copied, problem, code, until, continuation} or None, attempt (sessionproof answer) or None,
            job {id, kind, state, since, updated, reserved, silent, reason} or None, release (text) or None, unread,
            plan (plan_state below) or None, child (child_state below) or None, steps {remaining, revalidate, done, text} or None,
-           closure (verificationstatus.decide) or None, closed (a list's own mark of it: workflowstore.slim) or None
+           closure (verificationstatus.decide) or None, closed (a list's own mark of it: workflowstore.slim) or None,
+           listed (bool): the facts of a list, which judges no proof
 """
 from .verificationstatus import CLOSED_LABEL, readable
 
@@ -22,7 +23,9 @@ V = 1
 # In this order: a group is looked at only when no group before it has anything.
 GROUPS = ("scope", "conflict", "changed", "job", "notice", "stage", "closed")
 NO_CLOSURE = "It can't be completed now: what is proven and what is still open could not be worked out."
+IN_A_LIST = "Open the task to see what is proven and what is still open."
 EXPIRED = "approval expired; review current context and approve again"  # companion.approved_text says the same
+MOVED = "context changed after approval; review again"  # so does it here
 
 
 class Action:
@@ -447,7 +450,7 @@ def _verify_step(t):
                       **({"section": section} if section else {}))
     if pr:
         return _Found("review_pr", "An open pull request is recorded for this task.", ["checkpoint"])
-    return _Found("review_checks", "" if c or t.get("coarse") else NO_CLOSURE, ["checkpoint"])
+    return _Found("review_checks", "" if c or t.get("coarse") else IN_A_LIST if t.get("listed") else NO_CLOSURE, ["checkpoint"])
 
 
 def step(t):
@@ -476,9 +479,9 @@ def step(t):
 def closing(t):
     """Whether a task in verification can be closed now, for every surface that names it: {"allowed": action ids, "why": why
     not, "text"} or None. The decision is verificationstatus's; an answer nobody can read allows nothing."""
-    if not _verifying(t) or t["stage"] == "paused" or t.get("coarse"):
-        return None
     c = _closure(t)
+    if not _verifying(t) or t["stage"] == "paused" or t.get("coarse") or t.get("listed") and not c:
+        return None
     if not c:
         return {"allowed": [], "label": "", "why": NO_CLOSURE}
     ids = [a for a, k in (("complete_task", "verified"), ("close_known_work", "known_work")) if c["allowed"].get(k)]
@@ -656,7 +659,7 @@ def card(t, attempts=0):
 def saved(rec):
     """What a listing needs beyond a task's summary to name the same step (workflowstore.slim's `next`): the last approval,
     observation and plan job, what the selected plan leaves open, and what is left to implement. IDs, codes, counts, times
-    and the sentences made from them; no plan, requirement or evidence text."""
+    and the sentences made from them, and beside an approval what you recorded about the code; no plan, requirement or evidence text."""
     from . import companionevidence as evidence, workflowmodel as model
     stage, last = rec["stage"], lambda name: (rec.get(name) or [])[-1:]
     pick = lambda row, names: {k: row.get(k) for k in names if row.get(k) is not None}  # noqa: E731
@@ -664,8 +667,10 @@ def saved(rec):
     out = {"v": V, "source_revision": rec["baselines"][rec["baseline"]].get("source_revision"),
            "unread": 0 if rec.get("revision", 0) <= 1 else len(evidence.unread(rec)),
            "approvals": [pick(a, ("id", "attempt", "at", "expires_at", "dispatch", "copied_at", "profile_generation",
-                                  "resume_stage")) for a in last("approvals")] if stage in HANDED else [],
-           "observations": [pick(o, ("location", "repo_id", "detached", "worktree", "branch")) for o in last("observations")],
+                                  "resume_stage", "context_digest")) for a in last("approvals")] if stage in HANDED else [],
+           # The whole observation only beside an approval: a list compares the context it was given for.
+           "observations": [dict(o) if stage in HANDED else pick(o, ("location", "repo_id", "detached", "worktree", "branch"))
+                            for o in last("observations")],
            "history": [{"at": h.get("at")} for h in last("history")], "jobs": {}, "plan": None, "steps": None,
            "child": child_state(rec)}
     if stage in PLANNING:

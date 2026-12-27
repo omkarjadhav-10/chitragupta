@@ -1036,14 +1036,15 @@ def task_facts(rec, res, data, privacy=False):
 def _listed(slim, data, owners, source, privacy=False):
     """task_facts for one row of a list, from its summary and what this answer read anyway: the same rules over the few
     fields the summary keeps (`next`, nextaction.saved). A summary without them gives `coarse` facts. `source`: the ticket's
-    cached Jira card. No checkpoint is opened; a job file and the captured sessions only where the step depends on them."""
+    cached Jira card. No checkpoint is opened; a job file, the captured sessions and the context of an open approval only where
+    the step depends on them."""
     more, key, stage = slim.get("next"), slim["binding"]["ticket"], slim["stage"]
     held = [o for o in owners.get(common.norm_path(slim["binding"]["location"]), []) if o["workflow"] != slim["id"]]
     out = {"ticket": key, "workflow": slim["id"], "stage": stage, "resume_stage": slim.get("resume_stage"), "archived": None,
            "revision": slim["revision"], "saved_at": slim.get("updated_at"), "behind": 0, "owners": held,
            "release": _release(data.row(key), privacy), "recovery": [], "handoff": None, "attempt": None, "job": None, "unread": 0,
            "plan": {"saved": bool(slim.get("selected_plan")), "current": True}, "steps": {"remaining": [""]},
-           "closure": None, "closed": slim.get("closed")}
+           "closure": None, "closed": slim.get("closed"), "listed": True}
     if not isinstance(more, dict) or more.get("v") != nextaction.V:
         busy = [k for k, j in (slim.get("jobs") or {}).items() if isinstance(j, dict) and j.get("status") in nextaction.JOB_OPEN]
         unsure = (slim.get("overlays") or {}).get("execution_status_unknown") and stage in nextaction.HANDED
@@ -1059,10 +1060,13 @@ def _listed(slim, data, owners, source, privacy=False):
     intent = companion.latest_intent(rec)
     if intent and stage in nextaction.HANDED:
         state = companion.intent_state(intent)
-        late = state == "prepared" and companion.intent_expired(intent)
+        why, code = None, None
+        if state == "prepared" and companion.intent_expired(intent):
+            why, code = nextaction.EXPIRED, "expired"
+        elif state == "prepared" and model.digest(companion.context(rec)) != intent.get("context_digest"):
+            why, code = nextaction.MOVED, "context_changed"
         out["handoff"] = {"dispatch": state, "copied": bool(intent.get("copied_at")), "until": intent.get("expires_at"),
-                          "problem": nextaction.EXPIRED if late else None, "code": "expired" if late else None,
-                          "continuation": intent.get("resume_stage")}
+                          "problem": why, "code": code, "continuation": intent.get("resume_stage")}
         if state in model.OPEN_DISPATCH:
             out["attempt"] = _standing(rec, bool(held))
     return dict(out, recovery=_told(evidence.recovery(rec, ctx, data.records.get(key) or {}, {}, bool(source.get("card"))), privacy),

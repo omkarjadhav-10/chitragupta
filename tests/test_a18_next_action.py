@@ -965,6 +965,27 @@ class Lists(States):
                 c = self.card(wid)
                 self.assertEqual(c["next"]["id"], "view_completion" if name.startswith("closed") else "review_checks")
                 self.assertEqual(c["next"]["view"], "verify")
+                if not name.startswith("closed"):
+                    self.assertEqual(c["next"]["text"], nextaction.IN_A_LIST, "a list doesn't say that nobody can tell")
+            self.tearDown()
+            self.doCleanups()
+            self.setUp()
+
+    def test_an_approval_that_no_longer_fits_is_never_called_ready(self):
+        """Within its five minutes: something came in for the ticket, or you recorded another state of the code."""
+        came_in = {"c1": {"sha": "c1", "subject": "Work", "date": self.stamp(), "repo_name": "scratch"}}
+        for name, change in (("evidence", lambda rec: self.put(commits=came_in)), ("requirements", lambda rec: self.jira()),
+                             ("observation", lambda rec: self.observe(rec, HEAD2)), ("nothing", lambda rec: None)):
+            with self.subTest(name):
+                rec = self.approve(self.observe(self.planned()))
+                change(rec)
+                with mock.patch.object(workflowstore, "_checkpoint", side_effect=AssertionError("a list opened a checkpoint")):
+                    c = self.card(rec["id"])
+                page = self.read("detail", workflow=rec["id"])
+                want = ("Handoff ready; not submitted", "Copy approved handoff") if name == "nothing" else (
+                    "Approval no longer fits; not submitted", "Review changed requirements" if name == "requirements" else "Review handoff")
+                self.assertEqual((c["stage_label"], c["next"]["label"]), want)
+                self.assertEqual((page["stage_label"], page["next_action"]["label"], page["next_action"]["text"]), want + (c["next"]["text"],))
             self.tearDown()
             self.doCleanups()
             self.setUp()
@@ -1149,6 +1170,12 @@ class Decision(unittest.TestCase):
                       {"task": self.task(stage="no such stage")}, {"selection": 5}):
             n = nextaction.decide(facts)
             self.assertIn((n or {}).get("id"), (None, "view_task", "choose_task", "review_checks", "resolve_blocker", "review_handoff"), str(facts)[:80])
+
+    def test_a_list_judges_no_proof_and_says_so(self):
+        t = self.task(stage="awaiting_verification", listed=True)
+        n = nextaction.decide({"task": t})
+        self.assertEqual((n["id"], n["text"], n["closing"]), ("review_checks", nextaction.IN_A_LIST, None))
+        self.assertEqual(nextaction.decide({"task": dict(t, listed=False)})["text"], nextaction.NO_CLOSURE)
 
     def test_a_closure_nobody_can_read_allows_nothing_and_says_why(self):
         for closure in (None, {}, {"v": 2, "allowed": {"verified": True}, "blockers": []}, {"v": 1}, "yes"):
