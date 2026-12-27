@@ -35,7 +35,7 @@ _spec = importlib.util.spec_from_file_location("ui_companion", os.path.join(HERE
 base = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(base)  # the planner Fixture and the stub caller (its CALLS counts every stub call)
 from tests.support import Isolated, clear_caches, rmtree, write_config  # noqa: E402
-from tests.test_companion_state import HEAD1, HEAD2, JIRA, THREE, plan_body  # noqa: E402
+from tests.test_companion_state import HEAD1, HEAD2, JIRA, THREE, captured_turn, plan_body  # noqa: E402
 from chitragupta import (common, companion, companionevidence, companionexecution, companionjobs,  # noqa: E402
                          companionviews, jev, profile, store, workflowmodel as model, workflowstore)
 from chitragupta.dashboard import api, server  # noqa: E402
@@ -158,6 +158,7 @@ def _fixed():
 
 
 def _session(sid, repo, key, stamp, day):
+    captured_turn(sid, key, repo, stamp, day)
     state = common.read_json(common.wl("state.json"), {}) or {}
     state.setdefault("sessions", {})[sid] = {"repo_root": repo, "last_event": stamp}
     common.write_json(common.wl("state.json"), state)

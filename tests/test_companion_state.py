@@ -17,7 +17,7 @@ from unittest import mock
 
 from tests.support import PY, ROOT, Isolated, rmtree, write_config
 from chitragupta import (common, companion, companionevidence as evidence, companionexecution as execution,
-                         companionviews, jev, store, testruns, workflowmodel as model, workflowstore)
+                         companionviews, jev, profile, sessionproof, store, testruns, workflowmodel as model, workflowstore)
 from chitragupta.safety import commands, workflowio
 
 T0 = dt.datetime(2026, 11, 8, 10, 0, tzinfo=dt.timezone.utc)
@@ -39,6 +39,19 @@ def plan_body(steps=None, text="Implement the agreed behavior and verify its res
 
 def criteria(n):
     return [{"id": "ac%d" % i, "text": "Expected behavior %d" % i} for i in range(1, n + 1)]
+
+
+def captured_turn(sid, key, repo, at, day="2026-11-08", until=None, **ev):
+    """The reference the background run keeps of one captured turn: the ticket its prompt named, the worktree and the
+    time, written by the same code (tests.test_a16_session_attribution goes through the raw events). `at`: ISO text."""
+    work = sessionproof.Index.load() or sessionproof.Index(since=0)
+    line = work.offset(day, sid) + 1  # one byte per line is enough: no raw file stands behind it
+    turn = {"at": at, "root": repo, "copy": ev.pop("copy", None)}
+    rows = [dict({"event": kind, "session_id": sid, "source": "hook", "repo_root": repo, "ts": ts, "_ln": line + i,
+                  "_t": key, "_src": "prompt", "_intent": "named", "_turn": turn}, **ev)
+            for i, (kind, ts) in enumerate([("user-prompt", at), ("post-tool", until or at)])]
+    work.take(day, sid, line - 1, line + 1, rows, profile.signature(common.load_config()))
+    work.save()
 
 
 class Base(Isolated, unittest.TestCase):
@@ -96,8 +109,11 @@ class Base(Isolated, unittest.TestCase):
         digest = companion.resume(rec["id"])["context_digest"]
         return companion.approve(rec["id"], rec["revision"], rec["selected_plan"], digest, True, "reviewed-copy")
 
-    def session(self, sid="sess-1", key="ABC-1001", repo=None):
-        """Captured activity of a submitted copy: existing ingestion records, never a transcript."""
+    def session(self, sid="sess-1", key="ABC-1001", repo=None, turn=True):
+        """Captured activity of a submitted copy: existing ingestion records, never a transcript. `turn=False` is what an
+        older version left: the session's last event and a citation, but not when it worked on the ticket."""
+        if turn:
+            captured_turn(sid, key, repo or self.repo, self.stamp(minutes=1))
         state = common.read_json(common.wl("state.json"), {}) or {}
         state.setdefault("sessions", {})[sid] = {"repo_root": repo or self.repo, "last_event": self.stamp(minutes=1)}
         common.write_json(common.wl("state.json"), state)

@@ -325,3 +325,13 @@ encoded envelope (`handoffpacket.page`), positions count code points, and `_enve
 size check sees the final size. Both clients (`copyHandoff` in `pages/companion.js` and in the mod's `session.js`) follow the same
 steps; change them together. Raise `handoffpacket.VERSION` with the format. Tests: `tests/test_a15_approved_handoff.py`; the contract:
 [handoff-integrity.md](handoff-integrity.md) and [changes/A15.md](changes/A15.md).
+
+<!-- A16 --> Unreleased (a session's proof): `sessionproof.decide` is the one pure decision whether a captured session may start
+a handoff attempt; `companionexecution.observed_sessions` shows it and `associate` asks it again inside the writer lock
+(`_claim`, through `workflowstore.save`'s callback, with the worktree's owner). Never add a second rule, and never start an
+attempt from an observation alone. Its input is `sessionproof.Index`: references written by `Agent.ingest`
+(`SessionReferences`) with their own read offsets, before `state.json` is saved; a failure there must never stop the run.
+"It did not happen" is said only when `behind` and `lost` are false. `agent.attribute` gives events `_turn` and `_lookup` for
+it, which decide no ticket. The copy packet must keep the ticket key and `Attempt: x_…` before the plan's text. Tests that
+need a started task use `tests.test_companion_state.Base.session` (`turn=False`: an older record without a per-ticket time).
+Tests: `tests/test_a16_session_attribution.py`; the contract: [changes/A16.md](changes/A16.md).
