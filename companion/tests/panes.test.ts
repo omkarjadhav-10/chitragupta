@@ -470,8 +470,11 @@ test('After a changed profile nothing of the old task is drawn, also when the ne
   h.state.errors.detail = ['profile changed during read; reload'];
   const good = h.state.data.snapshot;
   let reads = 0;
-  h.state.data.snapshot = (args: any, gen: string) => { reads += 1; if (reads > 1) throw new Error('no engine'); return good(args, gen); };
+  // Every summary also suggests a task: without a selection the pane would draw that one, with its title.
+  h.state.data.snapshot = (args: any, gen: string) => { reads += 1; if (reads > 1) throw new Error('no engine');
+    return { ...good(args, gen), suggestion: { ticket: 'ABC-1001', workflow: W1, basis: 'Resumable: Discount fix saved', attempts: 1, stage_label: 'Plan saved' } }; };
   await ui.press({ key: 'refresh' });
+  expect(reads).toBeGreaterThan(1);
   const seen = await drawn(ui);
   for (const gone of ['Correct discount calculation', 'ABC-1001', 'Discount fix saved', 'Review plan']) expect(seen).not.toContain(gone);
   expect((await ui.find({ key: 'notice-text' }))?.text).toContain('Profile or scope changed');

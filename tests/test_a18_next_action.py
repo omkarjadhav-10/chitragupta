@@ -1306,7 +1306,12 @@ class Choosing(PageBase, States):
         self.assertEqual((self.about(seen), seen["focus"]["id"]), (("ABC-1002", "other"), "cmp-task-h"))
         self.assertNotIn("Opening", seen["status"])
         self.click("Change task")
+        self.hold = lambda path: "ABC-1001" in path
         seen = self.click("ABC-1001 Keep the filter")
+        self.assertEqual(self.about(seen), ("ABC-1002", "other"), "the task on screen stays while the choice is read")
+        self.assertIn("Opening ABC-1001", seen["status"])
+        self.hold = lambda path: False
+        seen = self.deliver("ABC-1001")
         self.assertIn("ABC-1001: choose an attempt", seen["text"])
         self.assertEqual(seen["focus"]["id"], "cmp-choose-h")
         seen = self.click("Attempt in scratch · In development")
@@ -1426,6 +1431,7 @@ class Trouble(PageBase, States):
         first = self.task(rec["id"])
         self.click("View plan progress")
         before, files = self.look(), tree(self.home, self.user_dir)
+        self.assertEqual((first["status"], before["status"]), ("", ""), "the same step is not announced as a new one")
         for _ in range(5):
             seen = self.tell("poll")
         self.assertEqual((seen["status"], seen["focus"], seen["text"], seen["hash"]), (before["status"], before["focus"], before["text"], before["hash"]))
@@ -2335,6 +2341,18 @@ class Home(PageBase, States):
         seen = self.tell("changed")
         self.assertNotIn(wid, json.dumps(seen))
         self.assertIn("All caught up", seen["text"])
+
+    def test_a_settled_task_is_not_kept_for_the_focus_when_another_one_waits(self):
+        wid = self.stuck()
+        other = self.dispatch(self.approve(self.planned("ABC-1002", self.repo_b)), "unknown")["id"]
+        self.assertIn("ABC-1001", self.homepage()["text"])
+        self.tell("point", what="Open task")
+        self.dispatch(companion.get(wid), "rejected")
+        self.assertEqual({i["task"]["workflow"] for i in self.read("attention")["items"] if i.get("task")}, {other})
+        seen = self.tell("changed")
+        self.assertNotIn(wid, json.dumps(seen))
+        self.assertIn(other, json.dumps(seen))
+        self.assertEqual((seen["text"].count("ABC-1001"), "ABC-1002" in seen["text"]), (0, True))
 
     def test_a_failed_read_keeps_what_was_there(self):
         self.stuck()
