@@ -363,6 +363,8 @@ def requirements(wid, revision, criteria, completeness, rationale, assumptions=N
             raise ValueError("record why the baseline changed")
         if not isinstance(criteria, list) or not all(isinstance(r, dict) for r in criteria):
             raise ValueError("requirements must be a list of criteria")
+        if assumptions is not None and not isinstance(assumptions, list):
+            raise ValueError("assumptions must be a list")
         # Kept criteria keep their IDs; a new one takes the next ID unused across every earlier baseline, and the
         # previous baseline's assumptions, coverage and lineage carry forward (planning.assign, as accept_requirement).
         from .companionplanning import assign

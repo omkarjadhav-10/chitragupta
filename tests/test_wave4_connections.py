@@ -86,6 +86,8 @@ class OneTask(Base):
         new = execution.requirements(kept["id"], kept["revision"], rows, "complete", "Two now", ["Two warehouses"])
         self.assertEqual(new["baselines"][new["baseline"]]["assumptions"], ["Two warehouses"])
         self.assertEqual(new["baselines"][rec["baseline"]]["assumptions"], ["One warehouse"], "history stays")
+        with self.assertRaisesRegex(ValueError, "must be a list"):
+            execution.requirements(new["id"], new["revision"], rows, "complete", "Text", "Two warehouses")
 
 
 class Pasted(Captured):
