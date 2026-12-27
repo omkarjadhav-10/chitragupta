@@ -102,13 +102,22 @@ def load(wid):
 
 # ---------------------------------------------------------------- derived summary of a published head
 
+def _next(rec):
+    """What a list needs to name the task's next step (nextaction.saved), or None for a record it can't read: the list then names
+    the step of the saved stage. A list reads this too, and one odd task must not take all of them down."""
+    from . import nextaction
+    try:
+        return nextaction.saved(rec)
+    except Exception:  # noqa: BLE001 - derived data
+        return None
+
+
 def slim(rec):
     """What the planner and summaries need of a normalized record: never plan text, criterion wording, evaluations
     or evidence. `closed` says how a completed task was closed ({"as", "at", "label"}): the stage alone doesn't."""
-    from . import nextaction
     base = rec["baselines"][rec["baseline"]]
     return {"id": rec["id"], "binding": dict(rec["binding"]), "stage": rec["stage"], "revision": rec["revision"],
-            "closed": verificationstatus.summary(rec), "next": nextaction.saved(rec), "archived": rec.get("archived"), "baseline": rec["baseline"],
+            "closed": verificationstatus.summary(rec), "next": _next(rec), "archived": rec.get("archived"), "baseline": rec["baseline"],
             "baselines": {rec["baseline"]: {"id": base["id"], "completeness": base["completeness"],
                                             "criteria": [{"excluded": bool(c["excluded"])} for c in base["criteria"]]}},
             "overlays": dict(rec.get("overlays") or {}),

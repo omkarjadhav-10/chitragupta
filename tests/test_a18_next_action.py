@@ -1015,6 +1015,27 @@ class Lists(States):
         for hidden in ("Expected behavior", "Implement behavior", "Recorded design detail"):
             self.assertNotIn(hidden, text)
 
+    def test_a_gap_that_names_a_file_is_saved_without_the_name(self):
+        rec = self.create(scope="complete")
+        rec = companion.save_plan(rec["id"], rec["revision"], dict(plan_body(), details={"relabelled": ["src/discounts/gold_customers.py"]}))
+        self.assertIn("gold_customers", self.read("detail", workflow=rec["id"])["next_action"]["text"], "the task's own page names it")
+        self.assertEqual(self.card(rec["id"])["next"]["text"], "A file the plan names is not known from recorded work.")
+        with open(workflowstore._shard(rec["id"]), encoding="utf-8") as f:
+            self.assertNotIn("gold_customers", f.read())
+
+    def test_one_task_that_cannot_be_read_that_way_leaves_the_lists_standing(self):
+        """A record of another version: its card names the step of the stage, and the other tasks keep theirs."""
+        odd, good = self.approve(self.planned()), self.planned("ABC-1002", self.repo_b)
+        real = nextaction.saved
+        with mock.patch.object(nextaction, "saved", lambda rec: real(rec if rec["id"] == good["id"] else {})):
+            for summaries in (True, False):
+                with self.subTest(summaries=summaries):
+                    if not summaries:
+                        shutil.rmtree(os.path.dirname(workflowstore._shard(odd["id"])))
+                    else:
+                        self.save(odd, lambda r: None)
+                    self.assertEqual([self.card(r["id"])["next"]["label"] for r in (odd, good)], ["Review handoff", "Review plan"])
+
     def test_a_closed_task_says_how_it_was_closed_in_every_list(self):
         wid = self.s_closed_for_its_known_work()["workflow"]
         c = self.card(wid)
