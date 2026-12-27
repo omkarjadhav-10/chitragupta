@@ -202,7 +202,7 @@ function look(inside) {
 // ---- the pages
 const root = pathToFileURL(process.env.CG_ROOT + '/').href, app = root + 'chitragupta/dashboard/app/';
 const { h, render } = await import(root + 'third_party/preact/preact.module.js');
-const { route, useStore } = await import(app + 'lib/core.js');
+const { route, useStore, cursor } = await import(app + 'lib/core.js');
 const web = await import(app + 'pages/companion.js');
 const today = await import(app + 'pages/today.js');
 const { pane, band } = await import(root + 'companion/hooks/render.js');
@@ -253,10 +253,13 @@ const DO = {
     else if (el.localName === 'a' && !e.defaultPrevented) location.hash = el.getAttribute('href'); },
   set(m) { const el = find(m.what); el.focus(); if (typeof m.value === 'boolean') { el.checked = m.value; fire(el, 'change'); } else { el.value = m.value; fire(el, el.localName === 'select' ? 'change' : 'input'); } },
   poll() { [...every.values()].forEach((f) => f()); },
+  focus(m) { if (!shown) { shown = new El('div'); body.appendChild(shown); } render(h(today.Focus, { p: m.p }), shown); },
+  changed() { cursor.set({ at: Math.random() }); },
   later() { const now = later; later = []; now.forEach(([, f]) => f()); },
   answers(m) { answers = m.list; },
   release(m) { answer(m.answer); },
   look() {},
+  point(m) { find(m.what).focus(); },
 };
 send({ ready: true });
 for await (const line of createInterface({ input: process.stdin })) {
@@ -2064,3 +2067,67 @@ class Bounded(PageBase, States):
         self.assertIn("and 20 more", text)
         self.assertIn("50 checks open", pane)
         self.assertLessEqual(len(json.dumps(got, ensure_ascii=False).encode()), views.MAX_BYTES)
+
+
+class Home(PageBase, States):
+    """Home's one item: the same step as the task's page, never the text of a task that is no longer yours to see."""
+    NOTHING_RANKED = {"next_actions": {"actions": []}, "status": {"state": "ok"}, "title": ""}
+
+    def stuck(self):
+        """A copied handoff whose outcome nobody recorded: the kind of task Home names when nothing else is ranked."""
+        return self.s_outcome_unknown()["workflow"]
+
+    def homepage(self):
+        return self.tell("focus", p=self.NOTHING_RANKED)
+
+    def test_a_step_that_changes_is_said_in_place_and_keeps_the_focus(self):
+        wid = self.stuck()
+        n = self.read("snapshot", workflow=wid)["next_action"]
+        seen = self.homepage()
+        self.assertIn(n["opens"], seen["text"])
+        self.assertIn("Open task", [c["name"] for c in seen["controls"]])
+        self.assertIn("w=%s&view=%s&section=%s" % (wid, n["place"]["view"], n["place"]["section"]),
+                      next(c["href"] for c in seen["controls"] if c["name"] == "Open task"))
+        self.assertEqual(self.tell("point", what="Open task")["focus"]["name"], "Open task")
+        same = self.tell("changed")
+        self.assertEqual((same["text"], same["focus"]), (seen["text"], self.look()["focus"]), "the same answer moves nothing")
+        rec = companion.get(wid)
+        rec = self.save(rec, lambda r: r["overlays"].update(blocked={"reason": "The importer is down", "recovery": "Ask the owner of the importer",
+                                                                     "at": self.stamp(), "stage": r["stage"]}))
+        step = self.read("snapshot", workflow=wid)["next_action"]
+        self.assertNotEqual(step["id"], n["id"])
+        later = self.tell("changed")
+        self.assertIn(step["opens"], later["text"])
+        self.assertNotIn(n["opens"], later["text"])
+        self.assertEqual(later["focus"]["name"], "Open task", "the focus stays where it was")
+
+    def test_a_refused_read_takes_the_task_with_it(self):
+        wid = self.stuck()
+        self.assertIn("ABC-1001", self.homepage()["text"])
+        self.tell("point", what="Open task")  # the focus is inside the item, so it would be kept
+        write_config(common.home(), {"profile": {"repos": [self.repo]}, "watched_repos": [self.repo]})
+        with self.assertRaises(PermissionError):
+            self.read("attention")
+        seen = self.tell("changed")
+        self.assertNotIn("ABC-1001", seen["text"])
+        self.assertNotIn(wid, json.dumps(seen))
+        self.assertIn("Task updates unavailable", seen["text"])
+        self.assertEqual(self.posts, [])
+
+    def test_a_task_outside_the_new_scope_is_not_kept_for_the_focus(self):
+        wid = self.stuck()
+        self.homepage()
+        self.tell("point", what="Open task")
+        cfg = copy.deepcopy(self.cfg)
+        cfg["profile"].update(repos=[self.repo_b])
+        write_config(common.home(), cfg)
+        self.assertEqual([i for i in self.read("attention")["items"] if i.get("task")], [])
+        seen = self.tell("changed")
+        self.assertNotIn(wid, json.dumps(seen))
+        self.assertIn("All caught up", seen["text"])
+
+    def test_a_failed_read_keeps_what_was_there(self):
+        self.stuck()
+        before = self.homepage()["text"]
+        self.down = lambda path: "attention" in path
+        self.assertEqual(self.tell("changed")["text"], before)

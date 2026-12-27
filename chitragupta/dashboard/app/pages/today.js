@@ -258,7 +258,11 @@ function MyTickets() {
   </section>`;
 }
 
-function keyOf(c) { return c ? [c.kind, c.ticket || '', c.text].join('|') : ''; }
+// A task is the same item while its step changes, so the panel says the new step in place and keeps the keyboard focus.
+function keyOf(c) { return c ? [c.kind, c.ticket || '', c.kind === 'task' ? '' : c.text].join('|') : ''; }
+/** What a read of the tasks shows. A refused one (another account, another scope) takes its tasks with it; any other failure keeps them. */
+const seen = (r) => (r.error && r.error.status === 403 ? null : r.data);
+const asTask = (r) => ({ kind: 'task', label: 'Task', ticket: r.ticket, text: r.target.verb, why: r.text, target: r.target, verb: 'Open task' });
 
 // Companion attention items about a task attempt (blocked, stale, a handoff or job outcome unknown): the same bounded,
 // profile-scoped read the Updates list uses, one page. A task has one row, whatever is recorded about it: its next step
@@ -307,8 +311,7 @@ function choices(p, att) {
     primary = { kind: 'delivery', label: KIND_WORD.delivery, ticket: r.ticket, text: r.text, why: 'A delivery alert on this ticket', target: r.target };
   }
   if (!primary && tasks.length && !na.day_off && !firstUse) {  // nothing else ranked: a task that needs a decision
-    const r = tasks.shift();
-    primary = { kind: 'task', label: 'Task', ticket: r.ticket, text: r.target.verb, why: r.text, target: r.target, verb: 'Open task' };
+    primary = asTask(tasks.shift());
   }
   rows = rows.concat(tasks);
   // listed once: the primary item and duplicates (same ticket, same step) are dropped from the rows
@@ -319,21 +322,23 @@ function choices(p, att) {
 
 const ATTENTION = '/api/companion?operation=attention&status=active';
 
-function Focus({ p }) {
+export function Focus({ p }) {
   const na = p.next_actions, st = p.status;
   const needTask = !na.day_off && st.state !== 'setup' && !na.actions.length;
   const att = useApi(needTask ? ATTENTION : null);
-  let { primary } = choices(p, needTask ? att.data : null);
-  // Keep a focused action stable unless it would preserve an obsolete delivery warning.
+  const found = needTask ? seen(att) : null;
+  let { primary, rows } = choices(p, found);
+  // Keep a focused action stable unless it would preserve an obsolete delivery warning, or a task that is no longer yours to see.
   if (primary) primary.title = p.title;
   const held = useRef(null);
   const [, setTick] = useState(0);
   const panelFocused = typeof document !== 'undefined' && document.activeElement && document.activeElement.closest
     && document.activeElement.closest('.cont');
-  if (held.current && primary && held.current.key !== keyOf(primary) && panelFocused
-      && held.current.primary.kind !== 'delivery') primary = held.current.primary;
+  const was = held.current && held.current.primary, task = was && was.kind === 'task' ? rows.find((r) => r.task && r.ticket === was.ticket) : null;
+  if (was && primary && held.current.key !== keyOf(primary) && panelFocused
+      && (was.kind === 'task' ? task : was.kind !== 'delivery')) primary = task ? Object.assign(asTask(task), { title: p.title }) : was;
   else held.current = primary ? { key: keyOf(primary), primary } : null;
-  if (needTask && !att.data && !att.error) return html`<${QuietPanel} heading="Checking for updates…" />`;
+  if (needTask && !found && !att.error) return html`<${QuietPanel} heading="Checking for updates…" />`;
   let lead;
   if (primary) lead = html`<${Panel} key=${keyOf(primary)} c=${primary} title=${primary.title} onLeave=${() => setTimeout(() => setTick((n) => n + 1), 0)} />`;
   else if (na.day_off) lead = html`<${QuietPanel} heading="A day off" text=${na.kind === 'weekend' ? null : na.note} />`;
@@ -369,7 +374,7 @@ function OtherActions({ setup }) {
   if (!actions.data) return html`<p role="status">${actions.error
     ? html`Actions unavailable. <button type="button" class="btn" onClick=${actions.reload}>Retry</button>`
     : 'Reading actions…'}</p>`;
-  const { rows, away } = choices(actions.data, setup ? null : att.data);
+  const { rows, away } = choices(actions.data, setup ? null : seen(att));
   return html`<div>
     ${!setup && !att.data && !att.error ? html`<p role="status">Checking for updates…</p>`
       : html`<${AlsoNeedsYou} rows=${rows} more=${actions.data.next_actions.more} away=${away} />`}
