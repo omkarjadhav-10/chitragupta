@@ -1102,7 +1102,8 @@ class Agent:
             self.checkpoint()
             if self.store_failed:  # nothing more until the knowledge base can be saved (save_store)
                 break
-            if ok is False and self.state.get("global_backoff_until"):
+            gb = common.parse_ts(self.state.get("global_backoff_until"))
+            if ok is False and gb and gb > common.now():  # a limit just hit, not one that is long over
                 break
 
     def time_up(self):
@@ -1614,20 +1615,39 @@ class Agent:
         if release.enabled(cfg):  # release tracking: resolve each ticket's release branch first, so the check uses it
             rel_keys = release.candidates(self.store, cfg) | due | self.git_force
             due |= release.refresh(self.store, rx, cfg, rel_keys, phase="resolve") & set(linked)
-        for t in sorted(due):
+        replaced = gittrack.replaced_names(cfg, rx)  # folder names two checkouts share now: old entries, never updated
+        kept = {}
+        for t in storemod.Store.all_ticket_ids() if replaced else []:
+            g = self.store.ticket(t).get("git")
+            names = set((g.get("repos") if isinstance(g, dict) else None) or {})
+            if names & replaced:
+                kept[t] = names & replaced
+                if not names & set(rx) and t in linked:
+                    due.add(t)  # nothing under a current name yet: work it out before the old entry is retired
+        for t in sorted(due | set(kept)):
+            if t not in due:
+                if delivery.retire(self.store, t, kept[t]):
+                    self._touch_today(t)
+                continue
             tk = self.store.ticket(t)
             for name, b in sorted(linked[t]):
                 tk["branches"] = storemod._union(tk.get("branches"), [b])
                 tk["repos"] = storemod._union(tk.get("repos"), [name])
-            if delivery.update_ticket(self.store, t, rx, cfg, force=t in self.git_force):
+            changed = delivery.update_ticket(self.store, t, rx, cfg, force=t in self.git_force)
+            if changed:
                 supersede.close_todos(tk)  # K3: git-action TODOs the new branch/PR data shows done
                 self.store.touch_ticket(t)
-                today = common.workday(common.now(), cfg)
-                if t in (self.store.day(today).get("tickets") or {}):
-                    self.store.touch_day(today)  # the daily file's "Branches & PRs" line
+            if delivery.retire(self.store, t, kept.get(t) or ()) or changed:
+                self._touch_today(t)
         if rel_keys:
             release.refresh(self.store, rx, cfg, rel_keys, phase="evaluate")
         self.git_force = set()
+
+    def _touch_today(self, ticket):
+        """Render today's file again when the ticket is on it: its "Branches & PRs" line changed."""
+        today = common.workday(common.now(), self.cfg)
+        if ticket in (self.store.day(today).get("tickets") or {}):
+            self.store.touch_day(today)
 
     def _branch_event(self, ts, rec):
         day = common.workday(ts, self.cfg)
@@ -1677,14 +1697,22 @@ class Agent:
         # so the day's commits are in before it is consolidated
         self.consolidate(day)
         if dd.get("closed"):
-            self.refresh_briefs(sorted(dd.get("tickets") or {}))
+            self.refresh_briefs(dd.get("tickets") or {})
 
     def refresh_briefs(self, keys):
         """Day close: rewrite the brief of each ticket (plus any left pending by the cap) whose inputs changed since its
         brief (brief.source_hash), within brief.daily_cap and budget.model_daily_usd. Never per tick. What was made and
-        what was skipped, and why, goes to health "briefs"; a ticket skipped for the cap waits for the next day close."""
+        what was skipped, and why, goes to health "briefs"; a ticket skipped for the cap waits for the next day close.
+        Tickets without a brief go first, then the ones left pending, then the day's, the oldest brief first: a busy
+        week with more tickets than the cap still reaches every one."""
         from . import brief
-        todo = list(dict.fromkeys(list(keys) + list(self.state.get("brief_pending") or [])))
+
+        def written(t):
+            known = t in self.store.tickets or os.path.exists(storemod.ticket_path(t))
+            b = self.store.ticket(t).get("brief") if known else None
+            return str(b.get("generated_at") or "") if isinstance(b, dict) else ""
+        todo = list(dict.fromkeys(list(self.state.get("brief_pending") or []) + sorted(keys, key=lambda t: (written(t), t))))
+        todo.sort(key=lambda t: written(t) != "")
         made, skipped = [], {}
         for t in todo:
             if common.is_placeholder(t):
@@ -1698,7 +1726,7 @@ class Agent:
                 made.append(t)
             elif res.get("skipped") not in ("unchanged", None) and not res.get("epic"):
                 skipped[t] = res["skipped"]
-        self.state["brief_pending"] = [t for t in todo if skipped.get(t) == "budget"]
+        self.state["brief_pending"] = [t for t in todo if skipped.get(t) in brief.WAITS]
         self.health["briefs"] = {"at": common.now_iso(), "made": made, "skipped": skipped}
         if made:
             self.extras.append("+%d brief%s" % (len(made), "" if len(made) == 1 else "s"))
@@ -1719,7 +1747,7 @@ class Agent:
                 "apis": slot.get("api_keys", []), "files_changed": slot.get("files_changed", [])[:30],
                 "commits": [c["subject"] for c in dd["commits"] if c.get("ticket") == t],
                 "branches": [{"branch": b["branch"], "parent": b.get("parent"), "status": b.get("status")}
-                             for x in ((tk.get("git") or {}).get("repos") or {}).values() for b in x.get("branches", [])],
+                             for x in delivery.tracked(tk.get("git")).values() for b in x.get("branches", [])],
                 "delivery": (tk.get("git") or {}).get("summary"),
                 "delivery_stage": (delivery.stage(tk.get("git") or {}) or {}).get("text"),
                 "previous_tldr": tk.get("tldr"),

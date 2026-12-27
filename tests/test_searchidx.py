@@ -58,6 +58,66 @@ class IdxBase(V2Base):
         return [r for g in self.ix.search(q, limit=200, **kw)["groups"] for r in g["results"]]
 
 
+class TestBadRecords(IdxBase):
+    """One record that can't be read never takes the index down with it."""
+    BAD = "https://[truncated"  # urlsplit refuses it
+
+    def bad_call(self, name=""):
+        p = os.path.join(self.home, "data", "tickets", "ABC-1005.json")
+        with open(p, encoding="utf-8") as f:
+            tk = json.load(f)
+        tk["api_calls"] = {"c1": {"id": "c1", "method": "GET", "url": self.BAD, "name": name, "purpose": "probe the badge"}}
+        _w(p, tk)
+
+    def test_an_unreadable_url_is_indexed_as_it_is(self):
+        self.bad_call()
+        res = self.ix.update()
+        self.assertEqual(res["failed"], {})
+        for engine in self.engines():
+            hit = self.top("probe badge", engine)
+            self.assertEqual((hit["type"], hit["ref"], hit["title"]), ("request", "ABC-1005/call-c1", "GET " + self.BAD))
+
+    def break_units(self, key="ABC-1005"):
+        from unittest import mock
+        real = self.ix.ticket_units
+        self.broken = True
+
+        def units(k, tk, md=""):
+            if k == key and self.broken:
+                raise ValueError("bad record")
+            return real(k, tk, md)
+        p = mock.patch.object(self.ix, "ticket_units", units)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_bad_source_is_left_out_named_and_tried_again(self):
+        from chitragupta import render
+        self.break_units()
+        src, health = "data/tickets/ABC-1005.json", {"step_errors": {"other": {"error": "x"}}}
+        render.update_search_index(health)
+        self.assertEqual(health["step_errors"]["search"]["error"], "left out %s: ValueError: bad record" % src)
+        self.assertEqual(self.top("gateway sandbox", self.engines()[0])["type"], "integration")  # the rest is there
+        self.assertEqual(self.all_results("flaky cart"), [])
+        self.assertEqual(self.ix.view().kind, "disk")  # and searches read the file, not a copy built each time
+        again = self.ix.update()
+        self.assertEqual((again["changed"], list(again["failed"])), (0, [src]))  # still named, nothing rewritten
+        self.broken = False
+        render.update_search_index(health)  # the same file, readable now (after an update of the plugin)
+        self.assertEqual(health["step_errors"], {"other": {"error": "x"}})
+        self.assertTrue(self.all_results("flaky cart"))
+
+    def test_a_failed_update_shows_in_health(self):
+        from unittest import mock
+        from chitragupta import render
+        health = {}
+        with mock.patch.object(self.ix, "update", side_effect=OSError("disk full")):
+            render.update_search_index(health)
+        self.assertEqual(health["step_errors"]["search"]["error"], "OSError: disk full")
+        self.assertEqual(health["step_errors"]["search"]["label"], "search index")
+        render.update_search_index(health)
+        self.assertEqual(health["step_errors"], {})
+
+
 class TestUnitsAndRanking(IdxBase):
     def test_every_type_is_indexed(self):
         self.ix.update()

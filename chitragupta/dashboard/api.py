@@ -416,9 +416,9 @@ def _git(tk):
     g = tk.get("git")
     if not isinstance(g, dict) or not g:
         return {}
-    from .. import gitview
+    from .. import delivery, gitview
     repos = {}
-    for name, e in sorted((g.get("repos") or {}).items()):
+    for name, e in sorted(delivery.tracked(g).items()):
         if not isinstance(e, dict):
             continue
         x = dict(e)
@@ -438,8 +438,8 @@ def _git(tk):
 
 def _linked_branches(tk):
     """The branches branch tracking linked to the ticket; before it has run, the names seen in sessions."""
-    repos = ((tk.get("git") or {}).get("repos")) or {}
-    names = [b["branch"] for x in repos.values() for b in x.get("branches") or [] if b.get("branch")]
+    from .. import delivery
+    names = [b["branch"] for x in delivery.tracked(tk.get("git")).values() for b in x.get("branches") or [] if b.get("branch")]
     return names or [b for b in tk.get("branches") or [] if b and not b.startswith("refs/")]
 
 
@@ -498,7 +498,7 @@ def ticket(key, *, include_sections=()):
         out["queries"] = [queries[q["id"]] for q in relevance.listed_queries(tk)]
     out["core_ranked"] = {kind: relevance.ranked(tk, kind) for kind in ("queries", "tables", "apis")}
     out["record_counts"] = {kind: len(tk.get(kind) or {}) for kind in ("items", "queries", "tables", "apis", "files")}
-    out["record_counts"]["branches"] = sum(len(x.get("branches") or []) for x in ((tk.get("git") or {}).get("repos") or {}).values())
+    out["record_counts"]["branches"] = sum(len(x.get("branches") or []) for x in delivery.tracked(tk.get("git")).values())
     if out["brief"].get("epic"):  # an Epic's knowledge is its children's: the tabs say so instead of showing it
         from ..render import EPIC_NOTE
         out.update(epic=True, epic_note=EPIC_NOTE, tldr="", problem="", queries=[], files=[], core={"tables": [], "apis": []},
@@ -735,11 +735,12 @@ def _day_git(day, dd, keys):
         if isinstance(a, dict):
             events.append({"time": str(a.get("ts") or "")[11:16], "repo": a.get("repo_name") or "", "kind": "branch",
                            "ticket": a.get("ticket") or "", "text": a.get("text") or ""})
+    from .. import delivery
     alerts = []
     for k in keys:
         tk = read_json_cached(common.hp("data", "tickets", k + ".json")) or {}
         g = tk.get("git") if isinstance(tk.get("git"), dict) else {}
-        for name, e in (g.get("repos") or {}).items():
+        for name, e in delivery.tracked(g).items():
             for p in (e or {}).get("prs") or []:
                 for field, verb in (("created_at", "opened"), ("merged_at", "merged")):
                     ts = str(p.get(field) or "")

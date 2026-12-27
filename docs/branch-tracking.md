@@ -144,6 +144,8 @@ For each branch it also tracks: commits not pushed, own commits / how far its pa
 
 The data comes from the host's CLI, signed in with its own login: `gh` (GitHub), `glab` (GitLab), `az repos` (Azure DevOps, with the `azure-devops` extension). No token is stored. Without a CLI, and when `/cg:setup` (its `setup use-git-host <server>` step) recorded an Azure DevOps or GitHub MCP server, PRs are read through that server: one read-only job per repo per refresh (every due branch in it), with only the read tools setup classified, within the daily MCP budget and keeping the 20:00 calls in reserve; a GitHub server also runs in its own read-only mode. A failed job waits 2 hours before the next try. The ticket page then says *PR info from GitHub (read-only MCP)*. Without either, PRs are read from the PR merge commits on the base branches ("Merged PR 812: …", "Merge pull request #812 from …", "See merge request !812"). That shows merged PRs with their merge commit and the head at merge, but not open, closed or draft PRs, nor reviews. The ticket page then says *PR info from merge commits only*.
 
+With a CLI, one list of the remote's newest PRs (1,000; GitLab: 100) answers for every branch, and all clones of the same remote share it. When a repository has more PRs than that, a branch whose older PRs were never read, or whose open PR is older than the list, is asked for by name: at most 10 branches per remote in a run, the longest waiting first. The first read of a large repository therefore takes several runs; until then the release view says how many branches' older PRs are not read yet.
+
 Recorded per PR: number, title, source → target, state (draft · open · merged · closed), review state, merged time, merge commit and the head at merge.
 
 ### The delivery check
@@ -205,6 +207,8 @@ Each alert is one plain sentence plus the commits it's about:
 - a commit that reached a target only with a changed patch, or whose revert there needs a look by hand
 - a PR open longer than `stale_pr_days`, or approved but not merged
 
+A PR's alert is listed once, though several clones of its repository see it.
+
 ## Refresh and fetch
 
 - **Every tick** (5 minutes), with no network: reflogs, branches, parents, links, PR merge commits, and delivery checks for tickets whose branches moved or that were active in the last 30 days. A linked ticket with a delivery gap, a lost commit, a changed patch or an only-copy alert stays eligible even after that window. A saved gap is checked again after a new fetch even if the branch tips match the previous check. Other unchanged branch and PR evidence reuses the saved result. A ticket with a reverted commit, or one checked by older rules, also stays eligible after that window: it is checked again when a target moves, without causing a fetch.
@@ -216,6 +220,7 @@ Each alert is one plain sentence plus the commits it's about:
 - **PRs:**
   - For active tickets, open PRs are re-read every 60 minutes and before 8 PM.
   - Merged or closed PRs are re-read only when their branch gets new commits.
+  - A read that failed is tried again in the next run. When it keeps failing (signed out, offline), the next tries wait 10, 20, 40 and then 60 minutes, with one more before 8 PM. `/cg:check` doesn't wait.
 - **Now:** `/cg:check [KEY]` fetches and refreshes at once.
 
 The very first tick after installing v0.2.0 computes everything once and can take a few minutes on a large repo.
@@ -322,5 +327,7 @@ When watched folders have the same sanitized name, new branch-cache writes and
 session events use path-specific keys. Use the full checkout path to disambiguate
 manual branch directives. The ordinary unique folder alias still works. Existing
 ambiguous folder caches are preserved; they are not automatically assigned to a
-namesake. A detected remote change archives the former branch and PR snapshot
+namesake. Once every checkout with that name was read under its own key, what a
+ticket kept under the shared name is marked `replaced`: it stays in the ticket
+record, but raises no alerts and is no longer counted or listed. A detected remote change archives the former branch and PR snapshot
 under `data/git-history/` and clears derived branch and PR records.

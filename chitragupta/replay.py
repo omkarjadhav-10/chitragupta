@@ -19,6 +19,7 @@ The .bru files on disk are the source of truth for requests.md / replay.sh, so a
 flows into both. A .bru you edit becomes yours (never overwritten); one you delete is tombstoned
 (never recreated); one you add is adopted as pinned.
 """
+import datetime as _dt
 import hashlib
 import json
 import os
@@ -379,7 +380,8 @@ def pin_inbox(store, t, text, ts, day):
 # --------------------------------------------------------------------------- curation
 
 def prefilter(calls):
-    """Deterministic noise removal before the curator: OPTIONS/HEAD, health checks, exact duplicates."""
+    """Deterministic noise removal before the curator: OPTIONS/HEAD, URLs that can't be parsed (nothing to replay),
+    health checks, exact duplicates."""
     keep, dropped, seen = [], [], {}
     for c in sorted(calls, key=lambda c: c.get("at") or ""):
         if c.get("pinned"):
@@ -387,6 +389,9 @@ def prefilter(calls):
             continue
         if c["method"] in ("OPTIONS", "HEAD"):
             dropped.append({"call_id": c["id"], "reason": "%s request" % c["method"]})
+            continue
+        if not apicalls.url_readable(c["url"]):
+            dropped.append({"call_id": c["id"], "reason": "the URL can't be read"})
             continue
         if HEALTH_RX.search(re.sub(r"\?.*$", "", c["url"])):
             dropped.append({"call_id": c["id"], "reason": "health / docs check"})
@@ -437,6 +442,14 @@ def curation_due(tk, cfg, recent_ticket_ts, force=False):
     return not last or (common.now() - last).total_seconds() >= idle * 60
 
 
+def postpone(rp):
+    """Count a failed curation and set when the next try may start: 15 min, doubling, at most 6 h. -> failures so far."""
+    fails = int(rp.get("curate_fail") or 0) + 1
+    rp["curate_fail"] = fails
+    rp["curate_next"] = (common.now() + _dt.timedelta(minutes=min(15 * 2 ** min(fails - 1, 10), 360))).isoformat(timespec="seconds")
+    return fails
+
+
 def curate(store, t, cfg, caller=None):
     """Run the curator for a ticket. Returns cost. Falls back to a deterministic pick when the call fails."""
     from . import extract
@@ -451,10 +464,7 @@ def curate(store, t, cfg, caller=None):
         try:
             res, cost = (caller or extract.call_claude)("curate", curation_input(store, t, keep, idx), cfg)
         except extract.ExtractError as e:
-            fails = int(rp.get("curate_fail") or 0) + 1
-            rp["curate_fail"] = fails
-            import datetime as _dt
-            rp["curate_next"] = (common.now() + _dt.timedelta(minutes=min(15 * 2 ** (fails - 1), 360))).isoformat(timespec="seconds")
+            fails = postpone(rp)
             common.log("agent", "curation failed for %s: %s" % (t, e))
             res = fallback_curation(keep) if fails >= 3 else None
             if res is None:

@@ -668,9 +668,14 @@ def sig_of(r, key, tk, cfg):
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:16]
 
 
+def tracked(git):
+    """{repository: entry} of tk["git"] without the ones kept under a name no longer written to (see retire)."""
+    return {n: x for n, x in ((git or {}).get("repos") or {}).items() if not (isinstance(x, dict) and x.get("replaced"))}
+
+
 def summarize(git):
     """One line for daily files / Slack: 'Branches 2 · PRs 1 merged, 1 open · Delivery ⚠ 3 commits not in release'."""
-    repos = git.get("repos") or {}
+    repos = tracked(git)
     nb = sum(len([b for b in x["branches"] if b["status"] != "abandoned"]) for x in repos.values())
     states = {}
     for x in repos.values():
@@ -708,7 +713,7 @@ def stage(git):
     """The ticket's delivery stage from its branch and PR data (tk['git']), or None when branch tracking has none.
     {"kind": one of STAGES, "text": "Merged to qa (PR #7, 2026-09-02) · not yet in release/x", "merged": [{pr, target,
     date}], "open": [...], "gaps": [target names], "checked_at"}. Pure: no git, no I/O."""
-    repos = (git or {}).get("repos") or {}
+    repos = tracked(git)
     if not repos:
         return None
     branches = [b for x in repos.values() for b in x.get("branches") or [] if b.get("status") != "abandoned"]
@@ -802,6 +807,42 @@ def unsettled(old):
                            any(c.get("s") == "reverted" for row in rows for c in (row.get("cells") or {}).values()))
 
 
+def _record(repos, sigs):
+    """tk["git"] of these repository entries. A PR's alert is listed once, though every clone of its remote has it."""
+    alerts_all, seen = [], set()
+    for n, x in sorted(repos.items()):
+        urls = {p.get("number"): p.get("url") for p in x.get("prs") or []}
+        for a in x.get("alerts") or []:
+            url = urls.get(a.get("pr")) if a.get("pr") is not None else None
+            if url and (a.get("kind"), url) in seen:
+                continue
+            seen.add((a.get("kind"), url))
+            alerts_all.append(dict(a, repo=n))
+    new = {"repos": repos, "sigs": sigs, "sig": "ok", "alerts": alerts_all, "checked_at": common.now_iso()}
+    new["summary"] = summarize(new)
+    return new
+
+
+def retire(store, key, names):
+    """Stop acting on what a ticket keeps under repository names no longer written to (gittrack.replaced_names): the
+    entry stays for readers that look a repository up by its folder name, marked "replaced" and without alerts; what
+    adds a ticket's repositories up leaves it out (tracked). -> True if changed."""
+    tk = store.ticket(key)
+    g = tk.get("git") if isinstance(tk.get("git"), dict) else {}
+    repos, sigs = dict(g.get("repos") or {}), dict(g.get("sigs") or {})
+    old = [n for n in sorted(names) if n in repos and not repos[n].get("replaced")]
+    if not old:
+        return False
+    for n in old:
+        repos[n] = dict(repos[n], replaced=True, alerts=[])
+        sigs.pop(n, None)  # should the name come back into use, it is worked out again
+    tk["git"] = dict(g, **_record(repos, sigs))
+    if g.get("checked_at"):
+        tk["git"]["checked_at"] = g["checked_at"]  # nothing was checked now
+    store.touch_ticket(key)
+    return True
+
+
 def update_ticket(store, key, rx, cfg, now=None, force=False):
     """Recompute tk['git'] for every repo in `rx` ({name: Repo}) that has branches for the ticket. Returns True if changed."""
     tk = store.ticket(key)
@@ -835,9 +876,6 @@ def update_ticket(store, key, rx, cfg, now=None, force=False):
         changed = True
     if not changed:
         return False
-    alerts_all = [dict(a, repo=n) for n, x in sorted(repos.items()) for a in x.get("alerts") or []]
-    new = {"repos": repos, "sigs": sigs, "sig": "ok", "alerts": alerts_all, "checked_at": common.now_iso()}
-    new["summary"] = summarize(new)
-    tk["git"] = new
+    tk["git"] = _record(repos, sigs)
     store.touch_ticket(key)
     return True

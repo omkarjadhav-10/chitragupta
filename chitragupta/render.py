@@ -236,6 +236,7 @@ def alert_line(t, tk):
 
 
 def git_section(tk):
+    from . import delivery
     g = tk.get("git") or {}
     repos = g.get("repos") or {}
     if not repos:
@@ -245,7 +246,7 @@ def git_section(tk):
     if al:
         L += ["", "**Needs attention**"] + ["- ⚠ %s%s%s" % (a["text"], " — " if a.get("commits") else "",
                                                            ", ".join(code(c) for c in a.get("commits", [])[:8])) for a in al]
-    for name, x in sorted(repos.items()):
+    for name, x in sorted(delivery.tracked(g).items()):
         how = ("strategy %s (%s)" % (x["strategy"], x.get("strategy_how"))) if x.get("strategy") else (x.get("note") or "no strategy")
         L += ["", "#### %s — %s · %s" % (name, how, PR_SOURCE.get(x.get("pr_source"), "PR info unavailable"))]
         if x.get("rows"):
@@ -1600,18 +1601,33 @@ def render_all(store, cfg, health, days=None, tickets=None, everything=False):
     if common.write_text(os.path.join(h, "README.md"), PUBLIC_README):
         changed.append("README.md")
     common.write_text(common.wl("README.md"), render_readme(cfg))
-    update_search_index()
+    update_search_index(health)
     return changed
 
 
-def update_search_index():
+def update_search_index(health=None):
     """Bring the search index (.worklog/cache/search.sqlite) up to date with what was just rendered. Fail-open: the
-    index is a rebuildable cache, so an error is logged and the tick carries on."""
+    index is a rebuildable cache, so an error is logged and the tick carries on. A failed update, or a record that had
+    to be left out, stays in health.step_errors["search"] (Health, /cg:doctor, get_alerts) until an update without one."""
+    errs = health.setdefault("step_errors", {}) if isinstance(health, dict) else {}
+    before = (errs.pop("search", None) or {}).get("error")
+
+    def failed(error):
+        errs["search"] = {"at": common.now_iso(), "label": "search index", "error": error[:200]}
+        return errs["search"]["error"] != before
+
     try:
         from . import searchidx
         res = searchidx.update()
         if res["changed"] or res["removed"]:
             common.log("search", "index updated: %(changed)d changed, %(removed)d removed, %(units)d units, %(ms)d ms" % res)
-    except Exception:  # noqa: BLE001
+        if res["failed"]:
+            src, why = sorted(res["failed"].items())[0]
+            more = len(res["failed"]) - 1
+            if failed("left out %s%s: %s" % (src, " and %d more" % more if more else "", why)):
+                for src, why in sorted(res["failed"].items()):
+                    common.log("search", "left out %s: %s" % (src, why))
+    except Exception as e:  # noqa: BLE001
         import traceback
+        failed("%s: %s" % (e.__class__.__name__, e))
         common.log("search", "index update failed: " + traceback.format_exc())

@@ -344,7 +344,8 @@ def cmd_ticket(a):
         if sk == "unchanged":
             out("Brief unchanged: nothing new since it was written.")
         elif sk and not res.get("epic"):
-            out("No new brief: %s." % ("today's brief cap or model budget is used up" if sk == "budget" else sk))
+            out("No new brief: %s." % (
+                {"budget": "today's model budget is used up", "daily cap": "today's brief cap is used up"}.get(sk, sk)))
         if res.get("view"):
             out("\n".join(brief.text_lines(res["view"])))
         return 0
@@ -384,7 +385,7 @@ SYM = {"in": "✓", "same": "✓", "squash": "✓", "open": "⏳", "missing": "�
 
 def branches_report(key, tk):
     """Compact chat view of tk['git']: strategy, branches, PRs, delivery per target, alerts."""
-    from . import release, render
+    from . import delivery, release, render
     g = tk.get("git") or {}
     plan = release.brief_lines(tk, key)
     if not g.get("repos"):
@@ -393,7 +394,7 @@ def branches_report(key, tk):
     L = ["# %s — branches & PRs" % key, g.get("summary", ""), ""]
     if plan:
         L += plan + [""]
-    for name, x in sorted(g["repos"].items()):
+    for name, x in sorted(delivery.tracked(g).items()):
         how = ("%s (%s)" % (x["strategy"], x.get("strategy_how"))) if x.get("strategy") else (x.get("note") or "no strategy")
         L.append("## %s · strategy %s · %s" % (name, how, render.PR_SOURCE.get(x.get("pr_source"), "PR info unavailable")))
         for b in x.get("branches") or []:

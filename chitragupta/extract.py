@@ -346,6 +346,17 @@ def model_for(kind, cfg):
 EXTRACT_KINDS = ("extract", "extract_delta")
 
 
+# "You've hit your 5-hour limit", "… individual spend limit", usage_limit_reached, "Claude AI usage limit reached|…",
+# rate limits, 429 and 529. Not every "limit" or number: a failed run also lists its own turn limits and token counts.
+_LIMIT_RX = re.compile(r"(?:usage|rate)[ _-]limit|limit[ _]reached|\b(?:hit|reached) your\b.{0,60}\blimit\b|quota|"
+                       r"overloaded|too many requests|(?:error|status|code|http)\W{0,4}(?:429|529)\b", re.I)
+
+
+def limit_error(text):
+    """Does a failed call's output say Claude refused it for a usage or rate limit (so other calls would fail too)?"""
+    return bool(_LIMIT_RX.search(text or ""))
+
+
 def call_claude(kind, stdin_text, cfg, timeout=None):
     """kind: 'extract' | 'extract_delta' | 'consolidate' | 'curate' | …. Returns (structured_output, cost_usd).
     Every call that ran is noted in the model-spend ledger (modelbudget), tokens and cost, whether it succeeded or not.
@@ -385,8 +396,7 @@ def call_claude(kind, stdin_text, cfg, timeout=None):
             data = json.loads(so)
         except ValueError:
             data = None
-    blob = (so + " " + se).lower()
-    limit = any(s in blob for s in ("usage limit", "rate limit", "rate_limit", "limit reached", "quota", "overloaded", "429"))
+    limit = limit_error(so + " " + se)
     if rc != 0 or not isinstance(data, dict):
         raise ExtractError("claude rc=%s: %s" % (rc, (se or so).strip()[:400]), limit=limit)
     cost = float(data.get("total_cost_usd") or 0)
