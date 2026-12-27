@@ -573,7 +573,20 @@ def _card_view(card, privacy, step=None, facts=None):
     f = facts or {}
     out.update(stage_label=nextaction.stage_label(card["stage"], f.get("handoff"), (f.get("closed") or {}).get("as")))
     if step:
-        out.update(action=step["label"], next=step)
+        out.update(action=step["label"], next=_step_listed(step, card["workflow"]))
+    return out
+
+
+def _step_listed(step, workflow):
+    """A card's step without what it repeats, because one answer holds as many cards as fit in its limit: `opens` only where it
+    differs from the label, `gesture` only for a press that does more than open, the address only for a place outside the task."""
+    out = {k: step[k] for k in ("id", "label", "text", "view", "section")}
+    if step["opens"] != step["label"]:
+        out["opens"] = step["opens"]
+    if step["gesture"] != "open":
+        out["gesture"] = step["gesture"]
+    if step["workflow"] != workflow or not step["view"]:
+        out.update(workflow=step["workflow"], href=step["href"])
     return out
 
 

@@ -872,7 +872,8 @@ class Lists(States):
                 with mock.patch.object(workflowstore, "_checkpoint", side_effect=AssertionError("a list opened a checkpoint")):
                     c = self.card(wid)
                 self.assertEqual((c["next"]["id"], c["action"]), (action, label))
-                self.assertEqual({k: c["next"][k] for k in ("view", "section", "workflow")}, {k: n["place"][k] for k in ("view", "section", "workflow")})
+                there = dict({"workflow": wid}, **c["next"])  # it names a task only where the step is done on another one
+                self.assertEqual({k: there[k] for k in ("view", "section", "workflow")}, {k: n["place"][k] for k in ("view", "section", "workflow")})
                 # A list keeps no plan wording and works out no closure: there its reason is the shorter one.
                 if action == "review_next_step" or name == "pull_request_open":
                     self.assertTrue(c["next"]["text"])
@@ -883,6 +884,16 @@ class Lists(States):
             self.tearDown()
             self.doCleanups()
             self.setUp()
+
+    def test_a_card_stays_small(self):
+        """One answer holds as many cards as fit in 64 KiB (A09): the step repeats nothing the card already has."""
+        self.with_facts()
+        wid = self.s_plan_with_a_gap()["workflow"]
+        card = self.card(wid)
+        self.assertEqual(sorted(card["next"]), ["id", "label", "section", "text", "view"])
+        self.assertNotIn(wid, json.dumps(card["next"]))
+        self.assertLess(len(json.dumps(card["next"])) - len(card["next"]["text"]), 120)
+        self.assertLess(len(json.dumps(card)), 1310, "50 of them fit")
 
     def test_what_only_the_full_record_shows_is_the_step_of_the_stage(self):
         """Proof is judged against what is recorded now, which a list doesn't read: it names the stage's own step there."""
