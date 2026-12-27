@@ -407,7 +407,7 @@ function NewTask({ ticket, act, busy, revoke, gen, another, used, onReady, confi
       ${prop.proposals.map((x, i) => html`<option key=${i} value=${i}>${x.instance || 'Configured account'}</option>`)}</select></${Field}>` : null}
     ${!p.available ? html`<p><${Status} kind="warn">${p.reason}</${Status}></p>` : null}
     ${p.state ? html`<p><${Status} kind="warn">${p.state}</${Status}></p>` : null}
-    ${p.truncated ? html`<p><${Status} kind="warn">The cached description is cut at 3,000 characters: criteria beyond it are missing.</${Status}></p>` : null}
+    ${p.truncated ? html`<p><${Status} kind="warn">Cut</${Status}> The cached description is cut at 3,000 characters: criteria beyond it are missing.</p>` : null}
     ${rows.length ? html`<fieldset class="cmp-crit"><legend>Proposed criteria (confirm the ones that are requirements)</legend>
       ${rows.map((r) => html`<label key=${r.id} class="cmp-check"><input type="checkbox" checked=${keep[r.id] !== false} onChange=${(e) => put({ keep: Object.assign({}, keep, { [r.id]: e.currentTarget.checked }) })} />
         <span><strong>${r.id}</strong> ${r.text} <span class="muted small">(${r.source})</span></span></label>`)}</fieldset>` : html`<p>Coverage unavailable: no confirmed criteria in the cached card.</p>`}
@@ -958,6 +958,7 @@ export async function copyHandoff({ read, write, gone, held = null, now = () => 
 /** Only a session the server found to match is offered. A row without an answer is not a match: the server still decides
  *  when you press the button, and refuses with its reason. */
 export const associable = (s) => s.result === 'matched' || s.result === undefined;
+const ABOUT_HANDOFF = ['record_outcome', 'check_attempt', 'associate_session', 'review_handoff'];  // steps whose reason is why there is no copy now
 let freshRead = 0;  // a read of its own: never the answer of a poll that was already on its way
 /** Where the last handoff stands and every action that is allowed now, in the words the server gave. */
 function AttemptNote({ a, goTab }) {
@@ -1032,7 +1033,7 @@ function HandoffTab({ d, ho, act, busy, say, revoke, gen, dr, form, setForm, dbK
       <p class="small muted">${ho.note}</p>
       ${current(shown) ? html`<details class="more" open><summary>Copied text</summary><pre class="cmp-pre" tabindex="0" aria-label="Approved handoff packet">${shown.text}</pre></details>`
         : current(held) ? html`<details class="more"><summary>Ready to copy, not copied yet</summary><pre class="cmp-pre" tabindex="0" aria-label="Handoff ready to copy">${held.got.text}</pre></details>` : null}
-    </section>` : html`<section class="sec" data-section="copy"><h3>No current approved handoff</h3><p class="small">${cap(ho.reason)}</p>
+    </section>` : html`<section class="sec" data-section="copy"><h3>No current approved handoff</h3><p class="small">${ABOUT_HANDOFF.includes(d.next_action.id) ? d.next_action.text : cap(ho.reason)}</p>
       ${ho.recovery ? html`<div class="btnline"><button type="button" class=${'btn' + (embedded ? '' : ' primary')} data-focus onClick=${() => goTab(ho.recovery.view, ho.recovery.section)}>${ho.recovery.label}</button></div>
         <p class="small muted">Your plan and every earlier approval are kept. ${NOTHING_RUNS}</p>` : null}</section>`}
     ${ho.attempt ? html`<section class="sec" aria-labelledby="cmp-out-h" data-section="outcome"><h3 id="cmp-out-h">Record handoff outcome</h3>
@@ -1041,7 +1042,7 @@ function HandoffTab({ d, ho, act, busy, say, revoke, gen, dr, form, setForm, dbK
         <button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('record_dispatch', { attempt: ho.attempt, outcome: 'rejected' })}>Not submitted</button>
         <button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('record_dispatch', { attempt: ho.attempt, outcome: 'unknown' })}>Not sure</button>
         <button type="button" class="btn quiet" disabled=${busy} onClick=${() => act('record_dispatch', { attempt: ho.attempt, outcome: 'cancelled' })}>Cancel handoff</button></div>
-      ${unsettled ? html`<p><${Status} kind="warn">Execution status unknown: associate its captured session or mark it not submitted. Nothing is resent.</${Status}></p>` : null}
+      ${unsettled ? html`<p class="small"><${Status} kind="warn">Outcome unknown</${Status}> Associate its captured session, or mark it not submitted. Nothing is resent.</p>` : null}
     </section>` : null}
     ${['approved', 'execution_ready'].includes(d.stage) ? html`<section class="sec" aria-labelledby="cmp-as-s" data-section="sessions"><h3 id="cmp-as-s">Associate captured session</h3>
       <p class="small">After you submit the copy and its activity is captured, link that session. This does not start or complete work.</p>
@@ -1264,9 +1265,9 @@ function Closing({ d, c, act, busy, goTab, forms, setForms }) {
   return html`<section class="sec" aria-labelledby="cmp-cl-h" data-section="closure"><h3 id="cmp-cl-h" tabindex="-1" data-focus=${how ? null : ''}>${done ? done.label : c.label || 'Nothing can be claimed now'}</h3>
     ${c.state !== 'known' ? html`<p><${Status} kind="warn">Can’t be completed now</${Status}> ${c.reason}</p>` : null}
     ${done ? html`<p class="small">Closed ${fmtTs(done.at)}. Your decision: ${done.decision || 'not recorded'}</p>${done.rationale ? html`<p class="small">Why the rest stayed open: ${done.rationale}</p>` : null}
-      ${[[true, 'bad', 'A later result contradicts the proof'], [false, 'info', 'Something came in since. It does not contradict the proof']].map(([speaks, kind, words]) => {
+      ${[[true, 'bad', 'Contradicted', 'A later result contradicts the proof'], [false, 'info', 'News', 'Something came in since. It does not contradict the proof']].map(([speaks, kind, word, words]) => {
         const rows = done.contradicted.filter((x) => !!x.contradicts === speaks);
-        return rows.length ? html`<div key=${words}><p><${Status} kind=${kind}>${words}</${Status}></p><ul class="small">${rows.map((x, i) => html`<li key=${i}>${x.text}</li>`)}</ul></div>` : null; })}
+        return rows.length ? html`<div key=${word}><p><${Status} kind=${kind}>${word}</${Status}> ${words}.</p><ul class="small">${rows.map((x, i) => html`<li key=${i}>${x.text}</li>`)}</ul></div>` : null; })}
       <${CutNote} n=${cut.contradicted} what="result that came in since" many="results that came in since" />
       <button type="button" class=${'btn' + (done.contradicted.length ? '' : ' quiet')} onClick=${() => goTab('resume', 'actions')}>${done.reopen ? 'Look at reopening it' : 'Go to Reopen'}</button>` : null}
     ${!done && c.scope ? html`<p class="small">${c.scope.label}${c.scope.gaps.length ? ': ' + c.scope.gaps.join(' ') : ''}</p><${CutNote} n=${cut.gaps} what="gap in the requirements" many="gaps in the requirements" />` : null}
