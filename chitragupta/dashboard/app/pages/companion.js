@@ -1876,7 +1876,7 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
     ${otherTicket ? html`<p class="small" role="status"><${Status} kind="warn">That task belongs to ${d.ticket}</${Status}> <a href=${'#/tickets/' + encodeURIComponent(d.ticket) + '?tab=plan&w=' + encodeURIComponent(on)}>Open it on ${d.ticket}</a></p>` : null}
     ${!updates && d && !otherTicket ? html`${embedded ? html`<${StageGuide} d=${d} rev=${rev} goTab=${goTab} />` : null}
       <section class="sec cmp-task" aria-labelledby="cmp-task-h">
-      <div class="sec-head"><h2 id="cmp-task-h">${embedded ? 'Task views' : taskTitle}</h2><p class="sub">${d.repository} · ${d.stage_label} · ${d.situation_label}${d.archived ? ' · archived' : ''}</p></div>
+      <div class="sec-head"><h2 id="cmp-task-h">${embedded ? 'Task views' : taskTitle}</h2><p class="sub">${d.repository} · ${d.stage_label}${d.situation_label === d.stage_label ? '' : ' · ' + d.situation_label}${d.archived ? ' · archived' : ''}</p></div>
       ${d.privacy ? html`<p class="small muted" data-privacy>Privacy mode: words that you, Jira or a tool wrote are hidden here. A plan's full text opens under Plan. Set companion.privacy to false in config.json to see everything.</p>` : null}
       <${Tabs} tabs=${TABS} active=${tab} onChange=${(id) => goTab(id)} label="Task views" idBase="cmp" />
       <${TabPanel} idBase="cmp" active=${tab}>

@@ -196,7 +196,7 @@ function look(inside) {
   return { text: tidy(words(root)), title: String(document.title || ''), hash, focus: focusOf(), clipboard: clip.slice(),
     status: tidy(body.querySelectorAll('[role="status"]').filter((x) => !shut(x) && !x.matches('.skeleton')).map((x) => x.textContent).join(' ')),
     controls: root.querySelectorAll('a[href], button, input, select, textarea, summary').filter((x) => !shut(x)).map((el) => ({ tag: el.localName, name: nameOf(el), id: el.id,
-      href: el.getAttribute('href'), off: el.hasAttribute('disabled'), primary: el.matches('.primary'), checked: !!el.checked, value: String(el.value == null ? '' : el.value) })) };
+      href: el.getAttribute('href'), off: el.hasAttribute('disabled'), open: el.localName === 'summary' && !!el.parentNode.open, primary: el.matches('.primary'), checked: !!el.checked, value: String(el.value == null ? '' : el.value) })) };
 }
 
 // ---- the pages
@@ -1999,7 +1999,7 @@ class Bounded(PageBase, States):
     def open_all(self):
         for name in ("Left out on purpose", "Record a result (your own check or a captured run)"):
             for c in self.look()["controls"]:
-                if c["tag"] == "summary" and c["name"].startswith(name):
+                if c["tag"] == "summary" and not c["open"] and c["name"].startswith(name):
                     self.click(c["name"])
 
     def test_each_cut_list_is_counted_on_each_surface(self):
