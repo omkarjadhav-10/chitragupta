@@ -491,6 +491,7 @@ export function planOf(draft) {
   const steps = draft.steps || [{ id: 'implementation', text: draft.fields.approach || 'Implement the plan', criteria: ids },
     { id: 'verification', text: draft.fields.verification || 'Verify the criteria', kind: 'verification', depends_on: ['implementation'], criteria: ids }];
   const kept = Object.assign({}, draft.kept || {});
+  if (draft.assumed != null) kept.assumptions = draft.assumed.split('\n').map((x) => x.trim()).filter(Boolean);
   if (kept.part && kept.part.needs) {  // a removed step needs nothing any more
     const here = steps.map((s) => s.id);
     kept.part = Object.assign({}, kept.part, { needs: Object.fromEntries(Object.entries(kept.part.needs).filter((x) => here.includes(x[0]))) });
@@ -618,7 +619,9 @@ function PlanTab({ d, jobs, rev, act, busy, draft, setDraft, revoke, gen, say, g
         <textarea id=${'cmp-ed-' + k} rows=${k === 'text' ? 8 : 3} value=${(draft.fields || {})[k] || ''} onInput=${(e) => field(k, e.currentTarget.value)} /></${Field}>`)}
       ${draft.steps ? html`<${StepEditor} draft=${draft} refused=${refused} change=${(steps) => setDraft(Object.assign({}, draft, { dirty: true, steps }))} />`
         : refused ? html`<p class="small" role="alert"><${Status} kind="warn">Not saved</${Status}> ${refused} Your text is kept.</p>` : null}
-      ${((draft.kept || {}).assumptions || []).length ? html`<p class="small muted">Assumptions kept from this version: ${draft.kept.assumptions.join('; ')}</p>` : null}
+      ${draft.kept && draft.kept.assumptions ? html`<${Field} id="cmp-ed-assumptions" label="Assumptions, one per line">
+        <textarea id="cmp-ed-assumptions" rows="2" value=${draft.assumed != null ? draft.assumed : draft.kept.assumptions.join('\n')}
+          onInput=${(e) => setDraft(Object.assign({}, draft, { dirty: true, assumed: e.currentTarget.value }))} /></${Field}>` : null}
       <div class="btnline"><button type="button" class="btn primary" disabled=${busy} onClick=${save}>Save new plan version</button>
         <button type="button" class="btn quiet" onClick=${() => setDraft(Object.assign({}, draft, { open: false }))}>Hide editor (keeps your draft)</button>
         ${draft.dirty ? html`<span class="muted small">Not saved yet</span>` : null}</div></section>` : null}

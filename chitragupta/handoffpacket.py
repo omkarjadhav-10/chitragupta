@@ -23,6 +23,11 @@ TITLES = {"approach": "Approach", "components": "Components and files", "databas
           "testing": "Testing", "verification": "Verification"}
 SPLIT = ("Save a plan version with fewer steps or shorter text for this session and keep the rest for a continuation, "
          "then approve that version.")
+PLAN, REQUIREMENTS = "plan", "requirements"  # where a text is changed
+REPAIR = {
+    PLAN: "Save a new version %s it, then review and approve that version.",
+    REQUIREMENTS: "Save the requirements %s it (Plan, Revise requirements), then save a plan version for them and approve that one.",
+}
 _EOL = re.compile("\r\n|[\n\r\x0b\x0c\x1c-\x1e\x85  ]")
 _INLINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@#/+=-]{0,199}")
 _PRIVATE = re.compile(r"""(?<![\w.])(?:
@@ -84,13 +89,13 @@ class _Text:
             self.private[what] = self.private.get(what, 0) + n
         return value
 
-    def exact(self, value, what):
+    def exact(self, value, what, where=PLAN):
+        """Essential text as it was saved. `where`: what has to be changed when it can't be handed over."""
         if not isinstance(value, str) or not value.strip():
-            raise Refusal("missing_content", "%s is empty in the saved plan. Save a new version with it, then review "
-                                             "and approve that version." % what)
+            raise Refusal("missing_content", "%s is empty in the saved %s. %s" % (what, where, REPAIR[where] % "with"))
         if redact(value) != value:
-            raise Refusal("sensitive_content", "%s contains something that looks like a secret or personal data. Save "
-                                               "a new version without it, then review and approve that version." % what)
+            raise Refusal("sensitive_content", "%s contains something that looks like a secret or personal data: \"%s\". %s"
+                          % (what, self._paths(masked_line(value), what), REPAIR[where] % "without"))
         return self._paths(value, what)
 
     def optional(self, value, what):
@@ -102,6 +107,22 @@ class _Text:
         """A short value on its own line; anything unusual is quoted as data."""
         s = self.optional(value, what)
         return s if _INLINE.fullmatch(s) else quote(s)
+
+
+def masked_line(value, limit=120):
+    """The first line redaction changes, as it leaves it: it shows where to look and never holds the value. A long
+    line is cut around the masked place."""
+    was, now = _EOL.split(value), _EOL.split(redact(value))
+    known = set(was)
+    line = next((b for a, b in zip(was, now) if a != b), None) if len(was) == len(now) else \
+        next((b for b in now if b not in known), None)
+    if line is None:
+        return "…"
+    before = next((a for a, b in zip(was, now) if b == line and a != b), "") if len(was) == len(now) else ""
+    at = next((i for i, (a, b) in enumerate(zip(before, line)) if a != b), 0)
+    start = max(0, at - limit // 2) if len(line) > limit else 0
+    cut = ("…" if start else "") + line[start:start + limit] + ("…" if start + limit < len(line) else "")
+    return " ".join(cut.split())
 
 
 def quote(text):
@@ -208,9 +229,9 @@ def _result(rec, version, baseline, t):
            "Requirement baseline: %s (%s)" % (baseline["id"], baseline["completeness"]), "Acceptance criteria:"]
     for c in baseline["criteria"]:
         out += ["- %s%s" % (c["id"], " (excluded by the developer; not part of this work)" if c["excluded"] else ""),
-                quote(t.exact(c["text"], "Criterion " + c["id"]))]
+                quote(t.exact(c["text"], "Criterion " + c["id"], REQUIREMENTS))]
         if c["excluded"] and str(c.get("rationale") or "").strip():
-            out += ["  Why it is excluded:", quote(t.exact(c["rationale"], "Criterion " + c["id"]))]
+            out += ["  Why it is excluded:", quote(t.exact(c["rationale"], "The reason for excluding criterion " + c["id"], REQUIREMENTS))]
     if not baseline["criteria"]:
         out.append("None recorded.")
     out += _section(version, "approach", t)
@@ -323,8 +344,11 @@ def _checks(version, baseline, report, t):
 
 def _open(rec, version, baseline, report, t):
     out = ["", "5. ASSUMPTIONS, RISKS AND OPEN QUESTIONS", "Assumptions approved with this plan:"]
-    assumed = [a for a in list(version.get("assumptions") or []) + list(baseline.get("assumptions") or []) if str(a).strip()]
-    out += [quote(t.exact(a, "An assumption")) for a in dict.fromkeys(assumed)] or ["None recorded."]
+    assumed = {a: PLAN for a in version.get("assumptions") or [] if str(a).strip()}
+    for a in baseline.get("assumptions") or []:
+        if str(a).strip():
+            assumed.setdefault(a, REQUIREMENTS)
+    out += [quote(t.exact(a, "An assumption of the " + where, where)) for a, where in assumed.items()] or ["None recorded."]
     derived = [a.get("text") for a in _rows(report.get("assumptions")) if a.get("source") == "derived" and a.get("text")]
     if derived:
         out += ["Derived from the plan's own mapping or dependencies, not stated for the step:"]

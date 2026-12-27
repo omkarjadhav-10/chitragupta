@@ -187,6 +187,15 @@ class Complete(HandoffBase):
         self.assertIn("2 private local paths replaced by [private path]: The plan text", text)
         self.assertNotIn(self.repo, json.dumps(self.read(workflow=rec["id"])))
 
+    def test_a_masked_line_shows_the_place_and_never_the_value(self):
+        for value, shown in (("Open\n  Filter where   city = 'Springfield' and open\nEnd", "Filter where city = 'xxxxxxxxxxx' and open"),
+                             ("Send email: jane@acme.test now", "Send email: xxxx@xxxx.xxxx now")):
+            self.assertEqual(handoffpacket.masked_line(value), shown)
+        long = "a " * 200 + "city = 'Springfield' " + "b " * 200
+        line = handoffpacket.masked_line(long)
+        self.assertIn("city = 'xxxxxxxxxxx'", line)
+        self.assertLessEqual(len(line), 122)
+
     def test_a_secret_in_an_older_version_stops_the_handoff(self):
         rec = self.plan()
         secret = "%s=%s" % ("password", "hunter2hunter2")
@@ -559,7 +568,10 @@ async function dashboard(job) {
 /** The plan editor's own functions: what it would save after these edits. */
 async function edited(job) {
   const draft = web.draftOf(job.data), all = job.data.baseline.criteria.map((c) => c.id);
-  for (const [how, ...args] of job.edits) draft.steps = web.editSteps[how](draft.steps, ...args, all);
+  for (const [how, ...args] of job.edits) {
+    if (how === 'assumptions') draft.assumed = args[0];
+    else draft.steps = web.editSteps[how](draft.steps, ...args, all);
+  }
   return { state: 'edited', plan: web.planOf(draft) };
 }
 async function native(job) {
@@ -902,6 +914,64 @@ class Clients(HandoffBase):
         rec = execution.approve_continuation(rec["id"], rec["revision"], companion.resume(rec["id"])["id"], True, "s1",
                                              plan_id=rec["child_plan"])
         self.assertIn("| Add the filter", companion.packet(rec["id"]))
+
+    def sensitive(self, step_text="Implement behavior", criterion="Expected behavior 1", assumption="Fine"):
+        """A task saved before redaction knew these words: today's save would refuse them."""
+        rec = self.plan(n=1, assumptions=["Fine"])
+
+        def older(r):
+            base = r["baselines"].pop(r["baseline"])
+            base["criteria"][0]["text"] = criterion
+            base["id"] = "b_" + model.digest({k: v for k, v in base.items() if k != "id"})
+            plan = r["plans"].pop(r["selected_plan"])
+            plan["steps"][0]["text"] = step_text
+            plan.update(baseline=base["id"], assumptions=[assumption])
+            plan["id"] = "p_" + model.digest({k: v for k, v in plan.items() if k != "id"})
+            r.update(baselines={base["id"]: base}, baseline=base["id"], plans={plan["id"]: plan}, selected_plan=plan["id"],
+                     plan_order=[plan["id"]])
+        return self.store(rec, older)
+
+    def refusal(self, rec):
+        with self.assertRaises(handoffpacket.Refusal) as seen:
+            self.approve(rec)
+        self.assertEqual(seen.exception.code, "sensitive_content")
+        shown = [c for c in self.read("review", workflow=rec["id"])["choices"] if c["action"] == "Execute Plan"][0]["reason"]
+        self.assertEqual(shown, str(seen.exception), "Review says the same before anyone clicks")
+        for value in ("Springfield", "jane"):
+            self.assertNotIn(value, shown)
+        return shown
+
+    def test_ordinary_words_that_redaction_masks_can_be_found_and_repaired(self):
+        rec = self.sensitive(step_text="Filter the list where city = 'Springfield' first")
+        self.assertEqual(self.refusal(rec), "Step one contains something that looks like a secret or personal data: \"Filter the list where "
+                                            "city = 'xxxxxxxxxxx' first\". Save a new version without it, then review and approve that version.")
+        code, out = self.edit(rec, ["text", "one", "Filter the list by the chosen city"])
+        self.assertEqual(code, 200, out)
+        rec = self.approve(companion.get(rec["id"]))
+        self.assertIn("| Filter the list by the chosen city", companion.packet(rec["id"]))
+        self.assertEqual((rec["jobs"], companion_api.read("jobs", rec["id"])["total"]), ({}, 0), "no model call")
+        self.again()
+        rec = self.sensitive(assumption="Reports go to email: jane@acme.test")
+        self.assertIn("An assumption of the plan contains", self.refusal(rec))
+        code, out = self.edit(rec, ["assumptions", "Reports go to the team\n\nOne warehouse"])
+        self.assertEqual(code, 200, out)
+        rec = self.approve(companion.get(rec["id"]))
+        self.assertIn("| Reports go to the team\n| One warehouse", companion.packet(rec["id"]))
+
+    def test_a_criterion_is_repaired_in_the_requirements(self):
+        rec = self.sensitive(criterion="Orders with city = 'Springfield' are listed")
+        said = self.refusal(rec)
+        self.assertIn("Criterion ac1 contains something that looks like a secret or personal data: \"Orders with city = 'xxxxxxxxxxx' are "
+                      "listed\". Save the requirements without it (Plan, Revise requirements), then save a plan version for them", said)
+        code, out = companion_api.mutate({"action": "requirements", "workflow": rec["id"], "revision": rec["revision"], "completeness": "partial",
+                                          "criteria": [{"id": "ac1", "text": "Orders of the chosen city are listed"}],
+                                          "rationale": "Say it without a value"})
+        self.assertEqual(code, 200, out)
+        code, out = self.edit(companion.get(rec["id"]))
+        self.assertEqual(code, 200, out)
+        rec = self.approve(companion.get(rec["id"]))
+        self.assertIn("| Orders of the chosen city are listed", companion.packet(rec["id"]))
+        self.assertEqual((rec["jobs"], companion_api.read("jobs", rec["id"])["total"]), ({}, 0), "no model call")
 
     def test_the_editor_links_supports_and_removes_steps(self):
         rec = self.plan(steps=[step("a", "First"), step("b", "Second"), step("c", "Third", ["ac1"], ["a", "b"])])

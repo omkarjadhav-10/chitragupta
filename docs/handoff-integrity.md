@@ -33,8 +33,8 @@ Nothing is shortened silently. The answer has a `code` and a sentence that says 
 | --- | --- | --- |
 | `plan_blocked` | The plan check found an error, such as a step without text | Edit the steps, save, review |
 | `review_required` | The plan check can't judge this version, failed or is missing | Review the plan; saving a version runs the check again |
-| `missing_content` | A section, criterion, step or the saved progress of a continuation is empty | Save a version with it |
-| `sensitive_content` | Something looks like a secret or personal data | Save a version without it |
+| `missing_content` | A section, criterion, step or the saved progress of a continuation is empty | Fill it in where the message says |
+| `sensitive_content` | Something looks like a secret or personal data. It can be ordinary wording, such as a value after `city =` | Change it where the message says |
 | `too_large` | More than 1,000,000 bytes | Save a version with fewer steps for this session |
 | `legacy_approval` | Approved by a version of Chitragupta that did not bind the text | Review and approve once more |
 | `expired` | More than five minutes since the approval | Review and approve again |
@@ -45,6 +45,11 @@ Nothing is shortened silently. The answer has a `code` and a sentence that says 
 **After an update.** An approval saved by an earlier version is kept, unchanged and readable, but it can't be copied. Review the
 plan and approve it once more. The same applies to a plan whose check fails today: work in progress stays as it is, and
 the next approval or continuation asks for a corrected version.
+
+**Finding a refused text.** The message names the step, criterion or section and shows its line with the value masked, never the value. A
+step, a section, the plan text or a plan assumption is changed in the plan editor. A criterion or an assumption of the
+requirements is changed under **Revise requirements**, and the plan then needs a version for the new requirements. Neither needs a
+model call. New texts of this kind are already refused when you save them, so this concerns records of an earlier version.
 
 `recovery` in the same answer names the way back: `review_plan`, `review_continuation` or `record_outcome`, with its label, task
 view and section. While a handoff can't be copied, the task's next action is **Review handoff** or **Record handoff outcome**,
