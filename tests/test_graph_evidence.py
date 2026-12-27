@@ -1009,8 +1009,8 @@ class Verification(fx.Workflows):
         runs = gb.test_nodes(tk, ident, TICKET)
         graph = {"nodes": graph["nodes"] + runs["nodes"], "edges": graph["edges"] + runs["edges"]}
         self.mapped = gb.mapping_edges(wf, self.index, graph)
-        out = gb.verification_rows(wf, self.index, self.mapped["edges"], refs=refs)
-        self.assertEqual(out, gb.verification_rows(wf, self.index, self.mapped["edges"], refs=refs))
+        out = gb.verification_rows(wf, self.index, self.mapped["edges"], refs=refs, tk=tk)
+        self.assertEqual(out, gb.verification_rows(wf, self.index, self.mapped["edges"], refs=refs, tk=tk))
         return out
 
     def by_text(self, out):
@@ -1060,6 +1060,23 @@ class Verification(fx.Workflows):
         rec = self.map(rec, evidence="test:t2", criteria=["ac1"], coverage="complete")
         row = self.by_text(self.build(rec))[FILTER]
         self.assertEqual((row["state"], row["ledger"]), ("Failed", "Missing"))
+
+    def test_a_linked_run_that_no_longer_holds_verifies_nothing(self):
+        """The graph never shows more than the ledger, also when the run was taken back or its command failed later."""
+        rec = self.observe(self.started_with([FILTER, EXPORT]))
+        self.captured_test(rec, "t1")
+        rec = self.map(rec, evidence="test:t1", criteria=["ac1"], coverage="complete")
+        self.assertEqual(self.by_text(self.build(rec))[FILTER]["state"], "Verified within recorded scope")
+        for status, state in (("unknown", "Unverified"), ("failed", "Failed")):
+            self.captured_test(rec, "t1", status=status)
+            out = self.build(rec)
+            self.assertEqual(self.by_text(out)[FILTER]["state"], state)
+            self.assertEqual(self.supported(out)[0]["attrs"]["reason"], "the run it came from is now recorded as " + status)
+        self.captured_test(rec, "t1")
+        self.captured_test(rec, "t2", status="failed", at="2027-01-01T08:00:00+00:00")   # the same command, not linked
+        out = self.build(rec)
+        self.assertEqual((self.by_text(out)[FILTER]["state"], self.supported(out)[0]["attrs"]["reason"]),
+                         ("Failed", "the same command failed in a later run"))
 
     def test_a_passing_unmapped_run_is_unverified(self):
         rec = self.observe(self.started_with([FILTER, EXPORT]))

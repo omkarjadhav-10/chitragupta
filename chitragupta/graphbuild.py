@@ -1210,10 +1210,10 @@ def _later(a, b):
     return bool(a and b and a > b)
 
 
-def verification_rows(workflow, requirement_index, edges=(), ctx=None, refs=()):
+def verification_rows(workflow, requirement_index, edges=(), ctx=None, refs=(), tk=None):
     """Verification per requirement for one workflow, from the ledger and nothing else.
 
-    `workflowmodel.verification(baseline, evidence, context)` is called unchanged. Its row for a criterion speaks
+    `companionevidence.judged(workflow, sources, context)` is called unchanged. Its row for a criterion speaks
     for the revision that criterion's baseline confirmed: the graph shows that result there, and for the
     requirement's current revision applies `graphmodel.verification`, which is `Unverified` whenever Jira's wording
     moved on. So the graph never shows more than the ledger.
@@ -1225,6 +1225,8 @@ def verification_rows(workflow, requirement_index, edges=(), ctx=None, refs=()):
     ctx       `workflow_context(workflow)`; computed here when not given
     refs      `references(...)` for the workflow's repository and location: a PR head or branch tip seen after
               the workflow's recorded observation, on another commit, is listed as a gap and overrides nothing
+    tk        the ticket record, for what its runs say now: a linked run it has taken back, or whose command failed
+              later, verifies nothing. Without it the runs count as they were linked
     → {rows: {gr: {state, basis, reason, revision, confirmed, ledger, excluded, criterion}}, edges, gaps, ledger}"""
     reqs = requirement_index.get("requirements") or {}
     if workflow is None:
@@ -1234,8 +1236,8 @@ def verification_rows(workflow, requirement_index, edges=(), ctx=None, refs=()):
     wid = workflow["id"]
     ctx = workflow_context(workflow) if ctx is None else ctx
     current = evidence_rows.applicable(ctx)
-    baseline = workflow["baselines"][workflow["baseline"]]
-    ledger = workflowmodel.verification(baseline, workflow.get("evidence") or [], current)
+    runs = {name: tk.get(name) for name in ("tests", "git")} if tk else {}
+    ledger = evidence_rows.judged(workflow, evidence_rows.sources(runs, workflow["binding"]) if runs else {}, current)
     mapped = ((requirement_index.get("baselines") or {}).get(wid) or {}).get(workflow["baseline"]) or {}
     rows, cited = {}, {}
     for row in ledger["rows"]:
@@ -1602,7 +1604,7 @@ def ticket_graph(inputs):
         maps = mapping_edges(workflow, index, evidence, identities)
         ident = identities.get(gitcmd.repo_key(location)) if location else None
         refs = references(tk, ident, location, branches.get(ident["repo_key"])) if ident else []
-        ver = verification_rows(workflow, index, maps["edges"], (inputs.get("contexts") or {}).get(wid), refs)
+        ver = verification_rows(workflow, index, maps["edges"], (inputs.get("contexts") or {}).get(wid), refs, tk)
         add({"nodes": maps["nodes"], "edges": ver["edges"]})
         gaps += [dict(gap, workflow=wid) for gap in ver["gaps"]]
         if maps["unprojected"]:
