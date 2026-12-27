@@ -674,6 +674,31 @@ class AC03FreshProof(Closing):
         self.run_on_ticket("t3", "passed", label="python -m unittest tests.test_shop")
         self.assertEqual(self.close(rec)["stage"], "completed")
 
+    def test_the_ledger_and_the_decision_never_disagree(self):
+        """What the pages list, what a recheck saves and what a closure may claim, about a linked run that no longer holds."""
+        rec = self.ready()
+        self.captured_test(rec, "t1")
+        rec = self.map(rec, evidence="test:t1", criteria=["ac1"], checks=[status.check_id(UAT)], coverage="complete")
+        pinned = json.dumps(rec["evidence"], sort_keys=True)
+
+        def told():
+            led, res = evidence.ledger(rec, companion.context(rec), self.stamp()), companion.resume(rec["id"])
+            return (led["rows"][0]["status"], led["measures"]["functional_verification"]["percent"],
+                    res["measures"]["functional_verification"]["percent"], res["closure"]["criteria"][0]["state"])
+        self.assertEqual(told(), ("Verified", 100.0, 100.0, "verified"))
+        for outcome, said in (("unknown", ("Unverified", 0.0, 0.0, "stale")), ("failed", ("Missing", 0.0, 0.0, "failing"))):
+            self.captured_test(rec, "t1", status=outcome)
+            self.assertEqual(told(), said)
+            rec = companion.verify(rec["id"], rec["revision"])
+            row = rec["verifications"][-1]["rows"][0]
+            self.assertEqual((row["status"], row["evidence"][0]["outcome"], row["invalidation"]),
+                             (said[0], outcome, "the run it came from is now recorded as " + outcome), "the reason is recorded")
+        self.captured_test(rec, "t1")
+        self.advance(minutes=3)
+        self.run_on_ticket("t2", label="python -m unittest tests.test_shop")
+        self.assertEqual(told(), ("Missing", 0.0, 0.0, "failing"))
+        self.assertEqual(json.dumps(rec["evidence"], sort_keys=True), pinned, "the saved copy stays as it was linked")
+
     def test_e8_a_new_requirement_asks_for_a_new_look_at_everything(self):
         rec = self.proved("partial")
         self.assertTrue(self.seen(rec)["allowed"]["known_work"])

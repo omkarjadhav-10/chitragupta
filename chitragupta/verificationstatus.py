@@ -158,7 +158,8 @@ def decide(rec, ledger, sources):
     """May this task be closed now, and what would stay unconfirmed? Pure, and it never raises.
 
     rec      the normalized workflow record (workflowstore.load)
-    ledger   workflowmodel.verification of its current baseline, with `context`: the recorded state of the code
+    ledger   companionevidence.judged: the requirement ledger of its current baseline, with `context`: the recorded state
+             of the code
     sources  companionevidence.sources rows of its ticket: pull requests, release reminders, runs, the Jira card
 
     The fields and codes are listed in docs/verification-scope.md. `allowed` follows from `blockers` alone. A failure gives
@@ -311,6 +312,31 @@ def _what(row):
     return row.get("kind"), label, row.get("id") if label.endswith(CUT) or not label else ""
 
 
+def _withdrawn(row, state, sources, runs, current):
+    """A saved captured run that says passed proves nothing once its source says otherwise, or once a later run of the same
+    command or check failed on the same state of the code: (outcome now, why, that later run or None). None while it holds."""
+    if row.get("kind") in model.MANUAL or row.get("outcome") != "passed":
+        return None
+    now, last = (sources.get(row.get("id")) or {}).get("outcome"), runs.get(_what(row))
+    if now not in (None, "passed"):
+        return now, "the run it came from is now recorded as " + str(now), None
+    if state == "current" and last and last["outcome"] == "failed" \
+            and _instant(last["observed_at"]) > _instant(row.get("observed_at")) and not _elsewhere(last.get("context"), current):
+        return "failed", "the same %s failed in a later run" % ("check" if row["kind"] == "ci" else "command"), last["id"]
+    return None
+
+
+def standing(evidence, sources, current):
+    """The saved results as they stand now, for the requirement ledger (workflowmodel.verification): a captured run that no
+    longer holds has the outcome it has now, and `withdrawn` says why. A copy; what was linked stays saved as it was."""
+    runs, out = _newest_runs(sources), []
+    for e in evidence or []:
+        gone = isinstance(e, dict) and e.get("kind") in model.VERIFYING and \
+            _withdrawn(e, _fits(e.get("context"), current)[0], sources, runs, current)
+        out.append(dict(e, outcome=gone[0], withdrawn=gone[1]) if gone else e)
+    return out
+
+
 def _newest_runs(sources):
     """{what was run: its newest captured run that passed or failed}. Nothing here links a run to a criterion."""
     out = {}
@@ -367,22 +393,16 @@ class _Results:
                 self.checks.setdefault(kid, []).append((r, mark if isinstance(mark, dict) else {}))
 
     def _ask_the_source(self, r, sources, runs, current):
-        """A pinned copy that says passed proves nothing once its source says otherwise, or once a later run of the same
-        command or check failed on the same state of the code."""
-        e, what = r["e"], _what(r["e"])
-        if r["outcome"] != "passed":
-            return
-        self.ran.add(what)
-        now, last = (sources.get(e.get("id")) or {}).get("outcome"), runs.get(what)
-        if now not in (None, "passed"):
+        if r["outcome"] == "passed":
+            self.ran.add(_what(r["e"]))
+        gone = _withdrawn(r["e"], r["state"], sources, runs, current)
+        if gone:
+            now, r["why"], r["later"] = gone
             r["outcome"], r["taken"] = "failed" if now == "failed" else "taken back", True
-            r["why"] = "the run it came from is now recorded as " + str(now)
-            self.back.add(e.get("id"))
-        elif r["state"] == "current" and last and last["outcome"] == "failed" \
-                and _instant(last["observed_at"]) > r["order"][0] and not _elsewhere(last.get("context"), current):
-            self.contested.add(last["id"])
-            r["outcome"], r["taken"], r["later"] = "failed", True, last["id"]
-            r["why"] = "the same %s failed in a later run" % ("check" if e["kind"] == "ci" else "command")
+            if r["later"]:
+                self.contested.add(r["later"])
+            else:
+                self.back.add(r["e"].get("id"))
 
 
 def _newest(rows):

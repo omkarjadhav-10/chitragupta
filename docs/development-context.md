@@ -341,7 +341,8 @@ claim; `companion.resume` carries it as `closure`, and `complete` asks it again 
 work out elsewhere whether a task may be closed. Both closures, `verified` and `known_work`, use the stage `completed`: whoever shows,
 counts or skips completed tasks asks `workflowmodel.closed_as` (lists: `slim()["closed"]`). A listed check stays text until a result
 names its ID, which is a digest of its exact text: never change `check_id`. What came in after a closure is read from the ticket's live
-rows (`companionevidence.sources`), never ingested, and only a failing or taken-back result or changed requirement words contradicts it. A pin has
+rows (`companionevidence.sources`), never ingested, and only a failing or taken-back result or changed requirement words contradicts it. The
+requirement ledger judges the saved results the same way: ask `companionevidence.judged`, not `workflowmodel.verification` with `rec["evidence"]`. A pin has
 one coverage for all its criteria, so `map_evidence` gives another coverage a pin of its own. Raise `verificationstatus.V` with the format of
 the decision and `workflowstore.SUMMARY` with `slim()`. Tests: `tests/test_a17_verification_scope.py` (`FIXTURES`); the contract:
 [verification-scope.md](verification-scope.md) and [changes/A17.md](changes/A17.md).
