@@ -11,7 +11,7 @@ import os
 import re
 import sys
 
-from . import activity, brief, common, handoffpacket, profile, store, workflowmodel as model, workflowstore
+from . import activity, brief, common, handoffpacket, profile, store, verificationstatus, workflowmodel as model, workflowstore
 
 INTENT_TTL = dt.timedelta(minutes=5)
 OWNER_TTL = dt.timedelta(minutes=30)
@@ -767,6 +767,8 @@ def resume(wid):
     candidate["id"] = "c_" + model.digest(candidate)
     candidate["handoff"] = handoff  # time-dependent labels stay outside the candidate identity
     candidate["ownership"] = owner_state(rec)
+    # What closing the task may claim now; no part of what a continuation approves, so outside its identity too.
+    candidate["closure"] = verificationstatus.decide(rec, dict(ledger, context=applicable), rows)
     return candidate
 
 

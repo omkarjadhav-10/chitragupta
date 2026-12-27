@@ -473,6 +473,19 @@ def normalize(record):
     return out
 
 
+def closed_as(record):
+    """How a closed task was closed, from a record or its summary (workflowstore.slim): None while it is open, "verified",
+    "known_work", or "earlier_rule" when its completion doesn't say, as every one saved before closures were recorded."""
+    if record.get("stage") != "completed":
+        return None
+    mark = record.get("closed")
+    if not isinstance(mark, dict):
+        done = (record.get("completions") or [None])[-1]
+        mark = done.get("closure") if isinstance(done, dict) else None
+    how = mark.get("as") if isinstance(mark, dict) else None
+    return how if how in ("verified", "known_work") else "earlier_rule"
+
+
 def rollup(workflows):
     """Per-repository workflows of one ticket. Never hides an unfinished repository."""
     rows = [{"repo_id": w["binding"]["repo_id"], "location": w["binding"]["location"], "stage": w["stage"],
