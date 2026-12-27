@@ -136,13 +136,26 @@ class StoreBeforeState(TickCase):
 
     def test_a_store_that_keeps_failing_does_not_extract_every_tick(self):
         """tick#1: one ticket file that can't be written: the model is not called again on every tick."""
-        from chitragupta import agent, store
+        from chitragupta import agent, common, store
         self.session("s1")
-        os.makedirs(store.ticket_path("ABC-1001"))  # os.replace onto a folder fails every time
-        rcs = [agent.cmd_tick() for _ in range(4)]
+        real = common.write_json
+
+        def refused(path, *a, **k):
+            if path == store.ticket_path("ABC-1001"):
+                raise OSError("disk full")
+            return real(path, *a, **k)
+        with mock.patch.object(common, "write_json", refused):
+            rcs = [agent.cmd_tick() for _ in range(4)]
         self.assertEqual(rcs[0], 1)
         self.assertEqual(self.calls, ["extract"])
-        from chitragupta import common
+        self.assertEqual(common.read_json(common.wl("health.json"))["store_failed"]["n"], 4)
+
+    def test_a_ticket_that_cannot_be_read_costs_no_model_call(self):
+        from chitragupta import agent, common, store
+        self.session("s1")
+        os.makedirs(store.ticket_path("ABC-1001"))  # a folder in its place: there, but not readable as a file
+        self.assertEqual([agent.cmd_tick() for _ in range(4)], [1] * 4)
+        self.assertEqual(self.calls, [])
         self.assertEqual(common.read_json(common.wl("health.json"))["store_failed"]["n"], 4)
 
     def test_a_failed_store_save_reads_the_inbox_again(self):

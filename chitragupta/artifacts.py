@@ -191,7 +191,7 @@ class Collector:
                 if exists and size > self.text_max:
                     rec.update(storage="metadata-only", note="larger than %d MB" % (self.text_max // 1_000_000))
                     return self._save(t, arts, key, rec)
-                text = common.read_text(src) if exists else content
+                text = common.read_text(src, strict=True) if exists else content  # never an empty copy of a held file
                 if text is None:
                     return old
         if ext in (".csv", ".tsv"):

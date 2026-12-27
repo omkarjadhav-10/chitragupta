@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -203,11 +204,14 @@ def _merge(base, over):
     return out
 
 
-def load_config():
-    try:
-        with open(wl("config.json"), encoding="utf-8") as f:
-            cfg = json.load(f)
-    except (OSError, ValueError):
+def load_config(strict=False):
+    """config.json over the defaults. One that can't be read or parsed counts as empty, unless `strict` (a background
+    run, which would file its work by the wrong rules): then it raises."""
+    path = wl("config.json")
+    cfg = read_json(path, {}, strict=strict)
+    if not isinstance(cfg, dict) or path_mark(path) == DAMAGED:
+        if strict:
+            raise Unreadable("%s is damaged (not valid JSON): repair it first" % path)
         cfg = {}
     cfg = _merge(json.loads(json.dumps(DEFAULT_CONFIG)), cfg)  # deep copy: callers may mutate cfg
     set_placeholders(cfg)
@@ -241,24 +245,111 @@ def write_text(path, text):
     return paths.write_text(path, text)
 
 
-def read_text(path, default=""):
+class Unreadable(OSError):
+    """A file that is there can't be read now: another program holds it, or it may not be read. Not the same as no file:
+    what is built without its content must never replace it."""
+
+
+READ_WAIT_S = (0.02, 0.05, 0.1, 0.2, 0.4)
+UNREAD, DAMAGED = "unread", "damaged"
+_READS = threading.local()  # .marks: {file this thread could not read: UNREAD | DAMAGED}, see safety.paths.before_replace
+
+
+def _read_marks():
+    if not hasattr(_READS, "marks"):
+        _READS.marks = {}
+    return _READS.marks
+
+
+def _mark_key(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+def path_mark(path):
+    """UNREAD or DAMAGED when this thread's last read of `path` failed that way, else None."""
+    marks = _read_marks()
+    return marks.get(_mark_key(path)) if marks else None
+
+
+def clear_mark(path):
+    _read_marks().pop(_mark_key(path), None)
+
+
+def clear_marks():
+    """A new background run in a process that stays up starts without the last one's failed reads."""
+    _read_marks().clear()
+
+
+def read_bytes(path):
+    """A file's bytes. On Windows another program (a virus scanner, a backup, a sync client) can hold a file for a moment:
+    waited for, 0.8 seconds at most."""
+    for wait in READ_WAIT_S + (None,):
+        try:
+            with open(path, "rb") as f:
+                return f.read()
+        except PermissionError:
+            if wait is None or os.name != "nt" or not os.path.isfile(path):
+                raise
+            time.sleep(wait)
+
+
+def _load(path, strict):
+    """The file's bytes; None when there is no file or, unless `strict`, when it can't be read. That is remembered until
+    this thread reads the file, so nothing made without its content replaces it (safety.paths.before_replace)."""
     try:
-        with open(path, encoding="utf-8") as f:
-            return f.read()
-    except OSError:
-        return default
+        data = read_bytes(path)
+    except OSError as e:
+        if isinstance(e, FileNotFoundError) or not os.path.exists(path):
+            if _read_marks():
+                clear_mark(path)
+            return None
+        _read_marks()[_mark_key(path)] = UNREAD
+        if strict:
+            raise Unreadable("%s can't be read: %s" % (path, e.strerror or e.__class__.__name__)) from e
+        return None
+    if _read_marks():
+        clear_mark(path)
+    return data
+
+
+def decode_text(data):
+    """Text a person or another program saved: UTF-8, or UTF-16 with its byte order mark. Else line by line, a line that
+    is not UTF-8 in the system's older code page, so one such line never costs the rest."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", "replace")
+    out = []
+    for line in data.split(b"\n"):
+        try:
+            out.append(line.decode("utf-8"))
+        except UnicodeDecodeError:
+            out.append(line.decode("mbcs" if os.name == "nt" else "cp1252", "replace"))
+    return "\n".join(out)
+
+
+def read_text(path, default="", strict=False):
+    """A text file (decode_text) with LF newlines; `default` without one, or when it can't be read (`strict`: Unreadable)."""
+    data = _load(path, strict)
+    return default if data is None else decode_text(data).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def write_json(path, obj):
     return write_text(path, json.dumps(obj, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
 
 
-def read_json(path, default=None):
+def read_json(path, default=None, strict=False):
+    """A JSON file; `default` ({}) without one, or when it can't be read (`strict`: Unreadable). A damaged file counts as
+    none too: a copy of it is kept before anything replaces it."""
+    blank = {} if default is None else default
     try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {} if default is None else default
+        data = _load(path, strict)
+        return blank if data is None else json.loads(data.decode("utf-8-sig"))
+    except ValueError:  # not UTF-8, not JSON, or no usable path
+        _read_marks()[_mark_key(path)] = DAMAGED
+        return blank
 
 
 def append_line(path, text):

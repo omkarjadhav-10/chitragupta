@@ -324,9 +324,10 @@ def coerce(obj, schema):
 # --------------------------------------------------------------------------- the call
 
 class ExtractError(Exception):
-    def __init__(self, msg, limit=False):
+    def __init__(self, msg, limit=False, cost=0.0):
         super().__init__(msg)
         self.limit = limit
+        self.cost = cost  # what the failed call cost all the same, USD
 
 
 # A purpose with no model of its own uses this one's (models.brief unset: the day-summary model).
@@ -397,13 +398,17 @@ def call_claude(kind, stdin_text, cfg, timeout=None):
         except ValueError:
             data = None
     limit = limit_error(so + " " + se)
-    if rc != 0 or not isinstance(data, dict):
-        raise ExtractError("claude rc=%s: %s" % (rc, (se or so).strip()[:400]), limit=limit)
-    cost = float(data.get("total_cost_usd") or 0)
-    from . import modelbudget
-    modelbudget.note(kind, *modelbudget.usage_tokens(data), usd=cost, cfg=cfg, priced=data.get("total_cost_usd") is not None)
+    answered = isinstance(data, dict)
+    cost = float(data.get("total_cost_usd") or 0) if answered else 0.0
+    if answered and (rc == 0 or cost or data.get("usage")):  # a refused request can cost money too
+        from . import modelbudget
+        modelbudget.note(kind, *modelbudget.usage_tokens(data), usd=cost, cfg=cfg,
+                         priced=data.get("total_cost_usd") is not None)
+    if rc != 0 or not answered:
+        said = data.get("result") if answered and isinstance(data.get("result"), str) else ""
+        raise ExtractError("claude rc=%s: %s" % (rc, (said or se or so).strip()[:400]), limit=limit, cost=cost)
     if data.get("is_error") or data.get("subtype") not in (None, "success"):
-        raise ExtractError("claude error %s: %s" % (data.get("subtype"), str(data.get("result"))[:300]), limit=limit)
+        raise ExtractError("claude error %s: %s" % (data.get("subtype"), str(data.get("result"))[:300]), limit=limit, cost=cost)
     out = data.get("structured_output")
     if out is None and isinstance(data.get("result"), str):
         try:
@@ -411,12 +416,12 @@ def call_claude(kind, stdin_text, cfg, timeout=None):
         except ValueError:
             out = None
     if not isinstance(out, dict):
-        raise ExtractError("no structured_output")
+        raise ExtractError("no structured_output", cost=cost)
     errs = validate(out, schema)
     if errs:
         out = coerce(out, schema)
         if validate(out, schema):
-            raise ExtractError("invalid output: " + "; ".join(errs[:5]))
+            raise ExtractError("invalid output: " + "; ".join(errs[:5]), cost=cost)
     if cache_file:
         common.write_json(cache_file, {"kind": kind, "out": out, "cost": cost})
     return out, cost

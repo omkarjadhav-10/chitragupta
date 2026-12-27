@@ -39,18 +39,29 @@ def daily_rel(day):
 
 
 def extract_notes(path):
-    txt = common.read_text(path)
+    txt = common.read_text(path, strict=True)  # the page is rewritten with these notes: never without them
     i, j = txt.find(NOTES_START), txt.find(NOTES_END)
     if i >= 0 and j > i:
         return txt[i: j + len(NOTES_END)]
     return NOTES_BLOCK
 
 
+def has_notes(path):
+    try:
+        return extract_notes(path) != NOTES_BLOCK
+    except common.Unreadable:
+        return False
+
+
 def write_view(path, body, mode="local", tail=None):
     """Write a rendered view, carrying over the existing my-notes block. Returns True if changed.
     mode: redaction mode (daily files: public). tail: extra section already masked for its own mode (QA values),
     inserted before "## My notes"."""
-    notes = extract_notes(path)
+    try:
+        notes = extract_notes(path)
+    except common.Unreadable as e:  # the page waits for its next change; the other pages and the commit don't
+        common.log("agent", "page not updated: %s" % e)
+        return False
     body = redact(body, mode=mode)
     if tail:
         i = body.rfind("## My notes")
@@ -535,7 +546,8 @@ def other_section(dd, g, slot):
 
 
 def fallback_lines(fb):
-    L = ["- _AI summary pending_ (session %s, %s)" % (fb.get("session", "")[:8], fb.get("reason", "extraction not done yet"))]
+    L = ["- _%s_ (session %s, %s)" % ("No AI summary" if fb.get("left_out") else "AI summary pending", fb.get("session", "")[:8],
+                                      fb.get("reason", "extraction not done yet"))]
     if fb.get("files"):
         L.append("  - files edited: " + ", ".join(code(f) for f in fb["files"][:15]))
     if fb.get("commands"):
@@ -1573,10 +1585,9 @@ def render_all(store, cfg, health, days=None, tickets=None, everything=False):
         dfp = os.path.join(h, "tickets", t, "db-flow.md")
         if tk.get("data_flow") or tk.get("endpoint_traces") or os.path.exists(dfp):
             from . import dbflow
-            notes = extract_notes(dfp)
             from . import kbjobs
             tail = redact(kbjobs.dbflow_qa_section(t, cfg), mode="secrets")
-            if write_view(dfp, dbflow.render_ticket(t, tk, NOTES_BLOCK, cfg), tail=tail) or notes != NOTES_BLOCK:
+            if write_view(dfp, dbflow.render_ticket(t, tk, NOTES_BLOCK, cfg), tail=tail) or has_notes(dfp):
                 changed.append(dfp)
         if tk.get("artifacts"):
             from . import artifacts as artmod

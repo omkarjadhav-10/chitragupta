@@ -1479,12 +1479,17 @@ def ledger_path():
 
 
 def load_ledger():
-    led = common.read_json(ledger_path(), {}) or {}
+    """{entry hash: receipt} of what was posted. One that can't be read, or is damaged, raises: it never looks like
+    nothing was posted, which would post it again."""
+    led = common.read_json(ledger_path(), strict=True) or {}
+    if common.path_mark(ledger_path()) == common.DAMAGED:
+        raise common.Unreadable("the list of worklogs already posted to Jira is damaged (%s): repair it, or move it away "
+                                "to start a new one" % ledger_path())
     return led.get("entries") if isinstance(led.get("entries"), dict) else {}
 
 
 def _ledger_put(entry_hash_, rec):
-    led = common.read_json(ledger_path(), {}) or {}
+    led = common.read_json(ledger_path(), strict=True) or {}
     if not isinstance(led.get("entries"), dict):
         led["entries"] = {}
     ents = led["entries"]

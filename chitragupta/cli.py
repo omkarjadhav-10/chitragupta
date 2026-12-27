@@ -1463,7 +1463,11 @@ def main(argv):
     if isinstance(getattr(a, "key", None), str) and SKILL_PLACEHOLDER.match(a.key.strip()):
         a.key = ""  # no argument typed: `/cg:branches` is then the release overview, `/cg:ticket` asks for a key
     _check_date(getattr(a, "date", None))
-    return a.fn(a)
+    try:
+        return a.fn(a)
+    except common.Unreadable as e:
+        print("%s; try again in a moment" % e, file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

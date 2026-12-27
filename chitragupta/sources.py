@@ -119,7 +119,8 @@ def _collection_name(root):
 
 
 def _scan_files(roots, ext, state_key, baseline_key, state):
-    """Yield (root, path, mtime) for files changed since last seen; first sight of a root is baseline only."""
+    """Yield (root, path, mtime) for files changed since last seen; first sight of a root is baseline only. A file counts
+    as seen once the caller is done with it, so one that can't be read now is offered again by the next run."""
     mt = state.setdefault(state_key, {})
     base = state.setdefault(baseline_key, [])
     for root in roots:
@@ -138,13 +139,11 @@ def _scan_files(roots, ext, state_key, baseline_key, state):
                     continue
                 key = common.norm_path(p)
                 old = mt.get(key)
-                mt[key] = m
-                if first or (old is not None and m <= old):
-                    continue
-                if old is None and not first:
-                    yield root, p, m  # new file
-                elif old is not None:
+                if not first and (old is None or m > old):  # new, or saved again
                     yield root, p, m
+                    if common.path_mark(p) == common.UNREAD:
+                        continue
+                mt[key] = m
         if first:
             base.append(common.norm_path(root))
 

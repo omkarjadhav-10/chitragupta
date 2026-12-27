@@ -202,6 +202,14 @@ or chunks when `time_up()` (`TICK_BUDGET_S`), and before any chunk whose `extrac
 `SCAN_STATE` while `store_failed`; `health.store_failed` (`n`, `next`) holds model work back (`model_on_hold`) until a
 run that extracted saves the store. `run_sources` applies each item through `_each`; inbox lines are read with
 `scan_inbox(defer=True)` and counted by `mark_inbox_read` only once applied (`inbox_retries`, `INBOX_RETRIES`).
+Reads never turn a held file into an empty one: `common.read_json` / `read_text` mark a file they could not read
+(`UNREAD`) or parse (`DAMAGED`) for this thread, `safety.paths.before_replace` refuses to replace the first and copies
+the second, and `strict=True` raises `common.Unreadable`. Use `strict` wherever the result is changed and written back,
+or where "nothing there" would be acted on (records, state, the posted ledger, sheets, notes). `Store.save` writes every
+record it can and raises at the end, also when a read failed earlier (`Store.unreadable`), so `save_store` keeps the
+offsets. `Agent.owned` (each step, `checkpoint`, `Store.guard`) raises `LockLost`; every command that builds an `Agent`
+under a `Lock` sets `agent.lock`. `_extraction_failed` counts tries per chunk (`fail.parts`), and `_leave_out` needs
+`state.extract_ok_at` later than the chunk's first failure.
 `Lock.acquire` closes the file immediately after exclusive creation so Windows can reclaim a stale lock.
 `Lock.release` and `Lock.refresh` touch only their own token. `agent.attribute` drops a seeded (previous-day) turn
 at a first `/cg:` prompt more than `CONTINUE_S` after it. `common.not_prefix(p, branch=True)` accepts `PROJECT_LIKE`. `timesheet.parse_directive` reports impossible dates, clock times and

@@ -171,7 +171,7 @@ def migrate_inbox_state(state, notes):
     old = state.get("inbox_hashes")
     if not isinstance(old, list):
         return False
-    state["inbox_hashes"] = sources.inbox_counts_from_legacy(old, common.read_text(common.hp("inbox.md")))
+    state["inbox_hashes"] = sources.inbox_counts_from_legacy(old, common.read_text(common.hp("inbox.md"), strict=True))
     notes.append("state: inbox_hashes list (%d) -> counts per line" % len(old))
     return True
 

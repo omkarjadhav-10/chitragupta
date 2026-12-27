@@ -56,12 +56,23 @@ class Store:
     def __init__(self):
         self.tickets, self.days, self._catalog, self._branches = {}, {}, None, None
         self.dirty_tickets, self.dirty_days, self.catalog_dirty, self.branches_dirty = set(), set(), False, False
+        self.unreadable = {}  # {file: why} of records that could not be read since this Store was made (see save)
+        self.guard = None  # called before a save; a run that lost its lock raises there (agent.Agent.owned)
         self.delta = {}  # ticket-or-group -> {"findings": n, "queries": n, "apis": n}
 
     # ---- access
+    def _read(self, path):
+        """A record from disk, {} for a new one. One that is there but can't be read raises common.Unreadable: it never
+        looks like a new, empty one."""
+        try:
+            return common.read_json(path, strict=True)
+        except common.Unreadable as e:
+            self.unreadable[path] = str(e)
+            raise
+
     def ticket(self, t):
         if t not in self.tickets:
-            data = common.read_json(ticket_path(t), None)
+            data = self._read(ticket_path(t))
             self.tickets[t] = data if data else new_ticket(t)
             for k, v in new_ticket(t).items():
                 self.tickets[t].setdefault(k, v)
@@ -69,7 +80,7 @@ class Store:
 
     def day(self, d):
         if d not in self.days:
-            data = common.read_json(day_path(d), None)
+            data = self._read(day_path(d))
             self.days[d] = data if data else new_day(d)
             for k, v in new_day(d).items():
                 self.days[d].setdefault(k, v)
@@ -77,7 +88,7 @@ class Store:
 
     def catalog(self):
         if self._catalog is None:
-            self._catalog = common.read_json(catalog_path(), None) or {"tables": {}, "apis": {}, "integrations": {}}
+            self._catalog = self._read(catalog_path()) or {"tables": {}, "apis": {}, "integrations": {}}
         return self._catalog
 
     def branches(self):
@@ -111,33 +122,54 @@ class Store:
         self.delta[key][what] += n
 
     def save(self):
-        def merge_write(t):
-            latest = common.read_json(ticket_path(t), {}) or {}
-            if "workflows" in latest:
-                self.tickets[t]["workflows"] = latest["workflows"]
-            common.write_json(ticket_path(t), redact_obj(self.tickets[t]))
-        for t in self.dirty_tickets:
-            self.tickets[t]["status"] = status_of(self.tickets[t])  # computed, for readers of the old single field
-            # Companion saves short, versioned references independently of extraction.
-            # Preserve those from the current disk record when this Store was loaded earlier.
-            # No workflow storage: no lock (and no folder created). A busy lock never fails the tick:
-            # the unlocked read-merge runs instead and workflow recovery re-attaches references.
-            if not os.path.isdir(common.hp("data", "workflows")):
-                common.write_json(ticket_path(t), redact_obj(self.tickets[t]))
-                continue
-            from .safety import workflowio
+        """Write every changed record. One that can't be written never keeps the others from being saved; the first
+        such error is raised at the end. So is a record that could not be read earlier (`unreadable`): the work that
+        needed it was not done, and the caller must not count it as done (agent.save_store)."""
+        if self.guard:
+            self.guard()
+        errors = []
+
+        def attempt(fn, *args):
             try:
-                with workflowio.lock(timeout=0.5):
-                    merge_write(t)
-                continue
-            except TimeoutError:
-                common.log("store", "workflow lock busy; merged %s workflow references without it" % t)
-            merge_write(t)
+                fn(*args)
+            except OSError as e:
+                errors.append(e)
+        for t in self.dirty_tickets:
+            attempt(self._save_ticket, t)
         for d in self.dirty_days:
-            common.write_json(day_path(d), redact_obj(self.days[d]))
+            attempt(lambda: common.write_json(day_path(d), redact_obj(self.days[d])))
         if self.catalog_dirty and self._catalog is not None:
-            common.write_json(catalog_path(), redact_obj(self._catalog))
+            attempt(lambda: common.write_json(catalog_path(), redact_obj(self._catalog)))
         # branch records are written by gittrack (data/git/<repo>/); branches_dirty only asks for a re-render
+        if errors:
+            raise errors[0]
+        if self.unreadable:
+            raise common.Unreadable("; ".join(self.unreadable.values()))
+
+    def _save_ticket(self, t):
+        tk, path = self.tickets[t], ticket_path(t)
+        tk["status"] = status_of(tk)  # computed, for readers of the old single field
+
+        def merge_write():
+            latest = common.read_json(path, strict=True)
+            if "workflows" in latest:
+                tk["workflows"] = latest["workflows"]
+            common.write_json(path, redact_obj(tk))
+        # Companion saves short, versioned references independently of extraction.
+        # Preserve those from the current disk record when this Store was loaded earlier.
+        # No workflow storage: no lock (and no folder created). A busy lock never fails the tick:
+        # the unlocked read-merge runs instead and workflow recovery re-attaches references.
+        if not os.path.isdir(common.hp("data", "workflows")):
+            common.write_json(path, redact_obj(tk))
+            return
+        from .safety import workflowio
+        try:
+            with workflowio.lock(timeout=0.5):
+                merge_write()
+            return
+        except TimeoutError:
+            common.log("store", "workflow lock busy; merged %s workflow references without it" % t)
+        merge_write()
 
     # ---- listing
     @staticmethod
