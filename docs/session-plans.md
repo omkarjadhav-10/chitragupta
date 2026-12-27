@@ -87,7 +87,7 @@ introduces, and the gaps it closes, leaves or opens.
 After an unhelpful improvement, edit the plan yourself or clarify the requirement. You can always select an older version again.
 
 **Money.** One accepted job has one reservation. A call that timed out keeps it as *unknown*, also when you cancelled the job
-meanwhile. A failed call that reported a price counts with that price.
+meanwhile, and so does an answer that names no price. A failed call that reported a price counts with that price.
 
 ## For developers: the report
 

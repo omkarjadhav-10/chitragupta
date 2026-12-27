@@ -391,7 +391,7 @@ def call_claude(kind, stdin_text, cfg, timeout=None):
         raise ExtractError("claude rc=%s: %s" % (rc, (se or so).strip()[:400]), limit=limit)
     cost = float(data.get("total_cost_usd") or 0)
     from . import modelbudget
-    modelbudget.note(kind, *modelbudget.usage_tokens(data), usd=cost, cfg=cfg)
+    modelbudget.note(kind, *modelbudget.usage_tokens(data), usd=cost, cfg=cfg, priced=data.get("total_cost_usd") is not None)
     if data.get("is_error") or data.get("subtype") not in (None, "success"):
         raise ExtractError("claude error %s: %s" % (data.get("subtype"), str(data.get("result"))[:300]), limit=limit)
     out = data.get("structured_output")

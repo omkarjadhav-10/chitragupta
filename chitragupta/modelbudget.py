@@ -31,6 +31,7 @@ KEEP_DAYS = 30
 
 _PENDING = []  # [(day, purpose, in, out, usd)] noted by call_claude, not yet in a health dict
 _LAST = {}  # purpose -> (in, out, usd) of its most recent call, for the record of what that call made (a brief)
+_UNPRICED = set()  # purposes whose most recent call answered without a price
 
 
 def usage_tokens(data):
@@ -42,8 +43,10 @@ def usage_tokens(data):
     return tin, int(u.get("output_tokens") or 0)
 
 
-def note(purpose, tokens_in, tokens_out, usd, cfg):
-    """One finished model call, held until the agent's health is at hand (drain)."""
+def note(purpose, tokens_in, tokens_out, usd, cfg, priced=True):
+    """One finished model call, held until the agent's health is at hand (drain). `priced` False: the answer named no
+    price, so `usd` 0 is not what it cost (see priced())."""
+    (_UNPRICED.discard if priced else _UNPRICED.add)(purpose)
     _PENDING.append((common.workday(common.now(), cfg), purpose, int(tokens_in or 0), int(tokens_out or 0),
                      float(usd or 0)))
     _LAST[purpose] = (int(tokens_in or 0), int(tokens_out or 0), float(usd or 0))
@@ -57,6 +60,12 @@ def last_call(purpose):
 def forget(purpose):
     """Before a call: whatever last_call() says afterwards is about that call."""
     _LAST.pop(purpose, None)
+    _UNPRICED.discard(purpose)
+
+
+def priced(purpose):
+    """False when the most recent call for `purpose` answered without saying what it cost."""
+    return purpose not in _UNPRICED
 
 
 def drain(health, cfg=None):

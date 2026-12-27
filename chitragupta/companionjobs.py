@@ -391,8 +391,10 @@ def spawn_runner(jid, cfg=None):
 # ---------------------------------------------------------------- runner
 
 def _claude(kind, text, cfg, timeout=None):
+    """(output, price). The price is None when the answer named none: that is unknown, not free."""
     from . import extract
-    return extract.call_claude(kind, text, cfg, timeout=timeout)
+    out, cost = extract.call_claude(kind, text, cfg, timeout=timeout)
+    return out, cost if modelbudget.priced(kind) else None
 
 
 def _classify(exc):
@@ -532,7 +534,8 @@ def _back(r, job, why):
 def _publish(wid, jid, out, cost, failure, cfg, transport):
     version, problem = (None, None) if failure else _prepare(wid, jid, out)
     # A cost nobody knows stays reserved: a timeout, or an answer without its price.
-    how = "unknown" if (failure[0] == "outcome_unknown" if failure else cost is None) else "settle"
+    lost = (failure[0] == "outcome_unknown" or not modelbudget.priced(PROMPT)) if failure else cost is None
+    how = "unknown" if lost else "settle"
 
     def mutate(r, job):
         job["spent"] = cost

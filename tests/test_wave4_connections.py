@@ -6,8 +6,9 @@ import os
 import unittest
 from unittest import mock
 
-from chitragupta import (common, companion, companioncli, companionexecution as execution, companionviews as views, plugin,
-                         workflowstore)
+from chitragupta import (common, companion, companioncli, companionexecution as execution, companionviews as views, extract,
+                         modelbudget, plugin, workflowstore)
+from chitragupta.safety import commands
 from tests import test_companion_jobs as jobfix
 from tests import test_companion_planning as planfix
 from tests.support import run_hook
@@ -146,6 +147,39 @@ class Pasted(Captured):
             self.assertNotIn("long line", f.read().lower(), "no word of the prompt is kept in the index")
 
 
+class Priced(Service):
+    """The real caller, with only the Claude Code process replaced."""
+
+    def answers(self, rec, **data):
+        """One Improve whose process returns `data` as its JSON answer. -> (job, its reservation)."""
+        out = dict({"type": "result", "subtype": "success", "usage": {"input_tokens": 9, "output_tokens": 9}}, **data)
+        self.addCleanup(modelbudget._PENDING.clear)
+        self.addCleanup(modelbudget.forget, jobfix.jobs.PROMPT)
+        job = self.act(companion.get(rec["id"]), "improve_plan")["job"]
+        with mock.patch.object(extract, "resolve_claude", return_value=["claude.exe"]), \
+                mock.patch.object(commands, "run", return_value=(0, json.dumps(out), "")):
+            done = jobfix.jobs.run(job["id"])
+        return done, self.ledger()[done["reservation"]]
+
+    def test_an_answer_without_its_price_stays_reserved(self):
+        rec, plan = self.planned(), planfix.output(("ac1", "ac2"))
+        done, res = self.answers(rec, structured_output=plan, total_cost_usd=0.07)
+        self.assertEqual((done["state"], res["state"], res["actual"]), ("succeeded", "settled", 0.07))
+        plan["approach"] += " Then measure it."
+        done, res = self.answers(rec, structured_output=plan)
+        self.assertEqual((done["state"], res["state"], res["actual"]), ("succeeded", "unknown", None))
+        plan["approach"] += " Twice."
+        done, res = self.answers(rec, structured_output=plan, total_cost_usd=0)
+        self.assertEqual((done["state"], res["state"], res["actual"]), ("succeeded", "settled", 0.0), "said to be free")
+
+    def test_a_bad_answer_without_its_price_stays_reserved_too(self):
+        rec = self.planned()
+        done, res = self.answers(rec, result="not a plan")
+        self.assertEqual((done["state"], res["state"], res["actual"]), ("failed", "unknown", None))
+        done, res = self.answers(rec, result="not a plan", total_cost_usd=0.03)
+        self.assertEqual((done["state"], res["state"], res["actual"]), ("failed", "settled", 0.03))
+
+
 class Compared(Service):
     """The review shows what a candidate loses, and the plan page what another call may take."""
 
@@ -192,7 +226,7 @@ class Compared(Service):
 def load_tests(loader, _tests, _pattern):
     """Only the tests written here: Service and Captured bring those of A14 and A16 along."""
     out = unittest.TestSuite()
-    for case in (OneTask, Pasted, Compared):
+    for case in (OneTask, Pasted, Priced, Compared):
         out.addTests(case(name) for name in vars(case) if name.startswith("test_"))
     return out
 
