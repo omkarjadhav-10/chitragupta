@@ -434,17 +434,18 @@ class Closing(Base):
         self.doCleanups()
         self.setUp()
 
-    def ready(self, scope="complete", checks=(UAT,), optional=(), n=1, **more):
-        rec = self.observe(self.started(n=n, scope=scope, **more))
-        return companion.request_verification(rec["id"], rec["revision"], list(checks), optional=list(optional) or None)
+    def ready(self, scope="complete", checks=(UAT,), optional=(), n=1):
+        rec = self.observe(self.started(n=n, scope=scope))
+        more = {"optional": list(optional)} if optional else {}
+        return companion.request_verification(rec["id"], rec["revision"], list(checks), **more)
 
     def saw(self, rec, text="Changed the page twice", criteria=(), checks=(), outcome="passed", head=HEAD1, **more):
         return self.map(rec, criteria=list(criteria), checks=[status.check_id(c) for c in checks], coverage="complete",
                         manual=dict(kind="acceptance", outcome=outcome, text=text, revision=head, limits="Chrome only"), **more)
 
-    def proved(self, scope="complete", checks=(UAT,), n=1, **more):
+    def proved(self, scope="complete", checks=(UAT,), n=1):
         """Everything known is proved and settled; no pull request."""
-        return self.saw(self.ready(scope, checks, n=n, **more), criteria=["ac%d" % i for i in range(1, n + 1)], checks=checks)
+        return self.saw(self.ready(scope, checks, n=n), criteria=["ac%d" % i for i in range(1, n + 1)], checks=checks)
 
     def close(self, rec, decision="I checked what is listed", **more):
         more.setdefault("pr_not_required", "Local training task")
