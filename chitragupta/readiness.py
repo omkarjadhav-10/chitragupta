@@ -486,7 +486,9 @@ def _next(caps, task):
 def _after(caps, view):
     """What the next background run brings, or "" when none is to be expected."""
     by = {c["id"]: c for c in caps}
-    if by["read"]["state"] != "available" or by["capture"]["state"] == "blocked" or             by["background"]["state"] in ("disabled", "blocked"):
+    if by["read"]["state"] != "available" or by["capture"]["state"] == "blocked":
+        return ""
+    if by["background"]["state"] in ("disabled", "blocked"):
         return ""
     out = "The next background run turns recorded sessions into notes, tickets and your worklog draft."
     if view["state"] == "setup" or by["jira"]["state"] == "disabled":
