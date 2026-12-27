@@ -87,7 +87,7 @@ a requirement. The JSON envelope carries all of this as `snapshot.reason`, `sour
 
 When you pause a Companion task, record a checkpoint or mark changes reviewed, the task notes the ticket's journal
 position (`graph_checkpoint: {seq, at, profile_generation}`; nothing is noted while the graph is not built). The
-Resume tab and `/cg:resume` then show, for that task only: requirements **completed since**, evidence that **no
+Overview tab and `/cg:resume` then show, for that task only: requirements **completed since**, evidence that **no
 longer holds**, **new commits**, **new tests and runs** (outcome and applicability), **pull requests and release**,
 **Jira changes** (requirements added, reworded, removed, restored; the source's completeness), what is still
 **outstanding**, and the one next action. Each list shows at most 10 items beside its total.
@@ -100,7 +100,7 @@ asks the graph; the graph never calls Resume, and the resume candidate offered n
 ## Using the explorer on the dashboard
 
 Open **Evidence graph** from the More menu (<kbd>g</kbd> <kbd>v</kbd>), from **Evidence graph** on a ticket's page, or
-from the Companion's Verification tab, and pick a ticket.
+from the Companion's Evidence tab, and pick a ticket.
 
 - **Requirements**: each row shows the alias, the wording and the three statuses as an icon and a word; *Critical*
   marks what needs attention first. Requirements not confirmed in a task baseline and ones removed from Jira have their

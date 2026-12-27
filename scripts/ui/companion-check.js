@@ -218,7 +218,7 @@ async function main() {
       await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme);
       const text = await page.locator('.cmp-planner').innerText();
       check(['New', 'Planned', 'In development', 'Paused', 'Testing', 'PR review'].every((g) => text.includes(g)), tag + ': planner shows every open stage group');
-      check(/Show completed \(1\)/.test(text), tag + ': completed tasks are collapsed');
+      check(/Show closed \(1\)/.test(text), tag + ': closed tasks are collapsed');
       check(await page.locator('.cmp-task-details[open]').count() === 0, tag + ': task details start collapsed');
       await page.locator('.cmp-task-details summary').first().click();
       check(await page.locator('.cmp-task-details[open]').count() === 1, tag + ': task details expand on request');
@@ -520,7 +520,7 @@ async function walkthrough(page, tag) {
     tag + ': active development shows the prerequisite instead of an inert editor');
   await m.getByRole('button', { name: 'Go to Pause task', exact: true }).click();
   check(await waitFocus(page, 'actions', 8000) && (await page.getByRole('tab', { name: 'Overview', exact: true }).getAttribute('aria-selected')) === 'true', tag + ': Go to Pause task lands on Task actions (nothing paused)');
-  check(/Testing/.test(await page.locator('.cmp-task > .sec-head .sub').innerText()), tag + ': the task stage is unchanged');
+  check(/Checks remain/.test(await page.locator('.cmp-task > .sec-head .sub').innerText()), tag + ': the task stage is unchanged');
   // 3. manual edit -> new immutable version, survives reload
   await pickTask(page, 'ABC-1001');
   await openTab(page, 'Plan');
@@ -579,7 +579,7 @@ async function walkthrough(page, tag) {
   await m.getByText('I reviewed the continuation').click();
   await m.getByRole('button', { name: 'Prepare continuation', exact: true }).click();
   await waitStatus(page, /Saved/);
-  check((await page.locator('.cmp-task > .sec-head .sub').innerText()).includes('Execution ready'), tag + ': Prepare continuation prepared a continuation');
+  check((await page.locator('.cmp-task > .sec-head .sub').innerText()).includes('Continuation ready; not submitted'), tag + ': Prepare continuation prepared a continuation');
   await shot('6-resume');
   // 7. recheck saved evidence: ledger with three separate measures (no tests run)
   await pickTask(page, 'ABC-1006');

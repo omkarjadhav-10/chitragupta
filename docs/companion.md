@@ -63,7 +63,7 @@ runs under your normal Claude Code permissions; Chitragupta only notices its act
    PR (never a second one). **Prepare continuation** (formerly Resume Execution) prepares a continuation packet the
    same way. Nothing is submitted or run.
    Pause, a checkpoint and **Mark changes reviewed** also note where the ticket's [Evidence Graph](evidence-graph.md)
-   stood; the Resume tab and `/cg:resume` then add *Evidence graph since your checkpoint*: requirements completed
+   stood; the Overview tab and `/cg:resume` then add *Evidence graph since your checkpoint*: requirements completed
    since, evidence that no longer holds, new commits, tests and runs (with their outcome and whether they apply),
    pull request and Jira changes, what is still outstanding and the graph's one next action. It only adds to the
    view: when the graph is not built, rebuilding or behind it says *unavailable* and everything else is unchanged,
@@ -141,11 +141,11 @@ for a new note, because the saved one can't be shown or kept.
 
 ## Decisions, impact, attention and drafts
 
-- **Decisions** (Resume tab) come from the ticket's recorded knowledge items and their supersession: *Confirmed*,
+- **Decisions** (Overview tab) come from the ticket's recorded knowledge items and their supersession: *Confirmed*,
   *Proposed*, *Needs review*, *Superseded* or *Recorded (captured; not confirmed)*, with history kept. Conflicting
   decisions are shown side by side for review, never merged. A failed approach recorded in another repository or
   environment is marked *context only, not a prohibition here*.
-- **Impact** (Resume tab) lists what a change may touch, from recorded links only: the ticket's files, APIs, saved
+- **Impact** (Overview tab) lists what a change may touch, from recorded links only: the ticket's files, APIs, saved
   requests and tests, other tickets that share them, and the cached database impact results. Each suggestion says why,
   whether the link is *Explicit*, *Historical* or *Inferred*, and a *Proposed check (text only; nothing runs from
   here)*. With nothing recorded it says *No recorded impact links*, never "no impact" or "safe to change".

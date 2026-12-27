@@ -212,7 +212,7 @@ itself. **Typing a `/cg:` command is the only way to run one.** [Code]
 | **Companion** | The planning/resume/verification feature: dashboard page **Companion**, `/cg:plan`, `/cg:resume`, and the optional native pane. |
 | **Task / workflow / attempt** | One Companion record `w_<hash>` for one ticket **in one repository** (`data/workflows/<w_…>/`). One ticket can have several attempts (one per repo). |
 | **Requirement baseline / criterion** | The acceptance criteria you confirmed for a task (`ac1`, `ac2`…), proposed from the cached Jira card; Jira is never edited. |
-| **Stage** | The task's state in the STATE-01 machine (`workflowmodel.py`): new → planning → planned → review_incomplete → plan_reviewed → approved → execution_ready → in_development → awaiting_verification ("Testing") → pr_review → completed, plus paused. |
+| **Stage** | The task's state in the STATE-01 machine (`workflowmodel.py`): new → planning → planned → review_incomplete → plan_reviewed → approved → execution_ready → in_development → awaiting_verification ("Testing") → pr_review → completed (shown as **Completed** or **Known work closed**), plus paused. |
 | **Handoff / copy packet** | Text Chitragupta prepares from an approved plan for **you** to paste into an ordinary Claude turn. Labelled *Prepared; not submitted*. Chitragupta never runs it. |
 | **Execution owner / Associate session** | Linking a captured Claude session to an approval. The only action that moves a task into development. |
 | **Checkpoint** | An immutable, hash-checked snapshot of a task (`checkpoints/<sha256>.json` + `head.json`). |
@@ -499,7 +499,7 @@ Never posts to Slack.
   with blockers → resumable → Jira priority → due date → recent activity → key (`companionplanning.py:481-502`). Each
   card has a **Why** line and a next action. Read-only.
 - **Important:** a ticket with commits, branches, PRs or changed files **but no Companion task** is a *legacy* card
-  shown under **In development** with action `Resume Task` and *Earlier development without a workflow*
+  shown under **In development** with the next step **Set up task** and *Earlier development without a workflow*
   (`companionplanning.py:394-430`). [Reproduced, read-only] On the inspected install `/cg:plan` listed 51 cards
   (10 New, 41 In development) while `data\workflows` held **no** tasks — every "In development" card was legacy.
 - **Selecting a card changes only what you view.** It never creates, starts or assigns anything.
@@ -515,7 +515,8 @@ Never posts to Slack.
 - **What happens:** action `create` makes `data\workflows\w_<hash>\` at stage `new`, adds a reference to the ticket
   JSON (backed up first), and opens the Plan tab. Jira is never changed.
 - **If the card has no criteria:** coverage is *unavailable*, never 100%; Jira text beyond 3,000 characters is a gap
-  (*Requirements incomplete*). Add clarifications instead.
+  (*Requirements incomplete*). Add clarifications instead. If you read the whole ticket yourself, tick *I have read the
+  ticket, and these are all of its requirements.* Only complete requirements can later be completed as verified.
 
 ### 4.21 Companion: plan versions
 
@@ -531,7 +532,7 @@ Never posts to Slack.
 - A step without text, with a wrong dependency or an unknown criterion is refused when you save; the message names the step.
   A step linked to no criterion can be saved, but the plan can't be approved until you link it, mark it as supporting with a
   reason, or remove it. See [Plans for one session](docs/session-plans.md).
-- The CLI planner still uses the old label `Generate Plan` for new cards; the button is **Generate with Claude**.
+- The planner, the page and `/cg:plan` name the same next step for a ticket ([the next step](docs/companion.md#the-next-step)).
 
 ### 4.22 Companion: review, approve, hand off, start
 
@@ -553,7 +554,8 @@ Never posts to Slack.
 6. After a tick has captured that session, press **Associate session XXXXXXXX**. It needs work on ABC-1001 in that worktree
    from a turn you began after the approval; the pasted copy counts by itself. A session that doesn't fit says why
    ([linking a session](docs/session-recovery.md)). **This is the only action that moves the task to `in_development`.**
-   Until then it stays *Handoff ready; not submitted*.
+   Until then it stays *Handoff ready; not submitted*, after **Record as copied** *Handoff copied; not confirmed* (next step
+   **Check last handoff**), and once the five minutes are over *Approval ran out; not submitted* (next step **Review handoff**).
 
 ### 4.23 Companion: track, pause, resume, verify, complete
 
@@ -562,17 +564,25 @@ Never posts to Slack.
   `in_development`/`awaiting_verification` → `pr_review` **automatically** when it sees an open PR; sets *stale* when
   the Jira requirements drift and *blocked* when the repo folder is missing. Skipped while paused.
 - **Overview tab:** **Mark changes reviewed** (the only thing that acknowledges changes; reading never does),
-  **Pause task (capture keeps running)** (active stages), **Request verification** (in development, checks listed →
-  Testing), **Complete task** (Testing or PR review, a written decision, no open mandatory gap), **Reopen task**,
-  **Record current context** (you type HEAD, branch, working tree; "Chitragupta inspects nothing"),
+  **Pause task (capture keeps running)** (active stages), **Request verification** (in development; each check you list is
+  mandatory unless you tick *May not be needed* → Testing), **Reopen task** (with a reason; **Recheck saved evidence** once
+  before the next closure), **Record current context** (you type commit, branch, working tree, configuration and
+  environment; "Chitragupta inspects nothing"; no result counts until all of them are recorded),
   **Cancel operation**, and when paused **Prepare continuation** (after ticking *I reviewed the continuation…*;
   paused → `execution_ready`, then copy, paste, associate again).
 - **`/cg:resume KEY`** (text): `cli companion resume KEY` — stage, approved plan, evidenced completed/pending/uncertain
   steps, changes since your last review, *Evidence graph since your checkpoint*, and one next action. Reads only; never
   starts coding; never marks changes reviewed. Several attempts → it lists them and asks.
-- **Evidence tab:** **Recheck saved evidence** (recomputes the requirement ledger; runs no tests), **Record
-  observation** (self-reported acceptance), link to the Evidence Graph. Captured test runs don't record the working
-  tree, so they show *Applicability unknown* and can't verify a criterion alone.
+- **Evidence tab:** **Recheck saved evidence** (recomputes the requirement ledger; runs no tests), **Record result**
+  (your own observation, saved as self-reported, or a captured run; one result can prove criteria and settle listed
+  checks), link to the Evidence Graph. Captured test runs don't record the working tree, the configuration or the
+  environment, so they show *Applicability unknown* and can't verify a criterion alone.
+- **Closing a task (Evidence tab, in Testing or PR review):** **Complete as verified** needs complete requirements, current
+  proof for every criterion, every mandatory check settled, no open pull request or UAT reminder, and a merged pull request or
+  your reason why none is needed. When the requirements are partial or unavailable, **Close the known work** needs the same and
+  your reason why the rest stays unconfirmed; the task then shows *Known work closed*. A refusal names each gap. A closed task
+  shows what came in later and offers to reopen; it never reopens by itself. See
+  [What a completion says](docs/verification-scope.md).
 - Three measures are never merged: plan coverage (advisory), implementation steps, functional verification.
 
 ### 4.24 Jev
@@ -630,9 +640,10 @@ Use **Record assessment** instead.
   **Refresh saved data**, **Close**.
 - **Task screen:** with no selection: *Pick up saved work?* + **Use ABC-1001**, or *Choose work to view* (legacy) +
   **Use …**, or *Choose your first task* + **Choose a task**. With a selection: *Selected task*, **Where you left off**,
-  **Next step** with exactly one primary button (see the table in §5.4), **Review changes** if unread, **Evidence**.
+  **Next step** with its reason and exactly one primary button (§5.4), why it comes first and what else there is to settle,
+  **Evidence**.
 - **Tasks:** **Ticket key** (Enter = **Find**; never searches Jira), **Filter tasks** (All open, Needs a plan,
-  Plan review, In development, Paused, Testing, PR review, Completed), **Filter loaded tasks**, five cards a page,
+  Plan review, In development, Paused, Testing, PR review, Closed), **Filter loaded tasks**, five cards a page,
   **Use ABC-1001**. Several repo attempts → **Choose a repository attempt** (**Use this attempt**,
   **Set up another repository (browser)**).
 - **Updates:** *Alerts across your tasks*, **All tasks / This task**, **Active / Acknowledged & snoozed**,
@@ -784,24 +795,34 @@ you edited code keeps serving the old code.
 
 ### 5.4 What the pane's one primary button means
 
-From `companion/hooks/render.js:91-130` and `companionviews.py:586-653` (first match wins: blocking recovery →
-unresolved release mapping → unread changes → stage):
+The same next step as in the planner, on the page and in `/cg:resume`, decided in `chitragupta/nextaction.py` ([every state with its
+step](docs/changes/A18.md#every-state-with-its-step)). First match wins:
 
 | Situation | Button |
 |---|---|
 | Ticket selected, no task | **Set up task (browser)** |
-| Stage new | **Create plan (browser)** |
-| Planning job running | **View plan progress (browser)** |
-| Plan saved, not approved | **Review plan (browser)** |
-| Approved, copy available | **Copy approved handoff** |
-| Approval expired / outcome unknown | **Review handoff (browser)** |
-| In development with a continuation | **Review next step** |
-| Testing | **Review checks** |
-| PR review | **Review PR status** |
-| Completed | **View completion evidence** |
+| Several attempts of the ticket | **Choose an attempt** |
+| Repository or branch unclear | **Resolve repository location (browser)**, **Confirm intended branch (browser)**, … |
+| Another task holds the working tree | **Review other task (browser)** |
+| Handoff recorded as copied | **Check last handoff (browser)** |
+| Matching session captured | **Associate session (browser)** |
+| Handoff outcome unknown, or copied and run out | **Record handoff outcome (browser)** |
+| Requirements changed | **Review changed requirements (browser)** |
+| Plan written for earlier requirements | **Revise plan (browser)** |
+| Approval ran out or no longer fits | **Review handoff (browser)** |
+| Proof out of date, or a reopened task | **Recheck evidence** |
+| News that speaks against a closed task | **Reopen task (browser)** |
+| Plan job running or being cancelled | **View plan progress (browser)** |
+| Nobody knows how a plan job ended | **Check plan job (browser)** |
+| Release mapping unresolved | **Resolve release mapping (browser)** |
 | Unread changes | **Review changes** |
-| Requirements changed / stale | **Review changes (browser)** |
-| Release mapping unresolved | **Open delivery (browser)** |
+| No plan / plan with an error / plan saved / plan reviewed | **Create plan**, **Repair plan**, **Review plan**, **Prepare coding handoff** (all browser) |
+| Approved, copy available | **Copy approved handoff** |
+| In development or paused | **Review next step**; when every step has evidence **Request verification (browser)** |
+| Testing | **Record current context (browser)**, **Review checks** |
+| PR review with an open PR | **Review PR status** |
+| Everything / only the known part proven | **Complete as verified (browser)** / **Close the known work (browser)** |
+| Closed | **View evidence** |
 
 ### 5.5 Troubleshooting table
 
@@ -822,8 +843,8 @@ Label: **R** = reproduced, **C** = traced from code, **P** = possible explanatio
 | "make a plan for ABC-1001" (chat) | Saved in Companion | A plan in the chat only | (**C**) | Paste it into **Write a plan manually** and save |
 | **Generate with Claude** disabled | Generates | *Generate with Claude unavailable: …* | `budget.companion_call_usd` defaults to 0 (**C**; unset on inspected install) | Settings → Models & budget → set a per-call ceiling; or write manually |
 | **Prepare coding handoff** | Claude starts coding | Saves approval, prepares text | Direct dispatch disabled by design (**C**) | Handoff → **Copy approved handoff** → paste into a new turn |
-| Copy handoff later fails | Copy works | *Nothing was copied: approval expired…* | Approval TTL 5 min (**C**) | **Review and approve again**, then copy within 5 min |
-| Coded after pasting, task still "Handoff ready" | In development | Stays `approved`/`execution_ready` | Only **Associate session** starts development (**C**) | After a tick, Handoff → **Associate session …** |
+| Copy handoff later fails | Copy works | *Nothing was copied: approval expired…* | Approval TTL 5 min (**C**) | **Review handoff**, approve again, then copy within 5 min |
+| Coded after pasting, task still "Handoff ready" or "Handoff copied" | In development | Stays `approved`/`execution_ready` | Only **Associate session** starts development (**C**) | After a tick, Handoff → **Associate session …** |
 | Task jumped to PR review | I didn't do that | Tick saw an open PR | `observed_pr` is automatic (**C**) | Expected; check `/cg:branches KEY` |
 | `/cg:resume` | Capture resumes | Read-only task brief | Different commands (**C**) | `/cg:pause resume` for capture |
 | `/cg:pause` | Pause this task | Pauses **all** capture; work done meanwhile is never recorded | Global flag `.worklog\PAUSED` (**C**) | Companion Overview → **Pause task (capture keeps running)** |
@@ -831,7 +852,6 @@ Label: **R** = reproduced, **C** = traced from code, **P** = possible explanatio
 | `/cg-plan ABC-1001` | Selects ABC-1001 | Only types it into **Ticket key** | By design (**C**) | Press **Find**, then **Use** |
 | Pane lost my task after restart | Keeps it | Suggests saved work | Selection is in memory (**C**) | **Use ABC-1001** or `/cg-panel ABC-1001` |
 | Planner says "In development" for a ticket I never planned | Not started | Legacy card from commits/branches/PRs | `_legacy` rule (**R** on inspected install) | **Set up task** to create a real task |
-| `/cg:plan` says *Generate Plan*, dashboard says **Generate with Claude** | Same action? | Same action, old label in CLI text | Labels renamed in UI only (**C**) | Use the dashboard button |
 | Did work, `/cg:today` doesn't show it | Immediate | Appears after the next successful tick | Tick every 5 min; ~100 s runs (**R**, read-only) | `cli status`; `ticks.jsonl`; `agent tick` |
 | I edited Chitragupta's code, background behaviour unchanged | Live | Tick uses the runtime copy; dashboard keeps old process | Three code copies (**R**) | `/cg:setup` (re-copies runtime); `dashboard stop` then `/cg:dashboard` |
 | Mentioned a ticket ID, Claude ran Jira/worklog tools | Just answer | Recall skill invoked | Skill description triggers on ticket IDs (**C**) | Say "don't check the worklog" or ask directly |
@@ -898,13 +918,14 @@ cached, `budget.companion_call_usd` left at 0. **You** = your action; **Auto** =
 9. **Continue.** **You:** dashboard Overview → **Mark changes reviewed** (optional) → tick *I reviewed the
    continuation…* → **Prepare continuation** → Handoff → copy → paste in an ordinary turn → **Associate session**.
 10. **Testing.** **You:** **Request verification** (stage *Testing*). Run your tests in Claude Code as usual.
-    **Auto:** test runs are recorded but show *Applicability unknown*. **You:** **Record current context** and Evidence
-    → **Record observation** for `ac1`, `ac2`; then **Recheck saved evidence**.
+    **Auto:** test runs are recorded but show *Applicability unknown*. **You:** Evidence → **Record current context** (commit,
+    clean working tree, configuration, environment), then **Record result** for `ac1`, `ac2` and each check you listed.
 11. **PR.** **You:** create the PR yourself (Chitragupta never does). **Auto:** the next tick sees it, moves the task to
     *PR review*, reads GitHub CI checks on your own PR. **You:** `/cg:branches ABC-1001` for delivery, `/cg:graph
     ABC-1001` for requirement-level evidence.
-12. **Complete.** **You:** Overview → write a decision → **Complete task**. Refused while a mandatory gap is open
-    (failing/missing verification, an open required PR, UAT required).
+12. **Complete.** **You:** Evidence → write a decision → **Complete as verified**. While something is missing the page says what:
+    a criterion without current proof, a mandatory check without a result, an open pull request, a UAT reminder, or
+    requirements that are not complete. In that last case **Close the known work** and say why the rest stays unconfirmed.
 13. **Evening.** **Auto:** at 20:00 the day is laid out as Jira entries and DMed if Slack is connected. **You:** copy
     them into Jira yourself; correct with `/cg:log`.
 
@@ -942,7 +963,7 @@ task says *recovery required*.
 | `scheduler.py:15` | `doctor --repair` | doctor never repairs; use `setup scheduler --repair` |
 | `docs/configuration.md:375` | with autostart off, `/cg:dashboard` / `dashboard ensure` still start it | `ensure()` returns `disabled` (`dashboard/__init__.py:184-200`); only `dashboard serve` ignores it |
 | `companion/README.md` (Updates) | **Manage alert (browser)** | Updates screen says **Manage alerts (browser)**; the Alert screen says **Manage alert** |
-| `docs/companion.md` (Jev section), CLI planner | **Improve Plan**, **Execute Plan**, `Generate Plan` | dashboard buttons **Improve with Claude**, **Prepare coding handoff**, **Generate with Claude** |
+| `docs/companion.md` (Jev section) | **Improve Plan**, **Execute Plan** | dashboard buttons **Improve with Claude**, **Prepare coding handoff** |
 | `dashboard/server.py:1`, `dashboard/__init__.py:1` | "read-only / GET/HEAD only" | allowlisted write routes exist |
 | `hooks/hooks.json` UserPromptExpansion matcher | also matches bare `plan`, `resume`… | harmless: `is_cg_command` only marks names starting `cg:` [Reproduced] |
 

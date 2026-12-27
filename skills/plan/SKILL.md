@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Show the Companion's Daily Planner — your tickets grouped by task stage (new, planned, review incomplete, in development, paused, testing, PR review, completed) with why each is suggested and its next action. Reads cached records only; generating, improving or approving a plan happens in the dashboard Companion page.
+description: Show the Companion's Daily Planner — your tickets grouped by task stage (new, planned, review incomplete, in development, paused, testing, PR review, closed) with why each is suggested and its next action. Reads cached records only; generating, improving or approving a plan happens in the dashboard Companion page.
 disable-model-invocation: true
 argument-hint: "[ticket]"
 allowed-tools:

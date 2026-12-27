@@ -53,7 +53,7 @@ model call. New texts of this kind are already refused when you save them, so th
 
 `recovery` in the same answer names the way back: `review_plan`, `review_continuation` or `record_outcome`, with its label, task
 view and section. While a handoff can't be copied, the task's next action is **Review handoff** or **Record handoff outcome**,
-never **Copy approved plan**.
+never **Copy approved handoff**. After you recorded a copy it is **Check last handoff**.
 
 ## Copying
 

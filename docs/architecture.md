@@ -111,7 +111,8 @@ The Companion ([companion.md](companion.md)) keeps one durable record per task a
 keyed by profile, Jira binding, canonical repository and clone location; it indexes evidence and decisions and never
 copies transcripts, repository files or credentials. `workflowmodel` is pure (requirement baselines, immutable plan
 versions, the STATE-01 transition table with separate overlays, the approval dispatch states, coverage scoring,
-evidence applicability, reconciliation and the verification ledger); `workflowstore` publishes content-addressed
+evidence applicability, reconciliation and the verification ledger); `verificationstatus` holds the one pure decision what
+closing a task may claim ([verification-scope.md](verification-scope.md)); `workflowstore` publishes content-addressed
 checkpoints and then an atomic head under `safety/workflowio.py`'s OS lock with an expected revision, and recovers by
 quarantining incomplete files. `companion` and `companionexecution` hold the explicit actions (save, select, review,
 approve, pause, verify, complete, associate a captured session, record a dispatch outcome); `companionevidence` builds
