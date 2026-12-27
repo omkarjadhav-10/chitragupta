@@ -910,10 +910,10 @@ class Lists(States):
     IN_FULL_ONLY = ("proof_out_of_date", "linked_run_taken_back", "reopened", "closed_and_contradicted", "state_of_the_code_unknown", "checks_remain",
                     "listed_check_open", "everything_proven", "known_part_proven", "archived")
 
-    def with_facts(self):
-        """workflowstore.slim as the handoff asks for it: `next` beside the fields it has."""
+    def without_facts(self):
+        """A summary whose facts this version can't read: without `next`, as a later format of nextaction.saved would look."""
         real = workflowstore.slim
-        patch = mock.patch.object(workflowstore, "slim", lambda rec: dict(real(rec), next=nextaction.saved(rec)))
+        patch = mock.patch.object(workflowstore, "slim", lambda rec: {k: v for k, v in real(rec).items() if k != "next"})
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -930,7 +930,6 @@ class Lists(States):
             if name in self.IN_FULL_ONLY or name in ("nothing_selected", "ticket_without_a_task", "two_attempts"):
                 continue
             with self.subTest(name):
-                self.with_facts()
                 wid = getattr(self, "s_" + name)()["workflow"]
                 n = self.read("snapshot", workflow=wid)["next_action"]
                 with mock.patch.object(workflowstore, "_checkpoint", side_effect=AssertionError("a list opened a checkpoint")):
@@ -951,7 +950,6 @@ class Lists(States):
 
     def test_a_card_stays_small(self):
         """One answer holds as many cards as fit in 64 KiB (A09): the step repeats nothing the card already has."""
-        self.with_facts()
         wid = self.s_plan_with_a_gap()["workflow"]
         card = self.card(wid)
         self.assertEqual(sorted(card["next"]), ["id", "label", "section", "text", "view"])
@@ -963,7 +961,6 @@ class Lists(States):
         """Proof is judged against what is recorded now, which a list doesn't read: it names the stage's own step there."""
         for name in self.IN_FULL_ONLY[:-1]:
             with self.subTest(name):
-                self.with_facts()
                 wid = getattr(self, "s_" + name)()["workflow"]
                 c = self.card(wid)
                 self.assertEqual(c["next"]["id"], "view_completion" if name.startswith("closed") else "review_checks")
@@ -978,6 +975,7 @@ class Lists(States):
                            ("paused_and_the_tree_is_taken", "review_owner"), ("improvement_running", "plan_progress"),
                            ("closed_for_its_known_work", "view_completion")):
             with self.subTest(name):
+                self.without_facts()
                 wid = getattr(self, "s_" + name)()["workflow"]
                 c = self.card(wid)
                 self.assertEqual((c["next"]["id"], c["next"]["text"]), (want, ""))
@@ -1006,7 +1004,6 @@ class Lists(States):
         self.assertNotIn("Completed", json.dumps([snap["workflow_context"], snap["next_action"], c]))
 
     def test_updates_names_the_step_of_the_task_beside_each_alert(self):
-        self.with_facts()
         wid = self.s_outcome_unknown()["workflow"]
         n = self.read("snapshot", workflow=wid)["next_action"]
         rows = [i for i in self.read("attention")["items"] if i.get("task")]
@@ -1054,11 +1051,9 @@ class Checkouts(PageBase, States):
         self.assertEqual({c["repository"]: c["branch"] for c in bare["context"]["candidates"]}, {"scratch": views.VEILED, "other": None})
 
     def test_with_the_summary_s_own_facts_no_record_is_read(self):
-        real = workflowstore.slim
-        with mock.patch.object(workflowstore, "slim", lambda rec: dict(real(rec), next=nextaction.saved(rec))):
-            self.two()  # each save keeps its summary
-            with mock.patch.object(workflowstore, "load", side_effect=AssertionError("a record was read")):
-                rows = self.read("snapshot", ticket="ABC-1001")["context"]["candidates"]
+        self.two()  # each save keeps its summary
+        with mock.patch.object(workflowstore, "load", side_effect=AssertionError("a record was read")):
+            rows = self.read("snapshot", ticket="ABC-1001")["context"]["candidates"]
         self.assertEqual({c["branch"] for c in rows}, {"fix/filter", None})
 
 
