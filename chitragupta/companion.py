@@ -585,7 +585,7 @@ def request_verification(wid, revision, checks, implementation_complete=False, o
                                             "implementation": claim}, **({"optional": loose} if loose else {}),
                                            **({"earlier": [c["id"] for c in kept]} if kept else {}))
         rec["next_action"] = "Verify requirements; implementation completion " + claim
-    return _decided(wid, revision, change, "verification requested")
+    return _change(wid, revision, change, "verification requested")
 
 
 def closure(rec, current=None, rows=None):

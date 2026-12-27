@@ -768,6 +768,8 @@ class AC04OnlyResults(Closing):
         self.refused("check_reason_missing", lambda: aside(EXPORT, not_needed=" -- "))
         self.refused("check_unknown", lambda: aside("Something else"))
         self.refused("check_unknown", lambda: aside())
+        self.refused("check_unknown", lambda: aside(EXPORT, "Something else"))
+        self.refused("check_unknown", lambda: self.saw(rec, criteria=["ac1"], checks=["Something else"]))  # not saved in part
         for mixed in (dict(criteria=["ac1"]), dict(steps=["one"]), dict(evidence="test:t1"), dict(coverage="complete"),
                       dict(manual={"kind": "acceptance"})):
             self.refused("mapping_mixed", lambda: aside(EXPORT, **mixed))
@@ -1013,6 +1015,18 @@ class InsideTheLock(Closing):
         with self.late(lambda: self.captured_test(rec, "t1", status="failed")):
             rec = self.map(rec, evidence="test:t1", criteria=["ac1"], checks=[status.check_id(UAT)], coverage="complete")
         self.assertEqual((rec["evidence"][-1]["outcome"], self.seen(rec)["criteria"][0]["state"]), ("failed", "failing"))
+
+    def test_a_recheck_and_a_reopening_see_it_too(self):
+        rec = self.proved()
+        with self.late(lambda: self.pr(state="open")):
+            rec = companion.verify(rec["id"], rec["revision"])
+        self.assertEqual(rec["next_action"], "Merge or close it on the Git host. The next branch check sees it.")
+        self.pr(state="merged")
+        rec = self.close(rec)
+        self.advance(minutes=1)
+        with self.late(lambda: self.run_on_ticket("t9")):
+            rec = companion.reopen(rec["id"], rec["revision"], "awaiting_verification", "Look at it again")
+        self.assertEqual([(r["code"], r["ref"]) for r in rec["reopenings"][-1]["against"]], [("run_failed", "test:t9")])
 
     def test_a_decision_that_no_longer_fits_asks_for_another_look(self):
         rec = self.proved()
