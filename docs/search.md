@@ -46,7 +46,7 @@ py -3 <plugin>/hooks/run.py cli search --rebuild
 
 ## Keeping it current
 
-- **After every render** (the background tick, `/cg:check`, backfills) the index is updated: sources whose size or modification time changed are re-read, and only those whose content hash changed are re-indexed; removed ones are dropped. A source is a ticket's JSON with its `requests.md`, the catalog with the QA schema cards and link map, or one daily file. A failed update is logged to `.worklog\logs\search.log` and never stops the tick.
+- **After every render** (the background tick, `/cg:check`, backfills) the index is updated: sources whose size or modification time changed are re-read, and only those whose content hash changed are re-indexed; removed ones are dropped. A source is a ticket's JSON with its `requests.md`, the catalog with the QA schema cards and link map, or one daily file. A record that can't be read into entries is left out and tried again at the next update; every other record is indexed. A failed update, or a record left out, is logged to `.worklog\logs\search.log`, never stops the tick, and shows as the *search index* step on the Health page, in `/cg:doctor` and in `get_alerts` until an update works without it.
 - **Readers never write.** The dashboard, `/cg:search` and the MCP server read the file directly while it matches the data home. When it is missing or a tick hasn't caught up, they copy it into memory and apply the same update there.
 - **Rebuild:** `/cg:search --rebuild` starts over. A new version that changes the index's layout rebuilds it on the next update, and so does a damaged file.
 

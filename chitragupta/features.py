@@ -405,6 +405,9 @@ class Features:
                     todo.add(t)
                 except Exception:
                     common.log("agent", "curation crashed for %s: %s" % (t, traceback.format_exc()))
+                    rp.pop("force", None)
+                    replay.postpone(rp)  # not again on every run
+                    self.store.touch_ticket(t)
         for t in storemod.Store.all_ticket_ids() + list(self.store.tickets):
             tk = self.store.ticket(t)
             if dbflow.consolidation_due(tk, self.cfg, last_seen.get(t), force):

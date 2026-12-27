@@ -54,7 +54,7 @@ class DayClose(TriggerBase, unittest.TestCase):
         a.close_days()
         a.store.save()
         self.assertEqual(self.kinds(), ["consolidate", "supersede"])
-        self.assertEqual(a.health["briefs"]["skipped"], {T: "budget"})
+        self.assertEqual(a.health["briefs"]["skipped"], {T: "daily cap"})
         self.assertEqual(a.state["brief_pending"], [T])
         self.assertNotIn("brief", self.saved())
         # a later day close (cap back) picks the pending ticket up
@@ -64,6 +64,60 @@ class DayClose(TriggerBase, unittest.TestCase):
         a.refresh_briefs([])
         self.assertEqual(self.kinds(), ["consolidate", "supersede", "brief"])  # supersession first: the brief reads current items
         self.assertEqual(a.state["brief_pending"], [])
+
+
+class Order(TriggerBase, unittest.TestCase):
+    """More active tickets than brief.daily_cap: every one gets its turn, whatever its key."""
+
+    def setUp(self):
+        super().setUp()
+        from chitragupta import agent, brief, store
+        self.a = agent.Agent()
+        self.keys = ["ABC-%d" % n for n in range(1101, 1113)]
+        for k in self.keys:
+            self.a.store.ticket(k)["title"] = "x"
+            self.a.store.touch_ticket(k)
+        self.a.store.save()
+        self.cap, self.day, self.done = 3, 0, []
+
+        def generate(key, store=None, cfg=None, health=None, force=False):
+            if key not in store.tickets:
+                return {"ok": False, "skipped": "no such ticket"}
+            if len(self.done) >= self.cap:
+                return {"ok": False, "skipped": "daily cap"}
+            self.done.append(key)
+            self.a.store.ticket(key)["brief"] = {"generated_at": "2026-01-%02dT20:00:0%d+00:00" % (self.day, len(self.done))}
+            return {"ok": True}
+        self.patch(brief, "generate", generate)
+
+    def patch(self, obj, name, value):
+        from unittest import mock
+        p = mock.patch.object(obj, name, value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def close(self, keys):
+        self.day, self.done = self.day + 1, []
+        self.a.refresh_briefs(keys)
+        return list(self.done)
+
+    def test_every_active_ticket_gets_a_brief(self):
+        got = [self.close(self.keys) for _ in range(4)]
+        self.assertEqual(sorted(k for d in got for k in d), self.keys)  # 12 tickets, 3 a day, all changing every day
+        self.assertEqual(self.close(self.keys), got[0])  # then the oldest brief again
+
+    def test_a_new_ticket_goes_before_rewrites(self):
+        for _ in range(3):
+            self.close(self.keys[:9])
+        self.assertEqual(len(self.a.state["brief_pending"]), 6)
+        self.assertEqual(self.close(self.keys[:9] + ["ABC-1112"])[0], "ABC-1112")
+
+    def test_a_pending_ticket_that_is_gone_makes_no_record(self):
+        from chitragupta import store
+        self.a.state["brief_pending"] = ["ABC-1999"]
+        self.close([])
+        self.assertNotIn("ABC-1999", self.a.store.tickets)
+        self.assertNotIn("ABC-1999", store.Store.all_ticket_ids())
 
 
 class Manual(TriggerBase, unittest.TestCase):

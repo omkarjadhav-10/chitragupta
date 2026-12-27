@@ -234,13 +234,19 @@ def prs_for_branch(cfg, info, source, branch, run=_run):
 
 
 def prs_for_repo(cfg, info, source, run=_run):
-    """One bounded repository list; callers filter sources locally. Never declare a capped result complete."""
+    """One bounded repository list, newest first; callers filter sources locally. Raises SourceError. A full list says
+    nothing about older PRs: see list_since."""
     fn = CLI.get(source)
-    rows = fn(cfg, info, None, run=run) if fn else []
-    limit = 100 if source == "glab" else 1000
-    if len(rows) >= limit:
-        raise SourceError("%s: repository PR list reached %d rows; previous PR checks retained" % (source,limit))
-    return rows
+    return fn(cfg, info, None, run=run) if fn else []
+
+
+def list_since(source, rows):
+    """How far back a prs_for_repo list reaches: (True, None) when it holds every PR of the repository, else
+    (False, when its oldest PR was created), with None there when a row doesn't say."""
+    if len(rows) < (100 if source == "glab" else 1000):
+        return True, None
+    made = [common.parse_ts(p.get("created_at")) for p in rows]
+    return False, min(made) if all(made) else None
 
 
 # --------------------------------------------------------------------------- your own PRs (personal progress)

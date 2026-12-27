@@ -195,7 +195,8 @@ def ticket_units(key, tk, requests_md=""):
     record = "data/tickets/%s.json" % key
     status = tk.get("status") or ((tk.get("jira") or {}).get("status") or "")
     git = tk.get("git") if isinstance(tk.get("git"), dict) else {}
-    grepos = {n: e for n, e in sorted((git.get("repos") or {}).items()) if isinstance(e, dict)}
+    grepos = {n: e for n, e in sorted((git.get("repos") or {}).items()) if isinstance(e, dict)
+              and not e.get("replaced")}  # delivery.retire
     repos = []
     for r in [_repo_name(r) for r in tk.get("repos") or []] + list(grepos):
         if r and r not in repos:
@@ -237,6 +238,14 @@ def ticket_units(key, tk, requests_md=""):
     return out
 
 
+def _url_path(url):
+    """The path of a saved URL; "" for one that can't be parsed (cut off, or with an unexpanded shell expression)."""
+    try:
+        return urllib.parse.urlsplit(url).path
+    except ValueError:
+        return ""
+
+
 def _request_units(key, tk, requests_md, href, record, rs, last):
     out = []
     rpath = "tickets/%s/requests.md" % key if requests_md else record
@@ -256,7 +265,7 @@ def _request_units(key, tk, requests_md, href, record, rs, last):
         if not isinstance(c, dict):
             continue
         method, url = (c.get("method") or "").upper(), c.get("url") or ""
-        title = c.get("name") or _j(method, urllib.parse.urlsplit(url).path or url)
+        title = c.get("name") or _j(method, _url_path(url) or url)
         out.append(_unit("request", "%s/call-%s" % (key, cid), title,
                          _j(method, url, c.get("purpose"), c.get("expected"), c.get("scenario"), c.get("role"),
                             c.get("outcome"), _flat(c.get("statuses")), c.get("evidence"), key),
@@ -533,13 +542,25 @@ def _insert(con, src, units, fts):
             con.execute("INSERT INTO fts(rowid, title, body) VALUES (?, ?, ?)", (cur.lastrowid, u["title"], u["body"]))
 
 
+def _built(units):
+    """A source's units, each checked to be storable text: a bad record fails here, before anything is written."""
+    out = units()
+    for u in out:
+        for c in _COLS:
+            str(u[c]).encode("utf-8")
+    return out
+
+
 def _sync(con, current=None, full=False):
-    """Bring the index in `con` up to date with the data home. -> {"changed", "removed", "sources", "units", "ms"}."""
+    """Bring the index in `con` up to date with the data home. A source that can't be read into units is left out (no
+    entries, an empty hash: tried again at every update) and named in "failed"; the others are indexed as usual.
+    -> {"changed", "removed", "sources", "units", "ms", "failed": {source: error}}."""
     t0 = time.perf_counter()
     current = sources() if current is None else current
     fts = _has_fts(con)
     known = {p: (s, h) for p, s, h in con.execute("SELECT path, sig, hash FROM sources")}
     changed = removed = 0
+    failed = {}
     with con:
         for src in set(known) - set(current):
             _delete_source(con, src, fts)
@@ -548,13 +569,21 @@ def _sync(con, current=None, full=False):
         for src, files in sorted(current.items()):
             sig = _sig(files)
             old = known.get(src)
-            if old and old[0] == sig and not full:
+            if old and old[0] == sig and old[1] and not full:
                 continue
             digest, units = _load(src, files)
             if old and old[1] == digest and not full:
                 con.execute("UPDATE sources SET sig = ? WHERE path = ?", (sig, src))
                 continue
-            us = units()
+            try:
+                us = _built(units)
+            except sqlite3.Error:  # the database's own trouble, not this record's
+                raise
+            except Exception as e:  # noqa: BLE001 - one bad record never stops the index
+                failed[src] = "%s: %s" % (e.__class__.__name__, str(e)[:160])
+                if old and old[0] == sig and not old[1] and not full:
+                    continue  # still the same bad record
+                us, digest = [], ""
             if old:
                 _delete_source(con, src, fts)
             _insert(con, src, us, fts)
@@ -567,7 +596,7 @@ def _sync(con, current=None, full=False):
             meta["generation"] = str(int(_meta(con).get("generation") or 0) + 1)
         con.executemany("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", sorted(meta.items()))
     n = con.execute("SELECT COUNT(*) FROM units").fetchone()[0]
-    return {"changed": changed, "removed": removed, "sources": len(current), "units": n, "ms": ms}
+    return {"changed": changed, "removed": removed, "sources": len(current), "units": n, "ms": ms, "failed": failed}
 
 
 def _open_write():
@@ -592,7 +621,7 @@ def _open_write():
 
 def update(full=False):
     """Re-index the sources that changed since the last update (a full rebuild with full=True). Writes only the
-    index file. -> {"changed", "removed", "sources", "units", "ms", "rebuilt"}."""
+    index file. -> {"changed", "removed", "sources", "units", "ms", "failed", "rebuilt"}."""
     t0 = time.perf_counter()
     con = _open_write()
     try:
