@@ -223,7 +223,7 @@ def gather(rec, cfg, selection=None):
             "stage": stage,
             "observation": obs, "db": db, "selection": selection, "rows": rows, "stages": stages, "uat": uat,
             "reminders": [r for r in (release.get("reminders") or []) if isinstance(r, dict)], "replay": replay,
-            "knowledge": know, "manual": [e for e in rec["evidence"] if e.get("kind") in model.MANUAL],
+            "knowledge": know, "cfg": cfg, "manual": [e for e in rec["evidence"] if e.get("kind") in model.MANUAL],
             "notes": [d for d in rec.get("decisions") or [] if isinstance(d, dict)]}
     material = {"template": TEMPLATE, "baseline": base["id"], "plan": plan_id,
                 "plan_digest": model.digest(plan) if plan else None, "approved": rec.get("approved_plan"),
@@ -388,10 +388,8 @@ def _expected(d):
 
 
 def _where(d):
-    from . import companion
     obs = d["observation"]
-    out = ["- Stage: %s; next: %s" % (views.SITUATIONS.get(d["situation"], d["situation"]),
-                                      companion.NEXT.get(d["situation"], "Review the task"))]
+    out = ["- Stage: " + d["standing"][0]]
     if obs:
         out.append("- Working tree (developer-recorded, self-reported, %s): HEAD %s, branch %s, %s." % (
             _line(obs.get("at"), 25), _line(obs.get("head"), 16) or "unknown", _line(obs.get("branch"), 80) or "unknown",
@@ -447,8 +445,7 @@ def _next(audience, d):
         out = ["- Check each expected outcome in the environments above and record what you observe in the Companion "
                "as a self-reported observation."]
     else:
-        from . import companion
-        out = ["- %s." % companion.NEXT.get(d["situation"], "Review the task")]
+        out = ["- " + _line(d["standing"][1], 400)]
         if d["groups"] and d["groups"].get("revalidate"):
             out.append("- Revalidate first: %s." % ", ".join(d["groups"]["revalidate"][:10]))
     return out
@@ -521,7 +518,8 @@ def render(audience, d):
         if steps:
             sections.append(("Reproducible steps", steps, True))
         sections.append(("Expected outcomes", _expected(d), True))
-    if audience == "session":
+    if audience == "session":  # the stage and the one next step every surface names (nextaction)
+        d = dict(d, standing=views.standing(d["rec"], d["cfg"], d["closing"]))
         sections.append(("Where it stands", _where(d), False))
     sections.append(("Verified changes", _verified(d) + _delivery(d), True))
     if audience == "session":

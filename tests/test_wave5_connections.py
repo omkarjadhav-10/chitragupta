@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from tests.support import write_config
-from tests.test_a18_next_action import PageBase, States
+from tests.test_a18_next_action import EXPECT, PageBase, States
 from chitragupta import common, companion, companionviews as views, configstore, graphbuild, workflowmodel as model, workflowstore
 from chitragupta.dashboard import api
 
@@ -92,6 +92,24 @@ class OneTask(States):
         self.assertEqual(self.told(rec["id"]), {"ledger": "Verified", "closure": "verified", "graph": "Verified", "draft": "1", "step": "complete_task"})
         self.captured_test(rec, "t1", status="failed")
         self.assertEqual(self.told(rec["id"]), {"ledger": "Missing", "closure": "failing", "graph": "Missing", "draft": "0 of 1", "step": "review_checks"})
+
+    def test_the_handover_draft_names_the_stage_and_the_next_step_of_the_task(self):
+        """In every state of the matrix, also after the approval ran out, and never a button that doesn't exist."""
+        for state, (_action, label, *_rest) in EXPECT.items():
+            if state in ("nothing_selected", "ticket_without_a_task", "two_attempts"):
+                continue
+            with self.subTest(state):
+                wid = getattr(self, "s_" + state)()["workflow"]
+                text = next(a for a in self.read("drafts", workflow=wid)["audiences"] if a["id"] == "session")["preview"]["text"]
+                part = {k: v.strip() for k, v in (x.split("\n", 1) for x in text.split("\n## ")[1:])}
+                self.assertRegex(part["Next action"], "^- %s[.:]" % re.escape(label))
+                page = self.read("detail", workflow=wid)
+                self.assertEqual(page["next_action"]["label"], label)
+                self.assertEqual(part["Where it stands"].split("\n")[0], "- Stage: " + page["stage_label"])
+                self.assertNotRegex(text, "Execute Plan|Copy approved plan|could not be worked out")
+            self.tearDown()
+            self.doCleanups()
+            self.setUp()
 
     def test_a_summary_of_an_earlier_version_and_a_new_one_name_the_same_step(self):
         """After an update the lists read the tasks themselves until the background run has written the new summaries."""

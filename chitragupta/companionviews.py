@@ -1073,6 +1073,17 @@ def _listed(slim, data, owners, source, privacy=False):
                 job=_plan_job(rec, privacy), unread=more["unread"], plan=more["plan"], steps=more["steps"], child=more["child"])
 
 
+def standing(rec, cfg, closure):
+    """(stage, next step) of one task in words, for a text that is written outside these reads (companiondrafts): a list's facts
+    and the closing decision the writer has already."""
+    data, gone = _Read(cfg), rec.get("archived")
+    facts = dict(_listed(workflowstore.slim(rec), data, data.owners(), _source(rec["binding"]["ticket"])), closure=closure,
+                 archived=(safe(gone.get("reason"), 160) or True) if gone else None)
+    step = nextaction.card(facts)
+    return (nextaction.stage_label(rec["stage"], facts["handoff"], model.closed_as(rec)),
+            step["label"] + (": " + step["text"] if step["text"] else "."))
+
+
 def _words(rec, res, handoff):
     """(stage label, situation label) of a task: its handoff is never called ready once it can't be used, and a closed task says
     how it was closed."""
