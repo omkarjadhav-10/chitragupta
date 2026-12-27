@@ -102,7 +102,15 @@ def ticket_paths(key):
 
 
 def _ticket_minutes(tk):
-    return int(sum(int((v or {}).get("minutes") or 0) for v in (tk.get("timeline") or {}).values()))
+    """Sum tracked sessions once, even when Jira also has worklogs for those days."""
+    total = 0
+    for row in (tk.get("timeline") or {}).values():
+        if isinstance(row, dict):
+            try:
+                total += max(0, int(row.get("minutes") or 0))
+            except (ValueError, TypeError, OverflowError):
+                continue
+    return total
 
 
 def _counts(tk):

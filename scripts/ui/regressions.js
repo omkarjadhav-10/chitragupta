@@ -583,6 +583,74 @@ const cases = {
       check(page.url().includes('stage=in_release'), 'the stage filter is in the address');
       await page.locator('.map-stages button', { hasText: 'All' }).click();
       check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'ticket map fits mobile width');
+
+      // A full worklog includes isolated tickets, small stars and several dense neighbourhoods.
+      nodes.length = edges.length = 0;
+      const names = ['done', 'in_release', 'in_progress', 'not_started', 'unknown'];
+      for (let i = 0; i < 94; i++) {
+        const key = 'ABC-' + (1100 + i);
+        nodes.push({ key, title: 'Checkout case ' + (i + 1), stage: names[i % 5], minutes: i === 0 ? 1800 : (i * 47 % 41) ** 2 });
+        if (i % 15 && i < 90) {
+          for (const j of new Set([i - 1, i - i % 15])) {
+            edges.push({ a: nodes[j].key, b: key, reasons: [{ kind: j === i - 1 ? 'Jira link' : 'Shared table', text: 'shop.cart' }] });
+          }
+        }
+      }
+      await page.goto(base + '#/ticket-map');
+      await page.reload();
+      await page.locator('.map-dot').last().waitFor();
+      const star = page.locator('.map-dot').first();
+      const shots = process.argv[4];
+      for (const [width, height] of [[320, 640], [390, 800], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        await page.waitForFunction(() => document.querySelector('.ticket-wires')?.width.baseVal.value === document.querySelector('.ticket-viewport').clientWidth);
+        await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(() => {}))));
+        const fit = await page.evaluate(() => {
+          const stars = Array.from(document.querySelectorAll('.map-dot'));
+          return stars.length === 94 && document.documentElement.scrollHeight <= innerHeight && document.documentElement.scrollWidth <= innerWidth &&
+            stars.every(s => {
+              const r = s.getBoundingClientRect();
+              return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
+                document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('.map-dot') === s;
+            });
+        });
+        check(fit, 'all 94 stars fit and are selectable without scrolling at ' + width);
+        if (shots) await page.screenshot({ path: require('path').join(shots, 'singularity-' + width + '.png') });
+      }
+      const sizes = await page.locator('.map-dot i').evaluateAll(list => list.map(el => el.getBoundingClientRect().width));
+      check(sizes[0] > sizes[1] && sizes[1] > sizes[41] && sizes[41] > 0, 'time controls star size and zero-minute tickets remain visible');
+      await star.hover();
+      check(!await page.locator('.ticket-inspector,.map-dot[title]').count(), 'hover shows no ticket details');
+      await star.click();
+      await page.getByText('30h 00m tracked', { exact: false }).waitFor();
+      check(await page.locator('.map-wire.active').count() === 14, 'selection brings its neighbours into orbit');
+      await page.keyboard.press('Escape');
+      await page.locator('.ticket-inspector').waitFor({ state: 'detached' });
+      await page.mouse.move(530, 420);
+      await page.mouse.wheel(0, -150);
+      await page.waitForFunction(() => document.querySelector('.map-zoom span').textContent !== '100%');
+      const before = await page.locator('.ticket-world').evaluate(el => el.style.transform);
+      await page.mouse.down();
+      await page.mouse.move(615, 460, { steps: 5 });
+      await page.mouse.up();
+      check(before !== await page.locator('.ticket-world').evaluate(el => el.style.transform) &&
+        !await page.locator('.ticket-inspector').count(), 'drag pans the zoomed map without opening a ticket');
+      await page.getByRole('button', { name: 'Fit all tickets' }).click();
+      check(await page.locator('.map-zoom span').innerText() === '100%', 'fit restores the overview');
+      await page.getByRole('button', { name: 'Spread stars' }).click();
+      await page.getByRole('button', { name: 'Gravity well' }).click();
+      await page.getByRole('button', { name: 'Zoom in' }).click();
+      await star.click();
+      await page.locator('.ticket-inspector').waitFor();
+      await page.getByRole('button', { name: 'Fit all tickets' }).click();
+      check(!await page.locator('.ticket-inspector').count() && await page.locator('.map-zoom span').innerText() === '100%',
+        'fit from orbit discards the previous zoom');
+      if (await page.evaluate(() => document.fullscreenEnabled)) {
+        await page.getByRole('button', { name: 'Full screen', exact: true }).click();
+        await page.getByRole('button', { name: 'Exit full screen' }).click();
+        await page.waitForFunction(() => !document.fullscreenElement);
+        check(true, 'native full screen can be entered and left');
+      }
     } finally { await ctx.close(); }
   },
   async graphVisibility(browser, base, check) {

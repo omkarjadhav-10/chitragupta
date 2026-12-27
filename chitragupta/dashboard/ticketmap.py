@@ -2,6 +2,7 @@
 
 A node is a ticket record in your personal projection (dashboard.api.scope_index: visible, not a parent kept only as
 context); "outside" tickets are never on it, and the tracking start does not hide older ones. Each node carries:
+  minutes   recorded session minutes across the whole ticket timeline, as in the Tickets list;
   status    the current Jira status name: the newest of the cached card's read (mcpjobs.card_completion) and the
             saved evening Jira history's last status move; "" when neither knows one;
   stage     stage_of(status): done | in_release | in_progress | not_started | unknown (labels only: the configured
@@ -432,6 +433,7 @@ def ticket_map(cfg):
     for key in sorted(placed):
         tk = visible[key]
         result["nodes"].append(dict({"key": key, "title": store.display_title(tk) or tk.get("title_hint") or "",
+                                     "minutes": api._ticket_minutes(tk),
                                      "summary": str(tk.get("tldr") or "")[:500], "notes": _findings(tk)},
                                     **placed[key]))
         for signal in _signals(tk):
