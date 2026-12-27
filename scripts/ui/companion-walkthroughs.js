@@ -802,10 +802,11 @@ async function ux06_5(w) {
   const r1 = await text(page, '.cmp-resume');
   w.check(/Verification work only; implementation is not restarted/.test(r1), 'testing resumes with a verification-only scope');
   const primary = main(page).locator('.btn.primary').first();
-  w.check(/Review checks/.test(await primary.innerText()), 'its primary action is Review checks');
+  w.check(await text(page, '#cmp-na-h') === 'Next action: Record current context' && /current context/.test(await primary.innerText()),
+    'its step is what the checks need first: ' + await text(page, '#cmp-na-h') + '. ' + await text(page, '.cmp-step-why'));
   await primary.focus();
   await page.keyboard.press('Enter');
-  w.key('Enter on Review checks (moves to the Evidence tab)');
+  w.key('Enter on the step (moves to the Evidence tab)');
   await btn(main(page), 'Recheck saved evidence').click();
   await waitStatus(page, /Saved/);
   w.did('Recheck saved evidence (ledger recorded)');
@@ -814,7 +815,8 @@ async function ux06_5(w) {
   await pickTask(page, 'ABC-1007');
   w.go('Daily Planner → ABC-1007 · Resume');
   const r2 = await text(page, '.cmp-resume');
-  w.check(/Next action: Open PR Review/.test(r2), 'it resumes as PR review');
+  w.check(/PR review/.test(await text(page, '.cmp-task > .sec-head .sub')), 'it resumes as PR review');
+  w.check(await text(page, '#cmp-na-h') === 'Next action: Review changes' && /Review PR status waits until then/.test(r2), 'what is new comes first, and Review PR status is named as what waits: ' + await text(page, '#cmp-na-h'));
   w.check(/pull request|PR/i.test(await text(page, '.cmp-changes')) || /changes requested|changes_requested/i.test(r2), 'the delta shows the PR change');
   w.check(/CI checks unavailable: not read for head b2b2b2b/.test(r2), 'CI on the earlier head never stands in for the new head');
   const all = await text(page, '.cmp-main');
@@ -822,11 +824,15 @@ async function ux06_5(w) {
   const det = await apiGet(page, 'operation=detail&workflow=' + p);
   w.check(det.body.prs.length === 1 && det.body.prs[0].id === 'pr:repo-f:41', 'one PR on the task: ' + det.body.prs.map((x) => x.id).join(', '));
   w.check((det.body.continuation.requested_changes || []).includes('pr:repo-f:41'), 'the requested changes are the continuation work');
-  const link = main(page).getByRole('link', { name: 'Review PR status' });
-  w.check(/tab=branches/.test(await link.getAttribute('href')), 'Review PR status opens the ticket\'s Branches & PRs');
   w.after = { testing: await ctl('inspect', { workflow: t }), pr: await ctl('inspect', { workflow: p }) };
   w.check(w.after.pr.stage === 'pr_review' && w.after.pr.approvals.length === w.before.pr.approvals.length, 'PR task unchanged by reading (still PR review, no new approval)');
-  w.actual = 'ABC-1006: ' + (r1.match(/Scope[^\n]*\n?[^\n]*/) || [''])[0].replace(/\n/g, ' ') + '; ABC-1007: next action Open PR Review, PRs ' + det.body.prs.map((x) => x.id + ' ' + x.review).join(', ');
+  await btn(main(page), 'Mark changes reviewed').click();
+  await waitStatus(page, /Saved/);
+  w.did('Mark changes reviewed');
+  w.check(await text(page, '#cmp-na-h') === 'Next action: Review PR status', 'then the pull request is the step: ' + await text(page, '#cmp-na-h'));
+  const link = main(page).getByRole('link', { name: 'Review PR status' }).first();
+  w.check(/tab=branches/.test(await link.getAttribute('href')), 'Review PR status opens the ticket\'s Branches & PRs');
+  w.actual = 'ABC-1006: ' + (r1.match(/Scope[^\n]*\n?[^\n]*/) || [''])[0].replace(/\n/g, ' ') + '; ABC-1007: Review changes, then Review PR status, PRs ' + det.body.prs.map((x) => x.id + ' ' + x.review).join(', ');
   await finalViews(w, page, '#/companion?w=' + p);
 }
 
@@ -989,6 +995,7 @@ const settled = (page) => page.waitForFunction(() => !document.querySelector('.c
 
 /** From a ticket without a task to a closed one: only what a person can press and type. `all`: the statement that these are all requirements. */
 async function wholeWay(w, key, repo, all) {
+  const counted = await ctl('counters');
   const page = await newPage(w, 1440, 'light');
   await open(page, '#/companion?ticket=' + key);
   await page.locator('#cmp-new-h').waitFor();
@@ -1081,8 +1088,8 @@ async function wholeWay(w, key, repo, all) {
   const card = page.locator('.cmp-card', { hasText: key });
   await card.locator('.cmp-task-details > summary').click();
   w.check((await card.innerText()).includes(all ? 'Completed' : 'Known work closed'), 'the planner says it too: ' + (await card.innerText()).replace(/\n/g, ' | ').slice(0, 200));
-  const c = await ctl('counters');
-  w.check(c.stub_model_calls === 0 && c.job_runs === 0, 'no model call and no job on the whole way');
+  const c = delta(counted, await ctl('counters'));
+  w.check(c.stub_model_calls === 0 && c.job_runs === 0 && c.job_spawns === 0, 'no model call and no job on the whole way');
   w.actual = title + '; ' + w.after.revision + ' saved steps, ' + w.after.checks + ' listed checks.';
   const hash = '#/companion?w=' + wid + '&view=verify&section=closure';
   await open(page, hash);

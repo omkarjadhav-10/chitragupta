@@ -1317,7 +1317,7 @@ function VerifyTab({ d, ver, act, busy, more, forms, setForms, section, goTab })
     ${settle ? html`<details class="more" data-section="observation" open=${section === 'observation' || Object.keys(ob).length > 0}><summary>Record a result (your own check or a captured run)</summary>
       <${ProofForm} d=${d} ver=${ver} act=${act} busy=${busy} form=${ob} setForm=${setForms('proof')} toContext=${() => land('cmp-ev-head')} /></details>` : null}
     <section class="sec" aria-labelledby="cmp-vm-h"><h3 id="cmp-vm-h">Three separate measures</h3><${Measures} m=${ver.measures} />
-      <details class="more"><summary>What they mean</summary><ul class="small muted">${Object.entries(ver.definitions).map((kv) => html`<li key=${kv[0]}>${kv[1]}</li>`)}</ul></details>
+      <ul class="small muted">${Object.entries(ver.definitions).map((kv) => html`<li key=${kv[0]}>${kv[1]}</li>`)}</ul>
       <p class="small">${ver.note}${ver.recorded ? ' Last recorded ' + fmtTs(ver.recorded.at) + '.' : ''}</p></section>
     <${GeminiReview} review=${ver.gemini} kind="gemini_completion" allowed=${can} act=${act} busy=${busy} />
   </div>`;
