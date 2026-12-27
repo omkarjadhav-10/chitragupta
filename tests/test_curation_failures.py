@@ -51,6 +51,18 @@ class Curation(Isolated, unittest.TestCase):
         self.a.features.curate_and_generate()
         self.assertEqual(len(self.inputs), 1)  # done, not tried again on every run
 
+    def test_the_answer_is_the_same_on_a_python_that_accepts_any_brackets(self):
+        from types import SimpleNamespace
+        from chitragupta import apicalls
+        urls = {CUT: False, EXPR: False, "https://api.acme.test:8443/v1": True, "http://[::1]:8080/v1": True,
+                "https://[fe80::1%25eth0]/": True, "https://user:pw@api.acme.test/v1": True, "": True}
+        self.assertEqual({u: apicalls.url_readable(u) for u in urls}, urls)
+
+        def lenient(url):  # what urlsplit answered before Python 3.10.12 and 3.11.4
+            return SimpleNamespace(netloc=url.partition("://")[2].partition("/")[0])
+        with mock.patch.object(apicalls, "urlsplit", lenient):
+            self.assertEqual({u: apicalls.url_readable(u) for u in urls}, urls)
+
     def test_a_pinned_one_is_kept_as_it_is(self):
         from chitragupta import apicalls
         tk = self.ticket(call("c1", "https://api.acme.test/v1/orders"), call("c2", CUT, pinned=True))

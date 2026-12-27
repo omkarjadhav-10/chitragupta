@@ -598,12 +598,13 @@ def template_body_text(body, vs, critical=()):
 
 
 def url_readable(url):
-    """False for a URL that can't be parsed: cut off, or with an unexpanded shell expression where the host goes."""
+    """False for a URL that can't be parsed: cut off, or with an unexpanded shell expression where the host goes. Older
+    Python releases accept any brackets in a host, so what they may hold (an IPv6 address) is checked here."""
     try:
-        urlsplit(url or "")
-        return True
+        host = urlsplit(url or "").netloc.rpartition("@")[2]
     except ValueError:
         return False
+    return not re.search(r"[\[\]]", host) or bool(re.match(r"\[[0-9A-Fa-f:.]+(%[^\[\]]+)?\](:\d*)?$", host))
 
 
 class EnvIndex:
