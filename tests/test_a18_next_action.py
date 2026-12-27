@@ -29,6 +29,7 @@ from chitragupta import (cli, common, companion, companionexecution as execution
 from chitragupta.dashboard import companion_api
 
 DOC = os.path.join(ROOT, "docs", "changes", "A18.md")
+START, END = "<!-- matrix:start -->", "<!-- matrix:end -->"
 MAPPING = {"v": 1, "reminders": [{"id": "map:scratch", "kind": "mapping", "repo": "scratch", "severity": "warn",
                                   "text": "Release branch not confirmed"}]}
 SECRET = "Move the customer discount table"  # wording that a masked or revoked view must not hold
@@ -827,17 +828,30 @@ class Matrix(PageBase, States):
     def test_the_documented_matrix_is_current(self):
         with open(DOC, encoding="utf-8") as f:
             doc = f.read()
-        self.assertIn(self.matrix(), doc, "run: python -m tests.test_a18_next_action")
+        self.assertIn(START + "\n" + self.matrix() + "\n" + END, doc, "run: python -m tests.test_a18_next_action")
 
     def matrix(self):
-        rows = ["| State | Action ID | Label (pane, when narrow) | Page opens | A press in the pane | Reason |", "| --- | --- | --- | --- | --- | --- |"]
-        for name, (action, label, short, where, press) in EXPECT.items():
-            n = self.read("snapshot", **getattr(self, "s_" + name)())["next_action"]
-            press = {"copyHandoff": "copies after a fresh check", "select": "selects it for viewing"}.get(press, press.replace(
-                "browser ", "opens in the browser: ").replace("go ", "own screen: ")).replace("_", " ")
-            rows.append("| %s | `%s` | %s%s | %s | %s | %s |" % (name.replace("_", " ").capitalize(), action, label, "" if short == label else " (%s)" % short,
-                                                                  "`%s`" % where if where[0] == "#" else where, press, n["text"]))
+        """One row per state, every cell from the answer itself; the press from what the pane does with it."""
+        say = {"copyHandoff": "copies after a fresh check", "select": "selects it for viewing"}
+        rows = ["| State | Group | Action ID | Label (pane, when narrow) | Opens on the page | A press in the pane | Reason |",
+                "| --- | --- | --- | --- | --- | --- | --- |"]
+        for name in EXPECT:
+            snap = self.read("snapshot", **getattr(self, "s_" + name)())
+            n, where = snap["next_action"], place(snap["next_action"])
+            did = self.pane(snap)["does"]
+            press = say.get(did[0]) or ("opens in the browser: " if did[0] == "browser" else "own screen: ") + str(did[1])
+            rows.append("| %s | %s | `%s` | %s%s | %s | %s | %s |" % (
+                name.replace("_", " ").capitalize(), n["group"], n["id"], n["label"], "" if n["short"] == n["label"] else " (%s)" % n["short"],
+                "`%s`" % where if where[0] == "#" else "nothing; it selects the task" if where == "select" else where, press.replace("_", " "),
+                n["text"].replace("|", "/")))
             self.again()
+        used = {row[0] for row in EXPECT.values()}
+        rows += ["", "Steps without a row, because they need no task, or a repository or release state other tests build:", "",
+                 "| Action ID | Group | Label (pane, when narrow) | Opens |", "| --- | --- | --- | --- |"]
+        for name, a in nextaction.ACTIONS.items():
+            if name not in used:
+                rows.append("| `%s` | %s | %s%s | %s |" % (name, a.group, a.label, "" if a.short == a.label else " (%s)" % a.short,
+                                                           "/".join(x for x in (nextaction.VIEW.get(a.dest, a.dest or "own screen: " + str(a.screen)), a.section) if x)))
         return "\n".join(rows)
 
 
@@ -2195,3 +2209,26 @@ class Styles(unittest.TestCase):
                 self.assertLess(self.ratio(c["ok"], c["accent"]), 3, "why the green can't stay")
         done = css.index(".btn.primary.copy.done { color: var(--on-accent)")
         self.assertGreater(done, css.index(".btn.copy.done { color: var(--ok)"), "after the rule it overrides")
+
+
+def write_matrix():
+    """Put the table of every state between the two marks of docs/changes/A18.md."""
+    case = Matrix("matrix")
+    Matrix.setUpClass()
+    case.setUp()
+    try:
+        table = case.matrix()
+    finally:
+        case.tearDown()
+        case.doCleanups()
+        Matrix.doClassCleanups()
+    with open(DOC, encoding="utf-8") as f:
+        doc = f.read()
+    head, rest = doc.split(START)
+    with open(DOC, "w", encoding="utf-8", newline="\n") as f:
+        f.write(head + START + "\n" + table + "\n" + END + rest.split(END)[1])
+    print("%d states written to %s" % (len(EXPECT), os.path.relpath(DOC, ROOT)))
+
+
+if __name__ == "__main__":
+    write_matrix()
