@@ -245,6 +245,34 @@ class Decision(unittest.TestCase):
         for nothing in (None, {}, {"checks": None}, []):
             self.assertEqual(status.listed(nothing), [])
 
+    def test_the_smaller_copy_is_small_whatever_the_record_holds(self):
+        """A surface may answer with 64 KiB. A record may hold 500 criteria, each with a reason of 2000 bytes."""
+        size = lambda x: len(json.dumps(x, ensure_ascii=False).encode("utf-8"))  # noqa: E731
+        many = [{"id": "ac%d" % i, "text": "Behavior %d" % i} for i in range(1, 501)]
+        why = "ein längerer Grund " * 95
+        left = case(completeness="partial", criteria=many[:1] + [dict(c, excluded=True, rationale=why) for c in many[1:]],
+                    checks=["Check %d %s" % (i, "x" * 480) for i in range(50)], evidence=[saw("Saw it", ["ac1"])],
+                    plan={"dispositions": {"ac%d" % i: {"state": "deferred", "reason": why[:900]} for i in range(1, 400)}})
+        runs = captured("r1", "passed", 5, "python -m unittest")
+        done = closed("verified", criteria=many, sources=dict(runs, **pull_request()),
+                      evidence=[dict(ran("r1", [c["id"] for c in many]), label="python -m unittest")])
+        done["sources"].update(captured("r1", "failed", 5, "python -m unittest"))
+        for name, found, lost in (("left out", left, {"criteria": 450, "checks": 0}),
+                                  ("taken back", done, {"criteria": 450, "contradicted": 480})):
+            with self.subTest(name):
+                d = status.decide(**found)
+                small = status.trim(d, criteria=50, checks=50, others=20)
+                self.assertLessEqual(size(small), 32768)
+                self.assertLessEqual(size(status.trim(d)), 32768)
+                self.assertEqual((small["digest"], small["allowed"], small["label"]), (d["digest"], d["allowed"], d["label"]))
+                for key, least in lost.items():
+                    self.assertGreaterEqual(small["more"].get(key, 0), least, key)
+        d = status.decide(**left)
+        self.assertEqual([(x["code"], len(x["ids"])) for x in d["scope"]["left_out"]], [("excluded", 499), ("deferred", 399)],
+                         "many of one kind are one entry; their reasons stay in the requirements and the plan")
+        self.assertEqual(status.trim(d)["scope"]["left_out"][0]["ids"][-2:], ["ac21", "and 479 more"])
+        self.assertEqual(len(status.decide(**done)["closed"]["contradicted"]), 500)
+
     def test_a_smaller_copy_keeps_what_is_open_and_says_what_it_left_out(self):
         many = case(criteria=[{"id": "ac%d" % i, "text": "Behavior %d" % i} for i in range(1, 61)],
                     evidence=[ran("t1", ["ac%d" % i for i in range(1, 41)])], checks=["Check %d" % i for i in range(50)])
@@ -866,6 +894,12 @@ class AC05History(Closing):
                          ("Reported by QA", False, "review_again"))
         self.advance(minutes=1)
         self.assertTrue(self.seen(companion.verify(rec["id"], rec["revision"]))["reopened"]["reviewed"])
+
+    def test_a_recheck_asks_nothing_of_a_closed_task(self):
+        rec = self.finished("complete")
+        self.assertEqual(rec["next_action"], "View completion evidence")
+        rec = companion.verify(rec["id"], rec["revision"])
+        self.assertEqual((rec["stage"], rec["next_action"]), ("completed", "View completion evidence"))
 
     def test_an_old_open_task_goes_on_with_its_old_list(self):
         rec = self.saw(self.ready(checks=[UAT, "Read the log"]), criteria=["ac1"])

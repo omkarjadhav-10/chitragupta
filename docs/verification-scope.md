@@ -102,7 +102,9 @@ keeps the extra information without showing it.
 ## For developers: the decision
 
 `verificationstatus.decide(rec, ledger, sources)` is pure and never raises. Read it at `companion.resume(wid)["closure"]`; `companion.complete`
-asks it again inside the writer lock. `trim(decision)` is the copy for a bounded answer, `readable(decision)` tells whether you may use it.
+asks it again inside the writer lock. `readable(decision)` tells whether you may use it. `trim(decision)` is the copy for a bounded answer: at
+most 32 KB (`SIZE`), open entries first, long texts and ID lists shortened. Its `more` says how many entries each list lost: `criteria`, `checks`,
+`blockers`, `limits`, `gaps`, `left_out`, `closed_limits`, `contradicted`.
 
 | Field | Content |
 | --- | --- |
