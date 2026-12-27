@@ -190,6 +190,7 @@ test('Copy approved handoff copies the complete packet and says Prepared; not su
   h.state.data.handoff = (args: any, gen: string) => envelope('handoff', gen, { state: 'unavailable', reason: 'The approval expired; review it again', text: null });
   await ui.press({ key: 'primary' });
   expect((await ui.find({ key: 'notice-text' }))?.text).toContain('No approved handoff is ready to copy: The approval expired');
+  expect((await ui.find({ key: 'notice-text' }))?.text).toContain('Nothing was copied');
   expect((await ui.find({ key: 'retry' }))?.props.label).toBe('Review handoff (browser)');
   expect(h.calls.copies).toHaveLength(1);
   await ui.unmount();

@@ -316,3 +316,12 @@ adds to a generated plan is derived from that plan only and recorded in `details
 unused, because a plan's ID is the digest of its content. `companionjobs.improve_advice` decides whether another paid improvement
 may be suggested. Tests: `tests/test_a14_plan_quality.py`; the contract: [session-plans.md](session-plans.md),
 [changes/A14.md](changes/A14.md).
+
+<!-- A15 --> Unreleased (handoff integrity): `handoffpacket.py` (pure) builds the one text an approval covers. `new_intent` stores its
+digest as `approvals[].packet`, for a first approval and a continuation; `companion.approved_text` rebuilds and compares it for
+every read, so the snapshot's action, the detail, the copy and `record_dispatch` agree on whether an approval holds. It asks
+`planquality.report` each time: an error, an exception, an unknown version or a foreign answer blocks. Pages are cut by the
+encoded envelope (`handoffpacket.page`), positions count code points, and `_envelope` carries a placeholder `snapshot_id` so every
+size check sees the final size. Both clients (`copyHandoff` in `pages/companion.js` and in the mod's `session.js`) follow the same
+steps; change them together. Raise `handoffpacket.VERSION` with the format. Tests: `tests/test_a15_approved_handoff.py`; the contract:
+[handoff-integrity.md](handoff-integrity.md) and [changes/A15.md](changes/A15.md).

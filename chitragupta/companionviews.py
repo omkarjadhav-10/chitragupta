@@ -14,7 +14,8 @@ import json
 import os
 import re
 
-from . import brief, common, companion, geminireview, jev, prlink, profile, workflowmodel as model, workflowstore
+from . import (brief, common, companion, geminireview, handoffpacket, jev, prlink, profile, workflowmodel as model,
+               workflowstore)
 from .redact import redact
 
 SCHEMA = 1
@@ -23,7 +24,6 @@ PAGE_SIZE = 50
 DB_BYTES = 8192
 INPUT_BYTES = 8192
 TEXT_PAGE = 8000
-PACKET_PAGE = 24000
 OPERATIONS = ("snapshot", "planner", "detail", "review", "plan", "changes", "verification", "jobs", "handoff",
               "database", "drafts", "attention", "graph_summary", "graph_trace", "graph_changes")
 ARGS = {"operation", "workflow", "ticket", "plan", "base", "offset", "cursor", "flow", "investigation", "privacy",
@@ -48,6 +48,10 @@ SITUATIONS = {"new": "New task", "A": "Plan saved; review interrupted", "handoff
 NEXT_LABEL = {"new": "Generate Plan", "A": "Review saved plan", "handoff": "Copy approved plan",
               "B": "Review continuation", "C": "Verify Requirements", "D": "Open PR Review",
               "completed": "View completion evidence"}
+# How to get from a handoff that can't be copied to one that can: action -> (label, task view, section).
+RENEWAL = {"record_outcome": ("Record handoff outcome", "handoff", "outcome"),
+           "review_plan": ("Review and approve again", "review", "approval"),
+           "review_continuation": ("Review the continuation again", "resume", "continuation")}
 RECOVERY_LABEL = {"repository_missing": "Resolve repository location", "location_moved": "Confirm repository location",
                   "different_repository": "Resolve repository identity", "detached_head": "Confirm intended branch",
                   "branch_deleted": "Resolve deleted branch", "requirements_changed": "Review changed requirements",
@@ -187,8 +191,8 @@ def _envelope(operation, cfg, privacy=False):
     moment = common.now()
     day, bounds, local = day_view(cfg, moment)
     return {"schema_version": SCHEMA, "operation": operation, "profile_id": pid, "profile_generation": gen,
-            "scope_generation": scope, "generated_at": _utc(moment), "generated_local": local, "day": day,
-            "day_bounds": bounds, "timezone": safe(tz, 60), "privacy": bool(privacy)}
+            "scope_generation": scope, "snapshot_id": "s_" + "0" * 24,  # counted by every size check; set by _finish
+            "generated_at": _utc(moment), "generated_local": local, "day": day, "day_bounds": bounds, "timezone": safe(tz, 60), "privacy": bool(privacy)}
 
 
 def _finish(out, shrink=()):
@@ -745,8 +749,8 @@ def stage_action(res):
     if sit == "A":
         return ("review_plan", "review", None) if res.get("plan") else ("create_plan", "plan", "manual")
     if sit == "handoff":
-        if h.get("dispatch") in ("dispatching", "unknown", "rejected", "cancelled") or h.get("problem"):
-            return "review_handoff", "handoff", None
+        if handoff_unusable(h):
+            return "review_handoff", "handoff", "outcome" if _undecided(h) else None
         return "copy_handoff", None, None
     if sit == "B":
         return ("review_next_step", None, None) if res.get("continuation") else ("view_task", "task", "recovery")
@@ -757,6 +761,23 @@ def stage_action(res):
     if sit == "completed":
         return "view_completion", None, None
     return "view_task", "task", None
+
+
+def handoff_unusable(h):
+    """The current approval can't be copied: closed, undecided, expired or changed."""
+    return h.get("dispatch") in ("dispatching", "unknown", "rejected", "cancelled") or bool(h.get("problem"))
+
+
+def _undecided(h):
+    return h.get("dispatch") in ("dispatching", "unknown") or bool(h.get("problem") and h.get("copied"))
+
+
+def stage_label(res):
+    """The label of stage_action's answer: a handoff that can't be copied is never offered as a copy (H02)."""
+    h = res.get("handoff") or {}
+    if res["situation"] == "handoff" and handoff_unusable(h):
+        return "Record handoff outcome" if _undecided(h) else "Review handoff"
+    return NEXT_LABEL.get(res["situation"], "Resume Task")
 
 
 def _act(label, text, kind, evidence, sel, action, destination=None, section=None, **extra):
@@ -785,7 +806,7 @@ def _next_action(sel, res, wctx, cards, attention, hint=None):
             return _act("Review Changes", "%d change(s) since your last review" % res["unread_total"], "delta",
                         ["delta:%d" % res["unread_total"]], sel, "review_changes")
         aid, dest, section = stage_action(res)
-        return _act(NEXT_LABEL.get(res["situation"], "Resume Task"), safe(res["next_action"], 300), "workflow",
+        return _act(stage_label(res), safe(res["next_action"], 300), "workflow",
                     ["checkpoint:r%d" % wctx["revision"]], sel, aid, dest, section)
     if sel.get("state") == "ambiguous":
         return _act("Choose a task", sel.get("reason") or "", "selection",
@@ -1067,7 +1088,7 @@ def detail(wid, args=None):
         last_session=rec.get("session"), last_checkpoint=rec.get("updated_at"), selected_plan=rec["selected_plan"],
         approved_plan=rec["approved_plan"] or None, child_plan=rec.get("child_plan"),
         approved_label="No approved plan" if not rec["approved_plan"] else "Approved version " + rec["approved_plan"][:14],
-        next_action={"label": NEXT_LABEL.get(res["situation"], "Resume Task"), "text": safe(res["next_action"], 300)},
+        next_action={"label": stage_label(res), "text": safe(res["next_action"], 300)},
         actions=_action_rows(res, rec), progress={k: (v or [])[:50] for k, v in (res["progress"] or {}).items()},
         measures={"plan_coverage": res["measures"]["plan_coverage"],
                   "implementation_progress": res["measures"]["implementation_progress"],
@@ -1213,10 +1234,11 @@ def review(args):
                          "manual": {"available": bool(plan) and editable, "reason": ""}}}
     blocking = [r for r in recovery if r["blocking"]]
     exec_reason = ""
+    renewing = _renewal_problem(rec, current) if rec["stage"] in {"approved", "execution_ready"} else ""
     if not plan:
         exec_reason = "Save and select a plan first"
-    elif rec["stage"] in {"approved", "execution_ready"}:
-        exec_reason = "Already approved; copy the prepared handoff from Handoff"
+    elif renewing:
+        exec_reason = renewing
     elif rec["stage"] in model.ACTIVE | {"paused", "completed"}:
         exec_reason = "Execution already started; use Resume Execution"
     elif rec["stage"] in {"new", "planning"}:
@@ -1229,6 +1251,9 @@ def review(args):
         exec_reason = "Repository unavailable; resolve its location first"
     elif blocking:
         exec_reason = "Resolve first: " + safe(blocking[0]["reason"], 200)
+    covers = _covered(rec, sel) if plan and rec["stage"] not in model.ACTIVE | {"paused", "completed"} else None
+    if covers and not exec_reason and covers["state"] != "complete":
+        exec_reason = covers["reason"]
     execute = {"action": "Execute Plan", "available": not exec_reason, "reason": exec_reason}
     want_improve = bool(gaps) and improve["available"]
     if not want_improve and not execute["available"] and improve["available"]:
@@ -1272,10 +1297,40 @@ def review(args):
                         "risks": [safe(r, 300) for r in risks[:10]],
                         "acknowledgement": "I reviewed this exact version and accept the unresolved risks, the "
                                            "unavailable Jev evaluation and the unknown working-tree state.",
-                        "outcome": "Prepared; not submitted"},
+                        "text": covers, "outcome": "Prepared; not submitted"},
                capabilities=capabilities(cfg))
     return _finish(out, (lambda o: [c.update(diff=None) for c in o["candidates"]],
                          lambda o: o["evaluation"].update(answers=o["evaluation"].get("answers", [])[:10])))
+
+
+def _renewal_problem(rec, current):
+    """In approved/execution_ready: why this plan can't be approved again here, or "" when it can."""
+    intent = companion.latest_intent(rec)
+    if not intent:
+        return "No earlier handoff to renew"
+    way = _renewal(rec, intent)
+    if way == "record_outcome":
+        return "Record the outcome of the last handoff first, in Handoff"
+    if companion.intent_state(intent) == "prepared" and not companion.intent_problem(rec, intent, current):
+        return "Already approved; copy the prepared handoff from Handoff"
+    return "" if way == "review_plan" else "Prepare this continuation again from Overview"
+
+
+def _renewal(rec, intent):
+    state = companion.intent_state(intent)
+    if state in {"dispatching", "unknown"} or (state == "prepared" and intent.get("copied_at")):
+        return "record_outcome"
+    return "review_continuation" if intent.get("resume_stage") else "review_plan"
+
+
+def _covered(rec, plan_id):
+    """What approving this version would hand over: size, digest and open gaps, or why it can't be handed over whole."""
+    try:
+        got = handoffpacket.bind(rec, plan_id)
+    except handoffpacket.Refusal as exc:
+        return {"state": "blocked", "code": exc.code, "reason": safe(exc, 600)}
+    return {"state": "complete", "code": None, "reason": None, "digest": got["digest"], "length": got["length"],
+            "length_unit": got["unit"], "open_gaps": got["open_gaps"]}
 
 
 # ---------------------------------------------------------------- plan text, changes, verification, jobs, handoff
@@ -1403,29 +1458,71 @@ def jobs(args):
 
 
 def handoff(args):
-    """The copy packet of the current approved intent: Prepared; not submitted. Never records or sends anything."""
+    """The complete copy of the current approval, in pages: Prepared; not submitted. Never records or sends anything.
+
+    Every page carries what a client needs to refuse a mixed, partial or outdated copy: the approval's identity, the
+    length and digest of the whole text and this page's place in it (docs/handoff-integrity.md). With `plan`, the text
+    an approval of that version would cover, to read before approving: state `preview`, which no client copies."""
     cfg, rec, out = _start("handoff", args)
+    if args.get("plan"):
+        return _preview(cfg, rec, out, args)
     intent = companion.latest_intent(rec)
     out.update(workflow=rec["id"], revision=rec["revision"], ticket=rec["binding"]["ticket"], stage=rec["stage"],
                state="prepared_not_submitted", label="Prepared; not submitted", text=None, next=None, cursor=None)
     try:
-        text = companion.packet(rec["id"])
-    except ValueError as exc:
-        out.update(state="unavailable", label="No current approved handoff", reason=safe(exc, 300),
-                   dispatch=companion.intent_state(intent) if intent else None,
-                   attempt=companion.attempt_id(intent) if intent else None)
-        return _finish(out)
-    digest = model.digest(text)
-    offset = read_cursor(args.get("cursor"), "handoff", rec["id"], out["profile_generation"], digest)
-    out.update(plan=intent["plan"], plan_digest=intent["plan_digest"], attempt=companion.attempt_id(intent),
-               dispatch=companion.intent_state(intent), expires_at=intent.get("expires_at"),
-               copied=bool(intent.get("copied_at")), packet_digest=digest, length=len(text), offset=offset,
-               text=text[offset:offset + PACKET_PAGE], reason=None,
+        text = companion.handoff_copy(rec)
+    except handoffpacket.Refusal as exc:
+        return _no_handoff(rec, intent, out, exc)
+    who = handoffpacket.identity(rec["binding"])
+    out.update(plan=intent["plan"], plan_digest=intent["plan_digest"], baseline=intent["baseline"],
+               context_digest=intent["context_digest"], attempt=companion.attempt_id(intent),
+               repository=_repo(rec["binding"]["location"]), checkout=who["checkout"],
+               dispatch=companion.intent_state(intent), approved_at=intent["at"], expires_at=intent["expires_at"],
+               copied=bool(intent.get("copied_at")), packet_digest=handoffpacket.sha(text), reason=None, code=None,
                note="Paste it into a separate ordinary Claude turn; normal permissions apply. Copying does not "
                     "start execution.")
-    nxt = offset + PACKET_PAGE
-    if nxt < len(text):
-        out.update(next=nxt, cursor=make_cursor("handoff", rec["id"], nxt, out["profile_generation"], digest))
+    _packet_page(out, rec, args, text, "handoff")
+    # The page is only as good as the approval at the end of this read.
+    if companion.intent_expired(intent):
+        out = {k: v for k, v in out.items() if k not in ("text", "next", "cursor", "packet_digest", "length", "offset")}
+        return _no_handoff(rec, intent, dict(out, text=None, next=None, cursor=None),
+                           handoffpacket.Refusal("expired", "approval expired; review current context and approve again"))
+    if companion.get(rec["id"])["revision"] != rec["revision"]:
+        raise ValueError("the task changed during this read; reload the view")
+    return _finish(out)
+
+
+def _no_handoff(rec, intent, out, exc):
+    way = _renewal(rec, intent) if intent and rec["stage"] in {"approved", "execution_ready"} else None
+    label, view, section = RENEWAL.get(way) or (None, None, None)
+    out.update(state="unavailable", label="No current approved handoff", reason=safe(exc, 600), code=exc.code,
+               dispatch=companion.intent_state(intent) if intent else None,
+               attempt=companion.attempt_id(intent) if intent else None,
+               recovery={"action": way, "label": label, "view": view, "section": section} if way else None)
+    return _finish(out)
+
+
+def _packet_page(out, rec, args, text, view):
+    """One page of `text`, sized by the bytes really sent. The cursor belongs to this task, revision, scope and text."""
+    content = model.digest([out["scope_generation"], rec["revision"], out["packet_digest"]])[:32]
+    offset = read_cursor(args.get("cursor"), view, rec["id"], out["profile_generation"], content)
+    handoffpacket.page(out, text, offset,
+                       lambda n: make_cursor(view, rec["id"], n, out["profile_generation"], content), MAX_BYTES)
+
+
+def _preview(cfg, rec, out, args):
+    pid = args["plan"]
+    if pid not in rec["plans"]:
+        raise ValueError("invalid plan")
+    out.update(workflow=rec["id"], revision=rec["revision"], ticket=rec["binding"]["ticket"], stage=rec["stage"], plan=pid,
+               state="preview", label="Preview; not approved", reason=None, code=None, text=None, next=None, cursor=None)
+    try:
+        text, _ = handoffpacket.represent(rec, pid)
+    except handoffpacket.Refusal as exc:
+        out.update(state="unavailable", label="No complete handoff text", reason=safe(exc, 600), code=exc.code)
+        return _finish(out)
+    out["packet_digest"] = handoffpacket.sha(text)
+    _packet_page(out, rec, args, text, "handoff-preview:" + pid)
     return _finish(out)
 
 
