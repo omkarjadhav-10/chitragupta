@@ -76,7 +76,7 @@ Choose a requirement in **Evidence graph** to see its trace. **What changed** lo
 
 **Profile** separates Identity, Scope and Preferences. You can switch sections without losing your drafts. Review the effect of changes before saving. In **Settings**, pick a section and then a topic. **All settings** remains available for a complete view.
 
-**Setup** lists the checks that need attention first. Expand a check to see its fix. **Health** shows current problems with links to repairs. Open **All components and diagnostics** for detailed checks. The empty **Team notes** page links to sharing settings.
+**Setup** shows what you can do now: one next step, your saved ticket and any repair. The full checks run when you open them ([Your first task](first-task.md)). **Health** shows current problems with links to repairs. Open **All components and diagnostics** for detailed checks. The empty **Team notes** page links to sharing settings.
 
 ## Move between pages
 

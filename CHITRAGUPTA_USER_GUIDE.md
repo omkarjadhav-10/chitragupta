@@ -268,7 +268,7 @@ copy (`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli …`).
   `py -3 $cg doctor`, `py -3 $cg setup scheduler --repair`, `py -3 $cg uninstall`.
 - **Prerequisites:** Python 3.10+ via `py -3`, Git, Windows (macOS/Linux schedulers exist; hooks still use `py -3`).
 - **What happens (setup):** `setup check` → asks once → `setup apply --home … --prefixes … --repos … --bruno …
-  [--github-remote …] [--no-task]` → optional `setup add-slack` / `slack-user` / `slack-test`, `setup use-jira <server>`,
+  [--github-remote …] [--no-task | --task]` → optional `setup add-slack` / `slack-user` / `slack-test`, `setup use-jira <server>`,
   `setup use-database <server>`, `setup use-git-host <server>` (each only after you agree) → optional profile
   confirmation (`cli profile discover --hosts`, `cli profile confirm <id>`) → `doctor`. (`skills/setup/SKILL.md`)
 - **What changes:** the data home and `.worklog\config.json`; `%USERPROFILE%\.chitragupta\` (runtime copy, home

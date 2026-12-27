@@ -230,6 +230,8 @@ The default data home is `%USERPROFILE%\Chitragupta`. The file formats are stabl
     logs\ticks.jsonl                         the last 50 background runs: ok, error, skipped-busy, skipped-upgrade
     cache\condense\YYYY-MM-DD.json           condensed worklog lines (14 days), shared by the sender and the preview
     cache\worklog-days\YYYY-MM-DD.jsonl      a day's measured turns (derived, at most 45 days, safe to delete)
+    cache\setup-state.json                  how far the last setup came, and whether you wanted the scheduled task
+    cache\session-work.jsonl                which turn worked on which ticket and where (references only, derived, safe to delete)
     cache\jira-active.json                   Home's assigned tickets as last checked (every three hours)
     cache\planner-add\<KEY>.json             tickets you asked to add to the planner, until the next run
     resend_requests.json                     ids of recent Resend requests (2-minute double-click window)
