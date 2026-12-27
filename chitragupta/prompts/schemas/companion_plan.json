@@ -13,7 +13,8 @@
           "text": {"type": "string"},
           "kind": {"type": "string", "enum": ["implementation", "verification"]},
           "depends_on": {"type": "array", "items": {"type": "string"}},
-          "criteria": {"type": "array", "items": {"type": "string"}}
+          "criteria": {"type": "array", "items": {"type": "string"}},
+          "supporting": {"type": "string"}
         },
         "required": ["id", "text", "kind", "depends_on", "criteria"],
         "additionalProperties": false
