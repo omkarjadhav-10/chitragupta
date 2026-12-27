@@ -2149,10 +2149,11 @@ class Styles(unittest.TestCase):
             css = f.read()
         full = lambda c: "#" + "".join(x * 2 for x in c[1:]) if len(c) == 4 else c  # noqa: E731
         schemes = [{k: full(v) for k, v in re.findall(r"--(accent|on-accent|ok): (#[0-9A-Fa-f]{3,6})", part)}
-                   for part in re.split(r"(?=--accent: )", css)[1:]]
+                   for part in re.split(r"(?=--accent: )", css)[1:] if "--on-accent: " in part]
         self.assertGreaterEqual(len(schemes), 3, "light, dark and the exported page")
         for c in schemes:
             self.assertGreaterEqual(self.ratio(c["on-accent"], c["accent"]), 4.5)
-            self.assertLess(self.ratio(c["ok"], c["accent"]), 3, "why the green can't stay")
+            if "ok" in c:  # one part of Home has its own accent and keeps the green
+                self.assertLess(self.ratio(c["ok"], c["accent"]), 3, "why the green can't stay")
         done = css.index(".btn.primary.copy.done { color: var(--on-accent)")
         self.assertGreater(done, css.index(".btn.copy.done { color: var(--ok)"), "after the rule it overrides")
