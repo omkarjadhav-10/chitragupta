@@ -23,8 +23,9 @@ verified · full scope unconfirmed*.
 - A task closed for its known work doesn't count as completed: a ticket with work in several repositories says so.
 - Requirements are *unavailable* when no acceptance criteria could be read from the ticket. If you wrote your own criteria, you can close
   the known work. Without any criterion nothing can be closed: nothing says what the task had to do.
-- To complete a task whose requirements are partial, pause it, open **Plan → Requirements**, confirm the full list and say why. The proof
-  then has to be recorded again, because it was made for the earlier requirements.
+- To complete a task whose requirements are partial, confirm the full list first: pause the task, revise the requirements under **Plan**, save
+  the plan again for them and prepare the continuation. The proof then has to be recorded again, because it was made for the
+  earlier requirements.
 
 ## What counts as proof
 

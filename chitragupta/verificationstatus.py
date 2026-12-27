@@ -717,7 +717,7 @@ def _closed(rec, found, open_, runs, results, current):
         return None
     done = _last(rec)
     kept = done.get("closure") if how != EARLIER else None
-    words, limits = (kept["label"], list(kept.get("limits") or [])) if kept else _earlier(rec, done)
+    words, limits = (kept.get("label") or CLOSED_LABEL[how], list(kept.get("limits") or [])) if kept else _earlier(rec, done)
     confirmed = (kept.get("scope") or {}).get("state") if kept else done.get("requirements_completeness")
     since = _since(done, confirmed, found, open_, runs, results, current)
     limits += [x for x in found["limits"] if x["code"] == "requirements_changed" and confirmed != "complete"
@@ -768,7 +768,8 @@ def refusal(blockers, how=VERIFIED):
             return "%s %s%s" % (b["ref"], _LEDGER[b["code"]], " (%s)" % b["detail"] if b["detail"] else "")
         return {"pr_open": "open PR %s" % b["ref"], "uat_open": "release: " + b["detail"][:120]}.get(
             b["code"], b["text"].rstrip("."))
-    text = "Not completed. Open mandatory gaps: " + "; ".join(map(phrase, blockers[:10])) + \
+    text = "Not %s. Open mandatory gaps: " % ("completed" if how == VERIFIED else "closed") + \
+        "; ".join(map(phrase, blockers[:10])) + \
         (" (and %d more)" % (len(blockers) - 10) if len(blockers) > 10 else "")
     if how == VERIFIED and any(b["code"] in SCOPE for b in blockers):
         text += (". You can close only the known work instead" if all(b["code"] in SCOPE for b in blockers) else
