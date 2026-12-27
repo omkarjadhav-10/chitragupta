@@ -149,6 +149,7 @@ function revoke(text) {
   S.select = null;
   S.pending = null;
   S.db = null;
+  S.snapshot = null; // the summary names the old task and its titles: it goes with everything read under the old access
   for (const l of S.local.values()) {
     Object.assign(l, { draft: '', pages: {}, packet: '', message: '', lookup: null, alert: null, attempts: null,
       dbDraft: '', dbNotice: '' });
@@ -511,8 +512,12 @@ export function reset() {
 }
 // ---------------------------------------------------------------- explicit actions (handlers only)
 
+/** Hide message; while a copy is being read, Stop copying: it ends before the clipboard, with nothing copied. */
 export function hide($) {
+  const copying = S.copying && !S.copying.writing;
+  if (copying) S.copying = null;
   S.notice = null;
+  if (copying) setNotice('Copying stopped. Nothing was copied.', 'info');
   redraw($);
 }
 
@@ -943,6 +948,7 @@ export async function copyHandoff($, view, workflow, surface) {
   };
 
   let reached = false;
+  let refused = false;
   try {
     let first = null;
     let text = '';
@@ -975,6 +981,8 @@ export async function copyHandoff($, view, workflow, surface) {
       throw new CopyStop('expired', 'No approved handoff is ready to copy: the approval expired. Nothing was copied.', review);
     }
     reached = true;
+    me.writing = true; // from here on Stop comes too late
+    redraw($);
     let res;
     try {
       res = await $.ui.copy({ text, surface });
@@ -992,9 +1000,13 @@ export async function copyHandoff($, view, workflow, surface) {
   } catch (err) {
     if (!(err instanceof CopyStop)) {
       if (!reached && S.copying === me) setNotice('Could not copy the approved handoff. Nothing was copied.', 'error', review);
-    } else if (err.message) setNotice(err.message, 'error', err.how || {});
+    } else if (err.message) {
+      setNotice(err.message, 'error', err.how || {});
+      refused = err.how === review;
+    }
   } finally {
     if (S.copying === me) S.copying = null;
     redraw($);
   }
+  if (refused) await refresh($, 'action'); // the approval is gone: the step says so at once, not at the next poll
 }

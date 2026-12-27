@@ -14,7 +14,7 @@ import json
 import os
 import re
 
-from . import (brief, common, companion, geminireview, handoffpacket, jev, nextaction, prlink, profile,
+from . import (brief, common, companion, geminireview, handoffpacket, jev, nextaction, prlink, profile, verificationstatus,
                workflowmodel as model, workflowstore)
 from .redact import redact
 
@@ -33,13 +33,13 @@ ATTENTION_STATUS = ("active", "quiet")
 _GRAPH_REQ = re.compile(r"^(?:gr_[0-9a-f]{24}|ac\d{1,4}|R\d{1,6})$")
 GROUP_LABELS = {"new": "New", "planned": "Planned", "review_incomplete": "Review incomplete",
                 "in_development": "In development", "paused": "Paused", "awaiting_verification": "Testing",
-                "pr_review": "PR review", "completed": "Completed"}
+                "pr_review": "PR review", "completed": "Closed"}
 # Planner filters that combine existing groups (the native Tasks filter "Plan review"): a listing, never a new stage.
 GROUP_SETS = {"plan_review": ("planned", "review_incomplete")}
 STAGE_LABEL = nextaction.STAGE
 SITUATIONS = {"new": "New task", "A": "Plan saved; review interrupted", "handoff": "Approved; handoff prepared",
               "B": "Interrupted development", "C": "Implementation done; testing remains", "D": "Existing PR or review",
-              "completed": "Completed"}
+              "completed": "Closed"}
 # How to get from a handoff that can't be copied to one that can: action -> (label, task view, section).
 RENEWAL = {"record_outcome": ("Record handoff outcome", "handoff", "outcome"),
            "review_plan": ("Review and approve again", "review", "approval"),
@@ -744,11 +744,13 @@ def _select(args, scope, idx):
 
 # ---------------------------------------------------------------- the next step: nextaction decides, these collect
 
-def _candidate(wid):
-    """(companion.resume's candidate, the record) of one revision."""
-    res, rec = companion.resume(wid), companion.get(wid)
-    if rec["revision"] != res["revision"]:  # saved between the two reads
-        res = companion.resume(wid)
+def _candidate(wid, rec=None):
+    """(companion.resume's candidate, the record) of one revision. `rec`: the record this answer read already."""
+    res = companion.resume(wid)
+    if not rec or rec["revision"] != res["revision"]:
+        rec = companion.get(wid)
+        if rec["revision"] != res["revision"]:  # saved between the two reads
+            res = companion.resume(wid)
     return res, rec
 
 
@@ -774,6 +776,37 @@ def _standing(rec, held):
         return sessionproof.answer("events_waiting", complete=False)
     lost = seen.index.since > sessionproof.instant(want["approved_at"])
     return sessionproof.answer("coverage_lost" if lost else "no_session", complete=not lost)
+
+
+def _attempt_ways(rec, facts):
+    """The sessionproof answer about the last handoff with every action it allows, in its own words, and where each is done."""
+    from . import sessionproof
+    a = facts["attempt"]
+    if not a:
+        return None
+    again, owner = RENEWAL[_renewal(rec, companion.latest_intent(rec))], next(iter(facts["owners"]), None)
+    where = {"associate": ("handoff", "sessions"), "record_outcome": ("handoff", "outcome"), "approve_again": again[1:]}
+    ways = []
+    for name in a["allowed"]:
+        view, section = where.get(name, (None, None))
+        href = "#/companion?w=%s&view=resume&section=actions" % owner["workflow"] if name == "resolve_owner" and owner else None
+        ways.append({"action": name, "label": sessionproof.ACTIONS[name], "view": view, "section": section, "href": href})
+    return dict({k: a[k] for k in ("result", "code", "text", "complete")}, ways=ways)
+
+
+def _last_commit(tk, location):
+    """The newest commit recorded for this ticket in this repository: a suggestion for the commit you check, never taken over."""
+    from .companionevidence import repo_key
+    here = repo_key(location)
+    rows = [c for c in (tk.get("commits") or {}).values() if isinstance(c, dict) and re.fullmatch(r"[0-9a-f]{7,64}", str(c.get("sha") or ""))
+            and (not c.get("repo_name") or c["repo_name"] == here)]
+    last = max(rows, key=lambda c: str(c.get("date") or ""), default=None)
+    return {"sha": last["sha"], "subject": safe(last.get("subject"), 80)} if last else None
+
+
+def _missing(ctx):
+    """What the recorded state of the code lacks for any result to count, in words."""
+    return [word for k, word in verificationstatus.PARTS.items() if k not in ("repo_id", "location") and model._unknown(ctx.get(k))]
 
 
 def _plan_job(rec):
@@ -834,24 +867,27 @@ def _handoff(rec, res):
                 continuation=intent.get("resume_stage"))
 
 
-def _closure(res):
-    """Whether this task may be closed (verificationstatus.decide, by companion.resume), or why that can't be said."""
-    found = res.get("closure")
-    if nextaction.readable(found):
-        return dict(found, state="known")
-    return {"state": "unavailable", "allowed": {"verified": False, "known_work": False}, "checks": [], "limits": [], "closed": None,
-            "reason": nextaction.UNREADABLE if found else nextaction.NO_CLOSURE}
+def _closure(found, rec, privacy=False, **limits):
+    """What closing this task may claim (verificationstatus.decide), cut for a bounded answer, each blocker with the step that
+    settles it; or why that can't be said: then nothing is allowed."""
+    if not verificationstatus.readable(found):
+        return {"state": "unavailable", "allowed": dict.fromkeys(verificationstatus.CLOSURES, False), "reason": nextaction.NO_CLOSURE,
+                "blockers": [], "checks": [], "criteria": [], "limits": [], "needs": {}, "closed": None, "label": ""}
+    out = verificationstatus.trim(_quiet(found) if privacy else found, **limits)
+    return dict(out, state="known", blockers=[dict(b, step=nextaction.settling(b["code"], rec["binding"]["ticket"], rec["id"]))
+                                              for b in out["blockers"]])
 
 
 def _quiet(found):
-    """A closure without the wording of checks and requirements (privacy mode): codes and IDs only."""
-    keep = lambda rows: [dict(r, text=str(r.get("code") or "").replace("_", " ") + (": " + str(r["ref"]) if r.get("ref") else ""),  # noqa: E731
-                              repair="") for r in rows or []]
+    """A closure without the wording of checks, results and requirements (privacy mode): codes and IDs only."""
+    bare = lambda rows: [dict(r, detail="", repair="", text=str(r.get("code") or "").replace("_", " ") + (  # noqa: E731
+        ": " + str(r["ref"]) if r.get("ref") else "")) for r in rows or []]
     closed = found.get("closed")
-    return dict(found, blockers=keep(found.get("blockers")), limits=keep(found.get("limits")),
-                criteria=[dict(r, reason="") for r in found.get("criteria") or []],
-                checks=[dict(r, text="", reason="") for r in found.get("checks") or []],
-                closed=dict(closed, limits=keep(closed.get("limits"))) if closed else None)
+    return dict(found, blockers=bare(found["blockers"]), limits=bare(found["limits"]),
+                criteria=[dict(r, reason="", proof=None, was=None) for r in found["criteria"]],
+                checks=[dict(r, text="", reason="", proof=None, was=None) for r in found["checks"]],
+                closed=dict(closed, limits=bare(closed["limits"]), contradicted=bare(closed["contradicted"]), decision="", rationale="",
+                            reopen=None) if closed else None)
 
 
 def task_facts(rec, res, data, privacy=False, quality=None):
@@ -860,7 +896,8 @@ def task_facts(rec, res, data, privacy=False, quality=None):
     intent = companion.latest_intent(rec)
     owners = [o for o in data.owners().get(common.norm_path(rec["binding"]["location"]), []) if o["workflow"] != rec["id"]]
     open_ = rec["stage"] in nextaction.HANDED and intent and companion.intent_state(intent) in model.OPEN_DISPATCH
-    gone, closure = rec.get("archived"), res.get("closure")
+    gone = rec.get("archived")
+    closure = res.get("closure") if verificationstatus.readable(res.get("closure")) else None
     return {"ticket": rec["binding"]["ticket"], "workflow": rec["id"], "stage": rec["stage"], "resume_stage": rec.get("resume_stage"),
             "archived": (not privacy and safe(gone.get("reason"), 160) or True) if gone else None,
             "revision": rec["revision"], "saved_at": rec.get("updated_at"), "behind": res["delta"]["unprocessed_total"],
@@ -869,8 +906,8 @@ def task_facts(rec, res, data, privacy=False, quality=None):
             "owners": owners, "handoff": _handoff(rec, res), "attempt": _standing(rec, bool(owners)) if open_ else None,
             "job": _plan_job(rec), "release": _release(data.row(rec["binding"]["ticket"])),
             "unread": 0 if res["delta"]["first_use"] else res["unread_total"], "plan": nextaction.plan_state(rec, quality),
-            "child": nextaction.child_state(rec), "steps": _steps_left(rec, res, privacy), "closure": _quiet(closure) if privacy and closure else closure,
-            "gaps": list((res.get("continuation") or {}).get("criteria") or [])}
+            "child": nextaction.child_state(rec), "steps": _steps_left(rec, res, privacy),
+            "closure": _quiet(closure) if privacy and closure else closure}
 
 
 def _listed(slim, data, owners, source):
@@ -883,7 +920,7 @@ def _listed(slim, data, owners, source):
            "revision": slim["revision"], "saved_at": slim.get("updated_at"), "behind": 0, "owners": held,
            "release": _release(data.row(key)), "recovery": [], "handoff": None, "attempt": None, "job": None, "unread": 0,
            "plan": {"saved": bool(slim.get("selected_plan")), "current": True}, "steps": {"remaining": [""]},
-           "closure": None, "gaps": []}
+           "closure": None, "closed": slim.get("closed")}
     if not isinstance(more, dict) or more.get("v") != nextaction.V:
         busy = [k for k, j in (slim.get("jobs") or {}).items() if isinstance(j, dict) and j.get("status") in nextaction.JOB_OPEN]
         unsure = (slim.get("overlays") or {}).get("execution_status_unknown") and stage in nextaction.HANDED
@@ -910,13 +947,14 @@ def _listed(slim, data, owners, source):
 
 
 def _words(rec, res, handoff):
-    """(stage label, situation label) of a task: its handoff is never called ready once it can't be used."""
-    name = nextaction.stage_label(rec["stage"], handoff)
-    return name, name if res["situation"] == "handoff" and rec["stage"] != "paused" else \
+    """(stage label, situation label) of a task: its handoff is never called ready once it can't be used, and a closed task says
+    how it was closed."""
+    name = nextaction.stage_label(rec["stage"], handoff, model.closed_as(rec))
+    return name, name if res["situation"] in ("handoff", "completed") and rec["stage"] != "paused" else \
         SITUATIONS.get(res["situation"], res["situation"])
 
 
-def _workflow_context(rec, res, facts):
+def _workflow_context(rec, res, facts, privacy):
     from . import companionevidence as evidence
     cov = res["measures"]["plan_coverage"] or {}
     blocking = [r for r in res["recovery"] if r["blocking"]]
@@ -944,16 +982,17 @@ def _workflow_context(rec, res, facts):
         "saved_at": rec.get("updated_at"), "has_plan": bool(res.get("plan")),
         "handoff": {k: (facts["handoff"] or res.get("handoff") or {}).get(k) for k in ("dispatch", "copied", "problem", "code", "until")},
         "continuation": bool(res.get("continuation")),
-        "closure": _short_closure(res) if rec["stage"] in ("awaiting_verification", "pr_review", "completed") else None}
+        "closure": _short_closure(res.get("closure"), rec, privacy) if rec["stage"] in ("awaiting_verification", "pr_review", "completed") else None}
 
 
-def _short_closure(res):
-    """What the pane says about closing: the label, what is still unconfirmed and which closures are allowed."""
-    c = _closure(res)
-    done = c.get("closed") or {}
-    return {"state": c["state"], "label": safe(done.get("label") or c.get("label") or c.get("reason"), 200), "allowed": c["allowed"],
-            "closed": done.get("as"), "limits": [{"code": x.get("code"), "text": scrub(x.get("text"), 200)}
-                                                 for x in (done.get("limits") or c.get("limits") or [])[:5]]}
+def _short_closure(found, rec, privacy):
+    """What the pane says about closing: what is proven, which closures are allowed and what stays unconfirmed."""
+    c = _closure(found, rec, privacy)
+    done = c["closed"] or {}
+    return {"state": c["state"], "label": safe(done.get("label") or c["label"] or c.get("reason"), 200), "allowed": c["allowed"],
+            "closed": done.get("as"), "limits": [{"code": x["code"], "text": scrub(x["text"], 200)}
+                                                 for x in (done.get("limits") if done else c["limits"])[:5]],
+            "contradicted": [{"code": x["code"], "text": scrub(x["text"], 200)} for x in (done.get("contradicted") or [])[:3]]}
 
 
 def suggestion(sel, cards, idx):
@@ -1020,7 +1059,7 @@ def snapshot(args=None):
     if sel.get("workflow"):
         res, rec = _candidate(sel["workflow"])
         facts = task_facts(rec, res, data, privacy)
-        out["workflow_context"] = _workflow_context(rec, res, facts)
+        out["workflow_context"] = _workflow_context(rec, res, facts, privacy)
     if sel.get("ticket"):
         row = next((r for r in rows if r["key"] == sel["ticket"]), None) or {}
         said = []
@@ -1212,7 +1251,7 @@ def detail(wid, args=None):
     from . import companiondrafts, companionexecution, companionimpact, companionjobs
     args = dict(args or {}, workflow=wid)
     cfg, rec, out = _start("detail", args)
-    data, (res, rec) = _Read(cfg), _candidate(wid)
+    data, (res, rec) = _Read(cfg), _candidate(wid, rec)
     facts = task_facts(rec, res, data, out["privacy"])
     stage_words, situation = _words(rec, res, facts["handoff"])
     key = rec["binding"]["ticket"]
@@ -1237,8 +1276,8 @@ def detail(wid, args=None):
         last_session=rec.get("session"), last_checkpoint=rec.get("updated_at"), selected_plan=rec["selected_plan"],
         approved_plan=rec["approved_plan"] or None, child_plan=rec.get("child_plan"),
         approved_label="No approved plan" if not rec["approved_plan"] else "Approved version " + rec["approved_plan"][:14],
-        next_action=nextaction.decide({"task": facts}), closure=_closure(res) if res["situation"] in ("C", "D", "completed")
-        else None, attempt=facts["attempt"], held_by=facts["owners"][:3],
+        next_action=nextaction.decide({"task": facts}), attempt=_attempt_ways(rec, facts), held_by=facts["owners"][:3],
+        closure=_closure(res.get("closure"), rec, out["privacy"]) if res["situation"] in ("B", "C", "D", "completed") else None,
         actions=_action_rows(res, rec), progress={k: (v or [])[:50] for k, v in (res["progress"] or {}).items()},
         measures={"plan_coverage": res["measures"]["plan_coverage"],
                   "implementation_progress": res["measures"]["implementation_progress"],
@@ -1251,6 +1290,8 @@ def detail(wid, args=None):
                  "unprocessed_total": res["delta"]["unprocessed_total"],
                  "label": "No previous checkpoint" if res["delta"]["first_use"] and not res["delta"]["total"] else None},
         context={"head": ctx.get("head"), "branch": safe(ctx.get("branch"), 200) or None, "worktree": ctx.get("worktree"),
+                 "config": safe(ctx.get("config"), 200) or None, "environment": safe(ctx.get("environment"), 200) or None,
+                 "missing": _missing(ctx), "last_commit": _last_commit(tk, rec["binding"]["location"]),
                  "observation": ctx.get("observation"), "observed_at": ctx.get("observed_at"),
                  "repository_available": ctx.get("repository_available"), "coverage": ctx.get("coverage"),
                  "reason": safe(ctx.get("reason"), 200), "changed": res["changes"][:10]},
@@ -1619,6 +1660,7 @@ def verification(args):
     cfg, rec, out = _start("verification", args)
     ctx = companion.context(rec)
     led = evidence.ledger(rec, ctx, common.now_iso())
+    _, sources = evidence.current_sources(rec)
     gen = model.digest([rec["revision"], led["context_digest"]])[:32]
     offset = read_cursor(args.get("cursor"), "verification", rec["id"], out["profile_generation"], gen)
     last = rec["verifications"][-1] if rec.get("verifications") else None
@@ -1630,13 +1672,28 @@ def verification(args):
                             "implementation_progress": "Evidenced implementation steps / approved implementation steps",
                             "functional_verification": "Verified criterion weight / applicable criterion weight"},
                recorded={"id": last["id"], "at": last["at"]} if last else None,
-               note="Recomputed for display; Verify Requirements records an immutable result. Nothing runs tests.")
+               closure=_closure(verificationstatus.decide(rec, led, sources), rec, out["privacy"], criteria=50, checks=50, others=20),
+               runs=_runs(sources, evidence.applicable(ctx)),
+               note="Recomputed for display; Recheck saved evidence records an immutable result. Nothing runs tests.")
+    if _size(out) > MAX_BYTES * 3 // 4:  # the ledger page keeps its room; what is open stays first
+        out.update(closure=_closure(verificationstatus.decide(rec, led, sources), rec, out["privacy"]), runs=out["runs"][:10])
     rows = _ledger_rows(led["rows"], 10)
     page, n = _page(rows, offset, lambda rs: dict(out, rows=rs))
     out.update(rows=page, total=len(rows), offset=offset, more=offset + n < len(rows),
                cursor=make_cursor("verification", rec["id"], offset + n, out["profile_generation"], gen)
                if offset + n < len(rows) else None)
     return _finish(out)
+
+
+def _runs(sources, current, limit=20):
+    """The captured test and CI runs of this ticket a criterion or a listed check can rest on, newest first, each with whether it
+    counts for the recorded state of the code."""
+    out = []
+    for r in sorted((r for r in sources.values() if r["kind"] in ("test", "ci")), key=lambda r: str(r.get("observed_at") or ""), reverse=True)[:limit]:
+        applies, why = model.applies(r, current)
+        out.append({"id": r["id"], "kind": r["kind"], "label": safe(r.get("label"), 120), "outcome": r.get("outcome"),
+                    "observed_at": r.get("observed_at"), "applies": applies, "why": safe(why, 200)})
+    return out
 
 
 def jobs(args):

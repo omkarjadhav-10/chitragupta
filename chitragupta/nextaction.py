@@ -14,15 +14,14 @@ written by `python -m tests.test_a18_next_action`.
            handoff {dispatch, copied, problem, code, until, continuation} or None, attempt (sessionproof answer) or None,
            job {id, kind, state, since, updated, reserved, silent, reason} or None, release (text) or None, unread,
            plan (plan_state below) or None, child (child_state below) or None, steps {remaining, revalidate, done, text} or None,
-           closure (verificationstatus.decide) or None, gaps (criteria without proof)
+           closure (verificationstatus.decide) or None, closed (a list's own mark of it: workflowstore.slim) or None
 """
+from .verificationstatus import CLOSED_LABEL, readable
 
 V = 1
 # In this order: a group is looked at only when no group before it has anything.
 GROUPS = ("scope", "conflict", "changed", "job", "notice", "stage", "closed")
-CLOSURE = 1  # the verificationstatus format this code reads
-NO_CLOSURE = "What is proven and what is still open could not be worked out."
-UNREADABLE = "What is proven was worked out by another version of Chitragupta, in a format this one can't read."
+NO_CLOSURE = "It can't be completed now: what is proven and what is still open could not be worked out."
 EXPIRED = "approval expired; review current context and approve again"  # companion.approved_text says the same
 
 
@@ -81,8 +80,11 @@ ACTIONS = {
                              then="Read it again, tick the acknowledgement and prepare it once more.",
                              first="An approval that ran out or no longer fits can't be copied."),
     "recheck_evidence": Action("Recheck evidence", None, "changed", "evidence", "ledger", screen="evidence",
-                               then="Check it again on the current revision and record what you see. No test is run for you.",
+                               then="Record there what you see now. No test is run for you.",
                                first="Evidence from an earlier state proves nothing about the current one."),
+    "reopen_task": Action("Reopen task", None, "changed", "task", "actions",
+                          then="Read what came in, then reopen it there with your reason. Nothing reopens by itself.",
+                          first="It came in after the task was closed and speaks against it."),
     # job: a paid call is under way, or nobody knows how it ended
     "plan_progress": Action("View plan progress", "View progress", "job", "plan", "job",
                             then="You can cancel it there. Looking changes nothing.", first="The running job can change the plan."),
@@ -112,14 +114,18 @@ ACTIONS = {
     "review_pr": Action("Review PR status", None, "stage", "delivery", screen="pr_status",
                         then="Nothing here comments on, approves or creates a pull request."),
     "review_uat": Action("Review UAT state", None, "stage", "delivery", then="Do there what the release reminder asks."),
+    "record_context": Action("Record current context", "Record context", "stage", "evidence", "context",
+                             then="Say which commit, working tree, configuration and environment you check on."),
+    "confirm_requirements": Action("Confirm requirements", "Confirm criteria", "stage", "plan", "requirements",
+                                   then="Pause the task first, then save the requirements it has to meet."),
     "complete_task": Action("Complete as verified", "Complete", "stage", "evidence", "closure",
                             then="Write your decision there. It is saved as a new completion."),
     "close_known_work": Action("Close the known work", "Close known work", "stage", "evidence", "closure",
                                then="Say why the rest may stay open. The task never reads as fully verified."),
     "view_task": Action("View task", None, "stage", "task", "recovery"),
     # closed: history
-    "view_completion": Action("View completion evidence", "View evidence", "closed", "evidence", "closure", screen="evidence",
-                              then="Reopening is a step of its own."),
+    "view_completion": Action("View evidence", None, "closed", "evidence", "closure", screen="evidence",
+                              then="Reopening is a step of its own and needs a reason."),
     "view_archived": Action("View archived task", "View archive", "closed", "task", then="It is read-only; every version is kept."),
 }
 # companionevidence.recovery state (and the overlays of a saved task) -> action
@@ -128,7 +134,11 @@ RECOVERY = {"repository_missing": "resolve_location", "location_moved": "confirm
             "blocked": "resolve_blocker", "requirements_changed": "review_requirements", "stale": "review_requirements",
             "execution_status_unknown": "record_outcome", "job": "check_job"}
 VIEW = {"task": "resume", "plan": "plan", "review": "review", "evidence": "verify", "handoff": "handoff"}
-_WHERE = {"context_unknown": "observation", "check_failing": "checks", "check_stale": "checks", "check_open": "checks"}
+# verificationstatus blocker -> the step that settles it, and its section of the Evidence tab. Every other code is a check.
+_SETTLE_BY = {"pr_open": ("review_pr", None), "uat_open": ("review_uat", None), "context_unknown": ("record_context", None),
+              "no_criteria": ("confirm_requirements", None), "check_failing": ("review_checks", "checks"),
+              "check_open": ("review_checks", "checks")}
+_OUTDATED = {"review_again": "ledger", "criterion_stale": "ledger", "check_stale": "checks"}
 # Other ways to go on, offered beside the step; never instead of a blocker.
 EDIT = ("edit_plan", "Edit plan", "Edit plan", "plan", "steps", "Change the steps yourself; it costs nothing.")
 WAYS = {
@@ -143,7 +153,7 @@ STAGE = {"new": "Requirements saved; no plan yet", "planning": "Preparing plan",
          "review_incomplete": "Plan review unfinished", "plan_reviewed": "Plan review recorded",
          "approved": "Approved; not started yet", "execution_ready": "Handoff prepared; start not confirmed",
          "in_development": "In development", "paused": "Paused", "awaiting_verification": "Checks remain", "pr_review": "PR review",
-         "completed": "Completed", "legacy": "Recorded activity; no saved plan"}
+         "completed": "Closed", "legacy": "Recorded activity; no saved plan"}
 HANDED = ("approved", "execution_ready")
 PLANNING = ("new", "planning", "planned", "review_incomplete", "plan_reviewed")
 JOB_OPEN = ("queued", "running", "cancel_requested")
@@ -179,8 +189,11 @@ def usable(handoff):
     return h.get("dispatch") == "prepared" and not h.get("problem")
 
 
-def stage_label(stage, handoff=None):
-    """The stage in words. With the handoff's state it never calls an approval ready that ran out or was settled."""
+def stage_label(stage, handoff=None, closed=None):
+    """The stage in words. With the handoff's state it never calls an approval ready that ran out or was settled. `closed`:
+    how a closed task was closed (verified, known_work, earlier_rule); only the first of them is `Completed`."""
+    if stage == "completed" and closed in CLOSED_LABEL:
+        return CLOSED_LABEL[closed]
     if stage not in HANDED or not handoff or not handoff.get("dispatch"):
         return STAGE.get(stage, str(stage or "").replace("_", " "))
     d, name = handoff["dispatch"], "Continuation" if handoff.get("continuation") else "Handoff"
@@ -269,12 +282,6 @@ def _needs_tree(t):
     return t["stage"] == "plan_reviewed" or work == "in_development" and t["stage"] in ("paused", "in_development")
 
 
-def readable(closure):
-    """Whether a closure decision (verificationstatus) can be used: a known format that says what is allowed."""
-    return isinstance(closure, dict) and closure.get("v") == CLOSURE and isinstance(closure.get("allowed"), dict) \
-        and isinstance(closure.get("blockers"), list)
-
-
 def _closure(t):
     return t["closure"] if readable(t.get("closure")) else None
 
@@ -283,17 +290,26 @@ def _verifying(t):
     return (t.get("resume_stage") if t["stage"] == "paused" else t["stage"]) in ("awaiting_verification", "pr_review")
 
 
-def _stale(t):
-    """Criteria and checks whose proof belongs to an earlier state, once the task is being verified."""
+def _outdated(t):
+    """What was proven or decided before and no longer stands: the proof of a criterion or check belongs to an earlier state, a
+    reopened task was not checked again, or something came in after the task was closed that speaks against it."""
     c = _closure(t)
-    if not c or not _verifying(t):
+    if not c:
         return None
-    rows = [r for r in c.get("criteria") or [] if r.get("state") == "stale"]
-    checks = [r for r in c.get("checks") or [] if r.get("state") == "stale"]
-    if not rows and not checks:
+    against = (c.get("closed") or {}).get("contradicted") or []
+    if t["stage"] == "completed" and against:
+        return _Found("reopen_task", sentence(against[0].get("text")), ["closure:" + str(against[0].get("code"))])
+    if not _verifying(t) or t["stage"] == "paused":
         return None
-    what = "%s was checked on an earlier state" % listed(r["id"] for r in rows) if rows else "A check was settled on an earlier state"
-    return _Found("recheck_evidence", sentence(what, (rows or checks)[0].get("reason")), ["closure:stale"])
+    old = [b for b in c["blockers"] if b.get("code") in _OUTDATED]
+    if not old:
+        return None
+    again = old[0]["code"] == "review_again"
+    rest = [b for b in old[1:] if b.get("code") != "review_again"]
+    return _Found("recheck_evidence", sentence(old[0].get("text"), "%d more out of date" % len(rest) if rest and not again else "",
+                                               old[0].get("repair")), ["closure:" + old[0]["code"]],
+                  section=_OUTDATED[old[0]["code"]], **({"first": "It was closed once, so what is known has to be looked at again."}
+                                                        if again else {}))
 
 
 def _job(t):
@@ -336,7 +352,7 @@ def blockers(t):
                           first="Work can only go on with a plan for the current requirements."))
     if t["stage"] in HANDED and not usable(h) and not _attempt(t):
         out.append(_renew(t, h))
-    out += [_stale(t), _job(t)]
+    out += [_outdated(t), _job(t)]
     if t.get("release"):
         out.append(_Found("resolve_release", sentence(t["release"]), ["release:mapping"]))
     if t.get("unread"):
@@ -413,25 +429,22 @@ def _develop(t):
 
 
 def _verify_step(t):
-    """While a task is verified: complete it when that is allowed, else the first thing that keeps it open."""
+    """While a task is verified: close it when that is allowed, else the first thing that keeps it open."""
     c, pr = _closure(t), (t.get("resume_stage") if t["stage"] == "paused" else t["stage"]) == "pr_review"
     if c and t["stage"] != "paused":
         if c["allowed"].get("verified"):
             return _Found("complete_task", sentence(c.get("label"), "Everything that has to be proven is proven"), ["closure:verified"])
         if c["allowed"].get("known_work"):
-            return _Found("close_known_work", sentence(c.get("label"), "What is known is settled; the full scope is not confirmed"),
+            return _Found("close_known_work", sentence(c.get("label"), "What is known is settled, and no more than that can be claimed"),
                           ["closure:known_work"])
-    top = next(iter((c or {}).get("blockers") or []), None)
+    top = next((b for b in (c or {}).get("blockers") or [] if b.get("code") not in _OUTDATED and b.get("code") != "wrong_stage"), None)
     if top:
-        code = str(top.get("code") or "")
-        action, where = {"pr_open": ("review_pr", None), "uat_open": ("review_uat", None)}.get(code) or (
-            "review_checks", {"dest": "evidence", "section": _WHERE.get(code, "ledger")})
-        return _Found(action, sentence(top.get("text"), top.get("repair")), ["closure:" + code], **(where or {}))
+        action, section = _SETTLE_BY.get(top["code"], ("review_checks", "ledger"))
+        return _Found(action, sentence(top.get("text"), top.get("repair")), ["closure:" + str(top["code"])],
+                      **({"section": section} if section else {}))
     if pr:
         return _Found("review_pr", "An open pull request is recorded for this task.", ["checkpoint"])
-    gaps = t.get("gaps") or []
-    what = "%s is not verified yet" % gaps[0] if gaps else "Checks remain"
-    return _Found("review_checks", sentence(what, "%d more" % (len(gaps) - 1) if len(gaps) > 1 else ""), ["checkpoint"])
+    return _Found("review_checks", "" if c or t.get("coarse") else NO_CLOSURE, ["checkpoint"])
 
 
 def step(t):
@@ -445,11 +458,9 @@ def step(t):
         return _Found("copy_handoff", ("Your approved continuation is ready. Nothing was submitted." if (t.get("handoff") or {}).get(
             "continuation") else "Your approved plan is ready to hand over. Nothing was submitted.") + until, ["checkpoint"])
     if stage == "completed":
-        c = _closure(t) or {}
-        done = c.get("closed") or {}
-        open_ = [x.get("text") for x in done.get("limits") or c.get("limits") or [] if isinstance(x, dict)]
-        return _Found("view_completion", sentence(done.get("label") or c.get("label") or "This task is completed",
-                                                  "Still unconfirmed: " + open_[0].rstrip(".") if open_ else ""), ["checkpoint"])
+        done = (_closure(t) or {}).get("closed") or t.get("closed") or {}
+        left = [x.get("text") for x in done.get("limits") or [] if isinstance(x, dict)]
+        return _Found("view_completion", sentence(done.get("label") or "This task is closed", left[0] if left else ""), ["checkpoint"])
     if work in ("awaiting_verification", "pr_review"):
         return _verify_step(t)
     if work == "in_development":
@@ -458,15 +469,32 @@ def step(t):
 
 
 def closing(t):
-    """Why a task can or can't be closed now, for every surface that names it: {"allowed": ids, "why": text} or None."""
-    if not _verifying(t) or t["stage"] == "paused":
+    """Whether a task in verification can be closed now, for every surface that names it: {"allowed": action ids, "why": why
+    not, "text"} or None. The decision is verificationstatus's; an answer nobody can read allows nothing."""
+    if not _verifying(t) or t["stage"] == "paused" or t.get("coarse"):
         return None
     c = _closure(t)
     if not c:
-        return {"allowed": [], "why": "It can't be completed now. " + (UNREADABLE if t.get("closure") else NO_CLOSURE)}
+        return {"allowed": [], "label": "", "why": NO_CLOSURE}
     ids = [a for a, k in (("complete_task", "verified"), ("close_known_work", "known_work")) if c["allowed"].get(k)]
-    top = next(iter(c.get("blockers") or []), None)
-    return {"allowed": ids, "why": "" if ids else sentence("It can't be completed now", (top or {}).get("text"))}
+    top = next(iter(c["blockers"]), None)
+    return {"allowed": ids, "label": c.get("label") or "", "why": "" if ids else sentence("It can't be closed now", (top or {}).get("text"))}
+
+
+def settling(code, ticket, workflow):
+    """The step that settles one closure blocker, as a control: its label and place. None when nothing can be opened for it."""
+    if code in ("unreadable", "archived", "closed", "wrong_stage"):
+        return None
+    if code in _OUTDATED:
+        action, section = "recheck_evidence", _OUTDATED[code]
+    elif code in ("scope_partial", "scope_unavailable", "requirements_changed"):
+        action, section = "confirm_requirements", None
+    elif code == "scope_complete":
+        return None
+    else:
+        action, section = _SETTLE_BY.get(code, ("review_checks", "ledger"))
+    s = ACTIONS[action]
+    return {"id": action, "label": s.label, "gesture": s.gesture, "place": place(s.dest, section or s.section, ticket, workflow, s.screen)}
 
 
 def _ways(t, lead):
@@ -489,8 +517,8 @@ def _ways(t, lead):
         s = ACTIONS["review_checks"]
         add(("review_checks", s.label, s.short, s.dest, s.section, "Look at every check and its proof first."))
         if lead.id == "close_known_work":
-            s = ACTIONS["review_requirements"]
-            add(("confirm_scope", "Confirm the full scope", "Confirm scope", s.dest, s.section,
+            s = ACTIONS["confirm_requirements"]
+            add(("confirm_requirements", s.label, s.short, s.dest, s.section,
                  "List what is still missing, so the whole ticket can be verified."))
     return [dict({k: w[k] for k in ("id", "label", "short", "text")}, place=place(w["destination"], w["section"], t["ticket"],
                                                                                  t["workflow"])) for w in out[:3]]
