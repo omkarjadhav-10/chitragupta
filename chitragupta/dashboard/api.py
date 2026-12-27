@@ -1290,7 +1290,18 @@ def status(cfg=None, now=None, server=None):
         "pr_sources": h.get("pr_sources") or [],
         "personal": _personal(cfg, now),
         "safety": _safety(cfg),
+        "readiness": _readiness(cfg, now, h, server),
     }
+
+
+def _readiness(cfg, now, h, server=None):
+    """What you can do now (readiness.py), from saved state only, or None. Here and not in setup(), which starts programs."""
+    try:
+        from .. import readiness
+        return _scrub(readiness.read(cfg, now, h, build=(server or {}).get("build_id"), reader=read_json_cached),
+                      _ident_needles(cfg))
+    except Exception:  # noqa: BLE001 - the rest of the page still shows
+        return None
 
 
 def _personal(cfg, now):
@@ -1431,6 +1442,7 @@ def _watch_paths(cfg):
     yield common.hp("daily", day[:4], day[5:7], day + ".md")
     from .. import plugin
     yield plugin.mcp_status_cache()
+    yield common.wl("cache", "setup-state.json")  # a setup that ended shows on the Setup page
     # the profile and progress pages: settings (identity, scope), suggestions, the evening Jira facts
     yield common.wl("config.json")
     yield common.wl("cache", "profile-candidates.json")
