@@ -158,7 +158,8 @@ def decide(rec, ledger, sources):
     """May this task be closed now, and what would stay unconfirmed? Pure, and it never raises.
 
     rec      the normalized workflow record (workflowstore.load)
-    ledger   workflowmodel.verification of its current baseline, with `context`: the recorded state of the code
+    ledger   companionevidence.judged: the requirement ledger of its current baseline, with `context`: the recorded state
+             of the code
     sources  companionevidence.sources rows of its ticket: pull requests, release reminders, runs, the Jira card
 
     The fields and codes are listed in docs/verification-scope.md. `allowed` follows from `blockers` alone. A failure gives
@@ -311,6 +312,31 @@ def _what(row):
     return row.get("kind"), label, row.get("id") if label.endswith(CUT) or not label else ""
 
 
+def _withdrawn(row, state, sources, runs, current):
+    """A saved captured run that says passed proves nothing once its source says otherwise, or once a later run of the same
+    command or check failed on the same state of the code: (outcome now, why, that later run or None). None while it holds."""
+    if row.get("kind") in model.MANUAL or row.get("outcome") != "passed":
+        return None
+    now, last = (sources.get(row.get("id")) or {}).get("outcome"), runs.get(_what(row))
+    if now not in (None, "passed"):
+        return now, "the run it came from is now recorded as " + str(now), None
+    if state == "current" and last and last["outcome"] == "failed" \
+            and _instant(last["observed_at"]) > _instant(row.get("observed_at")) and not _elsewhere(last.get("context"), current):
+        return "failed", "the same %s failed in a later run" % ("check" if row["kind"] == "ci" else "command"), last["id"]
+    return None
+
+
+def standing(evidence, sources, current):
+    """The saved results as they stand now, for the requirement ledger (workflowmodel.verification): a captured run that no
+    longer holds has the outcome it has now, and `withdrawn` says why. A copy; what was linked stays saved as it was."""
+    runs, out = _newest_runs(sources), []
+    for e in evidence or []:
+        gone = isinstance(e, dict) and e.get("kind") in model.VERIFYING and \
+            _withdrawn(e, _fits(e.get("context"), current)[0], sources, runs, current)
+        out.append(dict(e, outcome=gone[0], withdrawn=gone[1]) if gone else e)
+    return out
+
+
 def _newest_runs(sources):
     """{what was run: its newest captured run that passed or failed}. Nothing here links a run to a criterion."""
     out = {}
@@ -367,22 +393,16 @@ class _Results:
                 self.checks.setdefault(kid, []).append((r, mark if isinstance(mark, dict) else {}))
 
     def _ask_the_source(self, r, sources, runs, current):
-        """A pinned copy that says passed proves nothing once its source says otherwise, or once a later run of the same
-        command or check failed on the same state of the code."""
-        e, what = r["e"], _what(r["e"])
-        if r["outcome"] != "passed":
-            return
-        self.ran.add(what)
-        now, last = (sources.get(e.get("id")) or {}).get("outcome"), runs.get(what)
-        if now not in (None, "passed"):
+        if r["outcome"] == "passed":
+            self.ran.add(_what(r["e"]))
+        gone = _withdrawn(r["e"], r["state"], sources, runs, current)
+        if gone:
+            now, r["why"], r["later"] = gone
             r["outcome"], r["taken"] = "failed" if now == "failed" else "taken back", True
-            r["why"] = "the run it came from is now recorded as " + str(now)
-            self.back.add(e.get("id"))
-        elif r["state"] == "current" and last and last["outcome"] == "failed" \
-                and _instant(last["observed_at"]) > r["order"][0] and not _elsewhere(last.get("context"), current):
-            self.contested.add(last["id"])
-            r["outcome"], r["taken"], r["later"] = "failed", True, last["id"]
-            r["why"] = "the same %s failed in a later run" % ("check" if e["kind"] == "ci" else "command")
+            if r["later"]:
+                self.contested.add(r["later"])
+            else:
+                self.back.add(r["e"].get("id"))
 
 
 def _newest(rows):
@@ -799,21 +819,23 @@ def trim(found, criteria=20, checks=20, others=10, size=SIZE):
 
 
 def _cut(found, criteria, checks, others):
-    more = {}
+    more, scope, done = {}, found.get("scope") or {}, found.get("closed")
 
     def some(name, rows, limit):
+        rows = rows or []
         if len(rows) > limit:
             more[name] = len(rows) - limit
             if name in ("criteria", "checks"):
                 rows = sorted(rows, key=lambda r: r["state"] in ("verified", "excluded", "not_needed"))
         return [_short(r) for r in rows[:limit]]
-    scope, done = found["scope"], found["closed"]
-    out = dict(found, criteria=some("criteria", found["criteria"], criteria), checks=some("checks", found["checks"], checks),
-               blockers=some("blockers", found["blockers"], others), limits=some("limits", found["limits"], others),
-               scope=dict(scope, gaps=some("gaps", scope["gaps"], others), left_out=some("left_out", scope["left_out"], others)))
+    out = dict(found, criteria=some("criteria", found.get("criteria"), criteria),
+               checks=some("checks", found.get("checks"), checks), blockers=some("blockers", found.get("blockers"), others),
+               limits=some("limits", found.get("limits"), others),
+               scope=dict(scope, gaps=some("gaps", scope.get("gaps"), others),
+                          left_out=some("left_out", scope.get("left_out"), others)))
     if done:
-        out["closed"] = dict(done, limits=some("closed_limits", done["limits"], others),
-                             contradicted=some("contradicted", done["contradicted"], others))
+        out["closed"] = dict(done, limits=some("closed_limits", done.get("limits"), others),
+                             contradicted=some("contradicted", done.get("contradicted"), others))
     return dict(out, more=more)
 
 

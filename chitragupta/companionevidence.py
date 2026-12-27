@@ -361,8 +361,7 @@ def set_aside(rec, rows, body, ctx, at):
     if not model.meaningful(body["not_needed"]):
         raise Refused("check_reason_missing")
     baseline, current = rec["baselines"][rec["baseline"]], applicable(ctx)
-    ledger = dict(model.verification(baseline, rec["evidence"], current), context=current)
-    found = verificationstatus.decide(rec, ledger, rows)
+    found = verificationstatus.decide(rec, judged(rec, rows, current), rows)
     states = {c["id"]: c["state"] for c in found["checks"]}
     if not all(c["id"] in states for c in checks):
         raise Refused("unreadable", found["blockers"][0]["text"])
@@ -438,11 +437,20 @@ def map_evidence(rec, rows, body, ctx, at):
     return row
 
 
-def ledger(rec, ctx, at, note="", *, describe_evidence=False):
-    """FLOW-16 result: criterion ledger plus three separate measures. Pure over the given context."""
+def judged(rec, rows, current, *, describe_evidence=False):
+    """The requirement ledger of a record over its saved results as they stand now: a linked run that its ticket has taken back,
+    or whose command failed later, verifies nothing. The one way to ask, so no page says Verified where a closure says no."""
+    found = model.verification(rec["baselines"][rec["baseline"]], verificationstatus.standing(rec["evidence"], rows, current),
+                               current, describe_evidence=describe_evidence)
+    return dict(found, context=current)
+
+
+def ledger(rec, ctx, at, note="", *, describe_evidence=False, rows=None):
+    """FLOW-16 result: criterion ledger plus three separate measures, over the given context and the ticket's current sources
+    (`rows`, read here when not given)."""
     baseline = rec["baselines"][rec["baseline"]]
     current = applicable(ctx)
-    result = model.verification(baseline, rec["evidence"], current, describe_evidence=describe_evidence)
+    result = judged(rec, current_sources(rec)[1] if rows is None else rows, current, describe_evidence=describe_evidence)
     plan_id = rec.get("approved_plan") or rec.get("selected_plan")
     plan = rec["plans"].get(plan_id) if plan_id else None
     steps = {}
@@ -526,7 +534,7 @@ def obligations(rec, current, rows):
     if not plan_id:
         return []
     groups = model.reconcile(rec["plans"][plan_id], rec["evidence"], current)
-    gaps = model.verification(rec["baselines"][rec["baseline"]], rec["evidence"], current)["gaps"]
+    gaps = judged(rec, rows, current)["gaps"]
     out = []
     if groups["pending"] or groups["uncertain"]:
         out.append({"kind": "implementation", "steps": groups["pending"] + groups["uncertain"]})

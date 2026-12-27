@@ -404,7 +404,8 @@ def progress(saved_plan, groups):
 
 def verification(requirements, evidence, current, *, describe_evidence=False):
     """Requirement ledger. Verified needs current, scoped test/CI/acceptance evidence mapped to the
-    criterion on this baseline. Plan coverage, Jev confidence, PRs, commits and old passes never verify."""
+    criterion on this baseline. Plan coverage, Jev confidence, PRs, commits and old passes never verify. A row with
+    `withdrawn` (verificationstatus.standing) no longer holds: that is the reason its line gives."""
     rows = []
     for criterion in requirements["criteria"]:
         refs = [e for e in evidence if criterion["id"] in e.get("criteria", [])
@@ -415,22 +416,24 @@ def verification(requirements, evidence, current, *, describe_evidence=False):
         failed = any(e.get("outcome") == "failed" for e in applicable)
         status = ("Missing" if failed else "Verified" if any(e.get("coverage") == "complete" for e in passed)
                   else "Partial" if passed else "Unverified")
-        cited = []
+        cited, invalidated = [], set()
         for e in refs:
             state, reason = applies(e, current)
+            reason = e.get("withdrawn") or reason
+            if state != "current" or e.get("withdrawn"):
+                invalidated.add(reason)
             cited.append({"id": e["id"], "applicability": state, "reason": reason, "kind": e.get("kind"),
                           "outcome": e.get("outcome"), "observed_at": e.get("observed_at"),
                           "revision": (e.get("context") or {}).get("head"),
                           "basis": "self-reported" if e.get("kind") in MANUAL else "captured"})
             if describe_evidence:
                 cited[-1].update(label=e.get("label", ""), limits=e.get("limits", ""))
-        invalidated = [c["reason"] for c in cited if c["applicability"] != "current"]
         rows.append({"criterion": criterion["id"], "status": status, "excluded": criterion["excluded"],
                      "failing": failed, "evidence": cited,
                      "basis": sorted({c["basis"] for c in cited if c["applicability"] == "current"}),
                      "applicable_revision": current.get("head") if not _unknown(current.get("head")) else None,
                      "observed_at": max((e.get("observed_at") or "" for e in applicable), default=None) or None,
-                     "invalidation": "; ".join(sorted(set(invalidated))) if status != "Verified" else ""})
+                     "invalidation": "; ".join(sorted(invalidated)) if status != "Verified" else ""})
     denominator = sum(c["weight"] for c in requirements["criteria"] if not c["excluded"])
     verified = {r["criterion"] for r in rows if r["status"] == "Verified" and not r["excluded"]}
     numerator = sum(c["weight"] for c in requirements["criteria"] if c["id"] in verified)

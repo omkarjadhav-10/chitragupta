@@ -585,7 +585,7 @@ def request_verification(wid, revision, checks, implementation_complete=False, o
                                             "implementation": claim}, **({"optional": loose} if loose else {}),
                                            **({"earlier": [c["id"] for c in kept]} if kept else {}))
         rec["next_action"] = "Verify requirements; implementation completion " + claim
-    return _decided(wid, revision, change, "verification requested")
+    return _change(wid, revision, change, "verification requested")
 
 
 def closure(rec, current=None, rows=None):
@@ -593,8 +593,7 @@ def closure(rec, current=None, rows=None):
     from . import companionevidence as evidence
     applicable = evidence.applicable(current or context(rec))
     rows = evidence.current_sources(rec)[1] if rows is None else rows
-    ledger = model.verification(rec["baselines"][rec["baseline"]], rec["evidence"], applicable)
-    return status.decide(rec, dict(ledger, context=applicable), rows)
+    return status.decide(rec, evidence.judged(rec, rows, applicable), rows)
 
 
 def complete(wid, revision, decision, pr_not_required=None, closing=status.VERIFIED, rationale=None, digest=None):
@@ -622,7 +621,7 @@ def complete(wid, revision, decision, pr_not_required=None, closing=status.VERIF
             raise status.refusal(stops, closing)
         if digest is not None and digest != found["digest"]:
             raise status.Refused("closure_changed")
-        result, merged = evidence.ledger(rec, ctx, common.now_iso(), note), found["pr"]["merged"]
+        result, merged = evidence.ledger(rec, ctx, common.now_iso(), note, rows=rows), found["pr"]["merged"]
         rec["verifications"].append(result)
         rec["completions"].append({"at": common.now_iso(), "decision": note, "verification": result["id"],
                                    "revision": rec["revision"] + 1,
@@ -733,10 +732,10 @@ def verify(wid, revision, note=""):
     def change(rec):
         if rec["stage"] not in model.ACTIVE | {"paused", "completed"}:
             raise ValueError("verify requirements after development starts or while resuming verification")
-        ctx = context(rec)
-        rec["verifications"].append(evidence.ledger(rec, ctx, common.now_iso(), note if isinstance(note, str) else ""))
+        ctx, rows = context(rec), evidence.current_sources(rec)[1]
+        rec["verifications"].append(evidence.ledger(rec, ctx, common.now_iso(), note if isinstance(note, str) else "", rows=rows))
         if rec["stage"] != "completed":  # a recheck asks nothing of a closed task; only you reopen it
-            found = closure(rec, ctx)
+            found = closure(rec, ctx, rows)
             rec["next_action"] = "Decide on completion" if any(found["allowed"].values()) else found["blockers"][0]["repair"]
     return _decided(wid, revision, change, "requirements ledger recorded")
 
@@ -779,8 +778,7 @@ def resume(wid):
     plan_id = rec["approved_plan"] or rec["selected_plan"]
     plan = rec["plans"].get(plan_id) if plan_id else None
     progress = model.reconcile(plan, rec["evidence"], applicable) if plan else None
-    baseline = rec["baselines"][rec["baseline"]]
-    ledger = model.verification(baseline, rec["evidence"], applicable)
+    ledger = evidence.judged(rec, rows, applicable)
     sit, stage = situation(rec)
     delta = evidence.delta(rec, rows)
     recovery = evidence.recovery(rec, current, tk, rows, bool(brief.jira_card(rec["binding"]["ticket"])))
@@ -854,7 +852,7 @@ def resume(wid):
     candidate["handoff"] = handoff  # time-dependent labels stay outside the candidate identity
     candidate["ownership"] = owner_state(rec)
     # What closing the task may claim now; no part of what a continuation approves, so outside its identity too.
-    candidate["closure"] = status.decide(rec, dict(ledger, context=applicable), rows)
+    candidate["closure"] = status.decide(rec, ledger, rows)
     return candidate
 
 

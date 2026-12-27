@@ -250,7 +250,8 @@ class Decision(unittest.TestCase):
         size = lambda x: len(json.dumps(x, ensure_ascii=False).encode("utf-8"))  # noqa: E731
         many = [{"id": "ac%d" % i, "text": "Behavior %d" % i} for i in range(1, 501)]
         why = "ein längerer Grund " * 95
-        left = case(completeness="partial", criteria=many[:1] + [dict(c, excluded=True, rationale=why) for c in many[1:]],
+        few = many[:1] + [dict(c, excluded=True, rationale=why) for c in many[1:]]
+        left = case(completeness="partial", criteria=few,
                     checks=["Check %d %s" % (i, "x" * 480) for i in range(50)], evidence=[saw("Saw it", ["ac1"])],
                     plan={"dispositions": {"ac%d" % i: {"state": "deferred", "reason": why[:900]} for i in range(1, 400)}})
         runs = captured("r1", "passed", 5, "python -m unittest")
@@ -271,6 +272,8 @@ class Decision(unittest.TestCase):
         self.assertEqual([(x["code"], len(x["ids"])) for x in d["scope"]["left_out"]], [("excluded", 499), ("deferred", 399)],
                          "many of one kind are one entry; their reasons stay in the requirements and the plan")
         self.assertEqual(status.trim(d)["scope"]["left_out"][0]["ids"][-2:], ["ac21", "and 479 more"])
+        rows = status.trim(status.decide(**case(criteria=few, evidence=[saw("Saw it", ["ac1"])])))["criteria"]
+        self.assertEqual((len(rows), len(rows[-1]["reason"])), (20, 500), "long texts are cut before entries are dropped")
         self.assertEqual(len(status.decide(**done)["closed"]["contradicted"]), 500)
 
     def test_a_smaller_copy_keeps_what_is_open_and_says_what_it_left_out(self):
@@ -283,6 +286,9 @@ class Decision(unittest.TestCase):
         self.assertEqual(small["more"], {"criteria": 40, "checks": 30, "blockers": 61})
         self.assertEqual((small["digest"], small["allowed"], small["counts"]), (d["digest"], d["allowed"], d["counts"]))
         self.assertLess(len(json.dumps(small)), 20000)
+        # A surface may hand over a copy it already took something out of, as in privacy mode.
+        bare = dict({k: d[k] for k in ("digest", "allowed", "blockers")}, scope={"state": "partial"}, closed={"as": "known_work"})
+        self.assertEqual((status.trim(bare)["scope"]["left_out"], status.trim(bare)["closed"]["limits"]), ([], []))
 
     def test_an_optional_check_stops_nothing_until_it_fails(self):
         row = dict(completeness="complete", evidence=BOTH_PROVED, checks=[UAT], optional=[EXPORT], sources=pull_request())
@@ -668,6 +674,31 @@ class AC03FreshProof(Closing):
         self.run_on_ticket("t3", "passed", label="python -m unittest tests.test_shop")
         self.assertEqual(self.close(rec)["stage"], "completed")
 
+    def test_the_ledger_and_the_decision_never_disagree(self):
+        """What the pages list, what a recheck saves and what a closure may claim, about a linked run that no longer holds."""
+        rec = self.ready()
+        self.captured_test(rec, "t1")
+        rec = self.map(rec, evidence="test:t1", criteria=["ac1"], checks=[status.check_id(UAT)], coverage="complete")
+        pinned = json.dumps(rec["evidence"], sort_keys=True)
+
+        def told():
+            led, res = evidence.ledger(rec, companion.context(rec), self.stamp()), companion.resume(rec["id"])
+            return (led["rows"][0]["status"], led["measures"]["functional_verification"]["percent"],
+                    res["measures"]["functional_verification"]["percent"], res["closure"]["criteria"][0]["state"])
+        self.assertEqual(told(), ("Verified", 100.0, 100.0, "verified"))
+        for outcome, said in (("unknown", ("Unverified", 0.0, 0.0, "stale")), ("failed", ("Missing", 0.0, 0.0, "failing"))):
+            self.captured_test(rec, "t1", status=outcome)
+            self.assertEqual(told(), said)
+            rec = companion.verify(rec["id"], rec["revision"])
+            row = rec["verifications"][-1]["rows"][0]
+            self.assertEqual((row["status"], row["evidence"][0]["outcome"], row["invalidation"]),
+                             (said[0], outcome, "the run it came from is now recorded as " + outcome), "the reason is recorded")
+        self.captured_test(rec, "t1")
+        self.advance(minutes=3)
+        self.run_on_ticket("t2", label="python -m unittest tests.test_shop")
+        self.assertEqual(told(), ("Missing", 0.0, 0.0, "failing"))
+        self.assertEqual(json.dumps(rec["evidence"], sort_keys=True), pinned, "the saved copy stays as it was linked")
+
     def test_e8_a_new_requirement_asks_for_a_new_look_at_everything(self):
         rec = self.proved("partial")
         self.assertTrue(self.seen(rec)["allowed"]["known_work"])
@@ -765,6 +796,8 @@ class AC04OnlyResults(Closing):
         self.refused("check_reason_missing", lambda: aside(EXPORT, not_needed=" -- "))
         self.refused("check_unknown", lambda: aside("Something else"))
         self.refused("check_unknown", lambda: aside())
+        self.refused("check_unknown", lambda: aside(EXPORT, "Something else"))
+        self.refused("check_unknown", lambda: self.saw(rec, criteria=["ac1"], checks=["Something else"]))  # not saved in part
         for mixed in (dict(criteria=["ac1"]), dict(steps=["one"]), dict(evidence="test:t1"), dict(coverage="complete"),
                       dict(manual={"kind": "acceptance"})):
             self.refused("mapping_mixed", lambda: aside(EXPORT, **mixed))
@@ -1010,6 +1043,18 @@ class InsideTheLock(Closing):
         with self.late(lambda: self.captured_test(rec, "t1", status="failed")):
             rec = self.map(rec, evidence="test:t1", criteria=["ac1"], checks=[status.check_id(UAT)], coverage="complete")
         self.assertEqual((rec["evidence"][-1]["outcome"], self.seen(rec)["criteria"][0]["state"]), ("failed", "failing"))
+
+    def test_a_recheck_and_a_reopening_see_it_too(self):
+        rec = self.proved()
+        with self.late(lambda: self.pr(state="open")):
+            rec = companion.verify(rec["id"], rec["revision"])
+        self.assertEqual(rec["next_action"], "Merge or close it on the Git host. The next branch check sees it.")
+        self.pr(state="merged")
+        rec = self.close(rec)
+        self.advance(minutes=1)
+        with self.late(lambda: self.run_on_ticket("t9")):
+            rec = companion.reopen(rec["id"], rec["revision"], "awaiting_verification", "Look at it again")
+        self.assertEqual([(r["code"], r["ref"]) for r in rec["reopenings"][-1]["against"]], [("run_failed", "test:t9")])
 
     def test_a_decision_that_no_longer_fits_asks_for_another_look(self):
         rec = self.proved()
