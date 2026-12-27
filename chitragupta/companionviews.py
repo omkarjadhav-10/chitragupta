@@ -1364,7 +1364,7 @@ def resume_graph(cfg, key, wid, since, privacy=False):
 def detail(wid, args=None):
     """RESUME-02 view of one workflow, with only its stage-appropriate actions, its decisions (FLOW-05) and its
     impact suggestions from recorded links (FLOW-06)."""
-    from . import companiondrafts, companionexecution, companionimpact, companionjobs
+    from . import companiondrafts, companionevidence as evidence, companionexecution, companionimpact, companionjobs
     args = dict(args or {}, workflow=wid)
     cfg, rec, out = _start("detail", args)
     data, (res, rec) = _Read(cfg), _candidate(wid, rec)
@@ -1375,7 +1375,8 @@ def detail(wid, args=None):
     card = brief.jira_card(key) or {}
     baseline = rec["baselines"][rec["baseline"]]
     ctx = res["context"]
-    ledger = model.verification(baseline, rec["evidence"], {k: ctx.get(k) for k in model.CONTEXT_KEYS})
+    # The saved results as they stand now, judged like the closure is; the rows come from the ticket record read above.
+    ledger = evidence.judged(rec, evidence.sources(tk, rec["binding"]), evidence.applicable(ctx))
     plan_ids = companion.plan_order(rec)  # oldest first: version numbers follow creation, not plan IDs
     candidates = rec.get("candidates") or {}
     jobs = [companionjobs.public(j) for j in companionjobs.jobs(wid)]
@@ -1789,8 +1790,8 @@ def verification(args):
     from . import companionevidence as evidence
     cfg, rec, out = _start("verification", args)
     ctx = companion.context(rec)
-    led = evidence.ledger(rec, ctx, common.now_iso())
     _, sources = evidence.current_sources(rec)
+    led = evidence.ledger(rec, ctx, common.now_iso(), rows=sources)
     gen = model.digest([rec["revision"], led["context_digest"]])[:32]
     offset = read_cursor(args.get("cursor"), "verification", rec["id"], out["profile_generation"], gen)
     last = rec["verifications"][-1] if rec.get("verifications") else None

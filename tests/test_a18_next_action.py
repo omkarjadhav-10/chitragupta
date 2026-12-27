@@ -609,6 +609,14 @@ class States(ViewBase):
     def s_checks_remain(self):
         return {"workflow": self.checked(prove=False)["id"]}
 
+    def s_linked_run_taken_back(self):
+        """A captured run proved ac1; later the ticket's own record of that run says that it failed."""
+        rec = self.checked(prove=False)
+        self.captured_test(rec, "t1")
+        rec = self.map(rec, evidence="test:t1", criteria=["ac1"], coverage="complete")
+        self.captured_test(rec, "t1", status="failed")
+        return {"workflow": rec["id"]}
+
     def s_listed_check_open(self):
         return {"workflow": self.checked(settle=False)["id"]}
 
@@ -679,6 +687,7 @@ EXPECT = {
     "paused": ("review_next_step", "Review next step", "Review next step", "resume/continuation", "go next_step"),
     "state_of_the_code_unknown": ("record_context", "Record current context", "Record context", "verify/context", "browser evidence"),
     "checks_remain": ("review_checks", "Review checks", "Review checks", "verify/ledger", "go evidence"),
+    "linked_run_taken_back": ("review_checks", "Review checks", "Review checks", "verify/ledger", "go evidence"),
     "listed_check_open": ("review_checks", "Review checks", "Review checks", "verify/checks", "go evidence"),
     "pull_request_open": ("review_pr", "Review PR status", "Review PR status", "#/tickets/ABC-1001?tab=branches", "go pr_status"),
     "everything_proven": ("complete_task", "Complete as verified", "Complete", "verify/closure", "browser evidence"),
@@ -759,6 +768,9 @@ class Matrix(PageBase, States):
             detail = self.read("detail", workflow=wid)
             self.assertEqual(detail["next_action"], n, "the task's own page gives the same answer")
             self.assertEqual(snap["workflow_context"]["stage_label"], detail["stage_label"])
+            judged = {r["criterion"]: r["status"] == "Verified" for r in detail["verification"]["rows"]}
+            for c in (detail["closure"] or {}).get("criteria") or []:
+                self.assertEqual(c["state"] == "verified", judged[c["id"]], "the ledger and the closing decision judge alike")
             code, text = self.cli("resume", wid)
             self.assertEqual(code, 0)
             self.assertIn("Next action: %s. %s" % (n["label"], n["text"]), text)
@@ -776,6 +788,44 @@ class Matrix(PageBase, States):
             self.assertEqual([c["name"] for c in self.primaries(embedded) if c["name"] == n["opens"]], [n["opens"]], "one filled button for the step")
         self.assertEqual((calls, self.posts), ([], []), "reading, drawing and opening start nothing")
         self.assertEqual(tree(self.home, self.user_dir), before, "and write nothing")
+
+    def test_a_run_that_was_taken_back_proves_nothing_on_any_surface(self):
+        """The ledger, the three measures, the closing decision and the next step judge the saved results as they stand now, before and
+        after a closure. What was linked stays saved as it was."""
+        why = "the run it came from is now recorded as failed"
+        for closed in (False, True):
+            with self.subTest(closed=closed):
+                rec = self.checked(prove=False)
+                self.captured_test(rec, "t1")
+                rec = self.map(rec, evidence="test:t1", criteria=["ac1"], coverage="complete",
+                               checks=[c["id"] for c in companion.resume(rec["id"])["closure"]["checks"]])
+                rec = self.close(rec) if closed else rec
+                self.assertEqual(self.read("detail", workflow=rec["id"])["measures"]["functional_verification"]["percent"], 100.0)
+                self.captured_test(rec, "t1", status="failed")
+                detail, ver = (self.read(op, workflow=rec["id"]) for op in ("detail", "verification"))
+                for got, rows in ((detail, detail["verification"]["rows"]), (ver, ver["rows"])):
+                    self.assertEqual([(r["criterion"], r["status"], r["failing"]) for r in rows], [("ac1", "Missing", True)])
+                    self.assertIn(why, rows[0]["applicability"] + rows[0]["evidence"][0]["reason"])
+                    m = got["measures"]["functional_verification"]
+                    self.assertEqual((m["percent"], m["numerator"], m["denominator"]), (0.0, 0, 1))
+                    self.assertEqual((got["closure"]["criteria"][0]["state"], got["closure"]["counts"]["verified"]), ("failing", 0))
+                self.assertEqual(detail["verification"]["percent"], 0.0)
+                self.assertEqual(detail["next_action"]["id"], "reopen_task" if closed else "review_checks")
+                self.assertIn(why, detail["next_action"]["text"])
+                page = self.task(rec["id"], "verify")["text"]
+                self.assertIn("ac1 · Missing", page)
+                self.assertIn("0.0% (0/1)", page)
+                self.assertNotIn("100.0%", page)
+                code, text = self.cli("verification", rec["id"])
+                self.assertEqual((code, "0.0% (0/1)" in text, re.search(r"ac1\W+Missing", text) is not None), (0, True, True), text)
+                reads = {op: self.read(op, workflow=rec["id"]) for op in ("detail", "review", "verification", "changes")}
+                reads.update(planner=self.read("planner"), attention=self.read("attention"))
+                pane = self.tell("screens", snapshot=self.read("snapshot", workflow=rec["id"]), select={"ticket": "ABC-1001", "workflow": rec["id"]},
+                                 reads=reads, columns=80)["evidence"]
+                self.assertIn("Functional verification (weighted): 0 of 1 (0%)", pane)
+                self.assertIn("ac1 · Missing", pane)
+                self.assertEqual([(e["id"], e["outcome"]) for e in companion.get(rec["id"])["evidence"] if e["id"] == "test:t1"], [("test:t1", "passed")])
+            self.again()
 
     def test_a_press_on_the_step_lands_on_its_place(self):
         """The one button of each state opens the section the matrix names, and the focus goes there."""
