@@ -205,7 +205,7 @@ def gather(rec, cfg, selection=None):
     base = rec["baselines"][rec["baseline"]]
     plan_id = rec.get("approved_plan") or rec.get("selected_plan")
     plan = rec["plans"].get(plan_id) if plan_id else None
-    led = evidence.ledger(rec, ctx, "")
+    led, closing = evidence.ledger(rec, ctx, "", rows=rows), companion.closure(rec, ctx, rows)
     current = evidence.applicable(ctx)
     groups = model.reconcile(plan, rec["evidence"], current) if plan else None
     sit, stage = companion.situation(rec)
@@ -219,7 +219,8 @@ def gather(rec, cfg, selection=None):
     know = decisions(rec, tk, obs.get("environment"))
     data = {"rec": rec, "ticket": rec["binding"]["ticket"], "title": tk.get("title") or tk.get("title_hint") or "",
             "repository": views._repo(rec["binding"]["location"]), "base": base, "plan_id": plan_id, "plan": plan,
-            "approved": rec.get("approved_plan"), "ledger": led, "groups": groups, "situation": sit, "stage": stage,
+            "approved": rec.get("approved_plan"), "ledger": led, "closing": closing, "groups": groups, "situation": sit,
+            "stage": stage,
             "observation": obs, "db": db, "selection": selection, "rows": rows, "stages": stages, "uat": uat,
             "reminders": [r for r in (release.get("reminders") or []) if isinstance(r, dict)], "replay": replay,
             "knowledge": know, "manual": [e for e in rec["evidence"] if e.get("kind") in model.MANUAL],
@@ -241,6 +242,8 @@ def gather(rec, cfg, selection=None):
                 "notes": [(d.get("text"), d.get("at")) for d in data["notes"]],
                 "request": rec.get("verification_request"),
                 "db": {k: v for k, v in (db or {}).items() if k != "links"} or None}
+    if closing["checks"] or closing["closed"]:
+        material["closing"] = [closing["label"], [(c["id"], c["state"]) for c in closing["checks"]]]
     data["generation"] = "g_" + model.digest(material)[:24]
     return data
 
@@ -256,7 +259,8 @@ def _purpose(d):
             "Requirement baseline: %d confirmed criteri%s (%s)." % (n, "on" if n == 1 else "a", base["completeness"]),
             "Plan: %s." % plan,
             "Task stage: %s (%s)." % (views.GROUP_LABELS.get(d["rec"]["stage"], d["rec"]["stage"].replace("_", " ")),
-                                      views.SITUATIONS.get(d["situation"], d["situation"]))]
+                                      views.SITUATIONS.get(d["situation"], d["situation"])),
+            "What is verified: %s." % _line(d["closing"]["label"], 300)]
 
 
 def _verified(d):
@@ -405,8 +409,10 @@ def _continuation(d):
                            ("uncertain", "Uncertain"), ("revalidate", "Revalidate")):
             if g.get(key):
                 out.append("- %s: %s" % (label, ", ".join(g[key][:15])))
-    req = d["rec"].get("verification_request") or {}
-    out += ["- Remaining check: %s" % _line(c, 200) for c in (req.get("checks") or [])[:5]]
+    left = [c for c in d["closing"]["checks"] if c["state"] not in ("verified", "not_needed")]
+    out += ["- Remaining %scheck: %s" % ("optional " if c["optional"] else "", _line(c["text"], 200)) for c in left[:5]]
+    if len(left) > 5:
+        out.append("- %d more checks remain; the task lists them" % (len(left) - 5))
     return out or ["- No approved plan steps to continue."]
 
 
