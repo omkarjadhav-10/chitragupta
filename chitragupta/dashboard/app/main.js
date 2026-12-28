@@ -128,20 +128,28 @@ function Palette() {
   useLayoutEffect(() => {
     if (!open) return;
     setQ(''); setActive(0); setFound(null);
-    api('/api/tickets').then((d) => setTickets(d.tickets || []), () => setTickets([]));
+    setTickets([]);
     setTimeout(() => input.current && input.current.focus(), 0);
   }, [open]);
   useEffect(() => {
-    if (!open || q.trim().length < 2) { setFound(null); return undefined; }
-    const t = setTimeout(() => api('/api/search?limit=8&q=' + encodeURIComponent(q.trim())).then(setFound, () => setFound(null)), 150);
-    return () => clearTimeout(t);
+    if (!open) { setTickets([]); setFound(null); return; }
+    const term = encodeURIComponent(q.trim().slice(0, 200));
+    let current = true;
+    const lookup = setTimeout(() => {
+      api('/api/tickets?view=palette&q=' + term).then(
+        d => { if (current) setTickets(d.tickets); }, () => { if (current) setTickets([]); });
+    }, term ? 100 : 0);
+    const search = q.trim().length < 2 ? null : setTimeout(() => {
+      api('/api/search?limit=8&q=' + term).then(
+        d => { if (current) setFound(d); }, () => { if (current) setFound(null); });
+    }, 150);
+    return () => { current = false; clearTimeout(lookup); clearTimeout(search); };
   }, [q, open]);
   const items = useMemo(() => {
     const out = [];
     const pages = NAV.concat(NAV_END).filter((n) => !q || matches(q, n.label + ' page go'));
     pages.forEach((n) => out.push({ group: 'Pages', id: 'p-' + n.id, title: 'Go to ' + n.label, sub: 'g then ' + n.key, icon: n.icon, run: () => go('#/' + n.id) }));
-    tickets.filter((t) => !q || matches(q, t.key + ' ' + t.title)).slice(0, q ? 8 : 5)
-      .forEach((t) => out.push({ group: 'Tickets', id: 't-' + t.key, title: t.key, sub: t.title, icon: 'tickets', run: () => go('#/tickets/' + encodeURIComponent(t.key)) }));
+    tickets.forEach((t) => out.push({ group: 'Tickets', id: 't-' + t.key, title: t.key, sub: t.title, icon: 'tickets', run: () => go('#/tickets/' + encodeURIComponent(t.key)) }));
     ACTIONS.filter((a) => !q || matches(q, a.title + ' ' + a.sub)).forEach((a) => out.push({ group: 'Actions', id: 'a-' + a.id, title: a.title, sub: a.sub, icon: 'keyboard', run: a.run }));
     const seen = {};
     out.forEach((o) => { seen[o.id] = 1; });
@@ -168,7 +176,7 @@ function Palette() {
       <div class="pal-input"><${Icon} name="search" size=${18} />
         <input ref=${input} autofocus type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list"
           aria-activedescendant=${act ? 'pal-' + Math.min(active, items.length - 1) : null} aria-label="Go to a page or ticket, run an action, or search"
-          placeholder="Ticket, page, table, API, action…" value=${q} onInput=${(e) => { setQ(e.currentTarget.value); setActive(0); }} onKeyDown=${key} autocomplete="off" spellcheck="false" /></div>
+          placeholder="Ticket, page, table, API, action…" value=${q} onInput=${(e) => { setQ(e.currentTarget.value); setActive(0); setFound(null); setTickets([]); }} onKeyDown=${key} autocomplete="off" spellcheck="false" /></div>
       <ul class="pal-list" id="pal-list" role="listbox" aria-label="Results">
         ${items.map((it, i) => {
           const head = it.group !== lastGroup ? html`<li role="presentation" class="pal-group">${it.group}</li>` : null;

@@ -44,6 +44,8 @@ A ticket you have not worked on yet has an **Add to planner** button after a suc
 
 [See the ticket list on a phone](images/dashboard-tickets-phone.png)
 
+[See the page controls](images/dashboard-ticket-pages.png). **Previous** and **Next** move through 50 tickets at a time. Search, sorting and filters cover all tickets in your scope and return you to the first page. Use **Back** after opening a ticket to return to the same page and row. **Quick find** (Ctrl+K) can jump to a ticket on any page.
+
 Search by ticket key, title or summary. Open **Filters** to narrow the list by ownership, task stage, last activity, status, repository or delivery alerts. Closing the controls keeps your selections. **Clear filters** resets them.
 
 Each row includes the ticket's checkpoint and next action. On a phone these stack under the ticket title. Select **Why?** to see the reason for a recommendation. On desktop, **Extra columns** shows time, Jira status, repositories, findings, requests and a sortable ticket key. **Ticket map** opens the connections between tickets.

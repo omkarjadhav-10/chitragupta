@@ -478,10 +478,21 @@ const cases = {
       await page.getByText('Opening Chitragupta…', { exact: true }).waitFor();
       check(await page.locator('.startup-book').isVisible(), 'opening ledger appears before the app module loads');
       check(await page.locator('.ledger-turn').evaluate(el => getComputedStyle(el).animationName) === 'ledger-open', 'ledger pages animate');
-      await page.screenshot({ path: require('path').join(require('os').tmpdir(), 'chitragupta-ledger.png') });
+      // The paused entry module prevents the document from finishing its load. After a media change,
+      // waiting for document.fonts.ready here can deadlock. Capture just the current Chromium frame.
+      const snapshot = async name => {
+        if (!process.argv[4]) return;
+        require('fs').mkdirSync(process.argv[4], { recursive: true });
+        const session = await page.context().newCDPSession(page);
+        try {
+          const { data } = await session.send('Page.captureScreenshot');
+          require('fs').writeFileSync(require('path').join(process.argv[4], name), Buffer.from(data, 'base64'));
+        } finally { await session.detach(); }
+      };
+      await snapshot('chitragupta-ledger.png');
       await page.emulateMedia({ reducedMotion: 'reduce' });
       check(await page.locator('.ledger-turn').evaluate(el => getComputedStyle(el).animationName) === 'none', 'reduced motion uses a still ledger');
-      await page.screenshot({ path: require('path').join(require('os').tmpdir(), 'chitragupta-ledger-loading.png') });
+      await snapshot('chitragupta-ledger-loading.png');
       release();
       await page.locator('.today-focus').waitFor();
       check(!loaded.some(url => /pages\/(db|companion|graph)\.js/.test(url)), 'Today skips the three large feature modules');
@@ -1189,17 +1200,6 @@ const cases = {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     try {
       const page = await ctx.newPage();
-      // ABC-1001 is yours with an alert; ABC-1002 carries an alert but Jira assigns it to someone else
-      await page.route('**/api/tickets', async route => {
-        const response = await route.fetch();
-        const data = await response.json();
-        data.tickets = data.tickets.map((t) => t.key === 'ABC-1001'
-          ? { ...t, alerts: [{ kind: 'missing', text: 'Synthetic change has not reached QA.' }], ownership: { state: 'assigned', current: true, reason: 'assigned to you in Jira' } }
-          : t.key === 'ABC-1002'
-            ? { ...t, alerts: [{ kind: 'missing', text: 'Someone else\'s change has not reached QA.' }], ownership: { state: 'other', current: false, reason: 'assigned to someone else in Jira' } }
-            : t);
-        await route.fulfill({ json: data });
-      });
       // The home service omits other assignees' alert text and supplies only their keys.
       await page.route('**/api/home?view=actions', route => route.fulfill({ json: {
         next_actions: { actions: [], day_off: true, more: 0 }, status: { state: 'ok' },
@@ -1213,38 +1213,69 @@ const cases = {
       check(!text.includes('Someone else\'s change') && /assigned to someone else in Jira left out \(ABC-1002\)/.test(text),
         'Needs you leaves out an alert of a ticket assigned to someone else, and says so');
       await page.unroute('**/api/home?view=actions');
+      // Unlike the Today mock, the real fixture includes ABC-1002 by hand and reassigns ABC-1004.
+      const all = (await (await page.request.get(base + 'api/tickets')).json()).tickets;
+      const mine = all.filter(t => t.ownership.current).map(t => t.key).sort();
+      const filtered = page.waitForResponse(r => r.url().startsWith(base + 'api/tickets?') &&
+        new URL(r.url()).searchParams.get('mine') === '1');
       await page.goto(base + '#/tickets?mine=1');
+      const data = await (await filtered).json();
+      check(all.some(t => t.key === 'ABC-1004' && t.ownership.state === 'reassigned') &&
+        mine.includes('ABC-1002') && !mine.includes('ABC-1004') &&
+        data.tickets.map(t => t.key).sort().join() === mine.join(), 'Only mine filters reassigned work on the server');
       await page.locator('#page-title').waitFor();
       await page.getByText('Yours: assigned to you in Jira').first().waitFor();
-      const rows = await page.locator('table tbody tr').allInnerTexts();
-      check(rows.length > 0 && rows.every((r) => !r.includes('ABC-1002')), 'Only mine now hides a ticket assigned to someone else');
+      const keys = await page.locator('.tk-row-t').evaluateAll(rows => rows.map(r => r.dataset.key).sort());
+      check(keys.length > 0 && keys.join() === mine.join(), 'Only mine shows assigned and explicitly included work');
     } finally { await ctx.close(); }
   },
   async ticketOrder(browser, base, check) {
     const page = await browser.newPage();
     try {
-      await page.route('**/api/tickets', r => r.fulfill({ json: { tickets: [
-        { key: 'ABC-1001', first: '2025-02-01', last: '2025-05-01', status: 'Done', status_stage: 'done' },
-        { key: 'ABC-999', first: '2025-03-01', last: '2025-04-01' },
-        { key: 'ABC-1002', first: '2025-03-01', last: '2025-03-01' },
-        { key: 'ABC-1003' }
-      ] } }));
-      await page.goto(base + '#/tickets');
+      const requests = [];
+      page.on('request', r => { if (r.url().startsWith(base + 'api/tickets')) requests.push(r.url().slice(base.length)); });
+      const all = (await (await page.request.get(base + 'api/tickets')).json()).tickets;
+      const expected = all.slice().sort((a, b) => (b.first || '').localeCompare(a.first || '')
+        || b.key.localeCompare(a.key, 'en', { numeric: true }));
+      await page.goto(base + '#/tickets?page_size=1');
       const rows = page.locator('.tk-row-t');
-      await rows.first().waitFor();
-      check((await rows.allTextContents()).join() === 'ABC-1002,ABC-999,ABC-1001,ABC-1003',
-        'newest by first day, then numeric issue number, with undated tickets last');
+      const waitForKey = k => page.locator('.tk-row-t[data-key="' + k + '"]').waitFor({ timeout: 4000 });
+      await waitForKey(expected[0].key);
+      check(await rows.count() === 1 && !requests.includes('api/tickets'), 'newest ticket first, with only one page fetched');
+      const pages = page.getByRole('navigation', { name: 'Ticket pages', exact: true });
+      await pages.getByText('Next').click();
+      await waitForKey(expected[1].key);
+      check(page.url().includes('page=2'), 'Next loads another ticket and records the page in the address');
+      await rows.first().click();
+      await page.locator('.tk-resume').waitFor();
+      await page.goBack();
+      await waitForKey(expected[1].key);
+      await pages.getByText('Previous').click();
+      await waitForKey(expected[0].key);
+      await pages.getByText('Next').click();
+      await waitForKey(expected[1].key);
+      const latest = expected.slice().sort((a, b) => b.last.localeCompare(a.last))[0];
       await page.getByLabel('Sort tickets', { exact: true }).selectOption('last:desc');
       await page.waitForURL(/sort=last/);
-      check(await rows.first().textContent() === 'ABC-1001', 'last active is available separately');
-      await page.locator('.tk-phases [data-phase="done"]').click();
-      await page.waitForURL(/phase=done/);
-      check(await rows.count() === 1 && await rows.first().textContent() === 'ABC-1001', 'status groups filter the list');
+      await waitForKey(latest.key);
+      check(!page.url().includes('page=2'), 'last active sorts across pages and returns to page one');
+      const phase = expected.find(t => t.status_stage !== latest.status_stage).status_stage;
+      await page.locator('.tk-phases [data-phase="' + phase + '"]').click();
+      await page.locator('.tk-row-h[data-phase="' + phase + '"]').waitFor();
+      check(await rows.count() === 1 && page.url().includes('phase=' + phase), 'status groups filter the entire list');
       await page.locator('.tk-phases [data-phase=""]').click();
       await page.getByLabel('Sort tickets', { exact: true }).selectOption('');
-      await page.waitForURL(/#\/tickets$/);
-      check(await rows.first().textContent() === 'ABC-1002', 'clearing sort and group restores newest first');
-      await rows.first().click();
+      await waitForKey(expected[0].key);
+      check(!page.url().includes('sort=') && !page.url().includes('phase='), 'clearing sort and group restores newest first');
+      await page.getByLabel('Filter tickets').fill('ABC-1002');
+      await waitForKey('ABC-1002');
+      await page.keyboard.press('Control+k');
+      await page.locator('.palette input').fill('ABC-1001');
+      await page.locator('.palette .pal-opt').getByText('ABC-1001', { exact: true }).first().waitFor();
+      check(requests.some(path => path.includes('view=palette&q=ABC-1001')) && !requests.includes('api/tickets'),
+        'Quick find searches beyond the table page without fetching the full list');
+      await page.keyboard.press('Enter');
+      await page.waitForURL(/tickets\/ABC-1001/);
       await page.locator('.tk-activity a[href*="timeline"]').click();
       await page.locator('#f-timeline[open]').waitFor({ timeout: 4000 });
       check(page.url().includes('tab=evidence'), 'Recent work opens the complete timeline');

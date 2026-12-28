@@ -113,12 +113,18 @@ def _ticket_minutes(tk):
     return total
 
 
-def _counts(tk):
+def list_counts(tk):
     items = (tk.get("items") or {}).values()
     return {
         "findings": sum(1 for i in items if i.get("kind") not in ("todo", "question") and supersede.is_current(i)),
-        "queries": sum(1 for q in (tk.get("queries") or {}).values() if isinstance(q, dict) and q.get("sent") is not False),
         "requests": len(((tk.get("replay") or {}).get("final")) or []),
+    }
+
+
+def _counts(tk):
+    return {
+        **list_counts(tk),
+        "queries": sum(1 for q in (tk.get("queries") or {}).values() if isinstance(q, dict) and q.get("sent") is not False),
         "artifacts": len(tk.get("artifacts") or {}),
         "dbflow": len(tk.get("data_flow") or {}),
         "traces": _trace_count(tk),  # source-cited endpoint → handler → table bindings (also part of the DB flow)
@@ -135,13 +141,19 @@ def _trace_count(tk):
         return 0
 
 
-def ticket_summary(key, tk):
+def ticket_fields(key, tk):
     return {
         "key": key, "title": store.display_title(tk), "title_hint": tk.get("title_hint") or "",
         "status": store.status_of(tk) or tk.get("status") or "", "jira_status": store.jira_status(tk),
         "status_inferred": tk.get("status_inferred") or "",
         "first": tk.get("first") or "", "last": tk.get("last") or "", "minutes": _ticket_minutes(tk),
         "tldr": tk.get("tldr") or "", "repos": [os.path.basename(str(r).rstrip("/\\")) for r in tk.get("repos") or []],
+    }
+
+
+def ticket_summary(key, tk):
+    return {
+        **ticket_fields(key, tk),
         "counts": _counts(tk), "branches": _linked_branches(tk)[:5], "alerts": _alerts(tk),
         "reminders": _reminders(tk), "release": _release_line(tk),
     }
@@ -255,9 +267,10 @@ def tickets(q=None, cfg=None):
     cfg = cfg if cfg is not None else common.load_config()
     done = set(profile.progress_settings(cfg)["done_statuses"])
     pol = profile.Policy(cfg)
-    idx = scope_index(cfg)
+    records = _ticket_records()
+    idx = scope_index(cfg, records)
     out, hidden = [], 0
-    for key, tk in _ticket_records().items():
+    for key, tk in records.items():
         s = idx.get(key) or {}
         if not s.get("visible"):
             hidden += 1
@@ -269,12 +282,15 @@ def tickets(q=None, cfg=None):
         ql = q.strip().lower()
         out = [t for t in out if ql in ("%s %s %s %s" % (t["key"], t["title"], t["title_hint"], t["tldr"])).lower()]
     out.sort(key=lambda t: (t["last"], t["key"]), reverse=True)
-    try:  # the Tickets page offers the monthly release overview only while release tracking is on
+    return {"tickets": out, "count": len(out), "q": q or "", "outside": hidden, "releases": releases_enabled(cfg)}
+
+
+def releases_enabled(cfg):
+    try:
         from .. import release
-        releases = bool(release.enabled(cfg))
+        return bool(release.enabled(cfg))
     except Exception:  # noqa: BLE001 - a broken release setting never blanks the ticket list
-        releases = False
-    return {"tickets": out, "count": len(out), "q": q or "", "outside": hidden, "releases": releases}
+        return False
 
 
 def _items(tk):

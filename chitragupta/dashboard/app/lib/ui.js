@@ -214,12 +214,12 @@ export function Menu({ id, label, title, children }) {
 // ------------------------------------------------------------------ sortable table with optional virtual scrolling
 // columns: [{id, label, value(row) for sorting, render(row), num, cls, hideSm}]
 const ROW_H = 44;
-export function DataTable({ columns, rows, rowKey, sort, onSort, caption, empty, virtual, maxHeight, rowClass }) {
+export function DataTable({ columns, rows, rowKey, sort, onSort, serverSort, caption, empty, virtual, maxHeight, rowClass }) {
   const [own, setOwn] = useState(sort || null);
   const s = sort !== undefined && onSort ? sort : own;
   const setS = onSort || setOwn;
   const sorted = useMemo(() => {
-    if (!s) return rows;
+    if (serverSort || !s) return rows;
     const col = columns.find((c) => c.id === s.id);
     if (!col || !col.value) return rows;
     const dir = s.dir === 'desc' ? -1 : 1;
@@ -227,7 +227,7 @@ export function DataTable({ columns, rows, rowKey, sort, onSort, caption, empty,
       const x = col.value(a), y = col.value(b);
       return (x < y ? -1 : x > y ? 1 : 0) * dir;
     });
-  }, [rows, s && s.id, s && s.dir, columns]);
+  }, [rows, s && s.id, s && s.dir, columns, serverSort]);
   const wrap = useRef(null);
   const [scroll, setScroll] = useState(0);
   const [viewH, setViewH] = useState(maxHeight || 640);
@@ -242,10 +242,11 @@ export function DataTable({ columns, rows, rowKey, sort, onSort, caption, empty,
     last = Math.min(sorted.length, first + Math.ceil(viewH / ROW_H) + 20);
   }
   const head = columns.map((c) => {
+    const sortable = serverSort || c.value;
     const on = s && s.id === c.id;
     const aria = on ? (s.dir === 'desc' ? 'descending' : 'ascending') : 'none';
-    return html`<th key=${c.id} scope="col" class=${(c.num ? 'num ' : '') + (c.hideSm ? 'hide-sm ' : '') + (c.cls || '')} aria-sort=${c.value ? aria : null}>
-      ${c.value ? html`<button type="button" class="sort" onClick=${() => setS({ id: c.id, dir: on && s.dir === 'asc' ? 'desc' : 'asc' })}>
+    return html`<th key=${c.id} scope="col" class=${(c.num ? 'num ' : '') + (c.hideSm ? 'hide-sm ' : '') + (c.cls || '')} aria-sort=${sortable ? aria : null}>
+      ${sortable ? html`<button type="button" class="sort" onClick=${() => setS({ id: c.id, dir: on && s.dir === 'asc' ? 'desc' : 'asc' })}>
         ${c.label}<${Icon} name=${on && s.dir === 'desc' ? 'down' : 'up'} size=${14} /></button>` : c.label}</th>`;
   });
   if (!rows.length) return empty || html`<${Empty} title="Nothing to show" />`;
