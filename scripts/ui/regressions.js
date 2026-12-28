@@ -260,9 +260,10 @@ const cases = {
 
       await page.goto(base + '#/graph?ticket=ABC-1001');
       await page.locator('.egx-req').first().waitFor();
-      check(!requests.some(r => /graph\?view=(trace|changes)/.test(r)), 'graph defers both trace and journal requests');
+      check(!requests.some(r => /graph\?view=(trace|changes|history|review|investigate|impact|catalog|suggestions|subgraph)/.test(r)), 'graph defers both trace and journal requests');
       check(await page.locator('.egx-text').first().evaluate(el => el.clientWidth >= 180), 'phone requirements have room for their wording');
       await page.locator('.egx-history > summary').click();
+      await page.getByLabel('History window').selectOption('sequence');
       await page.locator('#egx-since').fill('20');
       await page.locator('.egx-history > summary').click();
       await page.locator('.egx-history > summary').click();
@@ -588,6 +589,8 @@ const cases = {
       await page.getByText('No recorded connection to another ticket on the map.').waitFor();
       await page.reload();
       await page.getByRole('heading', { name: 'Normalize address' }).waitFor();
+      // The heading renders before ResizeObserver measures the map and places the stars.
+      await page.locator('.map-dot[aria-current=true]').waitFor();
       check(await page.locator('.map-dot').count() === 3, 'standalone ticket survives navigation, search and reload');
       check(await page.locator('.map-stages button[aria-pressed=true]').innerText() === 'All 3', 'the stage filter starts at All');
       await page.locator('.map-stages button', { hasText: 'Release/UAT' }).click();
@@ -665,6 +668,186 @@ const cases = {
         check(true, 'native full screen can be entered and left');
       }
     } finally { await ctx.close(); }
+  },
+  async graphPhases(browser, base, check, shots) {
+    const page = await browser.newPage({ reducedMotion: 'reduce' });
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('request', r => { if (r.method() !== 'GET' || !r.url().startsWith(base)) errors.push(r.url()); });
+    page.setDefaultTimeout(7000);
+    try {
+      await page.goto(base + '#/graph?ticket=ABC-1001');
+      await page.locator('.egx-inspect').click();
+      await page.getByLabel('Only gaps').check();
+      await page.locator('.egx-issues').waitFor();
+      check((await page.locator('.egx-issues').innerText()).includes('no plan'), 'issues include absent evidence without a card');
+      await page.getByLabel('Only gaps').uncheck();
+      await page.goto(base + '#/graph?ticket=ABC-1003');
+      await page.getByLabel('Find requirement').fill('rule 60');
+      await page.getByRole('heading', { name: 'Results' }).waitFor();
+      await page.locator('.egx-req').first().click();
+      await page.locator('.egx-measures').waitFor();
+      await page.reload();
+      await page.locator('.egx-measures').waitFor();
+      check((await page.locator('.egx-col-req h3').innerText()).includes('60'), 'bookmarked result beyond the first page has its verdicts');
+      await page.locator('.egx-citations summary').click();
+      await page.getByText(/No direct citations/).waitFor();
+      await page.getByRole('button', { name: 'Relationships', exact: true }).click();
+      await page.getByText(/No recorded relationships/).waitFor();
+      const root = { id:'root', type:'requirement_revision', label:'Order totals apply each discount once', lifecycle:'current' };
+      const commit = { id:'commit', type:'commit', label:'Apply discount once', lifecycle:'current' };
+      const pr = { id:'pr', type:'pull_request', label:'PR #7', lifecycle:'current' };
+      const run = { id:'run', type:'test_run', label:'Order list · failed', lifecycle:'current' };
+      const links = [[root,commit,'IMPLEMENTED_BY'],[commit,pr,'INCLUDED_IN_PR'],[root,run,'SUPPORTED_BY'],[pr,run,'CHECKED_BY']];
+      const items = links.map(([source,target,type],i) => ({source,target,edge:{id:String(i),src:source.id,dst:target.id,
+        type,basis:source===root?'declared':'observed'}}));
+      await page.route('**/api/graph?view=subgraph*', async route => {
+        const original = await route.fetch();
+        const json = await original.json();
+        await route.fulfill({ json:{ ...json, root, items, total:items.length } });
+      });
+      await page.goto(base + '?theme=dark#/graph?ticket=ABC-1001&req=R1&mode=paths');
+      await page.locator('.egx-point').last().waitFor();
+      await page.getByRole('button', { name: 'Fit', exact:true }).click();
+      await page.locator('.egx-point').filter({hasText:'Order list'}).click();
+      check(await page.locator('.egx-selected .egx-line').count() === 2 && await page.locator('.egx-wire').count() === 4,
+        'two parents share one run, every link is drawn');
+      await page.evaluate(() => window.scrollTo(0,0));
+      if (shots) await page.screenshot({path:require('path').join(shots,'graph-paths.png'),fullPage:true});
+      await page.getByRole('button', {name:'Link list'}).click();
+      await page.setViewportSize({ width:390,height:844 });
+      check(await page.locator('.egx-network .egx-lines').first().locator('li').count() === 4 &&
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'equivalent relationship list fits on mobile');
+      await page.goto(base + '#/graph');
+      await page.getByRole('button', {name:'Needs attention'}).click();
+      await page.locator('.egx-queue').filter({hasText:'ABC-1001'}).click();
+      await page.locator('.egx-measures').waitFor();
+      await page.getByText('What changed', {exact:true}).click();
+      if (process.env.CG_UI_DB) {
+        // The database fixture changes profile after the initial graph publication.
+        const history = await (await page.request.get(base + 'api/graph?ticket=ABC-1001&view=history&window=latest')).json();
+        check(!!history.reason && /profile|recovery/.test(history.reason) && !history.total,
+          'history is withheld across the database fixture profile change (' + history.reason + ')');
+        await page.locator('.egx-history').getByText(history.reason, {exact:false}).first().waitFor();
+      } else {
+        await page.locator('.egx-events li').first().waitFor();
+      }
+      await page.getByLabel('History window').selectOption('sequence');
+      await page.getByLabel('Since journal position').waitFor();
+      await page.getByText('Review before PR', {exact:true}).click();
+      await page.locator('.egx-review pre').waitFor();
+      await page.evaluate(() => Object.defineProperty(navigator,'clipboard',{value:{writeText:async value => {window.review = value;}}}));
+      await page.getByRole('button', {name:'Copy review'}).click();
+      await page.waitForFunction(() => window.review);
+      check(await page.locator('.egx-review pre').textContent() === await page.evaluate(() => window.review),
+        'queue opens a requirement, history and review work, copy exactly matches preview');
+      await page.goto(base + '?new-ticket#/graph?ticket=ABC-1001');
+      await page.getByText('Investigate impact',{exact:true}).click();
+      await page.getByLabel('Investigate by source').selectOption('commit');
+      await page.locator('.egx-cite').filter({hasText:'Fix order total'}).getByRole('button').click();
+      await page.getByText(/Impact is unknown/).waitFor();
+      check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        'unmapped impact remains unknown and fits mobile');
+      await page.route('**/api/graph?view=review*', route => route.fulfill({status:403,json:{error:'Scope changed',revoke:true}}));
+      await page.getByText('Review before PR',{exact:true}).click();
+      await page.locator('.egx-revoked').waitFor();
+      check(!await page.locator('.egx-req,.egx-cite').count(), 'a denied detail clears the whole ticket');
+      check(!errors.length, 'explorer is local and read-only ' + errors.join(', '));
+    } finally { await page.close(); }
+  },
+  async graphReview(browser, base, check, shots) {
+    const page = await browser.newPage({ reducedMotion: 'reduce' });
+    const reads = [], errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('request', r => {
+      if (r.method() !== 'GET' || !r.url().startsWith(base)) errors.push(r.url());
+      if (new URL(r.url()).pathname === '/api/graph') reads.push(r.url());
+    });
+    const capture = async (name, width, theme) => {
+      await page.evaluate(async () => { await document.fonts.ready; window.scrollTo(0, 0); });
+      check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        name + ' fits ' + width + ' px in ' + theme);
+      if (shots && [390, 1440].includes(width)) {
+        await page.screenshot({ path: require('path').join(shots, name + '-' + width + '-' + theme + '.png'), fullPage: true });
+      }
+    };
+    try {
+      await page.goto(base + '#/graph');
+      const search = page.getByRole('searchbox', { name: 'Search tickets' });
+      await search.fill('abc-1001');
+      check(await page.locator('.egx-recent').count() === 1 && !reads.length, 'search recent tickets locally, no graph per result');
+      await page.locator('.egx-recent').click();
+      const req = page.locator('.egx-req').nth(1);
+      await req.waitFor();
+      const rid = await req.getAttribute('data-id');
+      await req.click();
+      await page.locator('.egx-measures').waitFor();
+      check(await page.locator('.egx-other[open] .egx-card-btn').count() >= 2,
+        'an unmapped requirement exposes recorded ticket evidence separately');
+      check(await page.locator('.egx-why').count() === 3 && await page.locator('.egx-links a[href="#/ticket-map?ticket=ABC-1001"]').count() === 1,
+        'selected requirement explains each verdict and keeps the ticket on the map');
+      await page.getByRole('button', { name: 'Back to requirements' }).click();
+      await page.locator('.egx-req:focus').waitFor({ timeout: 3000 });
+      check(await req.getAttribute('data-id') === rid && await req.evaluate(el => el === document.activeElement), 'focus returns to the same requirement');
+
+      // One requirement, two repositories and a mapped, current failure.
+      const answer = async url => (await page.request.get(base + 'api/graph?ticket=ABC-1001&' + url)).json();
+      const summary = await answer('view=summary');
+      const trace = await answer('view=trace&requirement=' + rid);
+      const status = (state, reason) => ({ state, reason, basis: 'declared' });
+      const failed = status('Failed', 'An applicable mapped check failed');
+      const combined = { plan_coverage: status('Covered', 'Mapped to the approved plan'),
+        implementation: status('Linked', 'Every implementation step has a link'), verification: failed };
+      const scopes = ['shop-api', 'shop-web'].map((repository, i) => ({
+        ...combined, repository, workflow: 'w_' + String(i + 1).repeat(64), alias: 'ac2',
+        verification: i ? failed : status('Verified within recorded scope', 'The mapped check passed')
+      }));
+      const row = summary.rows.find(r => r.id === rid);
+      Object.assign(row, { alias: 'ac2', status: 'current', statuses: { combined, scopes } });
+      summary.critical = { total: 1, ids: [rid] };
+      summary.requirements.current = 1;
+      summary.requirements.unconfirmed = 2;
+      summary.counts.verification = { Failed: 1, Unverified: 2 };
+      summary.next_action = 'Review the failed order list check in shop-web';
+      Object.assign(trace.requirement, { alias: 'ac2', status: 'current' });
+      const linked = [
+        ['plan steps', 'plan_step', 'gs_', 'Show discounted totals', 'ADDRESSED_BY'],
+        ['commits', 'commit', 'gm_', 'Render the discounted total', 'IMPLEMENTED_BY'],
+        ['tests and runs', 'test_run', 'gx_', 'Order list check failed', 'SUPPORTED_BY']
+      ].map(([layer, type, prefix, label, link], i) => ({ layer,
+        node: { id: prefix + String(i).repeat(24), label, type, lifecycle: 'current', attrs: i === 2 ? { status: 'failed' } : {} },
+        edge: { id: 'ge_' + String(i).repeat(24), basis: 'declared', type: link, applicability: 'current' }
+      }));
+      trace.items.unshift(...linked);
+      trace.total += linked.length;
+      for (const i of linked) trace.totals[i.layer]++;
+      await page.route('**/api/graph?*', route => route.fulfill({ json:
+        new URL(route.request().url()).searchParams.get('view') === 'trace' ? trace : summary }));
+      for (const theme of ['light', 'dark']) {
+        for (const width of [320, 390, 768, 900, 1280, 1440]) {
+          await page.setViewportSize({ width, height: 900 });
+          await page.goto(base + '?theme=' + theme + '#/graph');
+          await page.locator('.egx-recent').first().waitFor();
+          await capture('graph-recent', width, theme);
+          await page.goto(base + '?theme=' + theme + '#/graph?ticket=ABC-1001&req=' + rid);
+          await page.locator('.egx-scopes summary').first().waitFor();
+          check(!await page.locator('.egx-detail:visible').count(), 'collapsed metadata stays hidden at ' + width + ' px');
+          await capture('graph-review', width, theme);
+          await page.locator('.egx-scopes summary').first().click();
+          const ledger = page.locator('.egx-scope a').nth(1);
+          const [destination, params] = (await ledger.getAttribute('href')).split('?');
+          const target = new URLSearchParams(params);
+          check(destination === '#/tickets/ABC-1001' && target.get('w') === scopes[1].workflow && target.get('tab') === 'plan' &&
+            target.get('view') === 'verify' && target.get('section') === 'ledger' && await ledger.isVisible(),
+            'repository links to its own ledger at ' + width + ' px');
+          await page.getByLabel('Only gaps').check();
+          check(await page.locator('.egx-col .egx-card-btn').count() === 1 &&
+            await page.getByRole('button', { name: /Order list check failed/ }).isVisible(),
+            'current failed run survives Only gaps at ' + width + ' px');
+        }
+      }
+      check(!errors.length, 'graph review stays local and read-only ' + errors.join(', '));
+    } finally { await page.close(); }
   },
   async graphVisibility(browser, base, check) {
     const page = await browser.newPage();
@@ -1619,6 +1802,6 @@ const cases = {
     } finally { await ctx.close(); }
   }
 };
-exports.run = async (browser, base, check, focus) => {
-  for (const [name, run] of Object.entries(cases)) if (!focus || focus === name) await run(browser, base, check);
+exports.run = async (browser, base, check, focus, shots) => {
+  for (const [name, run] of Object.entries(cases)) if (!focus || focus === name) await run(browser, base, check, shots);
 };

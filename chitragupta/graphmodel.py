@@ -231,26 +231,55 @@ def _reason(row, dimension):
 
 
 _ACTIONS = (
-    ("failed verification: %s", lambda r: _state(r, "verification") == "Failed"),
-    ("requirement changed after plan or baseline: %s",
-     lambda r: _reason(r, "plan_coverage") == PLAN_CHANGED or _reason(r, "verification") == VERIFY_CHANGED),
-    ("requirement missing from the plan: %s", lambda r: _state(r, "plan_coverage") == "Missing"),
-    ("review or rerun the applicable validation: %s", lambda r: _state(r, "verification") == "Historical only"),
-    ("no linked implementation: %s", lambda r: _state(r, "implementation") in ("None", "Unverified association")),
-    ("unverified: %s", lambda r: _state(r, "verification") == "Unverified"),
-    ("partially verified: %s", lambda r: _state(r, "verification") == "Partial"),
+    ("failure", "verification", "Failed", "failed verification"),
+    ("changed", "verification", VERIFY_CHANGED, "requirement changed after plan or baseline"),
+    ("changed", "plan_coverage", PLAN_CHANGED, "requirement changed after plan or baseline"),
+    ("missing_plan", "plan_coverage", "Missing", "requirement missing from the plan"),
+    ("historical", "verification", "Historical only", "review or rerun the applicable validation"),
+    ("partial_plan", "plan_coverage", "Partial", "review partial plan coverage"),
+    ("implementation", "implementation", ("None", "Unverified association"), "no linked implementation"),
+    ("partial_implementation", "implementation", "Partial", "link remaining implementation steps"),
+    ("unverified", "verification", "Unverified", "unverified"),
+    ("partial_verification", "verification", "Partial", "partially verified"),
+    ("unchecked_plan", "plan_coverage", "Unverified", "review plan coverage"),
+    ("unevaluated", "plan_coverage", "plan mapping; not evaluated", "evaluate mapped plan coverage"),
 )
+
+
+def issues(row):
+    """One actionable reason per dimension. A missing step need not have a graph node."""
+    if row.get("excluded") or row.get("removed"):
+        return []
+    result, seen = [], set()
+    for rank, (kind, dim, expected, wording) in enumerate(_ACTIONS):
+        if dim in seen:
+            continue
+        state, reason = _state(row, dim), _reason(row, dim)
+        if kind in ("changed", "unevaluated"):
+            if reason != expected:
+                continue
+        elif state not in (expected if isinstance(expected, tuple) else (expected,)):
+            continue
+        seen.add(dim)
+        alias = (row.get("aliases") or [row.get("id")])[0]
+        result.append({"kind": kind, "rank": rank, "severity": "critical" if rank <= 3 else "review",
+                       "dimension": dim, "requirement": row.get("id"), "workflow": row.get("workflow"),
+                       "state": state, "reason": reason or wording, "action": "%s: %s" % (wording, alias)})
+    return result
 
 
 def next_action(rows, prs, source=""):
     """One line, first match wins. Reads `row["statuses"][dimension]` = the combined {state, reason}."""
     if not rows:
         return "no requirements read from Jira yet" + (" (source: %s)" % source if source else "")
-    rows = [row for row in rows if not row.get("excluded")]
-    for wording, test in _ACTIONS:
-        for row in rows:
-            if test(row):
-                return wording % str((row.get("aliases") or [row.get("id")])[0])
+    rows = [row for row in rows if not row.get("excluded") and not row.get("removed")]
+    if not rows:
+        return "no eligible requirements in recorded scope"
+    issue = min((i for row in rows for i in issues(row)), key=lambda i: i["rank"], default=None)
+    if issue:
+        return issue["action"]
+    if source and source != "current":
+        return "review incomplete requirements source"
     numbers = sorted(pr["number"] for pr in prs or []
                      if isinstance(pr.get("number"), int) and str(pr.get("state") or "").lower() not in _PR_DONE)
     if numbers:

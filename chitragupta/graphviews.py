@@ -69,12 +69,12 @@ def _validate(args):
 
 # ---------------------------------------------------------------- access
 
-def _authorized(scope, cfg, wids, places, locations):
+def _authorized(scope, cfg, wids, places, locations, visible=None):
     """Complete `scope` with what the caller may see now: the workflows (by id) that pass companion.authorize's checks
     (an unreadable one does not), the profile's locations, and `bound`: when anything is left out, a digest of what is
     not, so a cursor issued for another visible set asks for a reload."""
     from .graphbuild import _place
-    ok, allowed, records, proven = cv.visibility(cfg), set(), {}, set()
+    ok, allowed, records, proven = visible or cv.visibility(cfg), set(), {}, set()
     wids = wids | set((scope["source"].get("coverage") or {}).get("workflows") or [])
     for wid in sorted(wids):
         try:
@@ -225,7 +225,8 @@ def _envelope(view, cfg, privacy, key, graph):
 
 def _cursor_ref(view, args):
     return [args.get("ticket"), args.get("requirement"), args.get("workflow"), args.get("basis"),
-            bool(args.get("history")), bool(args.get("privacy")), str(args.get("since") or "")]
+            bool(args.get("history")), bool(args.get("privacy")), str(args.get("since") or "")] + [
+                [k, args[k]] for k in sorted(set(args) - ARGS)]
 
 
 def _publication(graph):
@@ -305,13 +306,29 @@ def _requirements(view, seen=None):
                 combined[dim] = _brief(_plain(dim, (revision.get("attrs") or {}).get("digest"), has_changes), seen)
         out.append({"id": rid, "node": node, "revision": revision, "rows": rows, "combined": combined,
                     "excluded": bool(rows) and not counted, "removed": attrs.get("status") == "removed"})
+    for req in out:
+        req["issues"] = _issues(req)
     return out
 
 
+def _issues(req, workflow=None):
+    attrs = req["node"]["attrs"]
+    rows = req["rows"] or [{"workflow": None, "detail": req["combined"]}]
+    result = []
+    for row in rows:
+        if workflow and row["workflow"] != workflow:
+            continue
+        detail = row["detail"]
+        for issue in graphmodel.issues({"id": req["id"], "workflow": row["workflow"],
+                                        "aliases": [attrs.get("alias") or req["id"]], "statuses": detail,
+                                        "excluded": detail.get("excluded"), "removed": req["removed"]}):
+            issue["reason"] = cv.safe(issue["reason"], 300)
+            result.append(issue)
+    return sorted(result, key=lambda i: i["rank"])
+
+
 def _critical(req):
-    c = req["combined"]
-    return (c["verification"]["state"] == "Failed" or c["plan_coverage"]["reason"] == graphmodel.PLAN_CHANGED
-            or c["verification"]["reason"] == graphmodel.VERIFY_CHANGED or c["plan_coverage"]["state"] == "Missing")
+    return any(i["severity"] == "critical" for i in req["issues"])
 
 
 def resolve_requirement(key, value, workflow, view):
@@ -382,13 +399,7 @@ def _compact(req, view, out_edges, privacy):
         explains = (a in bad) == failing
         run = "%s%s; observed at %s" % ("" if explains else "Other recorded result: ", a.get("status"),
                                         str(a.get("head") or "unknown")[:7] or "unknown")
-    if c["verification"]["state"] == "Failed":
-        gap = c["verification"]["reason"]
-    else:
-        for dim in DIMENSIONS:
-            if c[dim]["state"] != _BEST[dim]:
-                gap = c[dim]["reason"]
-                break
+    gap = req["issues"][0]["reason"] if req["issues"] else None
     return {"plan": plan, "commit": commits[0]["attrs"].get("short") if commits else None, "commits": len(commits),
             "pr": pr, "run": run, "gap": gap}
 
@@ -451,7 +462,7 @@ def _row(req, view, out_edges, privacy, seen=None):
                **{dim: _brief(r["detail"][dim], seen) for dim in DIMENSIONS}} for r in req["rows"]]
     return {"id": req["id"], "alias": attrs.get("alias") or None, "aliases": dict(attrs.get("aliases") or {}),
             "ordinal": attrs.get("ordinal"), "status": attrs.get("status"), "source": attrs.get("source"),
-            "text": text, "excluded": req["excluded"],
+            "text": text, "excluded": req["excluded"], "critical": _critical(req),
             "statuses": {"combined": req["combined"], "scopes": scopes},
             "compact": _compact(req, view, out_edges, privacy)}
 
@@ -828,6 +839,7 @@ def summary(args, cfg=None):
     req_source = _requirement_source(key, coverage, privacy, graph)
     action_rows = [{"id": r["id"], "aliases": [r["node"]["attrs"].get("alias") or r["id"]], "excluded": r["excluded"],
                     "statuses": r["combined"]} for r in sorted(live, key=_ordinal)]
+    issue = min((i for r in sorted(live, key=_ordinal) for i in r["issues"]), key=lambda i: i["rank"], default=None)
     allowed = scope["workflows"]
     diagnostic = _diagnostic(key, cfg, req_source, graph, live)
     out.update({
@@ -845,7 +857,10 @@ def summary(args, cfg=None):
                             "gaps": [dict(g) for g in coverage.get("gaps") or [] if g.get("workflow") in allowed][:CAP],
                             "unprojected": sum(len(v) for w, v in (coverage.get("unprojected") or {}).items()
                                                if w in allowed)},
-        "next_action": graphmodel.next_action(action_rows, prs, req_source["state"]) if live
+        "next_issue": issue,
+        "next_action": issue["action"] if issue else
+        "refresh the evidence graph before review" if live and graph["stale"] else
+        graphmodel.next_action(action_rows, prs, req_source["state"]) if live
         else diagnostic["actions"][0]["text"],
         "source_diagnostic": diagnostic,
         "evidence": evidence,
@@ -984,6 +999,15 @@ def _walk(read, starts, kinds, edge_ok, node_ok):
     return reached
 
 
+def _review_item(item):
+    edge, node = item.get("edge") or {}, item["node"]
+    attrs = node.get("attrs") or {}
+    return bool(node["lifecycle"] != "current" or edge.get("basis") == "inferred" or edge.get("ambiguous")
+                or edge.get("applicability") not in (None, "", "current")
+                or any(str(v).lower() in ("failed", "failure", "error", "fail")
+                       for v in (edge.get("outcome"), attrs.get("status"), attrs.get("outcome"), attrs.get("ci"))))
+
+
 def trace(args, cfg=None):
     """One requirement: its occurrences and revisions, then what reaches it, layer by layer, each item with the edge
     that reached it; then the ticket-level evidence not linked to it. Paged over all items."""
@@ -1014,7 +1038,11 @@ def trace(args, cfg=None):
             linked = sorted(reached, key=lambda i: (LAYERS.index(LAYER_OF[reached[i][0]]), i))
             offset = _offset("trace", args, scope, graph)
             page = linked[offset:offset + PAGE_SIZE]
-            unlinked, loose = read.loose(LOOSE, OLD, history, set(linked), max(0, offset - len(linked)),
+            membership = reached
+            if basis:
+                membership = _walk(read, [r["id"] for r in shown], {r["id"]: r["type"] for r in shown},
+                                   lambda e: history or e["lifecycle"] not in OLD, node_ok)
+            unlinked, loose = read.loose(LOOSE, OLD, history, set(membership), max(0, offset - len(linked)),
                                          PAGE_SIZE - len(page))
             newer = read.out_edges([r["id"] for r in revisions], ("SUPERSEDES",))
             supersedes = [e["id"] for r in revisions for e in newer.get(r["id"], []) if edge_ok(e)][:CAP]
@@ -1033,7 +1061,9 @@ def trace(args, cfg=None):
         totals[LAYER_OF[kind]] += 1
     totals["ticket evidence"] = unlinked
     occurrences = _occurrences(key, rid, graph["snapshot"])
-    out.update(requirement={
+    for item in items:
+        item["review"] = _review_item(item)
+    out.update(filtered_count=len(membership) - len(linked), requirement={
         "id": rid, "alias": a.get("alias") or None, "aliases": dict(a.get("aliases") or {}), "status": a.get("status"),
         "source": a.get("source"), "text": _text((nodes.get(current) or {}).get("attrs", {}).get("text"), privacy, TEXT,
                                                 seen),
@@ -1335,7 +1365,7 @@ def resume(ticket, workflow, since, cfg=None, privacy=False):
     for r in mine:
         st, excluded = statuses(r)
         action_rows.append({"id": r["id"], "aliases": [alias(r)], "excluded": excluded, "statuses": st})
-        if not excluded and any(st[dim]["state"] != _BEST[dim] for dim in DIMENSIONS):
+        if graphmodel.issues(action_rows[-1]):
             outstanding.append({"id": r["id"], "label": alias(r), "statuses": {dim: st[dim]["state"] for dim in DIMENSIONS}})
     prs = [{"number": n["attrs"].get("number"), "state": n["attrs"].get("state")}
            for n in nodes.values() if n["type"] == "pull_request" and not n["attrs"].get("shared")]

@@ -177,6 +177,17 @@ the guards; set `CG_SCALE_REPORT=1` to print the timings, peak memory and file s
 builds the graph of the synthetic tickets (`scripts/ui/graphhome.py`) and walks the `#/graph` page with the other
 browser checks.
 
+Set `CG_UI_FOCUS=graphReview` for recent-ticket search, focus return, a synthetic two-repository trace,
+ledger links and a failing mapped check at 320–1440 px in both themes. Pass `--shots notes/local-tests/graph-review`
+to capture desktop and phone examples. The separate `graphVisibility` case covers selection, the long ticket
+picker and Knowledge connections. The [implementation plan](evidence-graph-plan.md) describes each phase.
+
+Use `CG_UI_FOCUS=graphPhases` for search, deep links, diagrams, review, impact and revocation.
+Run `python scripts/ui/graph_flow.py` separately for a built two-repository graph and a single confirmed
+Companion mapping in an isolated temporary home. Set `CG_GRAPH_SHOTS` to an absolute output directory
+to save the relationship screenshot. Run `python -m unittest tests.test_graph_explorer` for reader parity,
+visibility, history, candidate validation and traversal tests.
+
 ## Scans
 
 ```

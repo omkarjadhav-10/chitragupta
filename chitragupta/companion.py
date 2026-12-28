@@ -637,7 +637,11 @@ def record_evidence(wid, revision, body):
         if not isinstance(body, dict):
             raise ValueError("evidence mapping must be an object")
         _, rows = evidence.current_sources(rec)
-        evidence.map_evidence(rec, rows, body, context(rec), common.now_iso())
+        mapping = body
+        if "proposal" in body:
+            from .graphsuggestions import reviewed_mapping
+            mapping = reviewed_mapping(rec, rows, body)
+        evidence.map_evidence(rec, rows, mapping, context(rec), common.now_iso())
     return _change(wid, revision, change, "evidence mapped by developer")
 
 

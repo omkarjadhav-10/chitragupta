@@ -557,7 +557,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/graph":   # the Evidence Graph (graphviews): read-only, access-checked, bounded
             from .. import graphviews
             args = {"view": q("view") or "summary", "ticket": q("ticket")}
-            for name in ("requirement", "workflow", "cursor", "basis"):
+            for name in ("requirement", "workflow", "cursor", "basis", "node", "query", "filter",
+                         "queue", "window", "start", "end", "kind", "proposal"):
                 if q(name):
                     args[name] = q(name)
             if q("since"):
@@ -566,7 +567,9 @@ class Handler(BaseHTTPRequestHandler):
                 if q(name):
                     args[name] = {"1": True, "true": True, "0": False, "false": False}.get(q(name), q(name))
             try:
-                return self.send_json(graphviews.read(args))
+                from .. import graphexplorer
+                return self.send_json(graphexplorer.read(args) if args["view"] in graphexplorer.VIEWS
+                                      else graphviews.read(args))
             except PermissionError as e:
                 return self.send_json({"error": str(e), "revoke": True}, 403)
             except (ValueError, TypeError) as e:

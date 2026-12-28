@@ -21,7 +21,7 @@ const PAGES = [['today', '#/today'], ['worklog', '#/worklog'], ['worklog-day', '
   ['ticket-map', '#/ticket-map'], ['connections', '#/knowledge?tab=connections'], ['knowledge-apis', '#/knowledge?tab=apis'], ['search', '#/search?q=order'], ['health', '#/health'], ['setup', '#/setup'],
   ['settings', '#/settings'], ['db', '#/db'], ['db-table', '#/db/shop.orders'], ['team', '#/team'],
   ['progress', '#/progress'], ['progress-day', '#/progress?date=' + today], ['profile', '#/profile'], ['history', '#/history']]
-  .concat(process.env.CG_UI_GRAPH ? [['graph', '#/graph?ticket=ABC-1001'], ['graph-empty', '#/graph?ticket=ABC-1002']] : []);
+  .concat(process.env.CG_UI_GRAPH ? [['graph-home', '#/graph'], ['graph', '#/graph?ticket=ABC-1001'], ['graph-empty', '#/graph?ticket=ABC-1002']] : []);
 let failed = 0;
 function check(cond, msg) { console.log((cond ? '  ok   ' : '  FAIL ') + msg); if (!cond) failed++; }
 
@@ -43,7 +43,7 @@ async function launch() {
   // first use and repair, each state on its own home and server (first-use.js); CG_UI_FOCUS=firstUse runs only these
   if (!process.env.CG_UI_FOCUS || process.env.CG_UI_FOCUS === 'firstUse') await require('./first-use.js').run(browser, check, AXE, shots);
   if (process.env.CG_UI_FOCUS === 'firstUse') { await browser.close(); console.log(failed ? failed + ' check(s) failed' : 'all checks passed'); process.exit(failed ? 1 : 0); }
-  await require('./regressions.js').run(browser, base, check, process.env.CG_UI_FOCUS);
+  await require('./regressions.js').run(browser, base, check, process.env.CG_UI_FOCUS, shots);
   if (process.env.CG_UI_FOCUS) { await browser.close(); process.exit(failed ? 1 : 0); }
   for (const theme of ['light', 'dark']) {
     for (const width of [1440, 1280, 900]) {
