@@ -1468,6 +1468,66 @@ const cases = {
       check(page.url().includes('tab=evidence'), 'Recent work opens the complete timeline');
     } finally { await page.close(); }
   },
+  async quickFind(browser, base, check) {
+    const page = await browser.newPage();
+    try {
+      const recent = (await (await page.request.get(base + 'api/tickets?view=palette&q=')).json()).tickets.map(t => t.key);
+      const first = recent[0], wanted = recent[recent.length - 1];
+      check(first !== wanted, 'the fixture has two recent tickets to tell apart');
+      // Each ticket lookup waits in window.__answers until the page is told to deliver it. The one for the empty box is
+      // delivered right after the first key reached the box, before the page has drawn it: the worst moment.
+      await page.addInitScript(() => {
+        const real = window.fetch;
+        const answers = window.__answers = {};
+        window.fetch = async (url, options) => {
+          const u = new URL(url, location.href);
+          if (u.pathname === '/api/search') return new Promise(() => {});  // only ticket lookups matter here
+          const r = await real(url, options);
+          if (u.searchParams.get('view') !== 'palette') return r;
+          const text = await r.text();
+          return new Promise(done => {
+            answers[u.searchParams.get('q')] = () => done({ ok: r.ok, status: r.status, text: () => Promise.resolve(text) });
+          });
+        };
+        document.addEventListener('input', () => { if (answers['']) answers[''](); });
+      });
+      // timed polling: animation frames can stall while the palette opens
+      const asked = text => page.waitForFunction(q => !!window.__answers[q], text, { polling: 50, timeout: 5000 });
+      const open = async (text) => {
+        await page.goto(base + '#/today');
+        await page.reload();
+        await page.getByRole('button', { name: 'Go to a page, ticket, or command' }).click({ timeout: 5000 });  // a key could come before the shortcuts are attached
+        await asked('');
+        await page.locator('.palette input').fill(text);
+        await asked(text);
+      };
+      const deliver = text => page.evaluate(q => window.__answers[q](), text);
+      const shown = () => page.locator('.palette .pal-opt .pt').allInnerTexts();
+
+      await open(wanted);
+      check(!(await shown()).includes(first), 'Quick find never shows the answer for the empty box as the result for what you typed');
+      await page.keyboard.press('Enter');
+      check(await page.locator('.palette').isVisible() && page.url().endsWith('#/today'), 'Enter waits for the ticket lookup');
+      await deliver(wanted);
+      await page.waitForURL(url => /#\/tickets\//.test(url.hash), { timeout: 5000 }).catch(() => null);
+      check(page.url().endsWith('#/tickets/' + wanted), 'an early Enter opens the ticket that was typed');
+
+      await open('no such ticket');
+      await page.keyboard.press('Enter');
+      await deliver('no such ticket');
+      await page.waitForURL(/#\/search/, { timeout: 5000 }).catch(() => null);
+      check(/#\/search/.test(page.url()), 'an early Enter without a matching ticket opens Search');
+
+      await open(wanted);
+      await page.keyboard.press('Enter');
+      await page.locator('.palette input').fill('no such ticket');
+      await asked('no such ticket');
+      await deliver(wanted);
+      await deliver('no such ticket');
+      await page.waitForTimeout(300);
+      check(await page.locator('.palette').isVisible() && page.url().endsWith('#/today'), 'typing on takes back an early Enter');
+    } finally { await page.close(); }
+  },
   async workspace(browser, base, check) {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     try {
