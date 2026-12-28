@@ -590,6 +590,7 @@ const cases = {
       await page.getByText('No recorded connection to another ticket on the map.').waitFor();
       await page.reload();
       await page.getByRole('heading', { name: 'Normalize address' }).waitFor();
+      await page.locator('.map-dot').nth(2).waitFor();  // the first layout follows the viewport measurement
       check(await page.locator('.map-dot').count() === 3, 'standalone ticket survives navigation, search and reload');
       check(await page.locator('.map-stages button[aria-pressed=true]').innerText() === 'All 3', 'the stage filter starts at All');
       await page.locator('.map-stages button', { hasText: 'Release/UAT' }).click();
@@ -638,6 +639,8 @@ const cases = {
       check(!await page.locator('.ticket-inspector,.map-dot[title]').count(), 'hover shows no ticket details');
       await star.click();
       await page.getByText('30h 00m tracked', { exact: false }).waitFor();
+      // Let the orbit transition finish before issuing the keyboard command for this selection.
+      await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(() => {}))));
       check(await page.locator('.map-wire.active').count() === 14, 'selection brings its neighbours into orbit');
       await page.keyboard.press('Escape');
       await page.locator('.ticket-inspector').waitFor({ state: 'detached' });
@@ -903,9 +906,9 @@ const cases = {
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     const copied = () => page.evaluate(() => window.__copied.slice());
-    const reading = (d) => {  // pages/today.js worklogOf(): the saved message when it has entries, else the preview
+    const reading = (d) => {  // pages/today.js worklogOf(): the saved message when it has measured entries, else the preview
       const s = d.worklog_saved, p = d.worklog_preview || {};
-      const useSaved = !!(s && s.entries && s.entries.length);
+      const useSaved = !!(s && !s.estimated && s.entries && s.entries.length);
       const entries = useSaved ? s.entries : (p.entries || []);
       return { entries, text: entries.length ? (useSaved ? s.text : p.text) || '' : '' };
     };
@@ -1033,7 +1036,23 @@ const cases = {
       await inbox.getByRole('button', { name: 'Review activity' }).click();
       await page.locator('.dayline-section').waitFor();
       check((await page.locator('.dayline-section').innerText()).includes('1h 30m'), 'the inbox opens the retained activity totals');
+      const entry = { ticket: 'ABC-1001', start: '09:00', minutes: 60, duration: '1h', description: 'Reviewed the release.' };
+      const remainder = [{ group: 'shop · main', minutes: 420 }];
+      variant = { ...variant, total_minutes: 480, tickets: [{ key: entry.ticket, minutes: 60 }], other: remainder,
+        unassigned: remainder, unassigned_minutes: 420,
+        worklog_saved: { status: 'sent', estimated: true, entries: [{ ...entry, minutes: 480, duration: '8h' }], text: 'Old estimate' },
+        worklog_preview: { kind: 'message', attribution: { mode: 'off' }, entries: [entry], unassigned: 420, text: 'Measured entry' } };
+      await page.reload();
+      await page.locator('.wl-row').waitFor();
+      check((await inbox.innerText()).includes('7h') && (await page.locator('.worklog-ledger').innerText()).includes('Draft Jira total 1h')
+        && (await page.locator('.tracked-total').innerText()).includes('8h'), 'a padded message cannot move seven unrelated hours back into a draft');
+      await page.locator('.worklog-ledger').getByRole('button', { name: /^Copy Jira entries/ }).click();
+      await page.waitForFunction(() => window.__copied.length === 1);
+      check((await copied())[0] === 'Measured entry', 'copy uses the recorded hour even with a saved estimate');
       await page.unroute('**/api/today');
+      // Leave the scrolled, mocked comparison before measuring navigation on the real days.
+      await page.goto(base + '#/today');
+      await page.locator('.wl-nav').waitFor({ state: 'detached' });
 
       // the switcher: the same place in every view and on every date
       const navBox = async () => { await page.locator('.wl-nav').waitFor(); const b = await page.locator('.wl-nav').boundingBox(); return Math.round(b.x) + ',' + Math.round(b.y) + ',' + Math.round(b.width); };
