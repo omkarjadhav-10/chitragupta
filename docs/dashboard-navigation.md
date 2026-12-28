@@ -82,6 +82,6 @@ Choose a requirement in **Evidence graph** to see its trace. **What changed** lo
 
 ## Move between pages
 
-**More** groups pages under Work, Explore and Account. **Pages** contains every destination on smaller screens. Use **Quick find** with Ctrl+K or Command+K to jump to a page, ticket or action. Press **?** for all keyboard shortcuts.
+**More** groups pages under Work, Explore and Account. **Pages** contains every destination on smaller screens. Use **Quick find** with Ctrl+K or Command+K to jump to a page, ticket or action. You can type a ticket key and press Enter at once: it waits for the ticket and opens Search if none matches. Press **?** for all keyboard shortcuts.
 
 The dashboard starts in Dusk unless you have a saved preference. Switch between dark, light and system colors from the top bar. Density and motion controls are in **Settings → Appearance**.

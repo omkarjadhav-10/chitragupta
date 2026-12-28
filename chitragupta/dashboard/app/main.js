@@ -116,58 +116,74 @@ const ACTIONS = [
   { id: 'csv', title: 'Download the timesheet as CSV', sub: 'Hours per ticket per week', run: () => { location.href = '/api/timesheet.csv?period=week'; } },
   { id: 'keys', title: 'Show keyboard shortcuts', sub: 'Shortcut ?', run: () => keysOpen.set(true) },
 ];
+// What a lookup answered, and the text it was asked for: it counts only while that is still the text in the box.
+const NO_ANSWER = { q: null, data: null };
 function Palette() {
   const open = useStore(paletteOpen);
   const [q, setQ] = useState('');
   const [active, setActive] = useState(0);
-  const [tickets, setTickets] = useState([]);
-  const [found, setFound] = useState(null);
+  const [tickets, setTickets] = useState(NO_ANSWER);
+  const [found, setFound] = useState(NO_ANSWER);
   const input = useRef(null);
+  const entered = useRef(false);  // Enter was pressed before the ticket lookup answered
   // a layout effect: the reset lands before anything can be typed, even when animation frames are slow (an effect
   // could run after the first keystrokes and wipe them)
   useLayoutEffect(() => {
     if (!open) return;
-    setQ(''); setActive(0); setFound(null);
-    setTickets([]);
+    setQ(''); setActive(0);
+    entered.current = false;
     setTimeout(() => input.current && input.current.focus(), 0);
   }, [open]);
   useEffect(() => {
-    if (!open) { setTickets([]); setFound(null); return; }
+    if (!open) { setTickets(NO_ANSWER); setFound(NO_ANSWER); return; }
     const term = encodeURIComponent(q.trim().slice(0, 200));
     let current = true;
     const lookup = setTimeout(() => {
       api('/api/tickets?view=palette&q=' + term).then(
-        d => { if (current) setTickets(d.tickets); }, () => { if (current) setTickets([]); });
+        d => { if (current) setTickets({ q, data: d.tickets }); }, () => { if (current) setTickets({ q, data: [] }); });
     }, term ? 100 : 0);
     const search = q.trim().length < 2 ? null : setTimeout(() => {
       api('/api/search?limit=8&q=' + term).then(
-        d => { if (current) setFound(d); }, () => { if (current) setFound(null); });
+        d => { if (current) setFound({ q, data: d }); }, () => { if (current) setFound(NO_ANSWER); });
     }, 150);
     return () => { current = false; clearTimeout(lookup); clearTimeout(search); };
   }, [q, open]);
+  const looking = tickets.q !== q;
+  const hits = found.q === q ? found.data : null;
   const items = useMemo(() => {
     const out = [];
     const pages = NAV.concat(NAV_END).filter((n) => !q || matches(q, n.label + ' page go'));
     pages.forEach((n) => out.push({ group: 'Pages', id: 'p-' + n.id, title: 'Go to ' + n.label, sub: 'g then ' + n.key, icon: n.icon, run: () => go('#/' + n.id) }));
-    tickets.forEach((t) => out.push({ group: 'Tickets', id: 't-' + t.key, title: t.key, sub: t.title, icon: 'tickets', run: () => go('#/tickets/' + encodeURIComponent(t.key)) }));
+    (looking ? [] : tickets.data).forEach((t) => out.push({ group: 'Tickets', id: 't-' + t.key, title: t.key, sub: t.title, icon: 'tickets', run: () => go('#/tickets/' + encodeURIComponent(t.key)) }));
     ACTIONS.filter((a) => !q || matches(q, a.title + ' ' + a.sub)).forEach((a) => out.push({ group: 'Actions', id: 'a-' + a.id, title: a.title, sub: a.sub, icon: 'keyboard', run: a.run }));
     const seen = {};
     out.forEach((o) => { seen[o.id] = 1; });
-    ((found && found.groups) || []).forEach((g) => g.results.forEach((r) => {
+    ((hits && hits.groups) || []).forEach((g) => g.results.forEach((r) => {
       if (r.type === 'ticket' && seen['t-' + r.ref]) return;
       out.push({ group: 'Found in your worklog', id: 's-' + r.type + '-' + r.ref, title: r.title, sub: g.label + (r.ticket && r.type !== 'ticket' ? ' · ' + r.ticket : ''), icon: 'search', run: () => go(r.href) });
     }));
     if (q.trim()) out.push({ group: 'Search', id: 'search-all', title: 'Search everything for “' + q.trim() + '”', sub: 'Open the Search page', icon: 'search', run: () => go(href('search', '', { q: q.trim() })) });
     return out;
-  }, [q, tickets, found]);
+  }, [q, tickets, hits]);
   const pick = (it) => { paletteOpen.set(false); setTimeout(() => Promise.resolve(it.run()).catch((e) => toast(e.message || String(e), 'bad')), 0); };
   const key = (e) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); setActive((a) => Math.min(items.length - 1, a + 1)); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => Math.max(0, a - 1)); }
     else if (e.key === 'Home' && e.ctrlKey) { e.preventDefault(); setActive(0); }
     else if (e.key === 'End' && e.ctrlKey) { e.preventDefault(); setActive(items.length - 1); }
-    else if (e.key === 'Enter') { e.preventDefault(); if (items[active]) pick(items[active]); }
+    else if (e.key === 'Enter') {
+      e.preventDefault();
+      const it = items[active];
+      // only search results so far: the ticket that was typed may still be on its way, and it comes before them
+      if (it && looking && !active && /^(Search|Found)/.test(it.group)) entered.current = true;
+      else if (it) pick(it);
+    }
   };
+  useEffect(() => {
+    if (!open || looking || !entered.current) return;
+    entered.current = false;
+    if (items.length) pick(items[Math.min(active, items.length - 1)]);
+  }, [tickets]);
   useEffect(() => { const el = document.getElementById('pal-' + active); if (el) el.scrollIntoView({ block: 'nearest' }); }, [active]);
   let lastGroup = null;
   const act = items[Math.min(active, items.length - 1)];
@@ -176,7 +192,7 @@ function Palette() {
       <div class="pal-input"><${Icon} name="search" size=${18} />
         <input ref=${input} autofocus type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list"
           aria-activedescendant=${act ? 'pal-' + Math.min(active, items.length - 1) : null} aria-label="Go to a page or ticket, run an action, or search"
-          placeholder="Ticket, page, table, API, action…" value=${q} onInput=${(e) => { setQ(e.currentTarget.value); setActive(0); setFound(null); setTickets([]); }} onKeyDown=${key} autocomplete="off" spellcheck="false" /></div>
+          placeholder="Ticket, page, table, API, action…" value=${q} onInput=${(e) => { entered.current = false; setQ(e.currentTarget.value); setActive(0); }} onKeyDown=${key} autocomplete="off" spellcheck="false" /></div>
       <ul class="pal-list" id="pal-list" role="listbox" aria-label="Results">
         ${items.map((it, i) => {
           const head = it.group !== lastGroup ? html`<li role="presentation" class="pal-group">${it.group}</li>` : null;
@@ -187,7 +203,7 @@ function Palette() {
         ${!items.length ? html`<li role="presentation" class="pal-group">Nothing matches. Try fewer words.</li>` : null}
       </ul>
       <div class="pal-foot"><span><kbd>↑</kbd> <kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span>
-        ${found ? html`<span>Search: ${found.engine === 'fts5' ? 'full-text index' : 'simple scan'}, ${found.took_ms} ms</span>` : null}</div>
+        ${hits ? html`<span>Search: ${hits.engine === 'fts5' ? 'full-text index' : 'simple scan'}, ${hits.took_ms} ms</span>` : null}</div>
     </div></${Dialog}>`;
 }
 
