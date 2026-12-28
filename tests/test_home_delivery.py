@@ -126,7 +126,7 @@ class HomeDelivery(TrackingCase):
         self.assertFalse(git["alerts"])
 
     def test_unknown_ancestry_is_not_reported_as_absence(self):
-        from chitragupta import gitro
+        from chitragupta import common, gitro
         run = gitro.run
         qa = self.sb.tip("origin/qa")
 
@@ -136,6 +136,11 @@ class HomeDelivery(TrackingCase):
             return run(cfg, repo, args, **kwargs)
 
         now = self.first + dt.timedelta(hours=1)
+        with mock.patch.object(gitro, "run", side_effect=unavailable):
+            self.tick(now)
+        self.assertIn("not in qa", self.message(now))  # git said so before, about this very tip
+        os.remove(common.wl("cache", "git-facts.json"))  # now it never answered
+        now += dt.timedelta(hours=1)
         with mock.patch.object(gitro, "run", side_effect=unavailable):
             self.tick(now)
         self.assertIn("/cg:check " + T, self.message(now))

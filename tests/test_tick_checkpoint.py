@@ -92,6 +92,21 @@ class StoreBeforeState(TickCase):
         self.assertEqual(self.calls, ["extract"])  # not extracted twice
         self.assertEqual(len(self.items()), 1)
 
+    def test_a_stopped_run_still_owes_the_pages_of_what_it_saved(self):
+        from chitragupta import agent
+        self.assertEqual(agent.cmd_tick(), 0)  # a home's first run writes every page
+        a = agent.Agent()
+        a.store.ticket("ABC-1001")["title"] = "Null coupon"
+        a.store.touch_ticket("ABC-1001")
+        a.checkpoint()
+        page = os.path.join(self.home, "tickets", "ABC-1001", "README.md")
+        self.assertFalse(os.path.exists(page))  # stopped here: saved, but its page is not written
+        b = agent.Agent()
+        b.checkpoint()  # the next run is stopped early, too
+        self.assertEqual(agent.cmd_tick(), 0)
+        self.assertTrue(os.path.exists(page))
+        self.assertNotIn("unrendered", self.state())
+
     def test_a_store_that_cannot_be_saved_keeps_the_old_offsets(self):
         from chitragupta import agent, common, store
         # Exercise the pre-send extraction path on every runner, including before the evening send time.

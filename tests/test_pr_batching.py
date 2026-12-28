@@ -38,10 +38,10 @@ class RepositoryPRs(Isolated,unittest.TestCase):
             out.append(SimpleNamespace(data=data, conf={}, all_base_refs=lambda: {}, path="synthetic", sha=lambda ref: "", name="c%d" % i))
         self.start = getattr(self, "start", None) or common.now()
 
-        def run(minutes=0):
+        def run(minutes=0, late=None):
             """One background run: a new Tracker over every clone, at start + minutes."""
             now = self.start + _dt.timedelta(minutes=minutes)
-            tr = gittrack.Tracker(common.load_config(), {}, store.Store(), now=now)
+            tr = gittrack.Tracker(common.load_config(), {}, store.Store(), now=now, late=late)
             tr.active_tickets = lambda: {"ABC-1001"}
             tr.pre_send_window = lambda: None
             tr._merge_pr = lambda repo, prs, p: prs.update({str(p["number"]): p})
@@ -109,6 +109,18 @@ class RepositoryPRs(Isolated,unittest.TestCase):
         self.assertEqual((self.lists, self.reads), (0, []))
         run(90)  # later the newest PRs are enough, except for the open one that is too old for the list
         self.assertEqual((self.lists, self.reads), (1, ["feature/24"]))
+
+    def test_a_late_run_asks_for_no_more_branches(self):
+        self.setUpList()
+        names = ["feature/%02d" % i for i in range(5)]
+        clones, run = self.clones(2, names)
+        run(late=lambda: len(self.reads) >= 2)
+        self.assertEqual((self.lists, self.reads), (1, names[:2]))
+        for r in clones:  # both got the two that were read, and nothing failed
+            self.assertEqual((set(r.data.meta["pr_checked"]), set(r.data.meta["pr_waiting"])), (set(names[:2]), set(names[2:])))
+            self.assertNotIn("pr_error", r.data.meta)
+        run(5)
+        self.assertEqual((self.lists, self.reads), (0, names[2:]))
 
     def test_a_branch_last_read_before_the_list_begins_is_asked_for(self):
         self.setUpList()
