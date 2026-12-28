@@ -399,7 +399,11 @@ def _compact(req, view, out_edges, privacy):
         explains = (a in bad) == failing
         run = "%s%s; observed at %s" % ("" if explains else "Other recorded result: ", a.get("status"),
                                         str(a.get("head") or "unknown")[:7] or "unknown")
-    gap = req["issues"][0]["reason"] if req["issues"] else None
+    # Companion also renders compact rows directly from their combined verdicts.
+    issues = req.get("issues")
+    if issues is None:
+        issues = graphmodel.issues({"statuses": c, "excluded": req.get("excluded"), "removed": req.get("removed")})
+    gap = cv.safe(issues[0]["reason"], 300) if issues else None
     return {"plan": plan, "commit": commits[0]["attrs"].get("short") if commits else None, "commits": len(commits),
             "pr": pr, "run": run, "gap": gap}
 

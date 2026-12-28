@@ -121,6 +121,7 @@ def explain(reader, args, scope, graph, offset, privacy):
 
 def _stub(node, privacy):
     return {"id": node["id"], "type": node["type"], "lifecycle": node["lifecycle"],
+            "repository": gv._repository(node["location"], 0) if node.get("location") and not privacy else "",
             "label": gv._label(node, privacy), "at": gv._text(node.get("observed_at"), False, 40)}
 
 

@@ -130,10 +130,11 @@ function Diagram({ data, labels, expand, gaps, ticket }) {
     }
   }
   const edgeName = item => labels[item.edge.type] || item.edge.type;
+  const nodeName = n => n.repository ? n.label + ' · ' + n.repository : n.label;
   const edgeRow = item => html`<li class="egx-line" key=${item.edge.id}>
-    <button class="btn quiet" onClick=${() => pick(item.source.id)}>${item.source.label}</button>
+    <button class="btn quiet" onClick=${() => pick(item.source.id)}>${nodeName(item.source)}</button>
     <span>${edgeName(item)} · ${item.edge.basis} →</span>
-    <button class="btn quiet" onClick=${() => pick(item.target.id)}>${item.target.label}</button>
+    <button class="btn quiet" onClick=${() => pick(item.target.id)}>${nodeName(item.target)}</button>
     ${item.edge.reason || item.edge.applicability ? html`<small>${item.edge.reason || item.edge.applicability}</small>` : null}</li>`;
   if (!links.length && !data.next_cursor) return html`<p class="egx-issues">${gaps ? 'No matching recorded links need review.' :
     'No recorded relationships in this view. Check other ticket evidence or review the mapping in Plan & verify.'}</p>`;
@@ -172,21 +173,21 @@ function Diagram({ data, labels, expand, gaps, ticket }) {
               const p = places.get(n.id);
               return html`<button key=${n.id} class="egx-point" aria-pressed=${String(selected === n.id)}
                 style=${{ left:p.x, top:p.y, opacity:active && !marked.has(n.id) ? .52 : 1 }}
-                onClick=${() => pick(n.id)} title=${n.label}>
-                <small>${n.type.replace(/_/g,' ')}</small><span>${n.label}</span></button>`;
+                onClick=${() => pick(n.id)} title=${nodeName(n)}>
+                <small>${n.type.replace(/_/g,' ')}${n.repository ? ' · ' + n.repository : ''}</small><span>${n.label}</span></button>`;
             })}
           </div>
         </div>
       </div>
       <p class="small muted">Solid · declared　 Short dash · inferred　 Long dash · observed　 Dots · unknown</p>`}
     ${active ? html`<div class="egx-issues egx-selected" aria-live="polite">
-      <strong>${active.label}</strong> · ${active.lifecycle} ${active.at}
+      <strong>${nodeName(active)}</strong> · ${active.lifecycle} ${active.at}
       <ul class="egx-lines">${adjacent.map(edgeRow)}</ul>
       ${active.type !== 'requirement_revision' ? html`<${Impact} ticket=${ticket} id=${active.id} publication=${data.graph} />` : null}
       <button class="btn quiet" onClick=${() => pick('')}>Clear selection</button>
     </div>` : null}
     ${data.pending?.length ? html`<p>Partial diagram. Inspect direct links from</p>
-      ${data.pending.map(id => nodes.has(id) && html`<button class="btn quiet" onClick=${() => expand(id)}>${nodes.get(id).label}</button>`)}` : null}
+      ${data.pending.map(id => nodes.has(id) && html`<button class="btn quiet" onClick=${() => expand(id)}>${nodeName(nodes.get(id))}</button>`)}` : null}
     ${data.omitted_revisions ? html`<p>${data.omitted_revisions} older revisions omitted</p>` : null}
   </div>`;
 }

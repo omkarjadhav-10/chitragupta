@@ -78,6 +78,10 @@ class Explorer(ViewBase):
             self.assertEqual(item["edge"]["src"], item["source"]["id"])
             self.assertEqual(item["edge"]["dst"], item["target"]["id"])
         self.assertTrue(any(i["review"] for i in graph["items"]))
+        steps = {i["target"]["repository"] for i in graph["items"] if i["target"]["type"] == "plan_step"}
+        self.assertEqual(len(steps), 2)
+        private = self.project("subgraph", requirement="R1", privacy=True)
+        self.assertFalse(any(i["target"]["repository"] for i in private["items"]))
         with self.without(self.repo_b):
             self.assertNotIn(other["id"], json.dumps(self.project("subgraph", requirement="R1")))
 

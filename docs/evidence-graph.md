@@ -99,6 +99,8 @@ asks the graph; the graph never calls Resume, and the resume candidate offered n
 
 ## Using the explorer on the dashboard
 
+[Desktop diagram](images/evidence-graph.png) · [Phone trace](images/evidence-graph-phone.png)
+
 Open **Evidence graph** from the More menu (<kbd>g</kbd> <kbd>v</kbd>), from a ticket's Actions or Evidence tab,
 or from the Companion's Verification tab. The start page shows recently active tickets. Search the visible list by
 key, title or repository. A ticket's dot and status describe its work stage. Verification is shown separately

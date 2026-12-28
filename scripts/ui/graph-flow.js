@@ -19,7 +19,7 @@ async function launch() {
   });
   try {
     await page.goto(base + '?theme=dark#/graph?ticket=ABC-1001');
-    await page.locator('.egx-inspect').click();
+    await page.locator('.egx-inspect').press('Enter');
     await page.locator('.egx-failed').waitFor();
     await page.locator('.egx-scopes summary').first().click();
     assert.equal(await page.locator('.egx-scope').count(), 2);
@@ -30,6 +30,28 @@ async function launch() {
     assert.ok(await page.locator('.egx-wire').count() >= 3);
     await page.evaluate(async () => { await document.fonts.ready; window.scrollTo(0,0); });
     if (shots) await page.screenshot({path:require('path').resolve(shots,'graph-live.png'), fullPage:true});
+    // Inspect the rendered accessibility tree, including the non-visual equivalent of the SVG.
+    const region = page.getByRole('region', {name:'Recorded relationships'});
+    const failed = region.getByRole('button', {name:/test run.*failed/i});
+    await failed.press('Enter');
+    assert.equal(await failed.getAttribute('aria-pressed'), 'true');
+    assert.match(await region.locator('.egx-selected').ariaSnapshot(), /failed/);
+    await page.keyboard.press('Escape');
+    assert.equal(await failed.getAttribute('aria-pressed'), 'false');
+    assert.ok(await failed.evaluate(n => n === document.activeElement));
+    await region.getByRole('button',{name:'Link list'}).press('Enter');
+    const tree = await region.ariaSnapshot();
+    assert.match(tree,/listitem/);
+    assert.match(tree,/declared/);
+    assert.match(tree,/observed/);
+    const steps = await region.getByRole('button', { name:/^Add the order filter/ }).allTextContents();
+    assert.equal(new Set(steps).size, 2, 'identical plan steps identify their repositories');
+    if (shots) require('fs').writeFileSync(require('path').resolve(shots,'graph-links.txt'),tree);
+    await page.emulateMedia({forcedColors:'active'});
+    await page.setViewportSize({width:640,height:450});
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await page.emulateMedia({forcedColors:'none'});
+    await page.setViewportSize({width:1440,height:950});
     await page.getByText('Investigate impact',{exact:true}).click();
     await page.getByLabel('Investigate by source').selectOption('commit');
     await page.locator('.egx-cite').filter({hasText:'Add the order filter'}).getByRole('button').click();
