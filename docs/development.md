@@ -70,6 +70,8 @@ The tests are standard-library `unittest`. Each test runs in its own temp `CHITR
 
 CI (`.github/workflows/test.yml`) runs on Windows and Ubuntu with Python 3.10, 3.11 and 3.12. It runs the version check, the secret scan (`--secrets-only`, since the deny-list is local) and the unit suite.
 
+The dashboard job installs the locked Playwright client and matching Chromium Headless Shell on Ubuntu. It runs `scripts/ui/run.py` and `scripts/ui/companion.py` against isolated fixtures. A macOS job checks the launcher and the command skills with Python 3.12. The Windows and Ubuntu unit suites include the same launcher tests.
+
 ### UI checks
 
 Browser checks for the dashboard, on the same synthetic home the unit tests use (never a real one):
