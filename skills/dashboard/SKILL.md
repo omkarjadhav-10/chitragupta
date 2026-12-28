@@ -4,23 +4,23 @@ description: Open Chitragupta's local dashboard in the browser, starting it firs
 disable-model-invocation: true
 argument-hint: "[day YYYY-MM-DD|today|yesterday|-N | ticket KEY | page]"
 allowed-tools:
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" dashboard open *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" dashboard open *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" dashboard open *)
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" dashboard open)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" dashboard open)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" dashboard open)
 hooks:
   PreToolUse:
     - matcher: "*"
       hooks:
         - type: command
-          command: py
-          args: ["-3", "${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "safety", "session"]
+          shell: bash
+          command: '"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" safety session'
           timeout: 10
 ---
 
 # /cg:dashboard
 
-Run `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" dashboard open [ROUTE]` once. It starts the server in the background when it isn't running (or replaces an older copy) and opens the page in the default browser.
+Run `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" dashboard open [ROUTE]` once. It starts the server in the background when it isn't running (or replaces an older copy) and opens the page in the default browser.
 
 ROUTE comes from `$ARGUMENTS`: `day <YYYY-MM-DD | today | yesterday | -N>` for a day (`-3` = three days back), `ticket <KEY>` for a ticket, or a page name (`companion`, `timesheet`, `knowledge`, `search`, `health`, `setup`, `settings`). Leave it out for Today. Use only those shapes; never pass anything else. If the output says "Not a day", show that line as it is.
 

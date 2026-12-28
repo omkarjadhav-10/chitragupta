@@ -15,11 +15,11 @@ Chitragupta is a Claude Code plugin that writes your worklog for you. Hooks reco
 - a **dashboard** on `127.0.0.1`: today (with the exact 20:00 message), any past day, tickets, timesheet, the DB map, knowledge, search, team notes and settings, with a command palette, live updates and keyboard shortcuts
 - a read-only **MCP server**, so Claude asks the worklog through 14 tools (`search`, `get_ticket`, `get_day`, `get_timesheet`, `get_branch_status`, `get_db_table`, `get_db_flow`, `get_db_investigation`, `get_db_impact`, `get_db_comparison`, `list_tickets`, `get_alerts`, `get_progress`, `get_graph`) instead of reading files; about 200 tokens per session with tool search (see [docs/mcp.md](docs/mcp.md))
 
-It runs on Windows (the background job also has macOS and Linux backends; see [scheduling](docs/scheduling.md)) and uses only the Python standard library. Slack, Jira and a database MCP are optional. Daily notes stay local unless you configure a private GitHub remote. Companion can also send a Jira ticket and the selected plan or mapped evidence to Google for an opt-in [Gemini review](docs/companion.md#gemini-decision-1).
+The engine uses only the Python standard library. Plugin hooks and [background jobs](docs/scheduling.md) have launchers for Windows, macOS and Linux. Slack, Jira and a database MCP are optional. Daily notes stay local unless you configure a private GitHub remote. Companion can also send a Jira ticket and the selected plan or mapped evidence to Google for an opt-in [Gemini review](docs/companion.md#gemini-decision-1).
 
 ## Install
 
-You need Claude Code, Python 3.10+ (the `py` launcher), Git and Windows.
+You need Claude Code, Python 3.10+ and Git. Use `python3` or `python` on macOS and Linux. On Windows install Git Bash and the `py` launcher.
 
 ```
 claude plugin install cg --marketplace omkarjadhav-10/chitragupta

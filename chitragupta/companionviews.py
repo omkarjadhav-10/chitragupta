@@ -220,7 +220,7 @@ def _page(rows, offset, build, limit=PAGE_SIZE):
 
 # ---------------------------------------------------------------- cached, authorized workflow index
 
-def visibility(cfg, any_generation=False, read=None):
+def visibility(cfg, any_generation=False, read=None, scope=None):
     """companion.authorize's four checks (profile generation, ticket in the personal projection, repository in scope,
     authorized Jira instance) against one scope index built once per read, instead of once per workflow.
     tests/test_companion_views.BatchAuthorization keeps it equal to companion.authorize. `any_generation` drops the
@@ -228,7 +228,8 @@ def visibility(cfg, any_generation=False, read=None):
     scope index, policy and generation are used. A location is resolved once per read, not once per workflow in it."""
     from .dashboard import api
     sig, pol = (read.generation, read.policy) if read else (profile.signature(cfg), profile.Policy(cfg))
-    scope = read.scope if read else api.scope_index(cfg)
+    if scope is None:
+        scope = read.scope if read else api.scope_index(cfg)
     instances = {a.get("instance", "") for a in pol.p["jira_accounts"]}
     places = {}
 
@@ -391,6 +392,26 @@ def rollup(cfg, key):
     out["hidden"] = hidden.get(key, 0)
     if out["hidden"]:
         out["label"] += "; %d repository workflow not visible in this profile" % out["hidden"]
+    return out
+
+
+def ticket_tasks(cfg, scope, legacy):
+    """Tickets needs stage membership across the whole planner, without building or paging full cards."""
+    from . import companionplanning as planning
+    if not _confirmed(cfg):
+        return {}
+    index = {}
+    for shown, record in _tasks(visibility(cfg, scope=scope)):
+        if shown:
+            index.setdefault(record["binding"]["ticket"], []).append(record)
+    out = {}
+    for key, entry in scope.items():
+        if not entry["visible"] or (key not in index and entry["state"] in ("reassigned", "other", "outside")):
+            continue
+        recs = [r for r in index.get(key, ()) if not r.get("archived")]
+        stage, _, attempts, action, _, group, blockers = planning.task_state(recs, key in legacy)
+        out[key] = {"stage": stage, "group": group, "group_label": GROUP_LABELS.get(group, group),
+                    "action": action, "attempt_count": min(10, len(attempts)), "blockers": blockers[:5]}
     return out
 
 

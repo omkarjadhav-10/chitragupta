@@ -18,7 +18,7 @@ Routes
   /api/search?q=&type=&ticket=&repo=&from=&to=&limit=   full-text search (the search index, read-only; see searchidx.py)
   /api/setup             a read-only setup checklist (doctor's fast mode, cached 60 s)
   /api/events            Server-Sent Events: "cursor" events when /api/changes would move (max 16 streams)
-  /api/tickets[?q=]      ticket list
+  /api/tickets[?q=]      ticket list (view=list for scoped pages or view=palette for quick find)
   /api/releases[?month=YYYY-MM]   my tickets by planned release date (release tracking), overdue / unresolved apart
   /api/profile[?reveal=1]   the developer profile: identity, confirmed accounts, suggestions, scope, status per
                          provider; emails and account ids masked unless reveal=1
@@ -242,6 +242,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "Chitragupta"
     sys_version = ""
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True  # small JSON bodies follow the headers immediately on a reused connection
     # Python < 3.13 treats a one-word request line as HTTP/0.9 and would answer a malformed
     # request without a status line; we never speak HTTP/0.9.
     default_request_version = "HTTP/1.0"
@@ -571,7 +572,15 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, TypeError) as e:
                 return self.send_json({"error": str(e)[:300]}, 400)
         if path == "/api/tickets":
-            return self.send_json(api.tickets(q("q")[:200]))
+            if not (qs.keys() - {"q"}):
+                return self.send_json(api.tickets(q("q")[:200], cfg))
+            from . import ticketlist
+            try:
+                return self.send_json(ticketlist.read(cfg, {name: q(name) for name in qs}))
+            except PermissionError as e:
+                return self.send_json({"error": str(e)}, 403)
+            except ValueError as e:
+                return self.send_json({"error": str(e)[:200]}, 400)
         if path == "/api/releases":
             try:
                 return self.send_json(api.releases(q("month")[:7] or None, cfg))

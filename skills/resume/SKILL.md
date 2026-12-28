@@ -4,15 +4,15 @@ description: Read a task's resume brief — its stage, approved plan, evidence-b
 disable-model-invocation: true
 argument-hint: "<ticket or w_ workflow ID>"
 allowed-tools:
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli companion *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli companion *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli companion *)
 hooks:
   PreToolUse:
     - matcher: "*"
       hooks:
         - type: command
-          command: py
-          args: ["-3", "${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "safety", "session"]
+          shell: bash
+          command: '"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" safety session'
           timeout: 10
 ---
 
@@ -20,7 +20,7 @@ hooks:
 
 The user typed: `$ARGUMENTS`
 
-Run `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli companion resume <TICKET or w_ID>` and answer from its output.
+Run `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli companion resume <TICKET or w_ID>` and answer from its output.
 Without an argument, run `cli companion planner` and ask which task to resume. Related read-only views:
 `cli companion review <w_ID>` (Jev Review choices), `cli companion verification <w_ID>` (requirement ledger),
 `cli companion handoff <w_ID>` (the approved copy packet, "Prepared; not submitted").

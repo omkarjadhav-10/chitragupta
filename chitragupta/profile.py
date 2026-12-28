@@ -612,10 +612,17 @@ def projection(pol, records):
     of yours on it is still shown, labelled "context", when it is the Jira parent (an Epic, say) of one of your visible
     tickets. Context is never counted as your work."""
     out = {k: pol.ticket_scope(k, tk) for k, tk in records.items()}
+    return with_parents(out, {k: (tk.get("jira") or {}).get("parent") for k, tk in records.items()
+                              if out[k]["visible"] and tk and tk.get("jira")})
+
+
+def with_parents(scopes, links):
+    """Add direct context parents to a fresh scope snapshot. A context parent never promotes its own parent."""
+    out = scopes.copy()
     parents = {}
-    for k, tk in records.items():
-        if out[k]["visible"]:
-            p = str(((tk or {}).get("jira") or {}).get("parent") or "").strip().upper()
+    for k, parent in links.items():
+        if scopes[k]["visible"]:
+            p = str(parent or "").strip().upper()
             if p and p != k:
                 parents.setdefault(p, k)
     for p, child in parents.items():

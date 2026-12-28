@@ -97,6 +97,10 @@
 .ticket-tools .tk-order { width: auto; min-width: 134px; }
 .ticket-tools .btn:is(:hover,[aria-expanded="true"],[aria-pressed="true"]) { border-color: var(--accent); }
 .ticket-tools .btn[aria-pressed="true"], .ticket-tools .btn[aria-expanded="true"] { background: var(--accent-soft); }
+.tk-results, .tk-pages { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.tk-results { justify-content: space-between; }
+.tk-pages { font-variant-numeric: tabular-nums; font-size: 14px; color: var(--ink-2); scroll-margin-top: 90px; }
+.tickets-desk .tablewrap + .tk-pages { justify-content: center; margin-top: 16px; }
 .tk-result { font-size: 14px; color: var(--ink-2); }
 .tickets-desk .dt th { color: var(--ink-3); font-weight: 500; background: var(--sunk); }
 .tickets-desk .dt td { vertical-align: middle; }

@@ -4,7 +4,7 @@ description: Everything Chitragupta has recorded for a ticket - summary, root ca
 disable-model-invocation: true
 argument-hint: "<TICKET-KEY> [--brief] [--export [--mode shareable]]"
 allowed-tools:
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli ticket *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli ticket *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli ticket *)
   - Read
   - Grep
@@ -14,23 +14,23 @@ hooks:
     - matcher: "*"
       hooks:
         - type: command
-          command: py
-          args: ["-3", "${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "safety", "session"]
+          shell: bash
+          command: '"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" safety session'
           timeout: 10
 ---
 
 # /cg:ticket <KEY>
 
-!`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli ticket '$0'`
+!`"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli ticket '$0'`
 
 If no key was given, ask for one and stop.
 
 If they asked to export (`--export`, "export", "save as HTML"), run
-`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli ticket <KEY> --export --mode full` (or `--mode shareable` for a copy to share:
+`"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli ticket <KEY> --export --mode full` (or `--mode shareable` for a copy to share:
 public redaction, no QA values, no internal URLs or paths) and report the file path it printed.
 
 If they asked for the brief (`--brief`, "write / refresh the brief"), run
-`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli ticket <KEY> --brief` and show what it printed as it is: the sections
+`"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli ticket <KEY> --brief` and show what it printed as it is: the sections
 with their evidence ids, "Fixes made" from git and PRs, and why no new brief was written when it says so (unchanged,
 today's cap or budget). It makes at most one model call and writes only the ticket's brief and hub. Otherwise:
 

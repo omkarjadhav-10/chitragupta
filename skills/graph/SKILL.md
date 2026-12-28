@@ -4,15 +4,15 @@ description: Show a ticket's Evidence Graph — each requirement read from Jira 
 disable-model-invocation: true
 argument-hint: "<ticket> [requirement]"
 allowed-tools:
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli graph *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli graph *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli graph *)
 hooks:
   PreToolUse:
     - matcher: "*"
       hooks:
         - type: command
-          command: py
-          args: ["-3", "${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "safety", "session"]
+          shell: bash
+          command: '"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" safety session'
           timeout: 10
 ---
 
@@ -20,7 +20,7 @@ hooks:
 
 The user typed: `$ARGUMENTS`
 
-With a ticket only, run `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli graph summary <TICKET>` and answer from its
+With a ticket only, run `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli graph summary <TICKET>` and answer from its
 output. With a requirement as well (a `gr_` id, an alias such as `ac2`, or `R3`), run
 `cli graph trace <TICKET> --requirement <R>`; add `--workflow <w_ID>` when the output says the alias is used by several
 tasks. For "what changed", run `cli graph changes <TICKET>` (`--since <N>` for an earlier point). `cli graph status`

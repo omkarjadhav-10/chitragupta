@@ -409,7 +409,7 @@ def _pr_evidence(key, tk, prefixes):
     return False
 
 
-def _legacy(row, tk, prefixes=()):
+def legacy_work(row, tk, prefixes=()):
     files = (tk or {}).get("files") or {}
     return bool((tk or {}).get("commits") or row.get("branches") or _pr_evidence(row["key"], tk, prefixes) or
                 any(isinstance(f, dict) and (f.get("changed") or f.get("committed")) for f in files.values()))
@@ -423,12 +423,8 @@ def _blockers(rec):
     return out
 
 
-def card(row, jira, recs, tk, pinned=(), visible=(), fields=(), prefixes=()):
-    """One planner card. Unknown values say `Unavailable`; nothing is guessed."""
-    key = row["key"]
-    c = jira.get("card") or {}
-    rec_raw = jira.get("record") or {}
-    recs = [r for r in recs if not r.get("archived")]
+def task_state(recs, legacy):
+    """Shared stage, action and blockers for non-archived attempts, independent of the planner page."""
     stage, workflow, attempts, action, reconstruction = "new", None, [], "Generate Plan", None
     if len(recs) > 1:
         attempts = sorted(({"workflow": r["id"], "stage": r["stage"], "repository": safe(r["binding"]["location"].replace("\\", "/").rsplit("/", 1)[-1], 80),
@@ -439,12 +435,48 @@ def card(row, jira, recs, tk, pinned=(), visible=(), fields=(), prefixes=()):
     elif recs:
         stage, workflow = recs[0]["stage"], recs[0]["id"]
         action = "View evidence" if stage == "completed" else "Resume Task" if stage != "new" else "Generate Plan"
-    elif _legacy(row, tk, prefixes):
+    elif legacy:
         stage, action = "legacy", "Resume Task"
         reconstruction = "Earlier development without a workflow: reconstruct it from recorded evidence and review it; " \
                          "nothing is generated automatically"
     group = "in_development" if stage == "legacy" else DISPLAY.get(stage, "new")
     blockers = [b for r in recs for b in _blockers(r)]
+    return stage, workflow, attempts, action, reconstruction, group, blockers
+
+
+def task_reason(row, stage, blockers, jira, pinned=()):
+    key = row["key"]
+    c, rec_raw = jira.get("card") or {}, jira.get("record") or {}
+    priority = safe(c.get("priority"), 40) or "Unavailable"
+    due = safe(c.get("due") or ((_issue(rec_raw).get("fields") or {}).get("duedate")), 20) or "Unavailable"
+    why = []
+    if key in pinned:
+        why.append("Pinned by you for this session")
+    if stage == "legacy":
+        why.append("Unfinished earlier development without a workflow")
+    elif DISPLAY.get(stage, "new") not in ("new", "completed"):
+        why.append("Resumable: %s" % stage.replace("_", " "))
+    if blockers:
+        why.append("Blocker: " + blockers[0])
+    if priority != "Unavailable":
+        why.append("Priority " + priority)
+    if due != "Unavailable":
+        why.append("Due " + due)
+    if row.get("last"):
+        why.append("Recent activity " + safe(row["last"], 25)[:10])
+    if not why:
+        why.append("Assigned or included in your profile")
+    return priority, due, "; ".join(why)
+
+
+def card(row, jira, recs, tk, pinned=(), visible=(), fields=(), prefixes=()):
+    """One planner card. Unknown values say `Unavailable`; nothing is guessed."""
+    key = row["key"]
+    c = jira.get("card") or {}
+    rec_raw = jira.get("record") or {}
+    recs = [r for r in recs if not r.get("archived")]
+    stage, workflow, attempts, action, reconstruction, group, blockers = task_state(
+        recs, not recs and legacy_work(row, tk, prefixes))
     resumable = bool(recs) and group not in ("new", "completed") or stage == "legacy"
     if recs and len(recs) == 1:
         base = recs[0]["baselines"][recs[0]["baseline"]]
@@ -458,31 +490,13 @@ def card(row, jira, recs, tk, pinned=(), visible=(), fields=(), prefixes=()):
                              ("; " + INCOMPLETE if gaps and rows else "")}
     else:
         criteria = {"count": None, "label": "Unavailable", "basis": "Jira card not cached"}
-    priority = safe(c.get("priority"), 40) or "Unavailable"
-    due = safe(c.get("due") or ((_issue(rec_raw).get("fields") or {}).get("duedate")), 20) or "Unavailable"
+    priority, due, why = task_reason(row, stage, blockers, jira, pinned)
     fetched = rec_raw.get("fetched_at")
     gaps = ["Jev unavailable by current safety policy", "Direct execution unavailable; reviewed copy handoff"]
     if not (c or rec_raw):
         gaps.insert(0, "Jira card not cached")
     if (rec_raw.get("error") or c.get("error")):
         gaps.insert(0, "Last Jira read failed")
-    why = []
-    if key in pinned:
-        why.append("Pinned by you for this session")
-    if stage == "legacy":
-        why.append("Unfinished earlier development without a workflow")
-    elif resumable:
-        why.append("Resumable: %s" % stage.replace("_", " "))
-    if blockers:
-        why.append("Blocker: " + blockers[0])
-    if priority != "Unavailable":
-        why.append("Priority " + priority)
-    if due != "Unavailable":
-        why.append("Due " + due)
-    if row.get("last"):
-        why.append("Recent activity " + safe(row["last"], 25)[:10])
-    if not why:
-        why.append("Assigned or included in your profile")
     return {"ticket": key, "title": safe(row.get("title") or row.get("title_hint"), 200), "group": group,
             "stage": stage, "workflow": workflow, "attempts": attempts, "action": action,
             "reconstruction": reconstruction, "pinned": key in pinned, "priority": priority,
@@ -493,7 +507,7 @@ def card(row, jira, recs, tk, pinned=(), visible=(), fields=(), prefixes=()):
             "branches": [safe(b, 150) for b in (row.get("branches") or [])[:5]], "prs": _prs(tk),
             "dependencies": dependencies(rec_raw, visible), "blockers": blockers[:5],
             "freshness": {"fetched_at": fetched or None, "state": "cached" if fetched else "Unavailable"},
-            "gaps": gaps, "why": "; ".join(why), "_rank": (key in pinned, resumable, bool(blockers))}
+            "gaps": gaps, "why": why, "_rank": (key in pinned, resumable, bool(blockers))}
 
 
 def cards(rows, jira, workflows, tickets, pinned=(), fields=(), prefixes=()):

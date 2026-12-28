@@ -951,7 +951,8 @@ class SessionGuardTests(SafetyCase):
         h = groups[0]["hooks"]
         self.assertEqual(len(h), 1)
         self.assertNotIn("async", h[0])
-        self.assertEqual(h[0]["args"][-2:], ["hook", "cg-expand"])
+        self.assertEqual(h[0]["shell"], "bash")
+        self.assertEqual(h[0]["command"], '"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" hook cg-expand')
         self.assertLessEqual(h[0]["timeout"], 5)
         # nothing marks /cg: activity on UserPromptSubmit any more
         self.assertNotIn("safety", json.dumps(hooks["UserPromptSubmit"]))
@@ -1036,7 +1037,7 @@ class SessionLauncherFailOpenTests(SafetyCase):
             with self.subTest(skill=p):
                 with open(p, encoding="utf-8") as f:
                     text = f.read()
-                self.assertIn('"safety", "session"]', text)
+                self.assertIn('"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" safety session', text)
                 self.assertFalse("onFailure" in text, "the session guard must not block when its launcher fails")
         self.assertEqual(status.unguarded_skills(), [])
 

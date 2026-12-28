@@ -1,7 +1,7 @@
 """Set Chitragupta up (idempotent; re-running it is both repair and upgrade). Never modifies data files.
 
     python -m chitragupta setup check [--json] [--no-mcp]
-        Python, git, Windows, Claude Code, `py -3`; the data home; detected repos, ticket prefixes and Bruno
+        Python, git, scheduler, Claude Code, hook launcher; the data home; detected repos, ticket prefixes and Bruno
         collections (from Claude Code session folders); MCP status; what is installed.
     python -m chitragupta setup apply --home DIR [--prefixes A,B] [--repos P,…] [--bruno P,…] [--no-task | --task]
                                        [--github-remote URL] [--json]
@@ -115,13 +115,14 @@ def environment(cfg=None):
                         "run `claude install` (native, %%USERPROFILE%%\\.local\\bin), repair the npm global copy, "
                         "or set paths.claude in %s" % common.wl("config.json"))
     rows.append({"name": "claude", "ok": ok, "detail": d})
-    py = shutil.which("py")
-    if py:
-        ok, d = _version_of([py, "-3", "--version"])
+    if os.name == "nt":
+        py = shutil.which("py")
+        ok, d = _version_of([py, "-3", "--version"]) if py else (False, "`py` launcher not on PATH")
+        rows.append({"name": "py -3", "ok": ok, "detail": d})
     else:
-        ok, d = False, "`py` launcher not on PATH (the plugin's hooks run `py -3`%s)" % (
-            "" if os.name == "nt" else "; on macOS and Linux they need the bin/cg-hook launcher, not switched yet")
-    rows.append({"name": "py -3", "ok": ok, "detail": d})
+        # The plugin has already started this interpreter. Check the same PATH order as bin/cg-hook.
+        exe = shutil.which("python3") or shutil.which("python")
+        rows.append({"name": "hook launcher", "ok": bool(exe), "detail": exe or "python3 or python needed on PATH"})
     return rows
 
 
@@ -514,6 +515,9 @@ def render_template(text, cfg=None):
     home = common.home()
     values = {"HOME": home, "HOME_POSIX": home.replace("\\", "/"), "DAY_STARTS_AT": cfg.get("day_starts_at") or "04:00",
               "VERSION": __version__, "LAUNCHER": common.launcher(), "PYTHON": common.python_exe(cfg)}
+    if os.name != "nt":
+        # The installed recall skill uses the stable runtime, independent of the plugin checkout.
+        text = text.replace('py -3 "{{LAUNCHER}}"', '"{{PYTHON}}" "{{LAUNCHER}}"')
     for k, v in values.items():
         text = text.replace("{{%s}}" % k, v)
     return text

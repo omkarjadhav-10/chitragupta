@@ -496,6 +496,11 @@ def helper_args(cmd):
     except ValueError:
         return None
     tok = [t.strip('"\'') for t in tok]
+    # Only the absolute launcher beside this loaded package. A bare name, a lookalike in the
+    # working directory or a second plugin installation must never acquire the session permission.
+    launcher = os.path.join(os.path.dirname(common.PACKAGE_DIR), "bin", "cg-hook")
+    if len(tok) >= 2 and os.path.normcase(tok[0]) == os.path.normcase(launcher) and os.path.isfile(launcher):
+        return tok[1:]
     if len(tok) >= 3 and tok[0].lower() in ("py", "py.exe") and tok[1] == "-3":
         tok = tok[2:]
     elif tok and os.path.basename(tok[0]).lower() in ("python", "python.exe", "pythonw", "pythonw.exe", "python3"):

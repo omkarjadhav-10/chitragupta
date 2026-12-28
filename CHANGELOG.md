@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- Quick find requests only ticket keys and titles. Tickets now filters and sorts across the full personal scope before returning a page. Back restores the page and row. Existing unpaged callers keep their full summaries. [Ticket navigation](docs/dashboard-navigation.md#find-a-ticket)
+- Separate session event handling, Jira worklog response checks and MCP configuration from the workers that use them.
+
+- Route capture, Bash commands and the `/cg:` guard through `bin/cg-hook` on macOS, Linux and Windows. Setup checks the local Python launcher. Windows users need Git Bash and the Python launcher. [Check the hooks](docs/scheduling.md#check-the-plugin-hooks)
+
 - Bring the Singularity sky and status colors to Tickets and individual tickets. Tickets now opens with the newest recorded tickets first and offers status filters and time sorting. Open a ticket to jump to its map position, recent workdays or full timeline.
 
 - Isolate activity evidence across remote changes and preserve namesake repository PR coverage; separate namesake branch-cache writes.

@@ -1,9 +1,9 @@
 """Claude Code hook: append one redacted JSON line per event to .worklog/raw/<work-day>/<session_id>.jsonl.
 
-Usage (exec form, from ~/.claude/settings.json, through the launcher):
-    python.exe  run.py hook session-start      (sync; may print SessionStart context)
-    python.exe  run.py hook cg-expand          (sync UserPromptExpansion for /cg: commands; prints nothing)
-    pythonw.exe run.py hook user-prompt|post-tool|stop|session-end   (async)
+Usage through the plugin launcher in hooks/hooks.json:
+    bin/cg-hook hook session-start      (sync; may print SessionStart context)
+    bin/cg-hook hook cg-expand          (sync UserPromptExpansion for /cg: commands; prints nothing)
+    bin/cg-hook hook user-prompt|post-tool|stop|session-end   (async)
 
 Rules: never call claude, never print except SessionStart output, always exit 0.
 Until setup has run (plugin.is_set_up), SessionStart prints one "not set up" line and every other event exits
