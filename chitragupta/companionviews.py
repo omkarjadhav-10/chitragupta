@@ -353,6 +353,8 @@ class _Read:
     def rows(self):
         """api.tickets' rows, newest activity first, with the parts of `ownership` and `scope` these views read."""
         from .dashboard import api
+        from .dashboard.ticketmap import stage_of
+        done = set(profile.progress_settings(self.cfg)["done_statuses"])
         out = []
         for key, tk in self.records.items():
             s = self.scope.get(key) or {}
@@ -361,7 +363,10 @@ class _Read:
             hit = _ROWS.get(key)
             if not hit or hit[0] is not tk:
                 hit = _ROWS[key] = (tk, api.ticket_summary(key, tk))
-            out.append(dict(hit[1], ownership={"state": s["state"]}, scope={"basis": s["basis"]}))
+            summary = hit[1]
+            # The classification uses current profile settings, so keep it out of the record cache.
+            out.append(dict(summary, status_stage=stage_of(summary["status"], done),
+                            ownership={"state": s["state"]}, scope={"basis": s["basis"]}))
         _keep(_ROWS, {t["key"] for t in out})
         out.sort(key=lambda t: (t["last"], t["key"]), reverse=True)
         return out

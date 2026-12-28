@@ -250,6 +250,8 @@ const cases = {
       requests.length = 0;
       await page.goto(base + '#/tickets/ABC-1001');
       await page.locator('.tk-resume').waitFor();
+      check(await page.locator('.tk-nav a[href="#/ticket-map?ticket=ABC-1001"]').count() === 1
+        && await page.locator('.tk-day[href^="#/worklog?date="]').count() > 0, 'ticket links to its star and recorded workdays');
       check(!requests.includes('/api/tickets') && !await page.locator('.ticket-context[open], .ticket-brief[open]').count(),
         'a ticket starts with its checkpoint and skips the ticket list');
       await page.locator('.ticket-switcher > summary').click();
@@ -1217,6 +1219,36 @@ const cases = {
       const rows = await page.locator('table tbody tr').allInnerTexts();
       check(rows.length > 0 && rows.every((r) => !r.includes('ABC-1002')), 'Only mine now hides a ticket assigned to someone else');
     } finally { await ctx.close(); }
+  },
+  async ticketOrder(browser, base, check) {
+    const page = await browser.newPage();
+    try {
+      await page.route('**/api/tickets', r => r.fulfill({ json: { tickets: [
+        { key: 'ABC-1001', first: '2025-02-01', last: '2025-05-01', status: 'Done', status_stage: 'done' },
+        { key: 'ABC-999', first: '2025-03-01', last: '2025-04-01' },
+        { key: 'ABC-1002', first: '2025-03-01', last: '2025-03-01' },
+        { key: 'ABC-1003' }
+      ] } }));
+      await page.goto(base + '#/tickets');
+      const rows = page.locator('.tk-row-t');
+      await rows.first().waitFor();
+      check((await rows.allTextContents()).join() === 'ABC-1002,ABC-999,ABC-1001,ABC-1003',
+        'newest by first day, then numeric issue number, with undated tickets last');
+      await page.getByLabel('Sort tickets', { exact: true }).selectOption('last:desc');
+      await page.waitForURL(/sort=last/);
+      check(await rows.first().textContent() === 'ABC-1001', 'last active is available separately');
+      await page.locator('.tk-phases [data-phase="done"]').click();
+      await page.waitForURL(/phase=done/);
+      check(await rows.count() === 1 && await rows.first().textContent() === 'ABC-1001', 'status groups filter the list');
+      await page.locator('.tk-phases [data-phase=""]').click();
+      await page.getByLabel('Sort tickets', { exact: true }).selectOption('');
+      await page.waitForURL(/#\/tickets$/);
+      check(await rows.first().textContent() === 'ABC-1002', 'clearing sort and group restores newest first');
+      await rows.first().click();
+      await page.locator('.tk-activity a[href*="timeline"]').click();
+      await page.locator('#f-timeline[open]').waitFor({ timeout: 4000 });
+      check(page.url().includes('tab=evidence'), 'Recent work opens the complete timeline');
+    } finally { await page.close(); }
   },
   async workspace(browser, base, check) {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });

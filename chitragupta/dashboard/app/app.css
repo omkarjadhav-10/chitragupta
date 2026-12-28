@@ -621,50 +621,6 @@ dialog.palette { width: min(680px, calc(100vw - 32px)); margin-top: 10vh; }
 .entry .val { background: transparent; padding: 0; gap: 2px; justify-content: flex-start; font-size: 14px; }
 .entry .val.txt { justify-content: space-between; }
 .entry .val.txt > span { padding-top: 0; }
-/* Keep the search field and active filter count visible when the options are closed. */
-.ticket-tools, .ticket-filters { display: flex; align-items: start; gap: 10px; }
-.ticket-tools { margin-bottom: 16px; }
-.ticket-filters { flex: 1; flex-wrap: wrap; min-width: 0; }
-.ticket-tools .btn { min-height: 36px; }
-.ticket-tools [aria-expanded="true"], .ticket-tools [aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-ink); }
-.ticket-filters > input[type="search"] { flex: 1 1 160px; min-width: 130px; max-width: min(100%, 420px); min-height: 36px; }
-#ticket-options:not([hidden]) { flex: 1 0 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); align-items: end; gap: 12px; padding: 10px 0; }
-#ticket-options label:not(.check) { display: grid; gap: 6px; min-width: 0; color: var(--ink-3); font-size: 13px; }
-#ticket-options select { width: 100%; min-width: 0; font-size: 14px; }
-#ticket-options .check { min-height: 36px; }
-.tickets-desk .tablewrap { background: var(--surface); }
-.tickets-desk .dt td { padding-block: 16px; overflow-wrap: anywhere; font-size: 14px; }
-.tickets-desk .dt td.wide { min-width: 22ch; width: 34%; }
-.tickets-desk .dt td.tk-next { min-width: 15ch; }
-.tickets-desk .sort { min-height: 26px; }
-.tickets-desk .tk-row-t { font-size: 16px; }
-.tk-next a { display: inline-block; font-weight: 500; min-height: 24px; text-decoration: none; }
-.tk-next a:hover { text-decoration: underline; }
-.tk-why { color: var(--ink-3); font-size: 13px; }
-.tk-why summary { cursor: pointer; min-height: 24px; }
-.tickets-desk .tk-cp { justify-items: start; }
-@media (max-width: 900px) {
-  .tickets-desk .extra-cols, .tickets-desk .hide-sm { display: none; }
-  .tickets-desk .pagehead { margin-bottom: 16px; }
-  .tickets-desk .pagehead-act { gap: 2px; }
-  .tickets-desk .pagehead-act a { padding-inline: 6px; }
-}
-@media (max-width: 440px) {
-  .tickets-desk .pagehead-act a { font-size: 13px; }
-  .tickets-desk .pagehead-act a .ic { display: none; }
-}
-@media (max-width: 700px) {
-  .tickets-desk .dt, .tickets-desk thead, .tickets-desk tbody { display: block; }
-  .tickets-desk thead tr { display: flex; flex-wrap: wrap; background: var(--sunk); padding: 4px; }
-  .tickets-desk th { font-size: 12px; padding: 4px 6px; border: none; }
-  .tickets-desk tbody tr:not(.spacer) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 16px; border-top: 1px solid var(--rule); }
-  .tickets-desk .dt td { padding: 0; border: 0; }
-  .tickets-desk .dt td.wide { grid-column: 1 / -1; width: auto; min-width: 0; }
-  .tickets-desk .tk-time { grid-area: 2 / 2; }
-  .tickets-desk .dt td.tk-next { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 12px; }
-  .tickets-desk .tk-cp { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  .tickets-desk .tk-why[open] { flex-basis: 100%; }
-}
 .tkhead { margin-bottom: 28px; }
 .tkhead h1 { display: grid; gap: 8px; margin-bottom: 12px; }
 .tk-key { color: var(--accent-ink); font: 14px var(--mono); letter-spacing: 0; }
@@ -1167,14 +1123,6 @@ a.week-day { text-decoration: none; }
 }
 
 /* One ticket workspace: list rows, header states, the Actions menu, Where it stands, folds and the Evidence tab. */
-.tk-row-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2); }
-.tk-row-t { font-weight: 600; color: var(--ink); text-decoration: none; overflow-wrap: anywhere; }
-.tk-row-t:hover { text-decoration: underline; }
-.tk-row-k { font: var(--fs-xs) var(--mono); color: var(--ink-3); }
-.tk-row-sum { margin-top: 2px; }
-.tk-cp { display: grid; gap: var(--s1); }
-.tk-task { color: var(--ink-2); }
-.tk-none { display: grid; gap: var(--s2); justify-items: start; }
 .tk-states { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin: 0 0 var(--s2); }
 .tk-attempts { margin-top: var(--s3); }
 .tk-attempts ul { list-style: none; margin: var(--s2) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s2); }

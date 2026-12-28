@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, fmtMin, fmtDay, setParams, plural, isoDay, notYours } from '../lib/core.js';
-import { Icon, Status, Empty, Load, PageHead, Chip, DataTable } from '../lib/ui.js';
+import { Icon, Status, Empty, Load, Chip, DataTable } from '../lib/ui.js';
+import { TicketSky } from '../lib/ticket-sky.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
 // The Jira status and the status inferred from the work, each labelled; never one passed off as the other.
@@ -34,6 +35,7 @@ function ownMatch(t, v) {
 function filterTickets(list, p, staged) {
   const q = (p.q || '').trim().toLowerCase();
   return list.filter((t) => (!q || (t.key + ' ' + t.title + ' ' + (t.title_hint || '') + ' ' + t.tldr).toLowerCase().indexOf(q) >= 0)
+    && (!p.phase || (t.status_stage || 'unknown') === p.phase)
     && (!p.status || (t.status || 'No status') === p.status)
     && (!p.repo || (t.repos || []).indexOf(p.repo) >= 0)
     && (!p.alerts || ((t.alerts || []).length && !notYours(t.ownership)))
@@ -57,9 +59,30 @@ function counts(list, f) {
   list.forEach((t) => [].concat(f(t)).forEach((v) => { m[v] = (m[v] || 0) + 1; }));
   return Object.keys(m).sort((a, b) => m[b] - m[a] || a.localeCompare(b)).map((k) => [k, m[k]]);
 }
-const EXTRA_COLUMNS = ['requests', 'findings', 'key', 'minutes', 'status'];
-const CLEAR = { q: '', status: '', repo: '', alerts: '', since: '', mine: '', stage: '' };
-function TicketFilters({ list, p, groups }) {
+const EXTRA_COLUMNS = ['requests', 'findings', 'key', 'status'];
+const CLEAR = { q: '', phase: '', status: '', repo: '', alerts: '', since: '', mine: '', stage: '' };
+const PHASES = [['', 'All'], ['in_progress', 'In progress'], ['in_release', 'Release / UAT'],
+  ['not_started', 'Not started'], ['done', 'Done'], ['unknown', 'Unknown']];
+
+function PhaseFilters({ list, phase }) {
+  return html`<div class="tk-phases" role="group" aria-label="Status group">
+    ${PHASES.map(([id, label]) => {
+      const n = id ? list.filter(t => (t.status_stage || 'unknown') === id).length : list.length;
+      return html`<button key=${id} type="button" data-phase=${id} aria-pressed=${String(id === (phase || ''))}
+        onClick=${() => setParams({ phase: id === phase ? '' : id })}>
+        ${id ? html`<span class="tk-dot"></span>` : null}${label}<span class="tk-n">${n}</span>
+      </button>`;
+    })}
+  </div>`;
+}
+
+// The first day in this worklog, independent of later edits. Same-day
+// tickets use their numeric issue order, including across digit boundaries.
+function newest(a, b) {
+  return (b.first || '').localeCompare(a.first || '') || b.key.localeCompare(a.key, 'en', { numeric: true });
+}
+
+function TicketFilters({ list, p, groups, sort, columns, extra, toggle }) {
   const statuses = counts(list, (t) => t.status || 'No status');
   const repos = counts(list, (t) => t.repos || []);
   const filters = [p.status, p.repo, p.alerts, p.since, p.mine, p.stage].filter(Boolean).length;
@@ -67,11 +90,22 @@ function TicketFilters({ list, p, groups }) {
   const stages = (groups || []).filter((g) => g.count || g.id === p.stage);
   return html`<div class="ticket-filters">
       <label class="sr" for="tk-q">Filter tickets</label>
-      <input id="tk-q" type="search" placeholder="Find a ticket…" value=${p.q || ''} autocomplete="off"
-        onInput=${(e) => setParams({ q: e.currentTarget.value })} />
+      <div class="tk-search"><${Icon} name="search" />
+        <input id="tk-q" type="search" placeholder="Search by key, title or summary" value=${p.q || ''} autocomplete="off"
+          onInput=${(e) => setParams({ q: e.currentTarget.value })} /></div>
+      <select class="tk-order" aria-label="Sort tickets" value=${sort ? sort.id + ':' + sort.dir : ''}
+        title="Newest first uses the first recorded day" onChange=${e => setParams({ sort: e.currentTarget.value })}>
+        <option value="">Newest first</option>
+        <option value="last:desc">Last active</option>
+        <option value="minutes:desc">Most time</option>
+        <option value="title:asc">Title A–Z</option>
+        ${sort && !['last:desc', 'minutes:desc', 'title:asc'].includes(p.sort)
+          ? html`<option value=${p.sort}>${columns.find(c => c.id === sort.id).label} ${sort.dir === 'asc' ? '↑' : '↓'}</option>` : null}
+      </select>
       <button type="button" class="btn" aria-expanded=${String(expanded)} aria-controls="ticket-options" onClick=${() => setExpanded(!expanded)}>
         <${Icon} name="filter" />Filters${filters ? ' (' + filters + ')' : ''}<${Icon} name=${expanded ? 'up' : 'down'} size=${15} /></button>
-      ${filters || p.q ? html`<button type="button" class="btn quiet" onClick=${() => setParams(CLEAR)}><${Icon} name="close" size=${15} />Clear filters</button>` : null}
+      <button type="button" class="btn extra-cols" aria-pressed=${String(extra)} onClick=${toggle}><${Icon} name="rail" />Extra columns</button>
+      ${filters || p.q || p.phase ? html`<button type="button" class="btn quiet" onClick=${() => setParams(CLEAR)}><${Icon} name="close" size=${15} />Clear filters</button>` : null}
       <div id="ticket-options" hidden=${!expanded}>
       <label>Ownership<select value=${p.mine || ''} onChange=${(e) => setParams({ mine: e.currentTarget.value })}>${OWNERSHIP.map(([v, l]) => html`<option key=${v} value=${v}>${l}</option>`)}</select></label>
       <label>Task stage<select value=${p.stage || ''} onChange=${(e) => setParams({ stage: e.currentTarget.value })}><option value="">Any stage</option>
@@ -94,10 +128,11 @@ function Checkpoint({ t, c, extra }) {
   const blockers = (c && c.blockers) || [];
   const al = t.alerts || [];
   return html`<div class="tk-cp">
+    <div class="tk-status" data-phase=${t.status_stage || 'unknown'}>${t.status ? html`<${StatusChips} t=${t} />` : 'No status'}</div>
     ${blockers.length ? html`<${Status} kind="warn">Blocked</${Status}> <span>${blockers[0]}</span>`
       : c && (c.attempts || []).length ? html`<span class="tk-task">Task · ${c.group_label}</span>${c.attempts.length > 1 ? html` <span class="muted small">· ${c.attempts.length} attempts</span>` : null}`
       : al.length ? html`<${Status} kind=${al.some((a) => a.kind === 'lost' || a.kind === 'only-copy') ? 'bad' : 'warn'}>${plural(al.length, 'delivery alert')}</${Status}> <details class="tk-why" open=${extra}><summary>View alert</summary>${al[0].text}</details>`
-      : t.status ? html`<${StatusChips} t=${t} />` : html`<span class="muted">No status</span>`}
+      : null}
     ${(t.reminders || []).length ? html`<div><${Chip} icon="release" title=${t.reminders.map((r) => r.text).join(' | ')}>${plural(t.reminders.length, 'reminder')}</${Chip}></div>` : null}</div>`;
 }
 // The next action, as a link to where it is done: the ticket's Plan & verify tab for a task, its delivery details for
@@ -108,7 +143,7 @@ function NextStep({ t, c }) {
     return html`<a href=${'#/tickets/' + k + '?tab=plan'} onClick=${() => rememberList(t.key)}>${c.action}</a>${c.why ? html`<details class="tk-why"><summary>Why?</summary>${c.why}</details>` : null}`;
   }
   if ((t.alerts || []).length && !notYours(t.ownership)) return html`<a href=${'#/tickets/' + k + '?tab=overview&open=delivery'} onClick=${() => rememberList(t.key)}>Review delivery</a>`;
-  return html`<span class="muted">—</span>`;
+  return html`<a class="tk-open" href=${'#/tickets/' + k} onClick=${() => rememberList(t.key)}>Open ticket <${Icon} name="arrow" size=${15} /></a>`;
 }
 
 export function TicketsPage({ route }) {
@@ -124,9 +159,8 @@ export function TicketsPage({ route }) {
     return m;
   }, [plan.data]);
   const staged = p.stage && plan.data ? new Set(Object.keys(cards)) : null;
-  const shown = useMemo(() => filterTickets(all, p, staged), [all, p.q, p.status, p.repo, p.alerts, p.since, p.mine, p.stage, cards]);
-  const sm = /^(\w+):(asc|desc)$/.exec(p.sort || '');
-  const sort = sm ? { id: sm[1], dir: sm[2] } : { id: 'last', dir: 'desc' };
+  const shown = useMemo(() => filterTickets(all, p, staged).sort(newest),
+    [all, p.q, p.phase, p.status, p.repo, p.alerts, p.since, p.mine, p.stage, cards]);
   // Back from a ticket: the same scroll position, and focus on the ticket that was opened.
   const restored = useRef(false);
   useEffect(() => {
@@ -146,40 +180,49 @@ export function TicketsPage({ route }) {
     }, 120);
   }, [res.data]);
   const cols = [
-    { id: 'title', label: 'Title', cls: 'wide', value: (t) => (t.title || t.title_hint || t.key).toLowerCase(), render: (t) => html`<div class="tk-row-h">
+    { id: 'title', label: 'Title', cls: 'wide', value: (t) => (t.title || t.title_hint || t.key).toLowerCase(), render: (t) => html`<div class="tk-row-h" data-phase=${t.status_stage || 'unknown'}>
+        <span class="tk-orb" aria-hidden="true"></span>
         <a class="tk-row-t" data-key=${t.key} href=${'#/tickets/' + encodeURIComponent(t.key)} onClick=${() => rememberList(t.key)}>${t.title || (t.title_hint ? 'hint: ' + t.title_hint : t.key)}</a>
-        ${t.title || t.title_hint ? html`<span class="tk-row-k">${t.key}</span>` : null}${(t.alerts || []).length && cards[t.key] && (cards[t.key].blockers.length || cards[t.key].attempts?.length) ? html` <${Icon} name="warn" size=${15} label=${plural(t.alerts.length, 'delivery alert')} />` : null}</div>
-      ${extra && t.tldr ? html`<div class="muted small tk-row-sum">${t.tldr.length > 120 ? t.tldr.slice(0, 117) + '…' : t.tldr}</div>` : null}
-      ${extra || p.mine || !t.ownership || !t.ownership.current || (t.scope && t.scope.basis === "context") ? html`<${Ownership} o=${t.ownership} scope=${t.scope} />` : null}` },
+        ${t.title || t.title_hint ? html`<span class="tk-row-k">${t.key}${t.first ? html`<span>First seen ${t.first}</span>` : null}</span>` : null}${(t.alerts || []).length && cards[t.key] && (cards[t.key].blockers.length || cards[t.key].attempts?.length) ? html` <${Icon} name="warn" size=${15} label=${plural(t.alerts.length, 'delivery alert')} />` : null}</div>
+      ${expanded && t.tldr ? html`<div class="muted small tk-row-sum">${t.tldr.length > 120 ? t.tldr.slice(0, 117) + '…' : t.tldr}</div>` : null}
+      ${expanded || p.mine || !t.ownership || !t.ownership.current || (t.scope && t.scope.basis === "context") ? html`<${Ownership} o=${t.ownership} scope=${t.scope} />` : null}` },
     { id: 'checkpoint', label: 'Checkpoint', value: (t) => { const c = cards[t.key]; return c && c.blockers.length ? '0' + c.blockers[0] : c ? '1' + c.group_label : '2' + (t.status || ''); },
-      render: (t) => html`<${Checkpoint} extra=${extra} t=${t} c=${cards[t.key]} />` },
+      render: (t) => html`<${Checkpoint} extra=${expanded} t=${t} c=${cards[t.key]} />` },
     { id: 'next', cls: 'tk-next', label: 'Next action', value: (t) => (cards[t.key] || {}).action || '', render: (t) => html`<${NextStep} t=${t} c=${cards[t.key]} />` },
-    { id: 'status', label: 'Jira / repos', hideSm: true, value: (t) => t.status || '', render: (t) => html`${t.status ? html`<${StatusChips} t=${t} />` : html`<span class="muted">No status</span>`}
-      ${(t.repos || []).length ? html`<div class="muted small" style="margin-top:4px;overflow-wrap:anywhere">${t.repos.join(', ')}</div>` : null}` },
+    { id: 'status', label: 'Jira / repos', hideSm: true, value: (t) => t.status || '', render: (t) => html`<div>${t.status || 'No status'}</div>
+      <span class="muted small">${(t.repos || []).join(', ')}</span>` },
     { id: 'last', label: 'Last active', hideSm: true, value: (t) => t.last || '', render: (t) => html`<span class="nowrap">${t.last ? fmtDay(t.last, true) : '—'}</span>` },
-    { id: 'minutes', cls: 'tk-time', label: 'Time', num: true, value: (t) => t.minutes, render: (t) => fmtMin(t.minutes) },
+    { id: 'minutes', cls: 'tk-time', label: 'Time', num: true, value: (t) => t.minutes, render: (t) => html`<span class="tk-duration"><${Icon} name="today" size=${15} />${fmtMin(t.minutes)}</span>` },
     { id: 'findings', label: 'Findings', num: true, hideSm: true, value: (t) => (t.counts || {}).findings || 0, render: (t) => (t.counts || {}).findings || 0 },
     { id: 'requests', label: 'Requests', num: true, hideSm: true, value: (t) => (t.counts || {}).requests || 0, render: (t) => (t.counts || {}).requests || 0 },
     { id: 'key', label: 'Key', hideSm: true, value: (t) => t.key, render: (t) => html`<span class="mono small">${t.key}</span>` },
   ];
-  const [extra, setExtra] = useState(EXTRA_COLUMNS.includes(sort.id));
+  const sm = /^(\w+):(asc|desc)$/.exec(p.sort || '');
+  const sort = sm && cols.some(c => c.id === sm[1]) ? { id: sm[1], dir: sm[2] } : null;
+  const [extra, setExtra] = useState(false);
+  const expanded = extra || !!(sort && EXTRA_COLUMNS.includes(sort.id));
   const groups = plan.data && plan.data.groups;
-  const filtered = p.q || p.status || p.repo || p.alerts || p.since || p.mine || p.stage;
+  const filtered = p.q || p.phase || p.status || p.repo || p.alerts || p.since || p.mine || p.stage;
   return html`<${Desk} className="tickets-desk">
-    <${PageHead} title="Tickets" sub=${res.data ? (shown.length === all.length ? plural(all.length, 'ticket') : shown.length + ' of ' + plural(all.length, 'ticket')) + ' in your scope' : ''}>
-      <a class="btn" href="#/ticket-map"><${Icon} name="branch" />Ticket map</a>
-      ${res.data && res.data.releases ? html`<a class="btn quiet" href="#/releases"><${Icon} name="release" />Release overview</a>` : null}
-      <a class="btn quiet" href="#/companion" title="Every task by stage, paused and completed ones included"><${Icon} name="day" />Daily Planner</a></${PageHead}>
-    <div class="ticket-tools"><${TicketFilters} list=${all} p=${p} groups=${groups} />
-      <button type="button" class="btn quiet extra-cols" aria-pressed=${String(extra)} onClick=${() => {
-        if (extra && EXTRA_COLUMNS.includes(sort.id)) setParams({ sort: '' });
-        setExtra(!extra);
-      }}><${Icon} name="rail" />Extra columns</button></div>
+    <header class="pagehead tk-banner"><${TicketSky} />
+      <h1 id="page-title" tabindex="-1">Tickets</h1>
+      <div class="pagehead-act">
+        <a class="btn tk-map" href="#/ticket-map"><${Icon} name="branch" />Ticket map<${Icon} name="arrow" size=${15} /></a>
+        <a class="btn quiet" href="#/companion"><${Icon} name="day" />Daily Planner</a>
+        ${res.data && res.data.releases ? html`<a class="btn quiet" href="#/releases"><${Icon} name="release" />Release overview</a>` : null}
+      </div>
+    </header>
+    <${PhaseFilters} list=${all} phase=${p.phase} />
+    <div class="ticket-tools"><${TicketFilters} list=${all} p=${p} groups=${groups} sort=${sort} columns=${cols}
+      extra=${expanded} toggle=${() => {
+        if (sort && EXTRA_COLUMNS.includes(sort.id)) setParams({ sort: '' });
+        setExtra(!expanded);
+      }} /></div>
     ${p.stage && plan.data && plan.data.more ? html`<p class="small muted">Showing the first ${plan.data.items.length} tasks at this stage. <a href="#/companion">The Daily Planner lists all of them.</a></p>` : null}
     ${p.stage && plan.error ? html`<p class="small muted">Task stages are not available: ${plan.error.message}</p>` : null}
     <${Load} res=${res} lines=${10}>${() => (all.length
-      ? html`<p class="sr" aria-live="polite">${shown.length} tickets shown</p>
-        <${DataTable} columns=${extra ? cols : cols.filter(c => !EXTRA_COLUMNS.includes(c.id))} rows=${shown} rowKey=${(t) => t.key} caption="Tickets" virtual sort=${sort} onSort=${(x) => setParams({ sort: x.id + ':' + x.dir })}
+      ? html`<p class=${filtered ? "tk-result" : "sr"} aria-live="polite">${shown.length} of ${plural(all.length, "ticket")} shown</p>
+        <${DataTable} columns=${expanded ? cols : cols.filter(c => !EXTRA_COLUMNS.includes(c.id))} rows=${shown} rowKey=${(t) => t.key} caption="Tickets" virtual sort=${sort} onSort=${(x) => setParams({ sort: x.id + ':' + x.dir })}
           empty=${html`<div class="tk-none"><${Empty} title="No ticket matches these filters">Clear them to see every ticket in your scope, or search everything with Ctrl K.</${Empty}>
             ${filtered ? html`<p><button type="button" class="btn" onClick=${() => setParams(CLEAR)}>Clear filters</button></p>` : null}</div>`} />`
       : html`<${Empty} title="No tickets recorded yet" icon="tickets">Work on a branch or mention a ticket key in Claude Code, and the ticket appears here.</${Empty}>`)}</${Load}>
