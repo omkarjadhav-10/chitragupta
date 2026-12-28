@@ -41,6 +41,13 @@ The Tickets list and workspace share a route-loaded stylesheet (`tickets.css`) a
 
 Session recall includes a bounded summary of visible endpoint traces. Focused ticket tabs use summary counts while their detail is pending. Offline exports request the detail sections up front, and share previews request the selected sections before redaction. Gemini completion reviews read descriptions directly from the corresponding criterion’s pinned observations.
 
+### Backend module boundaries
+
+`agent.py` owns the tick and checkpoints. `sessionevents.py` reads and attributes raw events.
+`jirapost.py` manages drafts, review and posting. `worklogresponses.py` validates read coverage, duplicates and receipts.
+`mcpjobs.py` runs jobs using the server names and tool allowlists in `mcpconfig.py`.
+The original modules still expose the helper functions used by existing readers.
+
 ## Development Priorities
 
 - Preserve privacy, capture boundaries, and local ownership of data.
