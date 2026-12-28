@@ -4,15 +4,15 @@ description: Add the Jira worklog draft you reviewed with /cg:worklog to Jira - 
 disable-model-invocation: true
 argument-hint: "<YYYY-MM-DD> <hash> | --from YYYY-MM-DD --to YYYY-MM-DD <hash>"
 allowed-tools:
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog post *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli worklog post *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog post *)
 hooks:
   PreToolUse:
     - matcher: "*"
       hooks:
         - type: command
-          command: py
-          args: ["-3", "${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "safety", "session"]
+          shell: bash
+          command: '"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" safety session'
           timeout: 10
 ---
 
@@ -27,9 +27,9 @@ do not run anything: say the command needs the day and hash that `/cg:worklog` p
 Otherwise run exactly one command, with the arguments copied unchanged and in the same order, with a 600000 ms
 timeout (each entry is its own Jira call):
 
-`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog post <the arguments>`
+`"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli worklog post <the arguments>`
 
-for example `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog post 2026-12-01 3fa9c1d2e4b5`.
+for example `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli worklog post 2026-12-01 3fa9c1d2e4b5`.
 
 Report what it printed, one line per entry (a follow-up entry is named like `ABC-1001#2`: more time on that ticket,
 posted as its own worklog): posted (with the Jira worklog id), skipped because it was posted before or is already in

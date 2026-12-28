@@ -4,15 +4,15 @@ description: Navigate the cached database-flow evidence — a table's passport, 
 disable-model-invocation: true
 argument-hint: "table|flow|impact|compare|investigation|plan <target> [options]"
 allowed-tools:
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli db *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli db *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli db *)
 hooks:
   PreToolUse:
     - matcher: "*"
       hooks:
         - type: command
-          command: py
-          args: ["-3", "${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "safety", "session"]
+          shell: bash
+          command: '"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" safety session'
           timeout: 10
 ---
 
@@ -20,7 +20,7 @@ hooks:
 
 The user typed: `$ARGUMENTS`
 
-Run exactly one of these with `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli db …` (quote a target that has spaces) and
+Run exactly one of these with `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli db …` (quote a target that has spaces) and
 answer from its output. Run it as written: no `2>&1`, `| head` or other pipe, redirect or second command (the `/cg:`
 guard refuses them, and the output is already paged). Every one of them reads cached evidence: no database query, no model call.
 

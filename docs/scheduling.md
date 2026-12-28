@@ -96,7 +96,12 @@ Only its own job, enforced by the command and path guards ([safety.md](safety.md
 
 The data home is `~/Chitragupta` and the runtime `~/.chitragupta`, as on Windows. The background job uses the Python 3 that ran setup.
 
-## Limits
+## Check the plugin hooks
 
-- **Hooks still start with `py -3`.** The plugin's hooks and `/cg:` commands use the Windows Python launcher. The `bin/cg-hook` launcher (python3, then python; `py -3` on Windows) is in the plugin, but switching `hooks.json` and the skills to it waits for a check in a live Claude Code session on each OS, because the `/cg:` safety guard runs as a hook: one that doesn't start there would leave the guard off without a sign (it fails open when its launcher can't start). Until then the scheduler backends are ready on macOS and Linux, but the hooks there won't start.
-- macOS and Linux are covered by tests with a fake `launchctl` / `systemctl` / `crontab`; they have not been run on a real Mac or Linux machine yet.
+Claude Code starts the quoted `bin/cg-hook` in the plugin directory for capture and the `/cg:` session guard. It uses `python3` then `python` on macOS and Linux. On Windows the shell is Git Bash and the launcher prefers `py -3` (`pyw -3` for background capture). PowerShell tool commands can still call the Windows launcher directly.
+
+1. From a development checkout, run `python3 -m unittest tests.test_hook_launcher tests.test_cli.SkillFilesTest` (use `py -3` on Windows). This checks the registered commands and exercises capture, redaction and guard decisions with synthetic input.
+2. After setup, start a fresh Claude Code session. Run `/cg:doctor` and check the hook and safety status. Run `/cg:today` and check that a normal session on a ticket branch is recorded after the next tick.
+3. If events are missing, check the Python version and PATH in the shell used by Claude Code, and the executable bit on `bin/cg-hook`. Capture fails open so that a missing interpreter does not interrupt normal work. The session guard cannot enforce a decision if it never starts.
+
+The launcher tests run shell commands directly. They do not exercise Claude Code itself or install a real launchd, systemd or cron job.

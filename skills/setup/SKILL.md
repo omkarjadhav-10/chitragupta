@@ -4,10 +4,10 @@ description: Set up or repair Chitragupta - pick the data home, confirm ticket p
 disable-model-invocation: true
 argument-hint: "[--home <folder>]"
 allowed-tools:
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup check *)
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup ready *)
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup mcp-status *)
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" doctor *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" setup check *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" setup ready *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" setup mcp-status *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" doctor *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup check *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup ready *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup mcp-status *)
@@ -17,8 +17,8 @@ hooks:
     - matcher: "*"
       hooks:
         - type: command
-          command: py
-          args: ["-3", "${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "safety", "session"]
+          shell: bash
+          command: '"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" safety session'
           timeout: 10
 ---
 
@@ -26,13 +26,13 @@ hooks:
 
 Setup is idempotent: re-running it repairs or upgrades an install and never changes recorded data. Keep it to a few short exchanges. Write every command with the literal path below; shell variables don't survive between commands.
 
-Launcher: `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py"`
+Launcher: `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook"`
 
 ## 1. What is already known
 
-!`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup check --json`
+!`"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" setup check --json`
 
-Summarise in a short list: requirements (Python 3.10+, git, the OS and its scheduler backend, Claude Code version, `py -3`) with anything failing first; the current data home if one is set; detected ticket prefixes, repos and Bruno collections; Slack / Jira / database / Git-host MCP status; what is already installed. If `last_setup.state` is `stopped`, `running` or `failed`, say first that the last setup did not finish and that this one completes it; nothing they chose earlier is lost. If a requirement fails, say how to fix it and stop.
+Summarise in a short list: requirements (Python 3.10+, git, the OS and its scheduler backend, Claude Code version, Python launcher) with anything failing first; the current data home if one is set; detected ticket prefixes, repos and Bruno collections; Slack / Jira / database / Git-host MCP status; what is already installed. If `last_setup.state` is `stopped`, `running` or `failed`, say first that the last setup did not finish and that this one completes it; nothing they chose earlier is lost. If a requirement fails, say how to fix it and stop.
 
 ## 2. Ask only what can't be detected
 
@@ -48,13 +48,13 @@ In ONE message, ask them to confirm or change:
 
 Run, with their answers (lists comma-separated):
 
-`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup apply --home "<folder>" --prefixes <A,B> --repos "<path>,<path>" --bruno "<path>"` plus `--github-remote <url>` if given, `--no-task` if they declined the task, `--task` if they declined it earlier and want it now, and `--pr-policy <value>` only if they chose a pull request rule. Tell them what the `pr-policy` step of the result says; `setup pr-policy <value>` changes it later.
+`"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" setup apply --home "<folder>" --prefixes <A,B> --repos "<path>,<path>" --bruno "<path>"` plus `--github-remote <url>` if given, `--no-task` if they declined the task, `--task` if they declined it earlier and want it now, and `--pr-policy <value>` only if they chose a pull request rule. Tell them what the `pr-policy` step of the result says; `setup pr-policy <value>` changes it later.
 
 Report what it did in a few lines. If it fails, show the error and stop.
 
 ## 4. MCP servers (each optional)
 
-`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup mcp-status --json`
+`"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" setup mcp-status --json`
 
 - **Slack** (the 20:00 Jira-worklog DM). If missing, offer `setup add-slack`: it prepares a folder for background jobs only and prints the one `claude mcp add --scope local …` command plus a one-time browser sign-in. Chitragupta never writes Claude Code's settings itself, so the user runs that command (in a terminal in the printed folder) — walk them through it; don't run it for them. When signed in, run `setup slack-user` to store their Slack user ID, then offer `setup slack-test` (one short DM to themselves) to confirm it works. Without Slack the evening worklog is still composed and saved in the daily note, just not sent.
 - **Jira** (a server that runs the `mcp-atlassian` package, whatever its name): used for ticket titles, the requirements on ticket cards and to subtract time already logged in Jira. The `jira` row names the existing Claude Code server in use and why (`resolution.how`: `auto` when it is the only such server, which needs nothing from them; `explicit` when they chose it). Never ask them to rename, edit or add an MCP server for Chitragupta. Only when the row's status is `ambiguous`, show its `choices` (with each candidate's scope and Jira host from `resolution.candidates`), ask which one, then run that `setup use-jira <server>` command; never pick one for them. When it is `scope`, the server exists only in one project: say so and offer the `setup use-jira <server> --project "<folder>"` command from the detail. If it reports the official Atlassian remote server (`unsupported`), say it is present but not supported by v0.1.0 jobs. Without Jira, titles come from branch names. With Jira connected, mention that `/cg:worklog-post` can add the worklog drafts they review to Jira (Chitragupta's one Jira write; only when they type the command with the draft's hash) and that it is off; only if they ask for it, run `setup jira-worklog-post on` (`off` turns it off again).
@@ -63,21 +63,21 @@ Report what it did in a few lines. If it fails, show the error and stop.
 
 Run each of these only after they agree.
 
-If they decline Slack or Jira for good, ask whether to stop the weekly "connect Slack/Jira" reminder; if yes, run `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" setup reminders off` (`on` turns it back on).
+If they decline Slack or Jira for good, ask whether to stop the weekly "connect Slack/Jira" reminder; if yes, run `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" setup reminders off` (`on` turns it back on).
 
 ## 5. Your developer profile (optional)
 
 This decides which commits, PRs and tickets count as theirs everywhere (see the plugin's `docs/progress.md`). Nothing is confirmed without them.
 
-`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli profile discover --hosts`
+`"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli profile discover --hosts`
 
-It lists suggestions with where each came from: a repo's `git config user.email`, and the account `gh` / `glab` / `az` is signed in as (one read each). Show them as a short list with the source, and say plainly that a repo's email or a CLI's account may not be theirs. Ask which ones are theirs. Never pick for them, and never offer bot identities. For each one they name, run `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli profile confirm <id>`. If they use Jira and have set a primary work email, offer `cli profile discover --jira` (one read-only Jira lookup) and confirm the same way. Then show `cli profile check`. A provider left unconfirmed stays visibly "unconfigured": that is fine.
+It lists suggestions with where each came from: a repo's `git config user.email`, and the account `gh` / `glab` / `az` is signed in as (one read each). Show them as a short list with the source, and say plainly that a repo's email or a CLI's account may not be theirs. Ask which ones are theirs. Never pick for them, and never offer bot identities. For each one they name, run `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli profile confirm <id>`. If they use Jira and have set a primary work email, offer `cli profile discover --jira` (one read-only Jira lookup) and confirm the same way. Then show `cli profile check`. A provider left unconfirmed stays visibly "unconfigured": that is fine.
 
 Name, focus, time zone, scope and preferences are set on the dashboard's Profile page (`/cg:dashboard`, then `g i`).
 
 ## 6. Check
 
-`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" doctor`
+`"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" doctor`
 
 Show the failing rows with their fix, or "all checks passed". Doctor ends with "What you can do now": pass on its `Next` step and, if there is one, the saved task. Parts listed as optional are not faults; never call them broken. Finish with: start a new Claude Code session so the `chitragupta` recall skill and the CLAUDE.md block load; try `/cg:today`.
 

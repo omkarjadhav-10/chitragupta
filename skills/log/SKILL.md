@@ -4,15 +4,15 @@ description: Change the evening Jira worklog - log extra time or a meeting, remo
 disable-model-invocation: true
 argument-hint: "<what to log, e.g. 1h on ABC-1234 at 18:30: sync with the team>"
 allowed-tools:
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli log *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli log *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli log *)
 hooks:
   PreToolUse:
     - matcher: "*"
       hooks:
         - type: command
-          command: py
-          args: ["-3", "${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "safety", "session"]
+          shell: bash
+          command: '"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" safety session'
           timeout: 10
 ---
 
@@ -20,7 +20,7 @@ hooks:
 
 Request: `$ARGUMENTS`
 
-Today's work day: !`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli log --today`
+Today's work day: !`"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli log --today`
 
 Turn the request into ONE directive line. Resolve relative dates ("Monday", "yesterday", "on Friday") against the work day above:
 
@@ -66,10 +66,10 @@ the automatic timesheet into extra `time:` lines. Existing local time and Jira e
 proposing additions. A reviewed plan still needs a clear request for the local corrections to apply here.
 
 Then run exactly one command with the directive as the arguments, for example:
-`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli log leave: 2026-10-20`
+`"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli log leave: 2026-10-20`
 
 Put a `time:` line's text in double quotes, for example
-`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli log time: 2026-10-16 18:30 1h ABC-1234 "Reviewed the PR & merged it"`.
+`"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli log time: 2026-10-16 18:30 1h ABC-1234 "Reviewed the PR & merged it"`.
 Inside the quotes `&`, `( )`, `<`, `>`, `|` and `;` are fine; outside them the guard refuses the command. Use single
 quotes instead when the text has a `$`, and leave out backticks and double-quote characters.
 

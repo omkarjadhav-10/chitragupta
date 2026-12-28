@@ -2,9 +2,9 @@
 
 ## Requirements
 
-- Windows: the hooks start Python with the `py -3` launcher. The background job can also be scheduled on macOS and Linux ([scheduling.md](scheduling.md)), but capture there still needs hooks that don't use `py`
+- Windows with Git Bash, macOS or Linux. See [hook and scheduler checks](scheduling.md#check-the-plugin-hooks) before relying on automatic capture.
 - Claude Code: 2.1.292+ for the one-command install, 2.1.275+ for the in-session form
-- Python 3.10+ with the `py` launcher on `PATH`. The plugin's hooks run `py -3`; plain `python` may be the Microsoft Store stub.
+- Python 3.10+ on `PATH`. The launcher looks for `python3` and then `python` on macOS and Linux. On Windows install the `py` launcher and check `py -3 --version`.
 - Git
 
 ## The one command
@@ -34,7 +34,7 @@ No events are recorded and nothing is written. Run **`/cg:setup`**.
 
 ### What `/cg:setup` checks and detects
 
-- **Requirements.** It checks Python 3.10+, git, Windows, the `claude` executable (and its version) and `py -3`. If any of these fail, it tells you how to fix it and stops.
+- **Requirements.** Setup checks Python 3.10+, Git, the scheduler, Claude Code and the platform’s Python command. It reports any missing prerequisites.
 - **Data home.** It shows the current one if set, otherwise suggests `%USERPROFILE%\Chitragupta`. Data already in the folder you pick is kept.
 - **Ticket prefixes, repos and Bruno collections.** It finds these in the folders your recent Claude Code sessions ran in: the repos, their branch names (`feature/ABC-1001-…` gives prefix `ABC`) and any `bruno.json` collections. You confirm the list or change it.
 - **MCP servers.** It shows Slack, Jira and a database MCP as connected, signed out, unreachable, missing or unsupported. An unreachable or signed-out server keeps the check's short error text and time (`error`, `error_at` in `.worklog\cache\mcp-status.json`; caches from older versions say `offline`, read as unreachable), and doctor adds what the last background job saw.
@@ -52,7 +52,7 @@ No events are recorded and nothing is written. Run **`/cg:setup`**.
 - **Home pointer.** `%USERPROFILE%\.chitragupta\home` records which data home you chose.
 - **Data home layout and config.** It creates the layout and `<home>\.worklog\config.json`. An existing config is merged, never replaced: keys are kept, lists only grow, and a backup is written to `.worklog\backups\`.
 - **Stable runtime.** It copies the engine to `%USERPROFILE%\.chitragupta\runtime\<version>\`, with the launcher at `runtime\run.py`. The scheduled task and git hooks call this copy, so plugin updates never break them.
-- **The `Chitragupta` scheduled task.** If Task Scheduler refuses it, setup falls back to a Startup-folder launcher.
+- **Background job.** Windows uses Task Scheduler with a Startup fallback. See [scheduling](scheduling.md) for launchd on macOS and systemd or cron on Linux.
 - **The `chitragupta` recall skill.** It goes in `~/.claude/skills/chitragupta/`.
 - **The CLAUDE.md block.** It is added to `~/.claude/CLAUDE.md` between `<!-- chitragupta:start -->` and `<!-- chitragupta:end -->`. The file is backed up first.
 - **A doctor run** at the end. It includes **Safety: enforced**: every process, file write and tool call goes through the safety layer ([safety.md](safety.md)). It needs Claude Code 2.1.295 or newer for the internal calls' fail-closed guard hook.

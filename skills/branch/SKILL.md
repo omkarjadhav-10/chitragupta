@@ -4,15 +4,15 @@ description: Fix branch tracking by hand - link or unlink a branch and a ticket,
 disable-model-invocation: true
 argument-hint: "link|unlink <repo> <branch> <KEY> · abandon|restore <repo> <branch> · strategy <repo|KEY> <name> · release-map <repo> <release> <branch> · release-pick|release-branch|release-repos|uat|uat-deployed|uat-accepted <KEY> …"
 allowed-tools:
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli branch *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli branch *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli branch *)
 hooks:
   PreToolUse:
     - matcher: "*"
       hooks:
         - type: command
-          command: py
-          args: ["-3", "${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "safety", "session"]
+          shell: bash
+          command: '"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" safety session'
           timeout: 10
 ---
 
@@ -24,7 +24,7 @@ Turn the request into exactly one of these and run it:
 
 | They want | Command |
 |---|---|
-| this branch belongs to ABC-1234 | `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli branch link <repo> <branch> ABC-1234` |
+| this branch belongs to ABC-1234 | `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli branch link <repo> <branch> ABC-1234` |
 | this branch is not ABC-1234's | `… cli branch unlink <repo> <branch> ABC-1234` |
 | I abandoned this branch (wrong parent, started again) | `… cli branch abandon <repo> <branch>` |
 | undo that | `… cli branch restore <repo> <branch>` |
