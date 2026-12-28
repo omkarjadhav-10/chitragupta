@@ -103,6 +103,27 @@ iterating, `CG_UI_DB_QUICK=light:1440` runs one theme and width, `CG_UI_DB_WALKS
 
 The page is plain ES modules with no build step: `chitragupta/dashboard/app/` (`main.js`, `lib/`, `pages/`, `app.css`) and the vendored Preact in `third_party/preact/`. Components use a small tagged-template helper (`lib/html.js`) instead of JSX.
 
+### Ticket response benchmark
+
+Run `python scripts/benchmark_dashboard.py` from the repository root. It creates disposable homes with 1,000 and 10,000 synthetic tickets and a confirmed profile. It measures requests over loopback through receipt of the complete uncompressed JSON body. Each request is checked for HTTP 200 and the expected ticket count outside the timed interval. The full list is the unpaged endpoint in the same build.
+
+The first sample for each request includes opening a connection. Requests run in the order below on one server per data size, so later requests can reuse earlier reads. The median and 95th percentile use 20 more requests on that connection. Adjust with `--runs N`. These timings exclude rendering and vary with filesystem and CPU load.
+
+| Tickets | Request | First (ms) | Median (ms) | p95 (ms) | Bytes |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1,000 | Quick find | 35.49 | 3.61 | 4.79 | 228 |
+| 1,000 | Key search | 5.20 | 4.07 | 4.60 | 56 |
+| 1,000 | First page | 62.03 | 13.29 | 16.39 | 59,144 |
+| 1,000 | Filtered | 12.49 | 12.47 | 14.65 | 58,685 |
+| 1,000 | Full list | 58.65 | 25.38 | 40.00 | 935,871 |
+| 10,000 | Quick find | 249.29 | 37.15 | 42.14 | 233 |
+| 10,000 | Key search | 50.70 | 44.62 | 64.08 | 56 |
+| 10,000 | First page | 500.63 | 113.59 | 235.66 | 59,271 |
+| 10,000 | Filtered | 218.58 | 105.04 | 189.71 | 58,799 |
+| 10,000 | Full list | 1444.54 | 1100.56 | 1355.45 | 9,370,274 |
+
+Example run on Linux with Python 3.12.16. Quick find returns five recent keys and titles. Key search looks up `ABC-1999`. The first page contains 50 rows. The filtered request selects page two for completed tickets in `shop-api`, sorted by time. Page sizes bound response bodies, but each request still checks file metadata across the home and a table request filters and sorts in memory.
+
 ### End-to-end (opt-in, real model calls)
 
 These scripts make real `claude -p` calls. That costs money and needs a signed-in Claude Code. They do nothing unless `CHITRAGUPTA_E2E=1`. Each runs in a throwaway home with synthetic data and never reaches Slack or Jira. `CHITRAGUPTA_E2E_CLAUDE` picks the `claude` executable.
