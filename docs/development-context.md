@@ -233,10 +233,12 @@ its pick without the model only the same way (`replay.curate`; `state.curate_ok_
 at a first `/cg:` prompt more than `CONTINUE_S` after it. `common.not_prefix(p, branch=True)` accepts `PROJECT_LIKE`. `timesheet.parse_directive` reports impossible dates, clock times and
 durations (`MAX_MINUTES`) as `{"kind": "invalid", "reason"}`. The CLI and the inbox scan use `sources._time_change`
 and the calendar's `untime_matches` predicate so a matching removal lets the same time entry be added again.
-`day_minutes` supplies the target for the message, half day, leave entry and dashboard.
-Legacy `compose` takes time already in Jira off `time:`
-entries too (`_less_already`: the ticket's tracked minutes first) and evens the day out on its largest entry only
-when that entry stays at least one step (else the closing note says the entries miss the target). `interval_blocks`
+`timesheet.compose` uses measured entries in every attribution mode. `daily_target` is the calendar reference.
+Only `timesheet.estimate` uses the legacy target-based layout. The inbox counts ticketless time after manual
+windows, with retained day totals as a fallback. `jiraworklog.padded_sheet` keeps old padded messages out of new drafts.
+`searchidx.search` pages visible identifiers before loading result bodies, with full counts and a zero-based offset.
+The command palette invalidates both requests on input and close, including repeated queries.
+`interval_blocks`
 gives each block its `shares` of the union (held and pending rows included), and `_window_cuts` cuts a block by
 exactly its share of a `time:` window. `JiraWorklog.changed` marks a changed day for a
 correction or a first message; `tick` guards each day (`_compose_failed`), retries a stuck `composed` day after

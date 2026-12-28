@@ -11,11 +11,11 @@ export const SAVED_WORD = { sent: 'Sent to Slack', nudged: 'Reminder sent', fail
 
 // One reading of a day's worklog (/api/today or /api/day/<D>) for every place that shows or copies it: the Worklog's
 // Day view, its c shortcut, Today's Worklog line and c, and the palette's "Copy tonight's Jira message". The saved
-// message wins when it has entries, else the preview; `text` is what Copy Jira entries copies (empty when there is no
+// message wins unless it was padded to a target. Otherwise use the preview. `text` is what Copy Jira entries copies (empty when there is no
 // entry to copy); `saved` is the actual saved delivery state even when its message had no entries (a reminder).
 export function worklogOf(d) {
   const saved = (d && d.worklog_saved) || null, pv = (d && d.worklog_preview) || {};
-  const useSaved = !!(saved && saved.entries && saved.entries.length);
+  const useSaved = !!(saved && !saved.estimated && saved.entries && saved.entries.length);
   const entries = useSaved ? saved.entries : (pv.entries || []);
   const text = entries.length ? (useSaved ? saved.text : pv.text) || '' : '';
   return { useSaved, saved, pv, entries, text, total: entries.reduce((a, e) => a + (e.minutes || 0), 0) };
@@ -139,7 +139,8 @@ function WorklogLine() {
       ${bar(d.total_minutes)}
       <div class="duration-label"><strong>${fmtMin(total)}</strong> ${useSaved ? 'in saved entries' : 'in the Jira draft'}</div>
       ${bar(total)}
-      <p class="muted small">${state}</p>`
+      <p class="muted small">${state}</p>
+      ${d.unassigned_minutes > 0 ? html`<a class="small" href="#/worklog">Review ${fmtMin(d.unassigned_minutes)} of unassigned work</a>` : null}`
       : html`<p class="muted">${res.error
         ? html`Worklog unavailable. <button type="button" class="btn" onClick=${res.reload}>Retry</button>` : 'Reading today’s worklog…'}</p>`}</div>
     ${text ? html`<${CopyButton} text=${text} what="Jira entries" label="Copy Jira entries" kbd="c" />` : null}

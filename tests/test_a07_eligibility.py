@@ -601,7 +601,7 @@ class ManualAndOff(Strict):
         self.assertEqual(self.draft_minutes(d), {C: 30})
         self.assertEqual([(h["state"], h["ticket"], h["code"]) for h in d["held"]], [("held", A, "estimate")])
         self.assertIn("not offered for Jira", d["estimate_note"])
-        self.assertIn("an estimate, not measured time", jirapost.table([d], self.cfg()))
+        self.assertIn("ticket assignment is an estimate", jirapost.table([d], self.cfg()))
         fj = self.fake_jira()
         self.post(d["hash"])
         self.assertEqual({p["issue_key"] for p in fj.posts}, {C})
@@ -614,15 +614,15 @@ class ManualAndOff(Strict):
             {"ticket": B, "minutes": 60, "start_hhmm": "17:30", "desc": "Leave", "manual": True}]})
         self.assertEqual(self.draft_minutes(self.draft()), {B: 60})
 
-    def test_completed_only_keeps_the_estimate_as_it_was(self):
+    def test_completed_only_keeps_the_measured_duration(self):
         self.off()
-        for value, want in ((COMPAT, {A: 480}), (None, {A: 480}), ("sometimes", {})):  # None: not upgraded yet
+        for value, want in ((COMPAT, {A: 60}), (None, {A: 60}), ("sometimes", {})):  # None: not upgraded yet
             self.policy(value)
             self.assertEqual(self.draft_minutes(self.draft()), want, value)
 
-    def test_without_the_jira_connection_the_estimate_is_still_shown(self):
+    def test_without_the_jira_connection_only_recorded_time_is_shown(self):
         self.set_cfg(lambda c: c["mcp"]["jira"].update(enabled=False))
-        self.assertEqual(self.draft_minutes(self.draft()), {A: 480})
+        self.assertEqual(self.draft_minutes(self.draft()), {A: 60})
 
     def test_the_write_switch_is_off_by_default(self):
         from chitragupta import jirapost

@@ -285,10 +285,12 @@ const cases = {
       check(await page.locator('.results a').count() === 8, 'the first search page is limited to eight matches');
       await page.locator('.results-more button').first().click();
       await page.locator('.results a').nth(8).waitFor();
-      await page.waitForFunction(() => document.activeElement === document.querySelectorAll('.results a')[8]);
-      check(true, 'show more focuses the first additional match');
+      await page.waitForFunction(() => document.activeElement?.dataset.hit === '8');
+      check(requests.some(path => path.startsWith('/api/search?') && path.includes('offset=8')),
+        'show more fetches the next page and focuses the first additional match, even inside a group');
       await page.getByRole('button', { name: 'Show fewer', exact: true }).click();
-      check(await page.locator('.results a').count() === 8 && await page.locator('#search-q:focus').count() === 1,
+      await page.waitForFunction(() => document.querySelectorAll('.results a').length === 8);
+      check(await page.locator('#search-q:focus').count() === 1,
         'show fewer returns to the search field');
 
       await page.goto(base + '#/settings?group=connections');
@@ -997,7 +999,7 @@ const cases = {
       await page.reload();
       await page.locator('.worklog-ledger').waitFor();
       check((await page.locator('.wl-qual').innerText()).includes('recorded activity is gone'), 'a day whose timeline is gone says the entries cannot be checked against it');
-      variant = { ...today, total_minutes: 0, tickets: [], other: [], lanes: [], worklog_saved: null, day_kind: 'workday', target_minutes: 480, worklog_preview: { kind: 'nudge', entries: [], text: 'Nothing was tracked.' } };
+      variant = { ...today, total_minutes: 0, tickets: [], other: [], unassigned_minutes: 0, unassigned: [], lanes: [], worklog_saved: null, day_kind: 'workday', target_minutes: 480, worklog_preview: { kind: 'nudge', entries: [], text: 'Nothing was tracked.' } };
       await page.reload();
       await page.locator('.worklog-ledger').waitFor();
       check(await page.locator('.wl-row').count() === 0 && await page.getByRole('button', { name: /^Copy Jira entries/ }).count() === 0
@@ -1012,6 +1014,25 @@ const cases = {
       await page.locator('.day-total').waitFor();
       check((await page.locator('.day-total').innerText()).includes('On leave. No daily target.') && !(await page.locator('.day-total').innerText()).includes('of 8h'),
         'a leave day has no invented target');
+      const other = [{ group: 'shop · main', minutes: 90 }];
+      variant = { ...variant, day_kind: 'workday', total_minutes: 90, target_minutes: 480, other,
+        unassigned: other, unassigned_minutes: 90, worklog_preview: { kind: 'message', entries: [], unassigned: 90 } };
+      await page.reload();
+      const inbox = page.getByRole('region', { name: 'Unassigned work inbox' });
+      await inbox.waitFor();
+      check((await inbox.innerText()).includes('1h 30m') && (await inbox.innerText()).includes('shop · main')
+        && !/Nothing (was )?tracked/.test(await page.locator('.worklog-ledger').innerText())
+        && !await page.getByRole('button', { name: /^Copy Jira entries/ }).count(), 'ticketless work has a visible inbox and no Jira entries');
+      await inbox.locator('summary').click();
+      await inbox.getByLabel('Ticket').fill('abc-1001');
+      await inbox.getByLabel('Start').fill('10:00');
+      await inbox.getByLabel('Minutes').fill('90');
+      await inbox.getByLabel('Description').fill('Reviewed the release.');
+      await inbox.getByText('/cg:log time: ' + today.day + ' 10:00 90m ABC-1001 Reviewed the release.', { exact: true }).waitFor();
+      check((await copied()).length === before, 'preparing the log command is local and does not even copy automatically');
+      await inbox.getByRole('button', { name: 'Review activity' }).click();
+      await page.locator('.dayline-section').waitFor();
+      check((await page.locator('.dayline-section').innerText()).includes('1h 30m'), 'the inbox opens the retained activity totals');
       await page.unroute('**/api/today');
 
       // the switcher: the same place in every view and on every date
@@ -1279,6 +1300,46 @@ const cases = {
       await page.locator('.tk-activity a[href*="timeline"]').click();
       await page.locator('#f-timeline[open]').waitFor({ timeout: 4000 });
       check(page.url().includes('tab=evidence'), 'Recent work opens the complete timeline');
+    } finally { await page.close(); }
+  },
+  async paletteSequence(browser, base, check) {
+    const page = await browser.newPage();
+    try {
+      // Make A → B → A deterministic. Both lookups for the first A finish last, one with an error.
+      await page.addInitScript(() => {
+        const original = window.fetch;
+        const queue = window.replies = [];
+        window.fetch = (url, options) => {
+          const u = new URL(url, location.href);
+          const search = u.pathname === '/api/search';
+          if (u.searchParams.get('q') !== 'zztest' || (!search && u.searchParams.get('view') !== 'palette')) {
+            return original(url, options);
+          }
+          return new Promise((resolve, reject) => queue.push({ search, answer: (title, fail) => {
+            if (fail) return reject(new Error('late request failed'));
+            const data = search ? { groups: [{ label: 'Queries', results: [{ type: 'query', ref: 'q1', title }] }] }
+              : { tickets: [{ key: 'ABC-1001', title }] };
+            resolve(new Response(JSON.stringify(data)));
+          } }));
+        };
+      });
+      await page.goto(base + '#/today');
+      await page.getByRole('button', { name: 'Go to a page, ticket, or command' }).click();
+      const input = page.locator('.palette input');
+      await input.fill('zztest');
+      await page.waitForFunction(() => window.replies.length === 2);
+      await input.fill('different term');
+      await page.locator('.palette .pal-foot').getByText(/^Search:/).waitFor();
+      await input.fill('zztest');
+      await page.waitForFunction(() => window.replies.length === 4);
+      await page.evaluate(() => window.replies.slice(2).forEach(r => r.answer(r.search ? 'New query' : 'New ticket')));
+      await page.getByText('New query', { exact: true }).waitFor();
+      await page.getByText('New ticket', { exact: true }).waitFor();
+      await page.evaluate(() => window.replies.slice(0, 2).forEach(r => r.answer('Old query', !r.search)));
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const text = await page.locator('.pal-list').innerText();
+      check(/New ticket/.test(text) && /New query/.test(text) && !/Old query/.test(text),
+        'an old success or failure cannot replace either list, even when the text repeats');
     } finally { await page.close(); }
   },
   async quickFind(browser, base, check) {

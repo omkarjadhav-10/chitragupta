@@ -58,7 +58,7 @@ TOOLS = [
      "description": "Search the worklog: tickets, findings, queries, artifacts, APIs, tables, days; with file paths.",
      "inputSchema": {"type": "object", "properties": {
          "q": _s(), "type": _s(enum=SEARCH_TYPES), "ticket": _s(), "repo": _s(), "from": _s(_DATE), "to": _s(_DATE),
-         "limit": _s(kind="integer"), "page": _PAGE}, "required": ["q"]}},
+         "limit": _s(kind="integer"), "offset": _s(kind="integer"), "page": _PAGE}, "required": ["q"]}},
     {"name": "get_ticket",
      "description": "One ticket: brief, summary, counts; `section`: one part in full.",
      "inputSchema": {"type": "object", "properties": {
@@ -217,37 +217,10 @@ def paginate(text, page=1, size=MAX_CHARS):
 
 # --------------------------------------------------------------------------- search
 
-def _search_backend():
-    """The persistent index (chitragupta.searchidx) when installed, else the dashboard's in-memory search."""
-    try:
-        from . import searchidx
-        return searchidx, True
-    except ImportError:
-        from .dashboard import search as dsearch
-        return dsearch, False
-
-
-def run_search(q, types=None, ticket=None, repo=None, frm=None, to=None, limit=LIST_LIMIT):
-    """searchidx.search's contract on either backend (the fallback filters ticket and dates itself; it has no repo)."""
-    mod, full = _search_backend()
-    if full:
-        return mod.search(q, types=types, ticket=ticket, repo=repo, frm=frm, to=to, limit=limit)
-    filtered = bool(ticket or frm or to)
-    res = mod.search(q, types=types, limit=200 if filtered else limit)
-    if filtered:
-        kept = 0
-        groups = []
-        for g in res.get("groups") or []:
-            rs = [r for r in g["results"] if (not ticket or (r.get("ticket") or "").upper() == ticket.upper())
-                  and (not frm or (r.get("date") or "") >= frm) and (not to or (r.get("date") or "9999") <= to)]
-            rs = rs[:max(0, limit - kept)]
-            kept += len(rs)
-            if rs:
-                groups.append(dict(g, results=rs, count=len(rs)))
-        res = dict(res, groups=groups, total=kept)
-    if repo:
-        res = dict(res, note="repo filter needs the search index (not built here); results are not filtered by repo")
-    return res
+def run_search(q, types=None, ticket=None, repo=None, frm=None, to=None, limit=LIST_LIMIT, offset=0):
+    """The dashboard and CLI use this same index, including its in-memory fallback."""
+    from . import searchidx
+    return searchidx.search(q, types=types, ticket=ticket, repo=repo, frm=frm, to=to, limit=limit, offset=offset)
 
 
 def _result_path(r):
@@ -281,7 +254,10 @@ def tool_search(args, cfg):
     frm = parse_date(_arg(args, "from"), cfg, "from") if _arg(args, "from") else None
     to = parse_date(_arg(args, "to"), cfg, "to") if _arg(args, "to") else None
     limit = max(1, min(100, _arg(args, "limit", kind=int) or LIST_LIMIT))
-    res = run_search(q, [t] if t else None, ticket.upper() if ticket else None, _arg(args, "repo"), frm, to, limit)
+    offset = _arg(args, "offset", kind=int) or 0
+    if offset < 0:
+        raise ToolError("`offset` must be non-negative")
+    res = run_search(q, [t] if t else None, ticket.upper() if ticket else None, _arg(args, "repo"), frm, to, limit, offset)
     total = res.get("total") or 0
     L = ['# Search "%s" — %d match%s' % (_one(q, 80), total, "" if total == 1 else "es")]
     if res.get("note"):
@@ -295,6 +271,10 @@ def tool_search(args, cfg):
             p = _result_path(r)
             if p:
                 L.append("  %s" % p)
+    if res.get("has_more"):
+        L.append("\nMore matches with offset=%d." % res["next_offset"])
+    elif total and not res.get("groups"):
+        L.append("\nNo more results at this offset.")
     if not total:
         L.append("\nNo matches. Try fewer or shorter words, or list_tickets(q=…).")
     return "\n".join(L)
@@ -573,20 +553,26 @@ def tool_get_day(args, cfg):
     measured = worklogattr.measured(cfg)  # Jira-aware attribution (on or blocked): the entries come from the rules now
     if saved:
         L += ["", "## Jira worklog — %s%s" % (saved.get("status") or "saved", " at " + saved["sent_at"] if saved.get("sent_at") else "")]
-        if measured:
+        if saved.get("estimated"):
+            L.append("(historical estimate padded to a target. Use the current draft below for ticket durations.)")
+        elif measured:
             L.append("(the message as sent; the Jira entries are the attributed ones below)")
         for e in saved.get("entries") or []:
             L.append("- %s %s %s · %s" % (e["start"], e["ticket"], e["duration"], _one(e["description"], 160)))
         if saved.get("text"):
             L += ["", saved["text"].strip()]
-    if measured or not saved:
+    if measured or not saved or saved.get("estimated"):
         pv = api.worklog_preview(day, cfg)
         if measured:
             L += ["", "## Jira worklog — attributed now (what /cg:worklog drafts; take tickets and minutes from here)"]
+        elif saved:
+            L += ["", "## Jira worklog — current draft from recorded time"]
         else:
             L += ["", "## Jira worklog — not sent (preview: %s)" % (pv.get("kind") or "?")]
         for e in pv.get("entries") or []:
             L.append("- %s %s %s · %s" % (e["start"], e["ticket"], e["duration"], _one(e["description"], 160)))
+        if pv.get("unassigned"):
+            L.append("- Unassigned work inbox · " + _hm(pv["unassigned"]))
         for h in (pv.get("attribution") or {}).get("held") or [] if measured else []:
             L.append("- not in Jira: %s%s (%s: %s)" % (_hm(h.get("minutes") or 0), " " + h["ticket"] if h.get("ticket") else "",
                                                       h.get("state") or "held", _one(h.get("reason") or "", 200)))

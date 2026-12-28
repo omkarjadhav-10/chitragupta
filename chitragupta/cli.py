@@ -5,7 +5,7 @@
   ticket <KEY> [--json] [--brief]        a ticket's files and a short summary; --brief writes its brief now
   trace <KEY>                            the ticket's DB flow and its QA worked example
   hours [--week|--month] [--date D] [--csv]   hours per ticket for a week (by day) or a month (by ISO week)
-  search <query…> [--type T] [--ticket K] [--repo R] [--from D] [--to D] [--limit N] [--json] [--rebuild]
+  search <query…> [--type T] [--ticket K] [--repo R] [--from D] [--to D] [--limit N] [--offset N] [--json] [--rebuild]
                                          the top search results with the file to read for each
   log <directive…>                      append ONE time:/leave:/half-day:/holiday:/workday:/clear:/resend: line to inbox.md
   log --today                            print the current work day (for resolving "Monday", "yesterday")
@@ -220,11 +220,11 @@ def day_rows(dd, store=None):
     return rows, other
 
 
-def preview(day, cfg):
+def preview(day, cfg, pv=None):
     """Tonight's message exactly as the 20:00 job would build it now (the sender's own builder), from the cached Jira
     facts and condensed lines: no Jira or model call, nothing saved or sent. -> (text, notes)."""
     from . import jiraworklog
-    pv = jiraworklog.preview(day)
+    pv = pv or jiraworklog.preview(day)
     notes = []
     if pv.get("facts_as_of"):
         notes.append(pv["facts_as_of"] + ".")
@@ -243,6 +243,14 @@ def cmd_today(a):
     st = Store()
     dd = read_day(day)
     rows, other = day_rows(dd, st)
+    pv = None
+    if not rows and not other and not a.no_preview and T.settings(cfg).get("enabled", True):
+        # The first raw events may have arrived before the background day rollup.
+        from .dashboard import api
+        d = api.day(day, cfg)
+        pv = d["worklog_preview"]
+        other = sum(l["minutes"] for l in d["lanes"] if not l["ticket"])
+        rows = [(l["ticket"], l["title"], l["minutes"]) for l in d["lanes"] if l["ticket"]]
     total = sum(m for _, _, m in rows) + other
     wd = T.WEEKDAYS[_dt.date.fromisoformat(day).weekday()]
     out("# %s (%s) - about %s tracked%s" % (day, wd, common.fmt_minutes(total),
@@ -280,7 +288,7 @@ def cmd_today(a):
     out("## Jira worklog preview (sent at %s; nothing is sent now)" % ts.get("send_at", "20:00"))
     out()
     try:
-        text, notes = preview(day, cfg)
+        text, notes = preview(day, cfg, pv)
         out(text)
         if notes:
             out()
@@ -979,7 +987,7 @@ def cmd_search(a):
             return 0
     if not q:
         out("Nothing to search for. Usage: search <words> [--type ticket,finding,…] [--ticket KEY] [--repo NAME] "
-            "[--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit N] [--rebuild]")
+            "[--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit N] [--offset N] [--rebuild]")
         return 0
     types = [t for t in re.split(r"[,\s]+", a.type or "") if t] or None
     bad = [t for t in types or [] if t not in searchidx.TYPE_ORDER]
@@ -987,7 +995,7 @@ def cmd_search(a):
         out("Unknown type %s. Types: %s." % (", ".join(bad), ", ".join(searchidx.TYPE_ORDER)))
         return 2
     try:
-        res = searchidx.search(q, types, ticket=a.ticket, repo=a.repo, frm=getattr(a, "from"), to=a.to, limit=a.limit)
+        res = searchidx.search(q, types, ticket=a.ticket, repo=a.repo, frm=getattr(a, "from"), to=a.to, limit=a.limit, offset=a.offset)
     except ValueError as e:
         out(str(e))
         return 2
@@ -999,6 +1007,10 @@ def cmd_search(a):
         return 0
     h = common.home()
     out("%d result(s) for %r (%s, %d ms). Data home: %s" % (res["total"], q, res["engine"], res["took_ms"], h))
+    if res["has_more"]:
+        out("Continue with --offset %d." % res["next_offset"])
+    elif not res["groups"]:
+        out("No more results at this offset.")
     for g in res["groups"]:
         out()
         out("## %s (%d)" % (g["label"], g["count"]))
@@ -1066,6 +1078,7 @@ def parser():
     s.add_argument("--from", dest="from")
     s.add_argument("--to")
     s.add_argument("--limit", type=int, default=20)
+    s.add_argument("--offset", type=int, default=0)
     s.add_argument("--json", action="store_true")
     s.add_argument("--rebuild", action="store_true")
     s.set_defaults(fn=cmd_search)
