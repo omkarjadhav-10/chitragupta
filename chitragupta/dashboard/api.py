@@ -251,7 +251,9 @@ def tickets(q=None, cfg=None):
     parents kept as context; a record of somebody else's work never is, whatever the caller asks. Each carries
     `ownership` (assigned / included / reassigned / other / unassigned / outside / unknown) and `scope`."""
     from .. import profile
+    from .ticketmap import stage_of
     cfg = cfg if cfg is not None else common.load_config()
+    done = set(profile.progress_settings(cfg)["done_statuses"])
     pol = profile.Policy(cfg)
     idx = scope_index(cfg)
     out, hidden = [], 0
@@ -260,7 +262,8 @@ def tickets(q=None, cfg=None):
         if not s.get("visible"):
             hidden += 1
             continue
-        out.append(dict(ticket_summary(key, tk), ownership=pol.ticket_ownership(key, tk),
+        summary = ticket_summary(key, tk)
+        out.append(dict(summary, status_stage=stage_of(summary["status"], done), ownership=pol.ticket_ownership(key, tk),
                         scope={k: s.get(k) for k in ("basis", "reason", "current")}))
     if q:
         ql = q.strip().lower()
@@ -468,6 +471,9 @@ def ticket(key, *, include_sections=()):
             return outside_view(key, s)
     tk = tk or {}
     out = ticket_summary(key, tk)
+    from .. import profile
+    from .ticketmap import stage_of
+    out["status_stage"] = stage_of(out["status"], set(profile.progress_settings(common.load_config())["done_statuses"]))
     if tk:
         out["scope"] = {k: scope_of(key).get(k) for k in ("basis", "reason", "current")}
     from .. import relevance

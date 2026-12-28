@@ -229,7 +229,7 @@ _ABS_IMPORT = re.compile(r"""(\bfrom\s*|\bimport\s*\(?\s*)(['"])(/(?:app|vendor)
 _STUBBED = {"/app/pages/" + p + ".js" for p in ("today", "worklog", "timesheet", "knowledge", "db", "team", "search", "health",
                                                "setup", "settings", "releases", "profile", "progress", "history",
                                                "companion", "graph", "ticketlist", "ticket-map")} | \
-    {"/app/lib/share.js"}
+    {"/app/lib/share.js", "/app/lib/ticket-sky.js"}
 _EXPORTED = re.compile(r"^export\s+(?:function|const|let)\s+(\w+)", re.M)
 
 

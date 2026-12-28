@@ -268,6 +268,8 @@ class TestApi(Base):
         d = api.tickets()
         self.assertEqual(d["count"], 3)
         self.assertEqual(d["tickets"][-1]["key"], "ABC-1003")
+        self.assertEqual(next(t["status_stage"] for t in d["tickets"] if t["key"] == TICKET), "in_progress")
+        self.assertEqual(api.ticket(TICKET)["status_stage"], "in_progress")
         self.assertEqual([t["key"] for t in api.tickets("discount")["tickets"]], [TICKET])
         self.assertEqual([t["key"] for t in api.tickets("checkout")["tickets"]], ["ABC-1002"])
         self.assertEqual(api.tickets("nothing-like-this")["count"], 0)

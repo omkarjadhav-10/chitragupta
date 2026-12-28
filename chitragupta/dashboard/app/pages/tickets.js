@@ -8,6 +8,7 @@ import { html } from '../lib/html.js';
 import { useApi, fmtMin, fmtTs, fmtDay, setParams, href, plural, isHttp, EXPORT, parseDay, isoDay, notYours, route as routeStore, parseRoute } from '../lib/core.js';
 import { Icon, Status, CopyButton, CodeBlock, Empty, Load, PageHead, TicketLink, Chip, Tabs, TabPanel, DataTable, Markdown, Diagram, Scroll, Skeleton, Menu } from '../lib/ui.js';
 import { Desk, pageKeys, railStep, loadStyle } from '../lib/shell.js';
+import { TicketSky } from '../lib/ticket-sky.js';
 import { ShareButton } from '../lib/share.js';
 import { Brief, BriefMeta } from './brief.js';
 import { ReleasePlan, ReleaseLine } from '../lib/release.js';
@@ -133,7 +134,7 @@ function AllFindings({ t }) {
   live.filter((i) => !i.review).forEach((i) => { (groups[i.kind] = groups[i.kind] || []).push(i); });
   const order = Object.keys(KIND).filter((k) => groups[k]).concat(Object.keys(groups).filter((k) => !KIND[k]));
   const count = (k) => groups[k].filter((i) => i.status !== 'superseded' && i.status !== 'done').length;
-  return html`<details class="more allfind" id="all-findings" onToggle=${(e) => { if (e.currentTarget.open) setOpened(true); }}><summary>All findings (${(t.record_counts || {}).items || findings.length})</summary>
+  return html`<details class="more allfind" id="all-findings" onToggle=${(e) => { if (e.currentTarget.open) setOpened(true); }}><summary><${Icon} name="search" size=${17} />All findings (${(t.record_counts || {}).items || findings.length})</summary>
     ${order.length ? order.map((k) => html`<section class="kindgroup" key=${k} aria-labelledby=${'kg-' + k}>
       <h2 id=${'kg-' + k}><${Icon} name=${KIND_ICON[k] || 'info'} size=${17} />${KIND[k] || k}<span class="tabcount">${count(k)}</span></h2>
       <${KindItems} list=${groups[k]} byId=${byId} /></section>`)
@@ -165,6 +166,21 @@ function CoreRecords({ t, jump, tabHref }) {
       ${!EXPORT ? html`<${RecordedKind} t=${t} kind=${kind} />` : null}</section>`)}
     ${!EXPORT ? html`<${RecordedKind} t=${t} kind="files" />` : null}`;
 }
+// The timeline is already part of the overview. Only include recorded days,
+// with the most recent first and a common scale across the visible bars.
+function Activity({ t, jump, tabHref }) {
+  const rows = t.timeline.slice(0, 5);
+  const peak = Math.max(1, ...rows.map(d => d.minutes));
+  return html`<section class="tk-activity" aria-labelledby="tk-activity-h">
+    <h2 id="tk-activity-h">Recent work</h2>
+    <div class="tk-total">${fmtMin(t.minutes)} <span>across ${plural(t.timeline.length, 'day')}</span></div>
+    ${rows.map(d => html`<a key=${d.day} class="tk-day" href=${href('worklog', '', { date: d.day })} title=${'Worklog · ' + d.day}>
+      <span>${fmtDay(d.day, true)}</span><span class="tk-track" aria-hidden="true"><span style=${{ width: (100 * d.minutes / peak) + '%' }}></span></span>
+      <span>${fmtMin(d.minutes)}</span></a>`)}
+    <a href=${tabHref('timeline')} onClick=${e => { e.preventDefault(); jump('timeline'); }}>Full timeline <${Icon} name="arrow" size=${16} /></a>
+  </section>`;
+}
+
 // Overview: where the work stands (goal, checkpoint, changes since review, next action), then the brief, your notes
 // and the delivery details (Branches & PRs with the release plan), each fold loading its detail when opened; the
 // ticket's key queries, tables and APIs and every finding sit one click below (open in an export).
@@ -173,15 +189,19 @@ function Overview({ t, jump, tabHref, task, fold }) {
   const n = (t.queries || []).length + (core.tables || []).length + (core.apis || []).length;
   const g = t.git || {};
   const nb = Object.values(g.repos || {}).reduce((a, e) => a + (e.branches || []).length, 0);
-  return html`<${Resume} t=${t} task=${task} jump=${jump} />
-    <details class="more ticket-brief" open=${EXPORT || !!(t.brief && t.brief.stale)}><summary>Ticket brief</summary>
+  const activity = !EXPORT && t.timeline && t.timeline.length > 0;
+  return html`<div class=${activity ? 'tk-overview' : null}>
+      <${Resume} t=${t} task=${task} jump=${jump} />
+      ${activity ? html`<${Activity} t=${t} jump=${jump} tabHref=${tabHref} />` : null}
+    </div>
+    <details class="more ticket-brief" open=${EXPORT || !!(t.brief && t.brief.stale)}><summary><${Icon} name="knowledge" size=${17} />Ticket brief</summary>
       <${Brief} t=${t} jump=${jump} tabHref=${tabHref} />
     </details>
     ${fold('notes', 'Your notes', null, () => html`<${Notes} t=${t} />`)}
     ${fold('delivery', 'Delivery: branches, PRs and release', (t.lazy && !EXPORT && !t.git_loaded ? (t.record_counts || {}).branches : nb) || null,
       () => html`<${ReleasePlan} plan=${t.release_plan} brief=${t.release_brief} k=${t.key} /><${GitTab} g=${t.git} />`,
       (g.alerts || []).length > 0 || ((t.release_plan || {}).reminders || []).some((r) => r.severity === 'alert'))}
-    ${t.focused ? html`<details class="more core-records" open=${EXPORT}><summary>Queries, tables and APIs${n ? ' (' + n + ')' : ''}</summary>
+    ${t.focused ? html`<details class="more core-records" open=${EXPORT}><summary><${Icon} name="db" size=${17} />Queries, tables and APIs${n ? ' (' + n + ')' : ''}</summary>
       <${CoreRecords} t=${t} jump=${jump} tabHref=${tabHref} /></details>` : null}
     ${!(EXPORT && t.focused) ? html`<${AllFindings} t=${t} />` : null}`;
 }
@@ -580,7 +600,7 @@ export function TicketPage({ route }) {
   const pendingFold = (id) => !!(SECTION_OF[id] && lazy && opened.has(id) && !(t && t['_' + id]) && !secs[id].error);
   const fold = (id, title, count, render, alert) => html`<details class="more tk-fold" id=${'f-' + id} open=${opened.has(id)}
       onToggle=${(e) => toggle(id, e.currentTarget.open)}>
-    <summary>${title}${count != null ? html`<span class="tabcount">${count}</span>` : null}${alert ? html` <${Icon} name="warn" size=${14} label="needs attention" />` : null}</summary>
+    <summary>${id === 'notes' || id === 'delivery' ? html`<${Icon} name=${id === 'notes' ? 'tickets' : 'branch'} size=${17} />` : null}${title}${count != null ? html`<span class="tabcount">${count}</span>` : null}${alert ? html` <${Icon} name="warn" size=${14} label="needs attention" />` : null}</summary>
     ${opened.has(id) ? html`<div class="tk-fold-b">${pendingFold(id) ? html`<${Skeleton} lines=${3} />`
       : secs[id] && secs[id].error && !(t && t['_' + id]) ? html`<p class="small muted" role="alert">${secs[id].error.message}</p>` : render()}</div>` : null}</details>`;
   const g = (t && t.git) || {};
@@ -601,13 +621,34 @@ export function TicketPage({ route }) {
   const deliveryOpen = tab === 'overview' && opened.has('delivery');
   return html`<${Wrap} className="ticket-desk">
     <${Load} res=${res} lines=${10}>${() => html`
-      <div class="tkhead"><div class="tkhead-row"><div>
-        ${EXPORT ? null : html`<details class="ticket-switcher" onToggle=${(e) => setSwitchOpen(e.currentTarget.open)}><summary>Switch ticket</summary>
-          ${switchOpen ? html`<${Load} res=${list} lines=${3}>${() => rail}</${Load}>` : null}</details>`}
-        <h1 id="page-title" tabindex="-1">${t.title ? html`<span class="title">${t.title}</span> ` : null}<span class="tk-key">${t.key}</span></h1>
-        ${!t.title && t.title_hint ? html`<p class="muted small" style="margin:0 0 6px"><${Hint} t=${t} /> · no Jira card yet</p>` : null}
-        <p class="tk-states"><${Status} kind="info">Jira · ${((t.brief || {}).header || {}).jira_status || t.jira_status || 'status unknown'}</${Status}>
-          ${task ? html` <${Status} kind=${task.wc.blocking ? 'warn' : 'off'}>Task · ${task.wc.stage_label}</${Status}> <span class="muted small">${task.wc.repository}</span>` : null}</p>
+      <div class="tkhead">
+        <div class="tkhead-row">
+          ${EXPORT ? null : html`<div class="tk-nav">
+            <a href="#/tickets"><${Icon} name="left" size=${16} />Tickets</a>
+            <details class="ticket-switcher" onToggle=${(e) => setSwitchOpen(e.currentTarget.open)}><summary>Switch ticket</summary>
+              ${switchOpen ? html`<${Load} res=${list} lines=${3}>${() => rail}</${Load}>` : null}</details>
+            <a href=${href('ticket-map', '', { ticket: t.key })}><${Icon} name="branch" size=${15} />View on map</a>
+          </div>`}
+          ${EXPORT ? html`<p class="exportline">Exported ${String((t.export || {}).at || '').replace('T', ' ').slice(0, 16)} · ${(t.export || {}).mode || 'full'}</p>`
+          : html`<div class="pagehead-act"><${Menu} id="tk-actions" label="Actions" title=${'Actions for ' + t.key}>
+            <a class="btn quiet" href=${'/api/tickets/' + encodeURIComponent(t.key) + '/export?mode=full'} download title="Everything as recorded, for your own use"><${Icon} name="download" size=${16} />Export</a>
+            <a class="btn quiet" href=${'/api/tickets/' + encodeURIComponent(t.key) + '/export?mode=shareable'} download title="Redacted for sharing: no links, hosts, paths, payloads, query results or QA values">Export to share</a>
+            <${ShareButton} k=${t.key} />
+            <a class="btn quiet" href=${'#/graph?ticket=' + encodeURIComponent(t.key)} title="Each requirement traced to plan, code, tests, pull requests and release">Evidence graph</a>
+            <a class="btn quiet" href=${task ? '#/companion?w=' + encodeURIComponent(task.w) : '#/companion?ticket=' + encodeURIComponent(t.key)}>Open in Companion</a></${Menu}></div>`}
+        </div>
+        <div class="tk-banner">
+          ${EXPORT ? null : html`<${TicketSky} />`}
+          <h1 id="page-title" tabindex="-1">${t.title ? html`<span class="title">${t.title}</span> ` : null}<span class="tk-key">${t.key}</span></h1>
+          ${!t.title && t.title_hint ? html`<p class="muted small" style="margin:0 0 6px"><${Hint} t=${t} /> · no Jira card yet</p>` : null}
+          <p class="tk-states">
+            <span class="tk-jira" data-phase=${t.jira_status ? t.status_stage : 'unknown'}><span class="tk-dot"></span>Jira · ${((t.brief || {}).header || {}).jira_status || t.jira_status || 'status unknown'}</span>
+            ${!EXPORT && !t.jira_status && t.status ? html`<span class="tk-jira" data-phase=${t.status_stage}>${t.status_inferred ? 'Inferred' : 'Recorded'} · ${t.status}</span>` : null}
+            ${task ? html` <${Status} kind=${task.wc.blocking ? 'warn' : 'off'}>Task · ${task.wc.stage_label}</${Status}> <span class="muted small">${task.wc.repository}</span>` : null}
+            ${EXPORT ? null : html`<span><${Icon} name="today" size=${16} />${fmtMin(t.minutes)} recorded</span>
+              ${t.last ? html`<span title=${t.last}><${Icon} name="day" size=${16} />Last active ${fmtDay(t.last, true)}</span>` : null}`}
+          </p>
+        </div>
         <details class="ticket-context" open=${EXPORT}><summary>Ticket details and release</summary>
         <${BriefMeta} t=${t} noJira=${true} />
         <${ReleaseLine} plan=${t.release_plan} href=${tabHref('branches')} onOpen=${() => jump('branches', 'release-plan')} />
@@ -618,15 +659,8 @@ export function TicketPage({ route }) {
           <${Chip} title="Active">${(t.first || '—') + ' to ' + (t.last || '—')}</${Chip}>
           ${(g.alerts || []).length ? html`<${Status} kind="warn">${plural(g.alerts.length, 'delivery alert')}</${Status}>` : null}
         </div></details>
-        ${amb ? html`<${Attempts} list=${ctxT.candidates} w=${wSel} />` : null}</div>
-        ${EXPORT ? html`<p class="exportline">Exported ${String((t.export || {}).at || '').replace('T', ' ').slice(0, 16)} · ${(t.export || {}).mode || 'full'}</p>`
-          : html`<div class="pagehead-act"><${Menu} id="tk-actions" label="Actions" title=${'Actions for ' + t.key}>
-            <a class="btn quiet" href=${'/api/tickets/' + encodeURIComponent(t.key) + '/export?mode=full'} download title="Everything as recorded, for your own use"><${Icon} name="download" size=${16} />Export</a>
-            <a class="btn quiet" href=${'/api/tickets/' + encodeURIComponent(t.key) + '/export?mode=shareable'} download title="Redacted for sharing: no links, hosts, paths, payloads, query results or QA values">Export to share</a>
-            <${ShareButton} k=${t.key} />
-            <a class="btn quiet" href=${'#/graph?ticket=' + encodeURIComponent(t.key)} title="Each requirement traced to plan, code, tests, pull requests and release">Evidence graph</a>
-            <a class="btn quiet" href=${task ? '#/companion?w=' + encodeURIComponent(task.w) : '#/companion?ticket=' + encodeURIComponent(t.key)}>Open in Companion</a></${Menu}></div>`}
-        </div></div>
+        ${amb ? html`<${Attempts} list=${ctxT.candidates} w=${wSel} />` : null}
+      </div>
       ${tab !== 'overview' && !(t.brief && (t.brief.has_brief || t.brief.summary)) && t.tldr ? html`<p class="ticket-summary">${t.tldr}</p>` : null}
       ${deliveryOpen ? null : html`<${GitAlerts} g=${t.git} />`}
       <${TicketBar} t=${t} tabs=${tabs} tab=${tab} setTab=${setTab} />
