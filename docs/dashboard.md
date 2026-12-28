@@ -252,21 +252,25 @@ Today shows one next-action panel, what else needs you (other next actions and d
 
 ### My ticket map
 
-Open **Knowledge → My ticket map**, **More → My ticket map**, or `#/ticket-map` (shortcut **g then a**). Each dot is one ticket in your worklog: every visible ticket record in your personal projection, whatever its Jira status (done, added to a release branch, ready for UAT, in development, to do, or no card at all), so you can see everything you covered. Tickets kept only as a parent for context, and tickets with nothing of yours on them ("outside"), are never shown. Your tracking start does not hide older tickets. The header line counts them: *N tickets · X done · Y in release/UAT · …* and the date range.
+Open **Knowledge → My ticket map**, **More → My ticket map**, or `#/ticket-map` (shortcut **g then a**). **Singularity** fits the whole map in the window. Each star represents a ticket from your personal worklog. The map includes older tickets and tickets without a Jira card. It excludes context-only parents and records with nothing of yours on them.
 
-**Status and stage.** Each dot shows the ticket's current Jira status: the newer of the cached card's read (the card or its `completion` block, whichever is newer) and the last status move in saved evening Jira history. The status is sorted into a stage, shown by colour, by the dot's shape and by a marker beside the key, so it never depends on colour alone:
+**Time and navigation.** Larger stars mean more tracked session minutes across the ticket's entire timeline, the same total shown in Tickets. Jira worklogs are not added a second time. A ticket without tracked minutes still has a small star. Select a star to see its time and bring connected tickets into orbit. Select a neighbour to follow it. Close the card or press **Esc** to return to the overview.
+
+Drag to pan. Use the mouse wheel or pinch to zoom at the pointer, or use **+** and **−**. **Fit all tickets** or **0** restores the view for the current filter. **Spread stars** uses the centre of the map as well. The full-screen button hides the browser controls where supported. The logo returns to Tickets. **Ctrl+K** opens dashboard navigation.
+
+**Status and stage.** The colour of each star reflects the newest Jira status in the cached card, its completion record or saved evening history. Open **Stages and connections** at the bottom for the date range, pending card updates and **Show status symbols**. Symbols are also shown in the selected ticket's details.
 
 | Stage (API `stage`) | Marker | Status names |
 |---|---|---|
-| **Done** (`done`) | ✓ filled dot | A status in `progress.done_statuses` (default done, closed, resolved). |
-| **Release/UAT** (`in_release`) | ◆ diamond | Finished on your side but not closed: names with *release*, *UAT*, *QA*, *test*, *deploy*, *review*, *staging*, *merged*, *development / dev / code complete* or *ready for …* (except *ready for development*). The name decides first, because some workflows file these under Jira's done category. |
-| **In progress** (`in_progress`) | ◐ half-filled dot | *In development*, *in progress*, *scoping*, *refined*, *on hold*, *blocked* and similar, and any other name Jira does not file under done or to do. |
-| **Not started** (`not_started`) | ○ ring | *To do*, *draft*, *backlog*, *ready for development*, *selected for development*, exactly *open* or *new*. |
-| **Unknown** (`unknown`) | ? dashed ring | No status read yet (no Jira card). |
+| **Done** (`done`) | ✓ mint | A status in `progress.done_statuses` (default done, closed, resolved). |
+| **Release/UAT** (`in_release`) | ◆ orange | Finished on your side but not closed: names with *release*, *UAT*, *QA*, *test*, *deploy*, *review*, *staging*, *merged*, *development / dev / code complete* or *ready for …* (except *ready for development*). The name decides first, because some workflows file these under Jira's done category. |
+| **In progress** (`in_progress`) | ◐ blue | *In development*, *in progress*, *scoping*, *refined*, *on hold*, *blocked* and similar, and any other name Jira does not file under done or to do. |
+| **Not started** (`not_started`) | ○ purple | *To do*, *draft*, *backlog*, *ready for development*, *selected for development*, exactly *open* or *new*. |
+| **Unknown** (`unknown`) | ? grey | No status read yet (no Jira card). |
 
 For a name none of these rules recognise, Jira's status category on the card decides (done → Done, to do → Not started), else In progress. `progress.done_statuses` only labels a ticket Done here; it no longer decides which tickets are on the map, and the progress counts are unchanged.
 
-**Day.** Each dot is dated, and says how (API `day_kind`) and from where (`source`: *from evening Jira history*, *from the Jira card* or *from your worklog*):
+**Day.** Each ticket is dated, and says how (API `day_kind`) and from where (`source`: *from evening Jira history*, *from the Jira card* or *from your worklog*):
 
 | Day kind | Date |
 |---|---|
@@ -287,10 +291,10 @@ For a name none of these rules recognise, Jira's status category on the card dec
 
 Without a confirmed Jira account the map still shows every ticket, without the assignment labels, and says that confirming the account in Profile adds them.
 
-**Filter.** The stage chips above the map (**All · Done · Release/UAT · In progress · Not started · Unknown**, each with its count) show one stage at a time; **All** is the default. The chosen stage is kept in the address (`#/ticket-map?stage=in_release`), so it survives a reload and can be bookmarked. A legend under the chips explains each marker. Connections are drawn between the tickets shown.
+**Filter.** The stage buttons at the bottom show counts and filter the map to one stage. **All** is the default. The chosen stage stays in the address (`#/ticket-map?stage=in_release`) so it survives a reload and can be bookmarked. Connections join tickets in the current view.
 
 Tickets whose cached Jira record lacks the assignee, a Done ticket's resolution date or assignee history, or, for a visible ticket not done, the status history that dates its current status, are read in one batched background job. That job makes one `jira_search` call for up to 50 tickets, asking only for status, assignee, resolution date and status-category date, then one `jira_batch_get_changelogs` call for the same tickets with fields `assignee,status`. Done tickets go first, then the oldest read. Each answer is added to the ticket's `data\jira\<KEY>.json` as a `completion` block (`assignee_history` keeps the account ids of each assignee change, no names or emails; `status_history` keeps each status move), and the card itself is not changed. Ownership is recorded from the returned assignee, and each assignee change is added to the ticket's ownership history at the time it happened. A ticket not done is read again when a newer card read shows a different status. If the changelog call fails or its result is too large, the search results are kept and the block says why; such a ticket is asked for its history again at most twice in all. The job runs at most twice a work day, asks about each ticket at most once a day, and stays within `mcp.daily_call_budget` and outside the 20:00 reserve. The page says how many Jira cards still wait to be read again, since their labels or days may change (API `counts`: per stage, basis and day kind, and the waiting counts). An empty map (no visible ticket in your worklog) says so, with the last day evening Jira history was saved and the evening Jira job's last failure.
 
-Select a dot for its status, stage, day, basis and recorded cause, fix or reproduction notes. Select a line or a **Compare** link to read the two tickets together. Solid lines come from explicit Jira links. Dashed lines connect tickets with the same recorded service, HTTP method and path, or database and table. Evidence used by more than eight mapped tickets is too broad to create a suggested connection. Shared evidence does not establish a common cause. Standalone tickets remain searchable (by key, title, status, summary or note).
+Open **Work and evidence** in a selected ticket for its day, basis and recorded cause, fix or reproduction notes. Select a line or expand the connection count and choose **Compare** to read the two tickets together. Solid lines come from explicit Jira links. Dashed lines connect tickets with the same recorded service, HTTP method and path, or database and table. Evidence used by more than eight mapped tickets is too broad to create a suggested connection. Shared evidence does not establish a common cause. **Find a ticket** searches keys, titles, statuses, summaries and notes, including standalone tickets. Press Enter to open the first match or choose from the list.
 
-**Copy investigation brief** copies the selected tickets' keys, status and stage, day and how it was dated, basis, summaries, current findings and connection evidence. You can paste it into a debugging session. Each selection has a bookmarkable address. Opening the map makes no Jira or model call.
+**Copy brief** copies the selected tickets' keys, tracked time, status and stage, day and how it was dated, basis, summaries, current findings and connection evidence. You can paste it into a debugging session. Each selection has a bookmarkable address. Opening the map makes no Jira or model call.
