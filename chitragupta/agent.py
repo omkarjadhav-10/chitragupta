@@ -48,6 +48,10 @@ TICK_BUDGET_S = 15 * 60  # one tick's model work (extraction, day close, MCP job
 # the rest waits for the next tick
 HARD_LIMIT_S = 20 * 60 - 90  # Task Scheduler and systemd stop a run at 20 minutes: an extraction call starts only when
 # its whole timeout still fits before this (hard_limited)
+PR_READS_S = 5 * 60  # branch tracking asks for no more branches' PRs one by one this long into a run ...
+BRANCH_BUDGET_S = 8 * 60  # ... and starts no more ticket checks after this, so the rest of the run (up to about 10
+# minutes with model work) still fits before the scheduler's stop; the tickets left over come first in the next run
+BRANCH_SAVE_S = 60  # the ticket checks are saved this often, so a run stopped midway loses a minute's work, not all of it
 INBOX_RETRIES = 3  # an inbox line that fails this often is given up (health jira_worklog.invalid_inbox)
 LOCK_RETRY_S = (0.01, 0.02, 0.04, 0.08, 0.1)  # waits while Windows refuses a lock file it is still deleting
 LOCK_WAIT_S = 300  # how long CLI commands that change state wait for a running tick
@@ -699,7 +703,8 @@ class Agent:
         self.git_events = []  # post-tool hook events, for branch tracking (git commands, PR links)
         self.git_force = set()  # tickets whose branch picture must be recomputed (manual inbox decisions)
         self.features = featmod.Features(self)
-        self.deadline = time.monotonic() + TICK_BUDGET_S  # the tick's time budget (time_up)
+        self.started = time.monotonic()
+        self.deadline = self.started + TICK_BUDGET_S  # the tick's time budget (time_up)
         self.hard_deadline = time.monotonic() + HARD_LIMIT_S if hard_limited() else float("inf")  # (no_time_for)
         self.ran_model = False  # this run extracted: a store save that works now clears health.store_failed
         self.save_error = ""
@@ -1157,6 +1162,10 @@ class Agent:
         until = common.parse_ts((self.health.get("store_failed") or {}).get("next"))
         return bool(until and until > common.now() and not self.force)
 
+    def past(self, seconds):
+        """This run started more than `seconds` ago."""
+        return time.monotonic() - getattr(self, "started", time.monotonic()) >= seconds
+
     def deferred(self, what):
         common.log("agent", "tick time budget used: %s left for the next run" % what)
 
@@ -1188,6 +1197,7 @@ class Agent:
         """Store first, then state.json and health.json (with the model spend so far). Keeps the agent lock fresh; a
         run whose lock another run took over stops here (LockLost) and writes nothing more."""
         self.owned()
+        self.state["unrendered"] = {k: sorted(self.unrendered(k)) for k in ("tickets", "days")}
         if self.save_store():
             try:
                 save_state(self)
@@ -1195,6 +1205,14 @@ class Agent:
                 raise
             except Exception:
                 common.log("agent", "state save failed: " + traceback.format_exc())
+
+    def unrendered(self, kind):
+        """The "tickets" or "days" whose pages are out of date: changed by this run, or saved at a checkpoint of an
+        earlier run that was stopped before it wrote their pages."""
+        now, path = (self.store.dirty_tickets, storemod.ticket_path) if kind == "tickets" else \
+            (self.store.dirty_days, storemod.day_path)
+        kept = self.state.get("unrendered") if isinstance(self.state.get("unrendered"), dict) else {}
+        return set(now) | {x for x in kept.get(kind) or [] if os.path.exists(path(x))}
 
     def extract_session(self, sid, s):
         """Extract a session's unread events, one work day at a time; each day that succeeds is marked extracted at
@@ -1503,6 +1521,8 @@ class Agent:
         # branches, commits and PRs per ticket; after the inbox, so manual links / abandons apply at once
         try:
             self._timed("branches",self.run_branches)
+        except LockLost:  # another run owns the data now: this one ends here
+            raise
         except Exception:
             common.log("agent", "branch tracking failed: " + traceback.format_exc())
 
@@ -1646,11 +1666,15 @@ class Agent:
         lines = sources.scan_inbox(self.cfg, self.state, only=ours)
         for n in lines:
             self.handle_branch_directive(n) or self.handle_release_directive(n)
+        self.save_cfg()
+        return len(lines)
+
+    def save_cfg(self):
+        """Write a config change of this run (a new repo, a release mapping from inbox.md)."""
         if self.cfg_dirty:
             common.save_config(self.cfg, base=self.cfg_base)
             self.cfg_base = copy.deepcopy(self.cfg)
             self.cfg_dirty = False
-        return len(lines)
 
     def handle_release_directive(self, n):
         from . import release
@@ -1670,7 +1694,7 @@ class Agent:
         since_map = st.setdefault("branch_activity_since", {})
         baseline = st.setdefault("branch_baseline", {})
         tr = gittrack.Tracker(cfg, st, self.store, active_ticket=lambda ts: self.active_ticket_within(ts, 2 * 3600),
-                              health=self.health)
+                              health=self.health, late=lambda: self.past(PR_READS_S), alive=self.owned)
         for ev in self.git_events:
             tr.add_session_event(ev)
         self.git_events = []
@@ -1708,7 +1732,10 @@ class Agent:
             for b, rec in r.data.branches.items():
                 if rec.get("ticket"):
                     linked.setdefault(rec["ticket"], set()).add((name, b))
-        due = set(linked) & (recent | tr.changed_tickets | tr.delivery_due | self.git_force)
+        left = st.get("branches_left") if isinstance(st.get("branches_left"), dict) else {}  # by the last run
+        self.git_force |= set(left.get("force") or [])
+        waiting = {t: i for i, t in enumerate(left.get("tickets") or [])}
+        due = set(linked) & (recent | tr.changed_tickets | tr.delivery_due | self.git_force | set(waiting))
         rel_keys = set()
         if release.enabled(cfg):  # release tracking: resolve each ticket's release branch first, so the check uses it
             rel_keys = release.candidates(self.store, cfg) | due | self.git_force
@@ -1722,24 +1749,53 @@ class Agent:
                 kept[t] = names & replaced
                 if not names & set(rx) and t in linked:
                     due.add(t)  # nothing under a current name yet: work it out before the old entry is retired
-        for t in sorted(due | set(kept)):
-            if t not in due:
-                if delivery.retire(self.store, t, kept[t]):
-                    self._touch_today(t)
-                continue
-            tk = self.store.ticket(t)
-            for name, b in sorted(linked[t]):
-                tk["branches"] = storemod._union(tk.get("branches"), [b])
-                tk["repos"] = storemod._union(tk.get("repos"), [name])
-            changed = delivery.update_ticket(self.store, t, rx, cfg, force=t in self.git_force)
-            if changed:
-                supersede.close_todos(tk)  # K3: git-action TODOs the new branch/PR data shows done
-                self.store.touch_ticket(t)
-            if delivery.retire(self.store, t, kept.get(t) or ()) or changed:
+        for t in sorted(set(kept) - due):
+            if delivery.retire(self.store, t, kept[t]):
                 self._touch_today(t)
+        # your own decisions first, then what the last run left (in its order), then the rest: every ticket gets its turn
+        todo = sorted(due, key=lambda t: (t not in self.git_force, waiting.get(t, len(waiting)), t))
+        saved = time.monotonic()
+        for i, t in enumerate(todo):
+            if i and self.past(BRANCH_BUDGET_S):
+                self.deferred("the branch checks of %d tickets" % (len(todo) - i))
+                break
+            if time.monotonic() - saved >= BRANCH_SAVE_S:
+                self._branches_left(todo[i:])
+                tr.save_answers(rx)
+                self.save_cfg()  # before the checkpoint marks the inbox line that changed it as read
+                self.checkpoint()
+                saved = time.monotonic()
+            try:
+                self._branch_ticket(t, linked[t], rx, kept.get(t) or ())
+            except Exception:  # one ticket never holds up the ones after it
+                common.log("agent", "branch check of %s failed: %s" % (t, traceback.format_exc()))
+        else:
+            i = len(todo)
+        self._branches_left(todo[i:])
         if rel_keys:
             release.refresh(self.store, rx, cfg, rel_keys, phase="evaluate")
+        tr.save_answers(rx)
         self.git_force = set()
+
+    def _branch_ticket(self, t, mine, rx, replaced):
+        """One ticket's branches, PRs and delivery, from its (repository, branch) pairs `mine`."""
+        tk = self.store.ticket(t)
+        for name, b in sorted(mine):
+            tk["branches"] = storemod._union(tk.get("branches"), [b])
+            tk["repos"] = storemod._union(tk.get("repos"), [name])
+        changed = delivery.update_ticket(self.store, t, rx, self.cfg, force=t in self.git_force)
+        if changed:
+            supersede.close_todos(tk)  # K3: git-action TODOs the new branch/PR data shows done
+            self.store.touch_ticket(t)
+        if delivery.retire(self.store, t, replaced) or changed:
+            self._touch_today(t)
+
+    def _branches_left(self, tickets):
+        """state.json's queue of the tickets whose branch check this run has not done yet: the next run begins there."""
+        if tickets:
+            self.state["branches_left"] = {"tickets": list(tickets), "force": sorted(self.git_force & set(tickets))}
+        else:
+            self.state.pop("branches_left", None)
 
     def _touch_today(self, ticket):
         """Render today's file again when the ticket is on it: its "Branches & PRs" line changed."""
@@ -2109,24 +2165,23 @@ class Agent:
                 self.deferred("MCP jobs")
             else:
                 self._guarded("jobs", "mcp jobs", self.jobs.tick)
-        if self.cfg_dirty:
-            common.save_config(self.cfg, base=self.cfg_base)
-            self.cfg_base = copy.deepcopy(self.cfg)
+        self.save_cfg()
         if not self._timed("save",self.save_store):
             raise RuntimeError("the knowledge base could not be saved (%s)" % self.save_error)
         if not paused:
             # the canonical database-flow records from saved files: no query, no model
             self._guarded("dbingest", "db ingest", lambda: _mod("dbingest").tick(self.cfg, self.state))
             # workflow evidence checkpoints from saved tickets: no model, no git
-            self._guarded("companion", "companion checkpoint", lambda: _mod("companionevidence").tick(self.cfg, set(self.store.dirty_tickets)))
+            self._guarded("companion", "companion checkpoint", lambda: _mod("companionevidence").tick(self.cfg, self.unrendered("tickets")))
             # the planner's stored summaries of tasks saved before an upgrade: about a second for 50, then nothing to do
             self._guarded("planner_summaries", "planner summaries", lambda: _mod("workflowstore").write_summaries(limit=SUMMARY_BATCH))
             # the Evidence Graph index from cached records: no process, network or model
-            self._guarded("evidence_graph", "evidence graph", lambda: _graph_tick(self.cfg, set(self.store.dirty_tickets)))
+            self._guarded("evidence_graph", "evidence graph", lambda: _graph_tick(self.cfg, self.unrendered("tickets")))
         self._timed("health",self.update_health)
         from . import kb5
-        changed = self._timed("render",render.render_all,self.store,self.cfg,h, days=self.store.dirty_days, tickets=self.store.dirty_tickets,
+        changed = self._timed("render",render.render_all,self.store,self.cfg,h, days=self.unrendered("days"), tickets=self.unrendered("tickets"),
                                     everything=kb5.take_rerender())  # once after a data migration
+        self.state.pop("unrendered", None)
         day = common.workday(common.now(), self.cfg)
         msg = gitsync.commit_message(day, self.store.delta, " ".join(self.extras + [self.features.commit_extras()]).strip())
         committed = self._timed("commit",gitsync.commit,self.cfg,msg,h)
@@ -2302,6 +2357,7 @@ def cmd_branch_check(key=None, wait_s=None):
         if release.enabled(cfg):
             release.refresh(agent.store, rx, cfg, tickets, phase="evaluate")
         agent.store.branches_dirty = True
+        tr.save_answers(rx)
         if not agent.save_store():
             return unsaved
         render.render_all(agent.store, cfg, agent.health, days=set(), tickets=set(t for t in tickets if t in agent.store.tickets))

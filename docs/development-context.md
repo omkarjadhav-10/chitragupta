@@ -207,7 +207,15 @@ Reads never turn a held file into an empty one: `common.read_json` / `read_text`
 the second, and `strict=True` raises `common.Unreadable`. Use `strict` wherever the result is changed and written back,
 or where "nothing there" would be acted on (records, state, the posted ledger, sheets, notes). `Store.save` writes every
 record it can and raises at the end, also when a read failed earlier (`Store.unreadable`), so `save_store` keeps the
-offsets. `Agent.owned` (each step, `checkpoint`, `Store.guard`) raises `LockLost`; every command that builds an `Agent`
+offsets. `run_branches` works through a queue (`git_force`, then `state.branches_left` in its order, then the rest),
+checkpoints every `BRANCH_SAVE_S`, stops at `BRANCH_BUDGET_S` after at least one ticket and leaves the rest in
+`branches_left`; it saves a pending config change first, because the checkpoint marks the inbox line behind it as read.
+A `Tracker` gets `late` (no more by-name PR reads after `PR_READS_S`) and `alive` (`owned`, before each repository). Its
+`facts` (`gitfacts.Facts`) answer `Repo.is_ancestor`, `containing` and `deliveryhistory.verify` across clones and runs:
+put only answers about full commit ids in it, never one about a branch name, from a failed call or a shallow clone.
+Each checkpoint notes the tickets and days whose pages are still to be written (`state.unrendered`); use
+`Agent.unrendered(kind)`, not the store's dirty sets, for work that follows a save.
+`Agent.owned` (each step, `checkpoint`, `Store.guard`) raises `LockLost`; every command that builds an `Agent`
 under a `Lock` sets `agent.lock`. `_extraction_failed` counts tries per chunk (`fail.parts`), and `_leave_out` needs
 `state.extract_ok_at` later than the chunk's first failure. Request curation counts a failure towards
 its pick without the model only the same way (`replay.curate`; `state.curate_ok_at` is its own proof).
@@ -227,7 +235,7 @@ correction or a first message; `tick` guards each day (`_compose_failed`), retri
 sent day once a later read settles its `pending_minutes`. An early `resend:` for today leaves the day's status as it
 was; it saves that status in the sheet's optional `early_resend` until Slack answers, so a run stopped mid-send still
 owes the evening message (`due_days` gives it as `first`, `_stuck` skips it). `request_resend` returns a `warning`
-(`resend_warning`) for the window's oldest day within `RESEND_EDGE_S` of `day_starts_at`. Tests: `tests/test_tick_checkpoint.py`, `tests/test_worklog_directives.py`, `tests/test_evening_send.py`.
+(`resend_warning`) for the window's oldest day within `RESEND_EDGE_S` of `day_starts_at`. Tests: `tests/test_tick_checkpoint.py`, `tests/test_branch_step.py`, `tests/test_worklog_directives.py`, `tests/test_evening_send.py`.
 
 The `/cg:trace` command applies the same ticket visibility check as `/cg:ticket` and `/cg:branches` before reading saved database evidence.
 

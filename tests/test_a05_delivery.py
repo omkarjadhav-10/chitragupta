@@ -451,7 +451,7 @@ class Bounded(Reversals):
             everything.append(len(calls))
         self.assertEqual(len(self.out[T]["rows"]), 10)
         self.assertEqual(counts, [2, 2], "one read per target: release/1.0 and qa")
-        self.assertEqual(everything[0], everything[1], "and nothing per commit")
+        self.assertLessEqual(everything[1], everything[0], "and nothing per commit")
         self.assertTrue(all("-n" in a for a in self.reads()[0]), "every history read is bounded")
 
     def test_two_tickets_share_one_read(self):
