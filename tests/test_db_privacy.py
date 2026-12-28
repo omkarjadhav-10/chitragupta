@@ -13,7 +13,7 @@ from unittest import mock
 from tests.dbfixture import Clock
 from tests.test_db_trace import Case
 
-KEY = {"tenant_id": "7", "id": "1002"}  # order 1002 (open, never refunded): "1002" appears nowhere else
+KEY = {"tenant_id": "7", "id": "1002"}  # order 1002 (open, never refunded)
 RAW = re.compile(r"(?<![0-9A-Za-z])1002(?![0-9A-Za-z])")
 PERSONAL = ("c2@acme.test", "customer1@acme.test", "c3@acme.test")  # values of a column the catalog flags personal
 
@@ -54,7 +54,8 @@ class RawValues(Case):
         from chitragupta import dbstore
         p = self.plan2()
         self.assertEqual(scan(self.home, skip=("work/",)), [".worklog/cache/db-jobs/%s.key.json" % p["id"]])
-        self.assertNotIn("1002", json.dumps(dbstore.load("plans", p["id"])))
+        # A generated fingerprint can contain the same digits as the synthetic key.
+        self.assertIsNone(RAW.search(json.dumps(dbstore.load("plans", p["id"]))))
         self.run_plan(p)
         self.assertNoRaw()
 
@@ -110,12 +111,13 @@ class RawValues(Case):
         txt = json.dumps(c)
         self.assertTrue(c["database_context"]["observations"])
         self.assertLessEqual(len(txt.encode()), 8 * 1024)
-        for bad in ("1002", "SELECT", "T007", "WHERE"):
+        self.assertIsNone(RAW.search(txt))
+        for bad in ("SELECT", "T007", "WHERE"):
             self.assertNotIn(bad, txt)
         for env in (dbviews.investigation_view(self.ctx(), iid), dbviews.handoff_view(self.ctx(), iid),
                     dbviews.plan_view(self.ctx(), p["id"])):
             self.assertIsNone(RAW.search(json.dumps(env)), env["kind"])
-        self.assertNotIn("1002", export.export_ticket("ABC-1001", "full")[1])
+        self.assertIsNone(RAW.search(export.export_ticket("ABC-1001", "full")[1]))
         # D3 (DB-15): database units are indexed, but no value, key or SQL ever is (and no job file is read)
         self.assertFalse([x for ps in searchidx.sources().values() for x in ps if "db-jobs" in x])
         self.addCleanup(searchidx.reset)
