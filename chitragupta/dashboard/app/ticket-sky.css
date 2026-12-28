@@ -30,3 +30,27 @@
 .tk-sky > div { position: absolute; width: min(95%, 1080px); left: 74%; top: 53%; transform: translate(-50%, -50%); }
 .tk-sky canvas { display: block; width: 100%; height: auto; mask-image: linear-gradient(90deg, transparent, black 19%, black 94%, transparent); }
 .tk-sky svg { position: absolute; inset: 0; width: 100%; filter: drop-shadow(0 0 5px #ffe1ba); }
+
+@media (forced-colors: active) {
+  :root:has(.tickets-desk, .ticket-desk, .egx-desk) {
+    --canvas: Canvas;
+    --surface: Canvas;
+    --sunk: Canvas;
+    --ink: CanvasText;
+    --ink-2: CanvasText;
+    --ink-3: CanvasText;
+    --accent-ink: LinkText;
+    --rule: CanvasText;
+    --rule-strong: CanvasText;
+    --ok: CanvasText; --bad: CanvasText; --warn: CanvasText; --info: CanvasText;
+    --ok-soft: Canvas; --bad-soft: Canvas; --warn-soft: Canvas; --info-soft: Canvas;
+    --accent: ButtonText; --on-accent: ButtonFace; --accent-soft: Canvas;
+    --focus: Highlight;
+  }
+  .tk-sky { display: none; }
+  .tk-banner {
+    --ink: CanvasText; --ink-2: CanvasText; --ink-3: CanvasText; --accent-ink: LinkText;
+    background: Canvas; color: CanvasText; box-shadow: none;
+  }
+  .tk-banner a.btn:any-link { background: Canvas; color: LinkText; border-color: LinkText; }
+}

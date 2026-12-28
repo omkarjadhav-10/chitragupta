@@ -272,7 +272,8 @@ function Network({ data, params }) {
   useEffect(() => {
     if (w && h) drawSky(canvas.current, w, h, spread);
   }, [w, h, spread]);
-  useEffect(() => {
+  // The first Escape after selecting a star must see the visible inspector.
+  useLayoutEffect(() => {
     function key(e) {
       if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || document.querySelector('dialog[open]')) return;
       if (e.key === 'Escape') {

@@ -218,3 +218,8 @@
 .egx-impact { min-width: 0; padding: 6px; font-size: .9rem; overflow-wrap: anywhere; }
 .egx-impact:has(> button[aria-expanded=true]) { padding: 14px; border-radius: 12px; background: var(--sunk); }
 .egx-impact .btn { max-width: 100%; white-space: normal; }
+
+@media (forced-colors: active) {
+  .egx-wire { stroke: CanvasText; }
+  .egx-point[aria-pressed=true] { outline: 2px solid Highlight; }
+}

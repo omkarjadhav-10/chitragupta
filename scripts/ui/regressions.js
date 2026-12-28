@@ -735,7 +735,11 @@ const cases = {
       await page.getByLabel('History window').selectOption('sequence');
       await page.getByLabel('Since journal position').waitFor();
       await page.getByText('Review before PR', {exact:true}).click();
-      await page.locator('.egx-review pre').waitFor();
+      const preview = page.getByRole('region', { name:'PR review preview' });
+      await preview.waitFor();
+      await preview.focus();
+      check(await preview.evaluate(el => el.tabIndex === 0 && el === document.activeElement),
+        'the scrollable PR preview is reachable by keyboard');
       await page.evaluate(() => Object.defineProperty(navigator,'clipboard',{value:{writeText:async value => {window.review = value;}}}));
       await page.getByRole('button', {name:'Copy review'}).click();
       await page.waitForFunction(() => window.review);

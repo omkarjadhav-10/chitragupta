@@ -232,7 +232,7 @@ function ReviewText({ d, path }) {
     } catch { say('Could not confirm or copy this review. Reload to check access.'); }
   };
   return html`<div class="egx-review">
-    <pre>${preview}</pre>
+    <pre role="region" aria-label="PR review preview" tabindex="0">${preview}</pre>
     <div class="egx-map-tools">
       <button class="btn" disabled=${!!d.next_cursor || d.graph.stale || message === 'Checking snapshot…'} onClick=${copy}>Copy review</button>
       <span role="status">${message}</span>
