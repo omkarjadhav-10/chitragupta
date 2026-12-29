@@ -318,13 +318,14 @@ class TestSearch(V2Base):
         from chitragupta.dashboard import search
         for engine in ("fts5", "scan") if search.fts5_available() else ("scan",):
             res = search.search("order", engine=engine)
-            self.assertEqual(set(res), {"q", "engine", "took_ms", "total", "groups"})
+            self.assertEqual(set(res), {"q", "engine", "took_ms", "total", "groups", "facets",
+                                        "offset", "limit", "has_more", "next_offset"})
             order = [g["type"] for g in res["groups"]]
             self.assertEqual(order, [t for t in search.TYPE_ORDER if t in order])
             self.assertGreater(res["total"], 1)
             for g in res["groups"]:
                 self.assertEqual(set(g), {"type", "label", "count", "results"})
-                self.assertLessEqual(len(g["results"]), search.PER_GROUP)
+                self.assertLessEqual(len(g["results"]), min(g["count"], res["limit"]))
                 for r in g["results"]:
                     self.assertEqual(set(r), {"type", "ref", "title", "ticket", "repo", "date", "href", "path", "snippet",
                                               "hits"})
@@ -470,7 +471,14 @@ class V2Http(V2Base):
         self.assertTrue(rows)
         self.assertTrue(all(r["date"] == y and "path" in r and "repo" in r for r in rows), rows)
         self.assertEqual(json.loads(self.get("/api/search?q=checkout&repo=nope")[1])["total"], 0)
-        for bad in ("from=2026-02-30", "to=nope"):
+        first = json.loads(self.get("/api/search?q=order&limit=1")[1])
+        second = json.loads(self.get("/api/search?q=order&limit=1&offset=1")[1])
+        self.assertEqual((first["next_offset"], second["offset"]), (1, 1))
+        self.assertNotEqual(first["groups"], second["groups"])
+        typed = json.loads(self.get("/api/search?q=order&type=query&facets=1")[1])
+        self.assertEqual(typed["facets"], first["facets"])
+        self.assertEqual(typed["total"], next(g["count"] for g in first["facets"] if g["type"] == "query"))
+        for bad in ("from=2026-02-30", "to=nope", "offset=-1", "offset=nope"):
             self.assertEqual(self.get("/api/search?q=order&" + bad)[0].status, 400, bad)
         st = json.loads(self.get("/api/status")[1])
         self.assertGreater(st["search"]["docs"], 0)

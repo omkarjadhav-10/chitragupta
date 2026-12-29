@@ -1,4 +1,4 @@
-"""Jira worklog timesheet: a day's activity -> back-to-back entries totalling the target -> the Slack message.
+"""Jira worklog timesheet: recorded intervals and manual time form entries. The daily target is separate.
 
 Everything here is deterministic. Inputs are plain dicts so the golden tests can drive it directly:
   block  {ticket, start: datetime|None, end: datetime|None, minutes, lines: [str]}
@@ -366,7 +366,10 @@ def _merged(wins):
 
 
 def _block_wins(b):
-    return b.get("alloc") or b.get("spans") or ([(b["start"], b["end"])] if b.get("start") else [])
+    if b.get("alloc") or b.get("spans"):
+        return b.get("alloc") or b["spans"]
+    start = b.get("start")
+    return [(start, b.get("end") or start + _dt.timedelta(minutes=b["minutes"]))] if start else []
 
 
 def _window_cuts(blocks, mwins):
@@ -375,7 +378,7 @@ def _window_cuts(blocks, mwins):
     pending rows included), so a manual window takes from each block exactly its share of the window: never the raw
     overlap, and never time the block only had outside the window. Blocks without `shares` (built by hand) share
     the time among themselves (union_minutes over their windows)."""
-    live = [i for i, b in enumerate(blocks) if b.get("ticket") and float(b.get("minutes") or 0) > 0]
+    live = [i for i, b in enumerate(blocks) if float(b.get("minutes") or 0) > 0]
     shares = {i: list(blocks[i]["shares"]) for i in live if blocks[i].get("shares") is not None}
     keyed = [(s, e, i) for i in live if i not in shares for s, e in _block_wins(blocks[i])]
     if keyed:
@@ -390,14 +393,15 @@ def _window_cuts(blocks, mwins):
     return out
 
 
-def measured_entries(blocks, manual, already=None, gross=None):
-    """Jira-aware attribution's entries: one per ticket, its allocated minutes as measured (whole minutes, rounded
+def measured_entries(blocks, manual, already=None, gross=None, unassigned=None):
+    """One entry per ticket, its allocated minutes as measured (whole minutes, rounded
     down per ticket), at its first real start. Nothing is stretched to a target, spread from other time, rounded up to
     a step or moved to a placeholder ticket. Manual time entries stay as you wrote them, and a manual entry with a
     start takes its window's automatic minutes away (each minute counts once: each parallel block loses only its own
     share of the window). Minutes already logged in Jira that day by you (`already`) are taken off the ticket's
     time: its automatic minutes first, then its manual entries. `gross` (a dict, optional) receives each ticket's
-    minutes before that: automatic plus manual. -> entries in work order."""
+    minutes before that: automatic plus manual. `unassigned` receives the remaining unticketed shares after timed
+    manual entries. -> entries in work order."""
     import math
     per, order = {}, []
     mwins = _merged([(m["start_dt"], m["start_dt"] + _dt.timedelta(minutes=int(m["minutes"]))) for m in manual or []
@@ -405,7 +409,11 @@ def measured_entries(blocks, manual, already=None, gross=None):
     cuts = _window_cuts(blocks, mwins) if mwins else {}
     for i, b in enumerate(blocks):
         t = b.get("ticket")
-        if not t or float(b.get("minutes") or 0) <= 0:
+        if not t:
+            if unassigned is not None:
+                unassigned.append(max(0, float(b.get("minutes") or 0) - cuts.get(i, 0)))
+            continue
+        if float(b.get("minutes") or 0) <= 0:
             continue
         if cuts.get(i, 0) > 0:
             b = dict(b, minutes=float(b["minutes"]) - cuts[i])
@@ -444,7 +452,7 @@ def measured_entries(blocks, manual, already=None, gross=None):
 
 
 def _less_already(blocks, manual, already, unassigned_ticket=None):
-    """compose()'s manual entries without the minutes already logged in Jira that day (`already`, [(ticket,
+    """estimate()'s manual entries without the minutes already logged in Jira that day (`already`, [(ticket,
     minutes)]), taken off as measured_entries does: a ticket's minutes in Jira count against its tracked automatic
     minutes first, then against its manual entries in order (one fully in Jira is dropped, one partly in is
     shortened). The day's target already has `already` taken off, so this only keeps a logged meeting from being
@@ -749,18 +757,19 @@ def _start_ok(day, m):
 
 def compose(day, send_day, blocks, manual, cal, ts, already=None, correction=False, describe=None, unassigned_minutes=0,
             placeholders=(), measured=False, held=None):
-    """-> {"kind": "message"|"nudge"|"none", "text", "entries", "note"}.
-    blocks: per-ticket activity blocks (no-ticket blocks have ticket None); manual: calendar time entries.
-    already: [(ticket, minutes)] logged in Jira by me that day. describe(entries) fills e["desc"].
-    placeholders: configured example ticket keys; they never get time (their blocks and entries are dropped).
-    measured: Jira-aware attribution's mode (compose_measured): the blocks are allocated minutes only and the entries
-    carry them as measured; `held` lists the time kept out of Jira ([{state, ticket, minutes, reason}])."""
+    """Compose the real worklog. `measured` indicates Jira-aware allocation, not permission to pad other days.
+    Without it the observed ticket is an estimate of ownership. Its time still comes only from its own intervals.
+    `unassigned_minutes` is for retained totals when the underlying intervals are no longer available."""
     if placeholders:
         ph = {str(p).upper() for p in placeholders}
         blocks = [b for b in blocks if str(b.get("ticket") or "").upper() not in ph]
         manual = [m for m in manual if str(m.get("ticket") or "").upper() not in ph]
-    if measured:
-        return compose_measured(day, send_day, blocks, manual, cal, ts, already, correction, describe, held or [])
+    return compose_measured(day, send_day, blocks, manual, cal, ts, already, correction, describe, held or [],
+                            unassigned_minutes=unassigned_minutes, attributed=measured)
+
+
+def estimate(day, send_day, blocks, manual, cal, ts, already=None, correction=False, describe=None, unassigned_minutes=0):
+    """Legacy target-based planning layout, kept separate from the preview, sender and postable draft."""
     kind = day_kind(day, cal, ts)
     step = int(ts["step_minutes"])
     unassigned_ticket = ts["unassigned_time"] if ts.get("unassigned_time") not in (None, "", "distribute") else None
@@ -831,12 +840,18 @@ def compose(day, send_day, blocks, manual, cal, ts, already=None, correction=Fal
             "These entries come to %s, not the %s to log: %s can take the difference without going below %s."
             % (jira_dur(target - off), jira_dur(target), who, jira_dur(step)))
     text = render_message(header(day, send_day, tag, correction), entries, note)
-    return {"kind": "message", "text": text, "entries": entries, "note": note, "target": full_target,
+    return {"kind": "message", "text": text, "entries": entries, "note": note, "target": full_target, "measured": False,
             "tracked": {k: round(v) for k, v in tracked.items()}, "unassigned": round(unassigned), "day_kind": kind}
 
 
-def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, correction=False, describe=None, held=()):
-    """compose() for Jira-aware attribution: the entries are the measured, allocated minutes (measured_entries), one
+def daily_target(kind, ts):
+    full = day_minutes(ts)
+    return {"workday": full, "extra_workday": full, "half_day": full // 2}.get(kind, 0)
+
+
+def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, correction=False, describe=None, held=(),
+                     *, unassigned_minutes=0, attributed=True):
+    """The entries use recorded minutes (measured_entries), one
     per ticket, plus your manual entries; the closing note says how much tracked time is in them and what was kept
     out and why. A leave day with leave_ticket set still gets its leave entry."""
     kind = day_kind(day, cal, ts)
@@ -850,7 +865,8 @@ def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, corre
     have = any(v > 0 for v in tracked.values())
     if kind == "leave" and not have and ts.get("leave_ticket"):
         manual = [{"ticket": ts["leave_ticket"], "minutes": day_minutes(ts), "text": "Leave"}]
-    elif not have and not held:
+    elif not have and not held and not unassigned_minutes and not any(
+            not b.get("ticket") and b.get("minutes", 0) > 0 for b in blocks):
         if kind == "workday" or kind == "half_day":
             return {"kind": "nudge", "text": nudge(day, send_day, ts.get("example_ticket") or "ABC-1234")}
         return {"kind": "none", "reason": kind}
@@ -858,8 +874,9 @@ def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, corre
         if m.get("start") and _start_ok(day, m):
             m["start_dt"] = at_clock(day, m["start"], ts)
     already = [(t, m) for t, m in (already or []) if m > 0]
-    gross = {}
-    entries = measured_entries(blocks, manual, already, gross=gross)
+    gross, remaining = {}, []
+    entries = measured_entries(blocks, manual, already, gross=gross, unassigned=remaining)
+    unassigned = round(sum(remaining) + unassigned_minutes)
     for e in entries:
         e["start_hhmm"] = clock(e["start"].hour * 60 + e["start"].minute) if e.get("start") else ts["day_start"]
     if describe and entries:
@@ -871,16 +888,22 @@ def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, corre
     parts = []
     if already:
         parts.append("Already in Jira: %s." % and_list("%s %s" % (t, jira_dur(m)) for t, m in already))
-    parts.append("These entries carry measured time only (%s in all)." % tracked_dur(total) if entries else
-                 "No time is ready for a Jira entry yet.")
+    if entries and not attributed:
+        parts.append("Recorded time and manual entries total %s. Jira attribution is off. Check the ticket assignments."
+                     % jira_dur(total))
+    else:
+        parts.append("These entries carry measured time only (%s in all)." % tracked_dur(total) if entries else
+                     "No time is ready for a Jira entry yet.")
+    if unassigned:
+        parts.append("%s tracked without a ticket. Review it in the Worklog inbox." % jira_dur(unassigned))
     from .worklogattr import note_text
     nt = note_text(held)
     if nt:
         parts.append(nt)
     note = " ".join(parts)
     text = render_message(header(day, send_day, tag, correction), entries, note)
-    return {"kind": "message", "text": text, "entries": entries, "note": note, "target": total, "measured": True,
-            "held": list(held or []), "tracked": {k: round(v) for k, v in tracked.items()}, "unassigned": 0,
+    return {"kind": "message", "text": text, "entries": entries, "note": note, "target": daily_target(kind, ts), "measured": True,
+            "held": list(held or []), "tracked": {k: round(v) for k, v in tracked.items()}, "unassigned": unassigned,
             "day_kind": kind, "gross": gross,
             # Keep the original window even when Jira already covers part or all of the manual entry.
             "manual_windows": [(m["ticket"], m["start_dt"].isoformat(), int(m["minutes"]))

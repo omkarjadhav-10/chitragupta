@@ -176,6 +176,19 @@ def load_sheet(day):
     return common.read_json(sheet_path(day), strict=True) or {}  # never "not sent yet" because it couldn't be read
 
 
+def padded_sheet(sh):
+    """Older evening estimates can exceed a ticket's recorded time. Keep the history, rebuild its draft."""
+    tracked = sh.get("tracked")
+    if not isinstance(tracked, dict):
+        return False
+    totals = {}
+    for e in sh.get("entries") or []:
+        key = e.get("ticket")
+        if key and key in tracked:
+            totals[key] = totals.get(key, 0) + int(e.get("minutes") or 0)
+    return any(m > int(tracked[k]) for k, m in totals.items())
+
+
 def save_sheet(day, sh):
     sh["day"] = day
     common.write_json(sheet_path(day), sh)
@@ -1112,13 +1125,18 @@ class JiraWorklog:
                 per[w["ticket"]] = per.get(w["ticket"], 0) + int(w.get("minutes") or 0)
             already = sorted(per.items())
 
-        measured = bool(attr.get("on"))
+        attributed = bool(attr.get("on"))
+        # Day totals outlive raw sessions. Never add a second copy of the same activity to live blocks.
+        retained = 0
+        if not attr.get("intervals") and not any(not b.get("ticket") for b in bl):
+            other = self.store.day(day).get("other") or {}
+            retained = sum(int(v.get("minutes") or 0) for v in other.values() if isinstance(v, dict))
 
         def fill(entries):
-            self.describe(entries, condense=condense, facts=fx, day=day, measured=measured)
+            self.describe(entries, condense=condense, facts=fx, day=day, measured=attributed)
         res = T.compose(day, send_day, bl, manual, cal, self.ts, already=already, correction=correction, describe=fill,
-                        placeholders=common.placeholder_tickets(self.cfg), measured=measured,
-                        held=attr.get("held") if measured else None)
+                        placeholders=common.placeholder_tickets(self.cfg), measured=attributed,
+                        unassigned_minutes=retained, held=attr.get("held") if attributed else None)
         if res["kind"] == "nudge" and day != send_day:
             res = {"kind": "none", "reason": "nothing tracked (a late nudge is not sent)"}
         res["delivery"] = ""
@@ -1135,9 +1153,9 @@ class JiraWorklog:
                     common.log("agent", "delivery check block failed: " + traceback.format_exc())
         res.update(facts=bool(fx), facts_at=facts_at, facts_source=source, blocks=bl, until=until,
                    pending_condense=any(e.get("pending_condense") for e in res.get("entries") or []),
-                   attribution={"on": measured, "mode": attr.get("mode") or ("on" if measured else "off"),
+                   attribution={"on": attributed, "mode": attr.get("mode") or ("on" if attributed else "off"),
                                 "why": attr.get("why") or "", "held": attr.get("held") or [],
-                                "intervals": [_attr_row(r) for r in attr.get("intervals") or []] if measured else []})
+                                "intervals": [_attr_row(r) for r in attr.get("intervals") or []] if attributed else []})
         return res
 
     # ------------------------------------------------------------------ evening facts retry (server still connecting)
@@ -1703,8 +1721,7 @@ def preview_view(res, ts):
     """build()'s result as plain JSON-ready data for a preview: the exact text plus the per-entry fields, the Jira
     data's time ("Jira data as of HH:MM") and which descriptions are still condensed at 20:00. Per entry
     `description_masked` says the public pass changed its description (never a Jira comment then) and `start_known`
-    whether its start is real (a measured `time:` line without a start shows day_start). `gross`: with Jira-aware
-    attribution, each ticket's measured plus manual minutes before your time already in Jira is taken off."""
+    whether its start is real (a measured `time:` line without a start shows day_start). `gross`: each ticket's measured plus manual minutes before your time already in Jira is taken off."""
     msg = res.get("kind") == "message"
     measured = bool(res.get("measured"))
     entries = []
@@ -1724,7 +1741,8 @@ def preview_view(res, ts):
             "facts": bool(res.get("facts")), "facts_at": at, "facts_source": res.get("facts_source"),
             "facts_as_of": ("Jira data as of %s" % common.hhmm(at)) if at else "",
             "pending_condense": bool(res.get("pending_condense")), "condensed": not res.get("pending_condense"),
-            "measured": measured, "attribution": res.get("attribution") or {"on": False},
+            "measured": measured, "unassigned": res.get("unassigned") or 0,
+            "attribution": res.get("attribution") or {"on": False},
             "manual_windows": res.get("manual_windows") or [],
             "gross": {k: int(v) for k, v in (res.get("gross") or {}).items()} if measured else {}}
 

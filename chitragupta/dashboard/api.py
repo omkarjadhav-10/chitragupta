@@ -618,6 +618,7 @@ def saved_worklog(day):
     from .. import jiraworklog
     first, today = jiraworklog.late_window()
     return {"status": sh.get("status"), "sent_at": sh.get("sent_at"), "attempts": sh.get("attempts"),
+            "estimated": jiraworklog.padded_sheet(sh),
             "resend_ok": first <= day <= today, "resend_from": first,
             "last_error": sh.get("last_error"), "version": v.get("v"), "text": v.get("text") or "",
             "target": sh.get("target"), "entries": [_entry(e) for e in sh.get("entries") or []],
@@ -701,7 +702,7 @@ def today(cfg=None, now=None, preview=True):
 
 # Today's first screen needs the tracked total and the worklog's state, never the day's activity: the summary keeps
 # the same numbers (same builder, same scope) and leaves out the lanes, commits, branch events, alerts and ticket rows.
-SUMMARY_KEYS = ("day", "updated_at", "closed", "total_minutes", "worklog_saved", "worklog_preview", "target_minutes",
+SUMMARY_KEYS = ("day", "updated_at", "closed", "total_minutes", "unassigned_minutes", "worklog_saved", "worklog_preview", "target_minutes",
                 "day_kind", "jira_on", "sessions", "commits")
 
 
@@ -744,8 +745,24 @@ def _day_view(day, cfg, preview=True):
         out["worklog_preview"] = pv
     out["lanes"] = _lanes(blocks)
     out["last_activity"] = _last_activity(blocks)
-    target = (saved or {}).get("target")
-    out["target_minutes"] = target if target is not None else pv.get("target")
+    # The inbox is a subset of captured activity, never another item to add to the total.
+    # An allocated interval may have had no observed ticket. The resolver already accounted for it.
+    inbox = [r for r in other if r["minutes"] > 0]
+    raw = sum(r["minutes"] for r in inbox)
+    att = pv.get("attribution") or {}
+    if att.get("on") and att.get("intervals"):
+        inbox = [{"group": h["reason"], "minutes": h["minutes"], "hint": h.get("hint")}
+                 for h in att.get("held") or [] if not h.get("ticket") and h.get("minutes")]
+    elif "unassigned" in pv and pv["unassigned"] != raw:
+        # Manual windows can cover part of a group. Never guess which group owns the remainder.
+        minutes = pv["unassigned"]
+        inbox = [{"group": "Activity without a ticket", "minutes": minutes}] if minutes else []
+    out["unassigned"] = inbox
+    out["unassigned_minutes"] = sum(r["minutes"] for r in inbox)
+    if not out["total_minutes"] and not rows and not raw:
+        # Raw events can arrive before the first day rollup. Do not double count when it arrives.
+        out["total_minutes"] = sum(l["minutes"] for l in out["lanes"]) + sum(
+            h.get("minutes", 0) for h in att.get("held") or [])
     kind = pv.get("day_kind")
     if not kind:
         try:
@@ -753,6 +770,7 @@ def _day_view(day, cfg, preview=True):
         except (TypeError, ValueError, AttributeError):
             kind = None
     out["day_kind"] = kind
+    out["target_minutes"] = T.daily_target(kind, T.settings(cfg))
     out["branch_events"], out["alerts"] = _day_git(day, dd, [r["key"] for r in rows])
     return out
 
@@ -920,8 +938,7 @@ def calendar(frm=None, to=None, cfg=None):
         raise ValueError("from is after to")
     start = max(start, end - _dt.timedelta(days=CALENDAR_MAX_DAYS - 1))
     ts = T.settings(cfg)
-    full = T.day_minutes(ts)  # the same target as the evening message (7.5 hours -> 450 minutes)
-    hours = full / 60.0
+    hours = T.day_minutes(ts) / 60.0
     cal = read_json_cached(common.hp("data", "calendar.json")) or {}
     days = []
     d = start
@@ -944,7 +961,7 @@ def calendar(frm=None, to=None, cfg=None):
                 break
         if kind == "workday" and iso in (cal.get("workday") or {}) and T.WEEKDAYS[d.weekday()] not in ts["workdays"]:
             kind = "extra_workday"
-        target = {"workday": full, "extra_workday": full, "half_day": full // 2}.get(kind, 0)
+        target = T.daily_target(kind, ts)
         days.append({"date": iso, "minutes": sum(per.values()) + other, "tickets": {k: v for k, v in per.items() if v},
                      "kind": kind, "note": note, "target": target})
         d += _dt.timedelta(days=1)

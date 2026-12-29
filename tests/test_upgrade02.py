@@ -1,8 +1,8 @@
 """Jira worklog allocator / renderer / calendar / schedule, description guard, read-only MCP guard, storage allowlist,
 public redaction, QA-literal capture (stdlib unittest, deterministic, no model calls).
 
-The goldens keep the legacy layout and numbers byte for byte: keys map to ABC-1001..1004 (same length, same sort order),
-descriptions are neutral. Slack is patched; MCP servers and Slack are tripwired (tests.support).
+The goldens keep the legacy layout and numbers byte for byte with keys ABC-1001..1004.
+All data are synthetic. Network fixtures use reserved .invalid names. Slack is patched; MCP servers and Slack are tripwired (tests.support).
 """
 import datetime as dt
 import glob
@@ -107,7 +107,7 @@ TS = T.settings({})
 class GoldenTests(unittest.TestCase):
     def test_a(self):
         d = "2026-10-16"
-        r = T.compose(d, d, [blk("ABC-1004", at(d, 10, 30), 95), blk("ABC-1001", at(d, 12, 30), 70),
+        r = T.estimate(d, d, [blk("ABC-1004", at(d, 10, 30), 95), blk("ABC-1001", at(d, 12, 30), 70),
                              blk("ABC-1003", at(d, 15, 0), 160)],
                       [{"ticket": "ABC-1001", "start": "18:30", "minutes": 60,
                         "text": "Connected with Alex and investigated the databases."}], {}, TS,
@@ -121,7 +121,7 @@ class GoldenTests(unittest.TestCase):
 
     def test_b(self):
         d = "2026-10-15"
-        r = T.compose(d, "2026-10-16", [blk("ABC-1004", at(d, 10, 0), 130), blk("ABC-1003", at(d, 13, 0), 290)], [], {}, TS,
+        r = T.estimate(d, "2026-10-16", [blk("ABC-1004", at(d, 10, 0), 130), blk("ABC-1003", at(d, 13, 0), 290)], [], {}, TS,
                       describe=mock_desc({
                           "ABC-1004": "Cleaned up the upload fix code, tested document upload on QA and checked it shows in the "
                                       "records system. Set up a new test order.",
@@ -131,7 +131,7 @@ class GoldenTests(unittest.TestCase):
 
     def test_c(self):
         d = "2026-10-14"
-        r = T.compose(d, "2026-10-16", [blk("ABC-1004", None, 266), blk("ABC-1002", None, 66)], [], {}, TS,
+        r = T.estimate(d, "2026-10-16", [blk("ABC-1004", None, 266), blk("ABC-1002", None, 66)], [], {}, TS,
                       describe=mock_desc({
                           "ABC-1002": "Looked into why documents uploaded in the portal don't show in the records system for "
                                       "orders that are not confirmed yet, and found the cause.",
@@ -147,7 +147,7 @@ class GoldenTests(unittest.TestCase):
 
     def test_already_logged_note(self):
         d = "2026-10-16"
-        r = T.compose(d, d, [blk("ABC-1004", at(d, 10, 0), 200), blk("ABC-1003", at(d, 13, 0), 200)], [], {}, TS,
+        r = T.estimate(d, d, [blk("ABC-1004", at(d, 10, 0), 200), blk("ABC-1003", at(d, 13, 0), 200)], [], {}, TS,
                       already=[("ABC-1004", 120)])
         self.assertTrue(r["note"].startswith("Already in Jira: ABC-1004 2h."))
         self.assertEqual(sum(e["minutes"] for e in r["entries"]), 360)
@@ -170,7 +170,7 @@ class AllocatorProperties(unittest.TestCase):
             if rnd.random() < 0.3:
                 manual.append({"ticket": "ABC-9", "start": rnd.choice([None, "17:00"]), "minutes": rnd.choice([30, 60, 90]),
                                "text": "Meeting."})
-            r = T.compose(d, d, bl, [dict(m) for m in manual], {}, TS)
+            r = T.estimate(d, d, bl, [dict(m) for m in manual], {}, TS)
             es = r["entries"]
             self.assertEqual(sum(e["minutes"] for e in es), 480)
             for e in es:
@@ -202,7 +202,7 @@ class AllocatorProperties(unittest.TestCase):
 
     def test_lunch_inside_long_entry(self):
         d = "2026-10-14"
-        es = T.compose(d, d, [blk("ABC-1", at(d, 9, 0), 60), blk("ABC-2", at(d, 10, 0), 420)], [], {}, TS)["entries"]
+        es = T.estimate(d, d, [blk("ABC-1", at(d, 9, 0), 60), blk("ABC-2", at(d, 10, 0), 420)], [], {}, TS)["entries"]
         self.assertEqual([e["start_hhmm"] for e in es], ["10:30", "11:30"])  # 11:30 + 7h + 1h lunch inside = 19:30
 
 
@@ -213,17 +213,18 @@ class CalendarTests(unittest.TestCase):
     def test_kinds(self):
         d = "2026-10-16"  # Friday
         bl = [blk("ABC-1", at(d, 10, 0), 100)]
-        self.assertEqual(sum(e["minutes"] for e in T.compose(d, d, bl, [], {"half_day": {d: True}}, self.ts)["entries"]), 240)
+        self.assertEqual(sum(e["minutes"] for e in T.compose(d, d, bl, [], {"half_day": {d: True}}, self.ts)["entries"]), 100)
         self.assertIn("half day", T.compose(d, d, bl, [], {"half_day": {d: True}}, self.ts)["text"])
         sat = "2026-10-17"
         r = T.compose(sat, sat, [blk("ABC-1", at(sat, 11, 0), 100)], [], {}, self.ts)
-        self.assertEqual(sum(e["minutes"] for e in r["entries"]), 90)  # actual time rounded, no padding
+        self.assertEqual(sum(e["minutes"] for e in r["entries"]), 100)  # no padding or step rounding
         self.assertIn("(17 Oct, weekend)", r["text"])
         self.assertEqual(T.compose(sat, sat, [], [], {}, self.ts)["kind"], "none")
-        # slivers on a weekend: 26 min of ticket time rounds to one 30-min step, but no single block reaches it
+        # Short weekend blocks retain whole minutes on their own tickets.
         r = T.compose(sat, sat, [blk("ABC-1", at(sat, 8, 24), 24.55), blk(None, at(sat, 8, 29), 27.35), blk("ABC-2", at(sat, 9, 20), 7 / 6)],
                       [], {}, self.ts)
-        self.assertEqual((r["kind"], r.get("entries", [])), ("none", []))
+        self.assertEqual([e["minutes"] for e in r["entries"]], [24, 1])
+        self.assertEqual(r["unassigned"], 27)
         self.assertTrue(T.table([])[0].startswith("┌"))
         self.assertEqual(T.compose(d, d, [], [], {}, self.ts)["kind"], "nudge")
         self.assertEqual(T.compose(d, d, [], [], {"leave": {d: True}}, self.ts)["kind"], "none")
@@ -389,8 +390,8 @@ class DescriptionTests(AgentCase):
     def test_guard(self):
         from chitragupta.jiraworklog import line_ok
         self.assertIsNone(line_ok("Fixed the login message and tested it on QA.", "ABC-1"))
-        for bad in ("Changed src/main/App.java to fix it.", "Ran SELECT id FROM users on QA.", "Mailed jane@acme.test.",
-                    "Checked customer 1000417 on QA.", "Updated CustomerService on QA.", "Set is_locked on QA.",
+        for bad in ("Changed src/main/App.java to fix it.", "Ran SELECT id FROM users on QA.", "Mailed fixture@example.invalid.",
+                    "Checked customer 9999999 on QA.", "Updated CustomerService on QA.", "Set is_locked on QA.",
                     "Also fixed ABC-2 on QA."):
             self.assertIsNotNone(line_ok(bad, "ABC-1"), bad)
 
@@ -413,22 +414,22 @@ class DescriptionTests(AgentCase):
         self.raw(d, "ABC-1", 11, 0, n=20)
         self.clock(d, 20, 5)
         a = self.agent()
-        a.jwl.handle_inbox({"text": "time: 2026-10-16 1h ABC-1 Called jane@acme.test about it."})
+        a.jwl.handle_inbox({"text": "time: 2026-10-16 1h ABC-1 Called fixture@example.invalid about it."})
         a.jwl.tick()
-        self.assertNotIn("jane@acme.test", self.sent[0])
+        self.assertNotIn("fixture@example.invalid", self.sent[0])
 
 
 class JiraFactsTests(AgentCase):
     def test_facts_shape_descriptions_and_subtract(self):
         from chitragupta import extract, mcpjobs
         d = "2026-10-16"
-        cfg = {"git_author_emails": ["me@acme.test"], "day_starts_at": "07:00"}
-        me = {"email": "me@acme.test"}
+        cfg = {"git_author_emails": ["author@example.invalid"], "day_starts_at": "07:00"}
+        me = {"email": "author@example.invalid"}
         search = {"issues": [{"id": "1", "key": "ABC-1", "comments": [
             {"body": "RCA Summary: the lock was set because ...", "author": me, "created": "2026-10-16T16:16:55.000+0000"},
             {"body": "old", "author": me, "created": "2026-10-10T12:00:00.000+0530"},
-            {"body": "theirs", "author": {"email": "x@acme.test"}, "created": "2026-10-16T17:00:00.000+0000"}],
-            "worklog": {"worklogs": [{"author": {"emailAddress": "me@acme.test"}, "started": "2026-10-16T15:00:00.000+0000",
+            {"body": "theirs", "author": {"email": "other@example.invalid"}, "created": "2026-10-16T17:00:00.000+0000"}],
+            "worklog": {"worklogs": [{"author": {"emailAddress": "author@example.invalid"}, "started": "2026-10-16T15:00:00.000+0000",
                                       "timeSpentSeconds": 3600}]}}]}
         changes = [{"issue_id": "1", "changelogs": [{"author": me, "created": "2026-10-16T18:49:03+00:00",
                                                      "items": [{"field": "status", "from_string": "Dev", "to_string": "READY"}]}]}]
@@ -458,7 +459,8 @@ class JiraFactsTests(AgentCase):
             mcpjobs.jira_evening = real
             extract.call_claude = orig
         self.assertEqual(res["text"].count("Already in Jira: ABC-1 1h."), 1)
-        self.assertEqual(sum(e["minutes"] for e in res["entries"]), 420)
+        # 100 minutes of work plus the 15-minute comment window, less the hour already logged.
+        self.assertEqual(sum(e["minutes"] for e in res["entries"]), 55)
         self.assertIn("RCA Summary", seen[0])
         self.assertIn("wrote the RCA comment", res["text"])
         self.assertNotIn("the lock was set because", res["text"])
@@ -558,10 +560,10 @@ class StorageTests(Isolated, unittest.TestCase):
         from chitragupta import common, gitsync
         cfg = common.load_config()
         gitsync.ensure_repo(cfg)
-        self.git("config", "user.email", "t@acme.test")
+        self.git("config", "user.email", "t@example.invalid")
         self.git("config", "user.name", "t")
         self.git("config", "commit.gpgsign", "false")
-        for rel, txt in (("daily/2026/10/2026-10-16.md", "# day\nRan `SELECT id FROM customers WHERE id = 1000417` on QA.\n"),
+        for rel, txt in (("daily/2026/10/2026-10-16.md", "# day\nRan `SELECT id FROM customers WHERE id = 9999999` on QA.\n"),
                          ("tickets/ABC-1/README.md", "# ticket\n"), ("data/x.json", "{}"), ("bruno/ABC-1/a.bru", "x")):
             p = os.path.join(self.home, *rel.split("/"))
             os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -572,7 +574,7 @@ class StorageTests(Isolated, unittest.TestCase):
         self.assertEqual(sorted(files), sorted([".gitattributes", ".gitignore", "daily/2026/10/2026-10-16.md"]))
         daily = rd(os.path.join(self.home, "daily", "2026", "10", "2026-10-16.md"))
         self.assertNotIn("SELECT", daily)
-        self.assertNotIn("1000417", daily)
+        self.assertNotIn("9999999", daily)
         self.assertTrue(os.path.exists(os.path.join(self.home, "tickets", "ABC-1", "README.md")))
         self.git("add", "-f", "tickets/ABC-1/README.md")
         r = self.git("commit", "-m", "sneak")
@@ -581,21 +583,22 @@ class StorageTests(Isolated, unittest.TestCase):
 
     def test_public_pass(self):
         from chitragupta.redact import redact
-        t = ("Found it.\n\n```sql\nSELECT * FROM shop.customers WHERE id = 1000417\n```\n\n```json\n{\"email\": \"a@acme.test\"}\n```\n"
-             "Called https://api-orders-qa-v2.acme.test/api/x with id 1000417 and `UPDATE t SET a = 1`.\n")
+        t = ("Found it.\n\n```sql\nSELECT * FROM shop.customers WHERE id = 9999999\n```\n\n```json\n{\"email\": \"a@example.invalid\"}\n```\n"
+             "Called https://sample-qa.example.invalid/api/x with id 9999999 and `UPDATE t SET a = 1`.\n")
         p = redact(t, mode="public")
-        for bad in ("SELECT", "UPDATE", "1000417", "api-orders-qa-v2", "a@acme.test"):
+        for bad in ("SELECT", "UPDATE", "9999999", "sample-qa", "a@example.invalid"):
             self.assertNotIn(bad, p)
         self.assertEqual(redact(p, mode="public"), p)
         self.assertIn("Found it.", p)
-        s = redact('{"email": "qa.user@acme.test", "token": "Bearer abcdefghijklmnop1234"}', mode="secrets")
-        self.assertIn("qa.user@acme.test", s)
-        self.assertNotIn("abcdefghijklmnop1234", s)
+        sample = json.dumps({"email": "fixture.qa@example.invalid", "token": "Bearer " + DUMMY_TOKEN})
+        s = redact(sample, mode="secrets")
+        self.assertIn("fixture.qa@example.invalid", s)
+        self.assertNotIn(DUMMY_TOKEN, s)
 
 
-QA_HOST = "https://api-orders-qa-v2.acme.test"
-PROD_HOST = "https://api-prod.acme.test"
-QA_BEARER = "abcdefghijklmnop" + "qrstuvwxyz123456"
+QA_HOST = "https://sample-qa.example.invalid"
+PROD_HOST = "https://sample.example.invalid"
+DUMMY_TOKEN = "TEST_ONLY_" * 4  # Synthetic redaction marker, never sent to a service.
 
 
 class QaCaptureTests(Isolated, unittest.TestCase):
@@ -621,17 +624,17 @@ class QaCaptureTests(Isolated, unittest.TestCase):
         return "\n".join(rd(p) for p in glob.glob(os.path.join(self.home, ".worklog", "raw", "*", "*.jsonl")))
 
     def test_qa_literal_prod_masked_no_credentials(self):
-        body = '{"email": "qa.user@acme.test", "role": null}'
-        qa = "curl -s -X PUT %s/api/v1/x -H 'Authorization: Bearer %s' -d '%s'" % (QA_HOST, QA_BEARER, body)
-        prod = "curl -s -X PUT %s/api/v1/x -d '%s'" % (PROD_HOST, body.replace("qa.user", "real.person"))
+        body = '{"email": "fixture.qa@example.invalid", "role": null}'
+        qa = "curl -s -X PUT %s/api/v1/x -H 'Authorization: Bearer %s' -d '%s'" % (QA_HOST, DUMMY_TOKEN, body)
+        prod = "curl -s -X PUT %s/api/v1/x -d '%s'" % (PROD_HOST, body.replace("fixture.qa", "fixture.other"))
         self.hook("post-tool", tool_name="Bash", tool_input={"command": qa},
-                  tool_response={"stdout": '{"id": 1000417, "email": "qa.user@acme.test"}', "stderr": ""})
+                  tool_response={"stdout": '{"id": 9999999, "email": "fixture.qa@example.invalid"}', "stderr": ""})
         self.hook("post-tool", tool_name="Bash", tool_input={"command": prod}, tool_response={"stdout": "{}", "stderr": ""})
         raw = self.raw()
-        self.assertIn("qa.user@acme.test", raw)        # QA value kept literally (local)
-        self.assertIn("1000417", raw)                  # QA response body kept as the expected result
-        self.assertNotIn("real.person@acme.test", raw)  # production value masked at capture
-        self.assertNotIn(QA_BEARER, raw)                # credentials never stored
+        self.assertIn("fixture.qa@example.invalid", raw)        # QA value kept literally (local)
+        self.assertIn("9999999", raw)                  # QA response body kept as the expected result
+        self.assertNotIn("fixture.other@example.invalid", raw)  # production value masked at capture
+        self.assertNotIn(DUMMY_TOKEN, raw)                # credentials never stored
         self.assertIn('"env": "qa"', raw)
 
     def test_worklog_folder_time_only(self):
@@ -660,7 +663,7 @@ class StubMcpTests(unittest.TestCase):
                     {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                      "params": {"name": "describe_table", "arguments": {"connectionId": "qa-main", "table": "shop.orders"}}},
                     {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "run_query", "arguments": {
-                        "connectionId": "qa-main", "sql": "SELECT id, is_locked FROM shop.customers WHERE id = 1000417 LIMIT 5"}}},
+                        "connectionId": "qa-main", "sql": "SELECT 1 AS id, is_locked FROM shop.customers WHERE is_locked = 1 LIMIT 1"}}},
                     {"jsonrpc": "2.0", "id": 5, "method": "nope"}]
             p = subprocess.run([PY, "-B", STUB_MCP], input="\n".join(json.dumps(m) for m in msgs) + "\n", text=True,
                                capture_output=True, timeout=30, env=dict(os.environ, STUB_MCP_LOG=log))
@@ -672,7 +675,7 @@ class StubMcpTests(unittest.TestCase):
             self.assertEqual({c["name"]: c["references"] for c in cols}["customer_id"], "customers.id")
             txt = out[4]["result"]["content"][0]["text"]
             self.assertTrue(txt.startswith("1 row(s) in 1ms"), txt)
-            self.assertEqual(json.loads(txt.split("\n\n", 1)[1]), [{"id": 1000417, "is_locked": 1}])
+            self.assertEqual(json.loads(txt.split("\n\n", 1)[1]), [{"id": 1, "is_locked": 1}])
             self.assertEqual(out[5]["error"]["code"], -32601)
             self.assertEqual([json.loads(l)["tool"] for l in rd(log).splitlines()], ["describe_table", "run_query"])
 

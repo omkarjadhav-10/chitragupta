@@ -204,7 +204,9 @@ def rules(cfg):
     """The version of the rules a review is made under (worklogbalance.rule_version), the pull request rule in effect
     included: another choice asks for a new review of every open draft and leaves what was posted alone."""
     from . import worklogattr, worklogpolicy
-    return B.rule_version(attribution=worklogattr.RULES_V, pr_policy=worklogpolicy.effective(cfg)["value"] or "none")
+    parts = {"duration": 2} if worklogattr.mode(cfg)[0] == "off" else {}
+    return B.rule_version(attribution=worklogattr.RULES_V, pr_policy=worklogpolicy.effective(cfg)["value"] or "none",
+                          **parts)
 
 
 def scope(day, cfg, source=None):
@@ -259,12 +261,15 @@ def source_info(day, cfg, pv=None, source=None, kept=None):
         info.update(_jira_view(day, cfg, rec, info["scope"], kept))
         info["rows"] = _balanced(info, day, cfg)
         return info
-    src, rows = _legacy_rows(day, pv)
+    src, rows, unassigned = _legacy_rows(day, pv)
     rows, held = _without_estimates(rows, cfg)
+    if unassigned:
+        held.append({"state": "held", "ticket": None, "minutes": unassigned, "code": "unassigned",
+                     "reason": "Tracked without a ticket. Review it in the Worklog inbox."})
     return dict(_legacy_jira(day, cfg, source, src), source=src, rows=rows, held=held, attributed=False, mode=m, why=why)
 
 
-ESTIMATE = ("an estimate, not measured time: with Jira-aware attribution off, the pull request rule of your profile "
+ESTIMATE = ("the ticket assignment is an estimate. With Jira-aware attribution off, the pull request rule of your profile "
             "can't be checked, so only your `time:` lines and leave go to Jira")
 
 
@@ -281,8 +286,8 @@ def _without_estimates(rows, cfg):
 
 
 def _legacy_jira(day, cfg, source=None, src=None):
-    """The Jira side of source_info with attribution off. "counted": your worklogs per ticket that the estimate has in
-    it already: those of the evening read the message (or the preview) took off the day's target."""
+    """The Jira side of source_info with attribution off. "counted" lists the worklogs the saved message
+    or the preview already deducted from each ticket."""
     from . import jiraworklog
     on = mcpjobs.enabled(cfg, "jira") and configstore.on(cfg, "mcp.jira.evening")
     rec = jiraworklog.evening_cache(day) if on else {}
@@ -422,13 +427,16 @@ def _jira_now(rec, cfg):
 def _legacy_rows(day, pv=None):
     from . import jiraworklog
     sh = jiraworklog.load_sheet(day)
-    if sh.get("entries"):
+    if sh.get("entries") and not jiraworklog.padded_sheet(sh):
+        # A saved message is history. The inbox still reflects current activity and manual corrections.
+        if pv is None and sh.get("tracked") is not None:
+            pv = jiraworklog.preview(day)
         return "evening message", [{"ticket": e.get("ticket"), "minutes": e.get("minutes"), "start": e.get("start_hhmm"),
                                     "desc": e.get("desc"), "needs_description": bool(e.get("needs_description")),
                                     "manual": bool(e.get("manual"))}
-                                   for e in sh["entries"]]
+                                   for e in sh["entries"]], (pv or {}).get("unassigned", 0)
     pv = pv or jiraworklog.preview(day)
-    return "preview", _rows_of(pv)
+    return "preview", _rows_of(pv), pv.get("unassigned", 0)
 
 
 def build(day, cfg, rows=None, source=None, info=None, led=None):
@@ -508,10 +516,10 @@ def build(day, cfg, rows=None, source=None, info=None, led=None):
         if m == "blocked":
             d["blocked"] = why
     elif any(h.get("code") == "estimate" for h in held):
-        d["estimate_note"] = "Jira-aware attribution is off (%s), so the evening estimate is not offered for Jira" % why
+        d["estimate_note"] = "Jira-aware attribution is off (%s), so the estimated ticket assignment is not offered for Jira" % why
     elif m == "off" and why:  # attribution off by choice, or no Jira MCP: say these are estimates
-        d["estimate_note"] = ("Jira-aware attribution is off (%s): these entries are the evening estimate, "
-                              "stretched to the daily target, not measured time" % why)
+        d["estimate_note"] = ("Jira-aware attribution is off (%s). Automatic ticket assignments are estimates. "
+                              "Check the recorded durations and manual entries" % why)
     if info:
         d["basis"] = _review_basis(day, entries, ledger_groups(day, led), info, cfg)
     return rehash(d, cfg)

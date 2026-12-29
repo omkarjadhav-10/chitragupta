@@ -428,14 +428,14 @@ class SurfacesAgree(Base):
         self.assertEqual(d1["hash"], d2["hash"])
         self.assertEqual(jiraworklog.preview(D)["text"], pv["text"])
 
-    def test_attribution_off_keeps_the_earlier_behaviour(self):
+    def test_attribution_off_keeps_observed_tickets_and_actual_minutes(self):
         from chitragupta import common
         cfg = common.read_json(common.wl("config.json"))
         cfg["jira_worklog"]["attribution"]["enabled"] = False
         common.write_json(common.wl("config.json"), cfg)
         res = self.build()
-        self.assertEqual(sum(e["minutes"] for e in res["entries"]), 480)  # stretched to the day, as before
-        self.assertIn(B, self.jira_minutes(res))
+        self.assertEqual(self.jira_minutes(res), {A: 65, B: 25})
+        self.assertEqual(res["target"], 480)
 
 
 class TheBackgroundRead(Base):

@@ -15,7 +15,7 @@ Routes
   /api/day/<YYYY-MM-DD>  the same for any day (a past day's preview is composed whole)
   /api/calendar?from=&to=   minutes per day with leave / holidays / targets (default: the last 365 days)
   /api/knowledge         tables, relations, writers, APIs and integrations from the catalog and the QA link map
-  /api/search?q=&type=&ticket=&repo=&from=&to=&limit=   full-text search (the search index, read-only; see searchidx.py)
+  /api/search?q=&type=&ticket=&repo=&from=&to=&limit=&offset=   full-text search (the search index, read-only; see searchidx.py)
   /api/setup             a read-only setup checklist (doctor's fast mode, cached 60 s)
   /api/events            Server-Sent Events: "cursor" events when /api/changes would move (max 16 streams)
   /api/tickets[?q=]      ticket list (view=list for scoped pages or view=palette for quick find)
@@ -510,7 +510,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 return self.send_json(search.search(q("q"), types, ticket=q("ticket")[:20] or None,
                                                     repo=q("repo")[:200] or None, frm=q("from") or None,
-                                                    to=q("to") or None, limit=_int(q("limit"), 40)))
+                                                    to=q("to") or None, limit=_int(q("limit"), 40),
+                                                    offset=q("offset") or 0, all_facets=q("facets") == "1"))
             except ValueError as e:
                 return self.send_json({"error": str(e)[:200]}, 400)
         if path == "/api/scheduler":

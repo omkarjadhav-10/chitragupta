@@ -37,12 +37,13 @@ export class ApiError extends Error {
 // Reads already on the way are shared: the top bar and a page asking for the same address at once make one request.
 // Each caller still gets its own parsed copy, so no caller can change another's data.
 const inflight = new Map();
-export function api(path) {
+export function api(path, options) {
   if (EXPORT) {
     if (path.indexOf('/api/tickets/') === 0) return Promise.resolve(EXPORT);
     return Promise.reject(new ApiError('Not part of this export', 0));
   }
-  let read = inflight.get(path);
+  // A fresh lookup for the same text must not subscribe to the previous lookup's reply.
+  let read = !options?.fresh && inflight.get(path);
   if (!read) {
     read = fetch(path, { headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin' }).then(
       (r) => r.text().catch(() => '').then((text) => ({ ok: r.ok, status: r.status, text })),
