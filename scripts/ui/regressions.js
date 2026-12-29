@@ -327,8 +327,8 @@ const cases = {
         'the cold view skips worklog, tickets, diagnostics and progress history');
       check(!requests.some(u => (u.includes('/pages/') && !u.endsWith('/today.js')) || /lib\/(focus|release)\.js/.test(u)),
         'only the Today route and its lightweight action helpers load');
-      check(!requests.some(u => /\/(companion|graph|db|knowledge|ticket-map)\.css$/.test(u)),
-        'Today skips feature styles');
+      check(!requests.some(u => /\/(companion|graph|db|knowledge|ticket-map|worklog)\.css$/.test(u) || u.endsWith('/work-inbox.js') || u.startsWith('/api/work-inbox')),
+        'Today skips feature styles and loads the inbox only on demand');
       await page.locator('#quick-tickets').click();
       await page.locator('.daily-tickets li').first().waitFor();
       check(requests.includes('/api/home?view=tickets') && !requests.some(u => u.startsWith('/api/today')),
@@ -1757,7 +1757,8 @@ const cases = {
       await page.waitForTimeout(300);
       check(/#\/releases/.test(page.url()), 'g then r opens Releases');
     } finally { await ctx.close(); }
-  }
+  },
+  workInbox: require('./work-inbox.js'),
 };
 exports.run = async (browser, base, check, focus) => {
   for (const [name, run] of Object.entries(cases)) if (!focus || focus === name) await run(browser, base, check);

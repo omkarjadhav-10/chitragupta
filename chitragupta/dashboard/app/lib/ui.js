@@ -43,6 +43,8 @@ const P = {
   api: '<path d="M8 7 3 12l5 5M16 7l5 5-5 5M13.5 5l-3 14"/>',
   plug: '<path d="M9 3v5M15 3v5M6.5 8h11v3a5.5 5.5 0 0 1-11 0zM12 16.5V21"/>',
   capture: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/>',
+  inbox: '<path d="m3 13 4-8h10l4 8v6H3zM3 13h5l2 3h4l2-3h5"/>',
+  phone: '<path d="M6 3h3l2 5-3 2q2 4 6 6l2-3 5 2v3q0 3-3 3C10 20 4 14 3 6q0-3 3-3z"/>',
   chat: '<path d="M4.5 5.5h15v10h-9l-4.5 3.5v-3.5h-1.5z"/><path d="M8.5 10.5h7"/>',
   dash: '<path d="M7 12h10"/>',
   alert: '<path d="M12 6.5v7M12 17.5v.5"/>',

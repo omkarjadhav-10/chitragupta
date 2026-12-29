@@ -22,7 +22,31 @@ not an automatic Jira upload; to have Chitragupta add the entries, review them w
 
 ## Unassigned work
 
-**Today** links to the **Unassigned work inbox** in **Worklog → Day**. Time without a ticket still counts toward
+### Save a request without a ticket
+
+Open **Today → Task inbox**, choose **Call** or **Message**, type what needs doing and press **Enter** or **Add task**.
+For example, choose **Message** and enter “Share the release checklist”. **Details** lets you add who asked, a
+note and any whole minutes already spent. All three are optional. You can save a request even with Jira off and
+no activity recorded. The inbox only uses what you enter. It never listens to calls or reads chat history.
+
+**Today** shows the open count across all workdays. Choose **Edit** to correct the task or add details, **Mark done**
+to finish it, or **Done → Reopen** to bring it back. To remove an entry, use **Edit → Delete task → Delete permanently**.
+**Worklog → Day** shows only tasks captured for the selected workday. Pick an earlier day there to record a missed request.
+
+In Claude Code, you can also type one of the following commands.
+
+```text
+/cg:log task: call Review the refund flow
+/cg:log task: message Share the release checklist
+/cg:log task: 2026-10-16 message Check the export
+```
+
+A task saves immediately. Its minutes are a personal note and never increase tracked time, reduce unassigned
+activity or change a Jira draft. If a ticket arrives later, review the recorded activity before logging any time.
+
+### Review recorded time
+
+**Today → Worklog** links to the **Unassigned work inbox** in **Worklog → Day**. Time without a ticket still counts toward
 tracked time. For example, 90 minutes without a ticket shows 1h 30m in the inbox. An hour on ABC-1001 plus seven
 unassigned hours shows eight hours tracked, one hour in the draft and seven in the inbox. A daily target never
 adds minutes to a ticket.

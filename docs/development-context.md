@@ -41,6 +41,12 @@ The Tickets list and workspace share a route-loaded stylesheet (`tickets.css`) a
 
 Session recall includes a bounded summary of visible endpoint traces. Focused ticket tabs use summary counts while their detail is pending. Offline exports request the detail sections up front, and share previews request the selected sections before redaction. Gemini completion reviews read descriptions directly from the corresponding criterion’s pinned observations.
 
+The [unassigned work inbox](worklog-planning.md#unassigned-work) combines a local task list with the existing
+view of measured activity. `workinbox.py` serves both the dashboard and `cli log task:`. It creates its independent
+versioned file on the first save, leaving existing records untouched. The dashboard uses `lib/work-inbox.js` for
+all dates on Today and one day on Worklog. Only measured activity and explicit worklog adjustments enter the
+existing time calculations. Tests live in `tests/test_workinbox.py` and the `workInbox` browser case.
+
 ### Backend module boundaries
 
 `agent.py` owns the tick and checkpoints. `sessionevents.py` reads and attributes raw events.

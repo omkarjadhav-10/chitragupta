@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { api, useApi, runAction, fmtMin, fmtDay, fmtTs, addDays, copyText, toast, plural, go, isoDay, href, notYours } from '../lib/core.js';
 import { Icon, Status, CopyButton } from '../lib/ui.js';
-import { Desk, pageKeys } from '../lib/shell.js';
+import { Desk, loadStyle, pageKeys } from '../lib/shell.js';
 import { CodeText, KIND_WORD, actionTarget } from '../lib/action.js';
 
 export const SAVED_WORD = { sent: 'Sent to Slack', nudged: 'Reminder sent', failed: 'Send failed', composed: 'Composed, not sent yet', none: 'Nothing to send' };
@@ -377,13 +377,32 @@ function OtherActions({ setup }) {
     <a class="more-active" href="#/progress">View progress and sources <${Icon} name="arrow" size=${16} /></a></div>`;
 }
 
+function InboxPreview({ onChange }) {
+  const [mod, setMod] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    Promise.all([import('../lib/work-inbox.js'), loadStyle('worklog')]).then(
+      ([m]) => { if (active) setMod(m); }, () => { if (active) setMod(false); });
+    return () => { active = false; };
+  }, [attempt]);
+  if (mod === false) return html`<p role="alert">Couldn’t open the task inbox.
+    <button type="button" class="btn" onClick=${() => { setMod(null); setAttempt(attempt + 1); }}>Retry</button></p>`;
+  if (!mod) return html`<p role="status">Loading task inbox…</p>`;
+  return html`<section aria-labelledby="inbox-title">
+    <div class="sec-head"><h2 id="inbox-title">Unassigned work inbox</h2></div>
+    <${mod.TaskInbox} onChange=${onChange} />
+  </section>`;
+}
+
 const VIEWS = [
   ['tickets', 'Active tickets', 'tickets', MyTickets],
+  ['inbox', 'Task inbox', 'inbox', InboxPreview],
   ['worklog', 'Worklog', 'today', WorklogLine],
   ['actions', 'Other actions', 'setup', OtherActions],
 ];
 
-function QuickViews({ setup }) {
+function QuickViews({ setup, inboxOpen, onChange }) {
   const [open, setOpen] = useState('');
   const close = () => {
     setOpen('');
@@ -395,10 +414,11 @@ function QuickViews({ setup }) {
     ${VIEWS.map(([id, name, icon, View]) => [
       html`<button type="button" key=${id} id=${'quick-' + id} aria-expanded=${String(id === open)}
         aria-controls=${'preview-' + id} onClick=${() => setOpen(id === open ? '' : id)}>
-        <${Icon} name=${icon} size=${19} />${name}<${Icon} name=${open === id ? 'up' : 'down'} size=${15} /></button>`,
+        <${Icon} name=${icon} size=${19} />${name}${id === 'inbox' && inboxOpen > 0
+          ? html`<span class="inbox-count">${inboxOpen}<span class="sr"> open</span></span>` : null}<${Icon} name=${open === id ? 'up' : 'down'} size=${15} /></button>`,
       html`<div class="quick-content" key=${'preview-' + id} id=${'preview-' + id} hidden=${id !== open}
         role="region" aria-labelledby=${'quick-' + id}>
-        ${id === open ? html`<${View} setup=${setup} />` : null}
+        ${id === open ? html`<${View} setup=${setup} onChange=${onChange} />` : null}
       </div>`,
     ])}
   </div>`;
@@ -430,6 +450,6 @@ export function TodayPage() {
       <button type="button" class="btn" onClick=${home.reload}>Retry</button></p>` : null}
     ${p ? html`<${Focus} p=${p} />` : html`<${QuietPanel} heading=${home.error ? 'Next step unavailable' : 'Finding your next step…'}>
       ${home.error ? html`<button type="button" class="btn" onClick=${() => home.reload()}>Retry</button>` : null}</${QuietPanel}>`}
-    <${QuickViews} setup=${p && p.status.state === 'setup'} />
+    <${QuickViews} inboxOpen=${p?.inbox_open} onChange=${home.reload} setup=${p && p.status.state === 'setup'} />
   </${Desk}>`;
 }

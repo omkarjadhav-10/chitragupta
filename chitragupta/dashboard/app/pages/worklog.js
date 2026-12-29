@@ -11,6 +11,7 @@ import { useEffect, useMemo, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, fmtMin, fmtDay, fmtTs, parseTs, mins, pad, addDays, slotFor, copyText, toast, plural, go, isoDay, runAction, href, monthName, setParams } from '../lib/core.js';
 import { Icon, Status, CopyButton, Empty, Load, PageHead, TicketLink, Scroll, Dialog } from '../lib/ui.js';
+import { TaskInbox } from '../lib/work-inbox.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 import { SAVED_WORD, Alerts, ownersOf, dayAlerts, worklogOf } from './today.js';
 import { TimesheetMonth, TimesheetWeek, MarkDay, monthOf, weekStart, isoWeek, shiftMonth } from './timesheet.js';
@@ -158,24 +159,25 @@ function LogWork({ day, minutes }) {
   </details>`;
 }
 
-function UnassignedWork({ d, onCompare }) {
+function UnassignedWork({ d, onCompare, onCount }) {
   const rows = d.unassigned || [];
-  if (!d.unassigned_minutes) return null;
   const attributed = d.worklog_preview?.attribution?.on;
   return html`<section class="sec wl-inbox" aria-labelledby="sec-inbox">
-    <div class="sec-head"><h2 id="sec-inbox">Unassigned work inbox</h2><span class="sub">${fmtMin(d.unassigned_minutes)} outside Jira entries</span>
+    <div class="sec-head"><h2 id="sec-inbox">Unassigned work inbox</h2></div>
+    <${TaskInbox} key=${d.day} day=${d.day} onCount=${onCount} />
+    ${d.unassigned_minutes ? html`<div class="sec-head"><h3>Recorded activity</h3><span class="sub">${fmtMin(d.unassigned_minutes)} outside Jira entries</span>
       <span class="grow"></span><button class="btn quiet" type="button" onClick=${onCompare}>Review activity</button></div>
     <ul class="other-list">${rows.map((r, i) => html`<li key=${i}><span class="wrapname">${r.group}
       ${r.hint ? html` <${CopyButton} text=${r.hint} label="Copy suggestion" what="the suggested entry" />` : null}</span>
       <strong class="wl-num">${fmtMin(r.minutes)}</strong></li>`)}</ul>
-    ${!attributed ? html`<${LogWork} key=${d.day} day=${d.day} minutes=${d.unassigned_minutes} />` : null}
+    ${!attributed ? html`<${LogWork} key=${d.day} day=${d.day} minutes=${d.unassigned_minutes} />` : null}` : null}
   </section>`;
 }
 
 // The day's Jira entries as a scannable list (start, ticket and description, duration), with a copy button for each
 // field and Copy Jira entries for the whole message; the delivery state; the draft total against the tracked time and
 // what explains a difference; and the qualifications that change how far the draft can be trusted.
-function Entries({ d, isToday, timelineGone, onReload, onCompare }) {
+function Entries({ d, isToday, timelineGone, onReload, onCompare, taskCount }) {
   const w = worklogOf(d);
   const { useSaved, saved, pv, entries, text, total } = w;
   const titles = {};
@@ -199,10 +201,11 @@ function Entries({ d, isToday, timelineGone, onReload, onCompare }) {
   if (saved && saved.status === 'failed' && saved.last_error) quals.push(html`<${Status} kind="bad" quiet>Slack answered: ${saved.last_error}</${Status}>${(saved.history || []).length ? ' Send it again from Send history below.' : ''}`);
   let body;
   if (!entries.length) {
-    const why = pv.kind === 'error' ? pv.reason : tracked || d.unassigned_minutes ? 'No Jira entries yet.'
+    const why = pv.kind === 'error' ? pv.reason : tracked || d.unassigned_minutes || taskCount ? 'No Jira entries yet.'
       : pv.kind === 'nudge' ? (isToday ? 'Nothing tracked yet today.' : 'Nothing was tracked that day.')
         : pv.reason ? 'No Jira worklog for this day: ' + pv.reason + '.' : 'No Jira worklog yet.';
     const detail = d.unassigned_minutes ? 'Review the unassigned work above. Only time linked to a ticket can appear in the draft.'
+      : taskCount && !tracked ? 'Your tasks are saved in the inbox. Add time with /cg:log if you get a ticket.'
       : pv.note || (tracked ? 'Tracked activity is still available under Compare activity and entries.' : 'Use /cg:log to record work by hand.');
     body = html`<${Empty} title=${why} icon="timesheet">${detail}</${Empty}>`;
   } else {
@@ -271,6 +274,7 @@ function SendHistory({ saved, day }) {
 // The day, as Today used to show it (and #/day/<date> before that): totals, the entries to copy, and the captured
 // activity behind them folded under one comparison link (?compare=1 keeps it open on reload).
 function DayView({ date, compare }) {
+  const [taskCount, setTaskCount] = useState(0);
   const res = useApi(date ? '/api/day/' + encodeURIComponent(date) : '/api/today');
   const d = res.data;
   const tks = useApi(compare && d && (d.alerts || []).length ? '/api/tickets' : null);  // ownership for the day's delivery alerts, read only when there are some
@@ -335,8 +339,8 @@ function DayView({ date, compare }) {
         <div><span class="total-label">Tracked time</span><span class="tracked-total">${fmtMin(d.total_minutes)}</span><span class="total-target">${target ? 'of ' + fmtMin(target) : 'tracked'}</span></div>
         <p>${target ? d.total_minutes >= target ? 'Daily target reached.' : fmtMin(Math.max(0, target - d.total_minutes)) + ' to your daily target.' : ({ weekend: 'A weekend. No daily target.', holiday: 'A holiday. No daily target.', leave: 'On leave. No daily target.' }[dayKind] || 'No daily target.')}${d.closed ? ' Day closed.' : ''}${d.updated_at ? html`<span class="updated-at">Updated ${fmtTs(d.updated_at)}</span>` : null}</p></div>
       ${d.summary ? html`<details class="more day-summary"><summary>Day summary</summary><p class="lede">${d.summary}</p></details>` : null}
-      <${UnassignedWork} d=${d} onCompare=${openCompare} />
-      <${Entries} d=${Object.assign({ is_today: isToday }, d)} isToday=${isToday} timelineGone=${timelineGone} onReload=${res.reload} onCompare=${openCompare} />
+      <${UnassignedWork} d=${d} onCompare=${openCompare} onCount=${setTaskCount} />
+      <${Entries} taskCount=${taskCount} d=${Object.assign({ is_today: isToday }, d)} isToday=${isToday} timelineGone=${timelineGone} onReload=${res.reload} onCompare=${openCompare} />
       <details id="wl-compare" class="more day-records wl-compare" open=${!!compare} onToggle=${(e) => { const o = e.currentTarget.open; if (o !== !!compare) setParams({ compare: o ? '1' : '' }); }}>
       <summary>Compare activity and entries<span class="muted"> · ${plural(d.sessions || 0, 'session')} · ${plural(d.commits || 0, 'commit')}</span></summary>
       ${compare ? html`${!lanes.length && !d.total_minutes && !d.worklog_saved ? html`<${Empty} title=${'Nothing was recorded on ' + fmtDay(d.day)} icon="day">
