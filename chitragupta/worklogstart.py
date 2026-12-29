@@ -37,7 +37,7 @@ def about(row, branch_ticket):
 
 
 def first_work(rows, controls, branch_ticket):
-    """({KEY: your first recorded work on it}, {KEY: your first commit for it}) of one work day."""
+    """({KEY: your first recorded work on it}, {KEY: times of your commits for it}) of one work day."""
     first, commits = {}, {}
 
     def seen(into, key, at):
@@ -49,7 +49,7 @@ def first_work(rows, controls, branch_ticket):
         for key in about(r, branch_ticket):
             seen(first, key, r["start"])
         if r.get("kind") == "commit" and r.get("observed"):
-            seen(commits, r["observed"], r["end"])
+            commits.setdefault(r["observed"], []).append(r["end"])
     for c in controls:
         if c.get("kind") == "prompt" and c.get("ticket"):
             seen(first, c["ticket"], c["at"])
@@ -71,7 +71,7 @@ def starts(day, cfg, rows, controls, branch_ticket, moves, prs):
                   if t > since and P.day_match(t, day, cfg) == "same"]
         until, waits = min(m["reached"] or end, end), None
         if since < until:  # not in development yet: your own commit or PR of the day shows the work as well
-            shown = _yours(key, day, cfg, commits, prs)
+            shown = _yours(key, day, cfg, commits, prs, m["floor"], until)
             if shown:
                 proofs.append((until, shown))
             elif not proofs and m["through"] < end:
@@ -81,12 +81,16 @@ def starts(day, cfg, rows, controls, branch_ticket, moves, prs):
     return out
 
 
-def _yours(key, day, cfg, commits, prs):
-    """Your first commit, else your first PR, for `key` that work day, as text. None without one."""
-    if key in commits:
-        return "you committed to it at %s" % _hhmm(commits[key])
+def _yours(key, day, cfg, commits, prs, floor, until):
+    """First commit or PR on this work day while the ticket existed and had yet to reach development."""
+    def qualifies(at):
+        return floor <= at < until and P.day_match(at, day, cfg) == "same"
+
+    first = min((at for at in commits.get(key, ()) if qualifies(at)), default=None)
+    if first:
+        return "you committed to it at %s" % _hhmm(first)
     for created, row, repo in sorted(prs(key) or [], key=lambda f: f[0]):
-        if P.day_match(created, day, cfg) == "same":
+        if qualifies(created):
             return "you opened PR #%s for it at %s (%s)" % (row.get("number"), _hhmm(created), repo)
     return None
 

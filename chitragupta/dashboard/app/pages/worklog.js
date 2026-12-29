@@ -82,8 +82,11 @@ function PreviewButtons({ d, pv, onDone }) {
   if (!d.preview_buttons || pv.kind !== 'message' || !(d.jira_on || pv.pending_condense)) return null;
   const run = (name, done) => {
     setBusy(name);
-    runAction(name, { day: d.day }).then((r) => { toast(r.ok ? done(r) : 'Not run: ' + r.skipped + '.', r.ok ? 'ok' : 'info'); onDone(); },
-      (e) => toast(e.message, 'bad')).finally(() => setBusy(''));
+    runAction(name, { day: d.day }).then((r) => {
+      // Either Jira read can still update the preview when the other is incomplete.
+      toast(r.ok ? done(r) : r.skipped + '.', r.ok ? 'ok' : 'info');
+      onDone();
+    }, (e) => toast(e.message, 'bad')).finally(() => setBusy(''));
   };
   return html`<div class="btnline" style="margin-top:12px">
     ${d.jira_on ? html`<button type="button" class="btn" disabled=${!!busy} onClick=${() => run('worklog-refresh', () => 'Jira data refreshed')}
@@ -205,8 +208,9 @@ function Entries({ d, isToday, timelineGone, onReload, onCompare, taskCount }) {
     const why = pv.kind === 'error' ? pv.reason : tracked || d.unassigned_minutes || taskCount ? 'No Jira entries yet.'
       : pv.kind === 'nudge' ? (isToday ? 'Nothing tracked yet today.' : 'Nothing was tracked that day.')
         : pv.reason ? 'No Jira worklog for this day: ' + pv.reason + '.' : 'No Jira worklog yet.';
-    const onTicket = (pv.attribution?.held || []).some((h) => h.ticket);  // kept-out time that the inbox above doesn't list
-    const detail = onTicket && pv.note ? pv.note
+    // While a Jira read is pending the resolver may not know the ticket yet.
+    const explain = (pv.attribution?.held || []).some((h) => h.ticket || h.state === 'pending');
+    const detail = explain && pv.note ? pv.note
       : d.unassigned_minutes ? 'Review the unassigned work above. Only time linked to a ticket can appear in the draft.'
       : taskCount && !tracked ? 'Your tasks are saved in the inbox. Add time with /cg:log if you get a ticket.'
       : pv.note || (tracked ? 'Tracked activity is still available under Compare activity and entries.' : 'Use /cg:log to record work by hand.');

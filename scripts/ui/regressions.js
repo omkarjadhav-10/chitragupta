@@ -1365,6 +1365,19 @@ const cases = {
       await page.reload();
       await page.getByRole('button', { name: 'Refresh from Jira' }).waitFor();
       check((await page.locator('.worklog-ledger').innerText()).includes(note), 'a day without entries names the ticket to move, also beside unassigned work');
+      const wait = 'Waiting for a Jira read after the last one at 10:56.';
+      variant = { ...variant, worklog_preview: { kind: 'message', entries: [], note: wait,
+        attribution: { on: true, held: [{ state: 'pending', code: 'jira_read', ticket: null, minutes: 80 }] } } };
+      await page.reload();
+      const refresh = page.getByRole('button', { name: 'Refresh from Jira' });
+      await refresh.waitFor();
+      check((await page.locator('.worklog-ledger').innerText()).includes(wait), 'a pending Jira read is explained even before a ticket is known');
+      const warning = 'Jira did not verify the history of ABC-1001';
+      await page.route('**/api/actions/worklog-refresh', (r) => r.fulfill({ json: { ok: false, skipped: warning } }));
+      await refresh.click();
+      const toast = page.locator('.toast').filter({ hasText: warning });
+      await toast.waitFor();
+      check((await toast.innerText()).trim() === warning + '.', 'a partial refresh tells you which history is missing');
       const other = [{ group: 'shop · main', minutes: 90 }];
       variant = { ...variant, day_kind: 'workday', total_minutes: 90, target_minutes: 480, other,
         unassigned: other, unassigned_minutes: 90, worklog_preview: { kind: 'message', entries: [], unassigned: 90 } };

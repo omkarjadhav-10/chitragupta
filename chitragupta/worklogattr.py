@@ -43,8 +43,8 @@ Rules (docs/worklog-planning.md, "Jira-aware attribution")
      c. else the selection the context has (made earlier today, or carried from up to carry_days work days back);
         a colleague's branch, a release branch, detached HEAD or a comparison is inspected for it;
      d. with no selection, your only In Development ticket; otherwise you choose (pending). A ticket that counts only
-        since you started on it (rule 1) stands beside one that really was In Development only for the work that is
-        about it: it never turns other time, which had its ticket, into a question.
+        since you started on it (rule 1) is a candidate only for work that is about it. It cannot become the
+        default for unrelated work in another context.
      A plain mention (or its continuation) never switches or pins: a mention of another eligible ticket while one is
      active, a comparison, a checkout, a URL or pasted text never switches it, and a mention of the selected ticket
      follows these rules like any other turn; a plain mention stays pending until you confirm. Work you name on
@@ -78,7 +78,7 @@ from . import common
 from . import worklogpolicy as P
 from . import worklogstart as S
 
-RULES_V = 5
+RULES_V = 6
 DEFAULTS = {"enabled": True, "dev_statuses": ["In Development"], "completed_statuses": ["Development Completed"],
             "refresh_minutes": 60, "reads_per_day": 6, "carry_days": 3}
 INSPECTED_LINE = "Compared a related implementation on another branch."
@@ -858,14 +858,14 @@ class Resolver:
 
     def _dev(self, iv):
         """(your In Development tickets at the interval, why): Evidence.dev_tickets, and the ones you had started before
-        their status said so. Where another ticket really was In Development, only the one this interval is about joins
-        in: a late start never turns time that had its ticket into a question."""
+        their status said so. A late start needs a link to this interval. An existing selection in this worktree was
+        already handled by _active, and work elsewhere cannot create one here."""
         t0, t1 = iv["start"], iv["end"]
         dev, why = self.ev.dev_tickets(t0, t1)
         if dev is None or not self.starts:
             return dev, why
         about = S.about(iv, self._branch_ticket)
-        late = [k for k in self.starts if k not in dev and (not dev or k in about) and self._state(k, t0, t1)[0] == "dev"]
+        late = [k for k in about if k in self.starts and k not in dev and self._state(k, t0, t1)[0] == "dev"]
         return sorted(dev + late), why
 
     def _late(self, row):

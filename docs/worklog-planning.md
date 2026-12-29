@@ -90,10 +90,11 @@ already known. It runs when there is work newer than the last read, at most ever
 `attribution.reads_per_day` times a work day, within `mcp.daily_call_budget` and never from the 20:00 reserve. Half of
 the budget outside that reserve is kept for these reads (3 of the default 10 calls), so ticket cards, Home's list and
 the other jobs can't use it up. **Refresh from Jira** on the Worklog page runs the read when you ask for it, outside
-all these limits. Right before a day's evening message is built, one more read runs when there is work newer than the
-last one, so the message doesn't leave the afternoon pending: it is the evening reserve's own unit, outside
-`refresh_minutes` and `reads_per_day`, and it waits when the 20:00 Jira call and its retry would lose their units. A
-later read that settles time a sent message left pending sends that day (within `late_days`) one "Corrected update".
+all these limits. It checks the selected day's tickets first and flags missing histories or an incomplete search.
+Before the evening message, a read runs if there is newer work or a ticket still waiting for a status change.
+It uses the evening reserve outside `refresh_minutes` and `reads_per_day`, leaving room for the facts call and its retry.
+If the message still has time waiting for a move, the background job checks again after the work day ends, within its
+normal limits. A later read that settles pending time can send one "Corrected update" within `late_days`.
 The record is `data/jira/_worklog/tickets.json` (account ids only). Hooks stay offline and fast: they record nothing new.
 
 What a read proves:
@@ -216,8 +217,9 @@ from your **first recorded work on it that work day**, not from the move, when o
 developing it:
 
 - **The move.** The ticket went into a development status later the same work day.
-- **Your commit or PR.** You have one of your own for it that work day. This counts only while the ticket had not
-  reached development yet. One that is already past it, in testing for example, has to be moved back the same day.
+- **Your commit or PR.** Both your computer and your profile must place it on that work day. It must fall between
+  ticket creation and the first development or completed status. A ticket already past development, in testing for
+  example, has to be moved back the same day.
 
 First work is a turn about the ticket or on its branch, a commit, a Bruno run, or your own words naming it. Checking out
 its branch, comparing with it or commenting in Jira is not. Time before the ticket was created or assigned to you never
@@ -228,8 +230,8 @@ Do: move it to In Development the same day, or commit to it, and this time count
 shows neither, it is *held*, and only a `time:` line logs it. A move that Jira shows after the evening message sends one
 "Corrected update".
 
-A ticket that really was In Development at the time keeps its minutes: a late one takes only work that is about it or on
-its branch. The strict pull request rule below still asks for your PR. A counted minute says why it counts: "it was To
+A late move covers work on that ticket and its continuation in the same worktree. Unrelated sessions in other
+worktrees keep their own minutes even if this is the only ticket you move. The strict rule still asks for your PR. A counted minute says why it counts: "it was To
 Do then and counts from your first work on it that day (09:00): it moved to In Development at 16:00".
 
 ### The pull request rule

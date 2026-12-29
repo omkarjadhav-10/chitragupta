@@ -325,7 +325,8 @@ class KBJobs:
             cur["pre_send"] = {today: extra + 1}
         rec = rec if isinstance(rec, dict) else {}
         plan["cursor"] = R.cursor(st, rec, jiraevidence.load(self.cfg, rec), self.cfg)
-        self._read_state(plan, "read")
+        warning = R.refresh_warning(plan, rec) if asked else ""
+        self._read_state(plan, "read", warning=warning)
         try:
             self.a.jwl.check_settled()
         except Exception:  # noqa: the read is saved; the next tick checks again

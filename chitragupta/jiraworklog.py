@@ -1816,10 +1816,10 @@ def _locked(wait_s, fn):
 def _over_budget(a):
     from . import kbjobs
     today = common.workday(common.now(), a.cfg)
-    return not mcpjobs.asked() and mcpjobs.budget_left(a.health, a.cfg, today) <= kbjobs.EVENING_RESERVE
+    return not mcpjobs.asked() and mcpjobs.budget_left(a.health, a.cfg, today) <= kbjobs.reserve(a.cfg, today)
 
 
-_BUDGET = "the daily MCP call budget is used up (the 20:00 calls are kept)"
+_BUDGET = "the daily MCP call budget is used up (the worklog status and evening calls are kept)"
 
 
 def refresh_facts(day, wait_s=None):
@@ -1841,11 +1841,23 @@ def refresh_facts(day, wait_s=None):
             missed.append("Jira is off (mcp.jira.enabled)")
             return answer()
         today, status = common.workday(common.now(), a.cfg), worklogattr.active(a.cfg)
-        if status and not a.jobs.worklog_tickets(today, a.state.setdefault("kbjobs", {}), asked=day):
-            missed.append("the status of your tickets was not read (%s)" % (
-                a.health["jira_worklog"]["jira_read"].get("error") or "no answer"))
-        tickets = j.fact_tickets(j.blocks(day, common.now() if day == today else None), j.manual_for(day, load_cal()))
+        if status:
+            j._stop_if_lost()
+            read = a.jobs.worklog_tickets(today, a.state.setdefault("kbjobs", {}), asked=day)
+            j._stop_if_lost()
+            result = a.health["jira_worklog"]["jira_read"]
+            if not read:
+                missed.append("the status of your tickets was not read (%s)" % (result.get("error") or "no answer"))
+            elif result.get("warning"):
+                missed.append(result["warning"])
+        until = common.now() if day == today else None
+        # A branch or selection can give time to a different ticket from the one observed in the session.
+        blocks = j.attribution(day, until)["blocks"] if status else []
+        tickets = sorted(set(j.fact_tickets(blocks, j.manual_for(day, load_cal()))) |
+                         {t for _, _, t in j.points(day, until) if t})
         if tickets:
+            j._stop_if_lost()
+            a.lock.refresh()
             try:
                 mcpjobs.jira_evening(day, tickets, a.cfg, a.health)
                 a.health.setdefault("jira_worklog", {})["jira_facts"] = common.now_iso()
@@ -1860,8 +1872,8 @@ def refresh_facts(day, wait_s=None):
 
 def preview_exact(day, wait_s=None):
     """"Preview exactly": condense now the entries the preview marks "condensed at 20:00" (one batched model call,
-    counted in the daily MCP budget; the 20:00 reserve is kept) and cache the lines, so the preview and the 20:00
-    message share them. Uses the cached Jira facts and never calls Jira; no call at all when nothing is pending.
+    counted in the daily MCP budget, keeping the status and evening reserves) and cache the lines for the 20:00
+    message. Uses the cached Jira facts and never calls Jira; no call at all when nothing is pending.
     -> {"ok": True, "preview": preview_view(), "model_calls": n} | {"ok": False, "skipped": why, "preview"}"""
     _dt.date.fromisoformat(day)
 

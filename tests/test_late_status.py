@@ -6,7 +6,7 @@ Synthetic data only (ABC-…, acme.test) on one fixed work day; Jira, the Git ho
 import unittest
 from unittest import mock
 
-from tests.test_a02_jira_evidence import DEV, DONE, TODO, moved
+from tests.test_a02_jira_evidence import DEV, DONE, TODO, given, moved
 from tests.test_a08_background_work import NEXT, Background
 from tests.test_worklog_attribution import A, B, C, D, REPO, WT2, at, iso
 from tests.test_worklog_selection import Selection, run_log
@@ -74,6 +74,14 @@ class MovedLaterThatDay(Late):
     def test_other_work_before_it_stays_out(self):
         self.turn("s0", 8, 0, 30, "main", "Run the whole suite on main.")
         self.assertEqual((self.counted(), self.out()), ({A: 150}, [("held", "no_dev", None, 30)]))
+
+    def test_another_worktree_does_not_inherit_the_late_ticket(self):
+        self.turn("separate", 12, 0, 90, "main", "Run maintenance in this other project.", repo=WT2)
+        self.assertEqual((self.counted(), self.out()), ({A: 150}, [("held", "no_dev", None, 90)]))
+
+    def test_a_continuation_in_the_same_worktree_still_counts(self):
+        self.turn("s2", 12, 0, 30, "main", "Keep going with the change.")
+        self.assertEqual((self.counted(), self.out()), ({A: 180}, []))
 
     def test_every_build_of_the_day_says_the_same(self):
         """A build up to noon, one with your Jira comments and a repeated one agree on the minutes they share."""
@@ -165,6 +173,25 @@ class YourCommitOrPR(Late):
         self.my_commit(9, 45, ticket=B)
         self.my_commit(9, 50, day="2026-11-03")
         self.assertEqual(self.counted().get(A), None)
+
+    def test_evidence_before_creation_is_ignored_without_hiding_a_later_commit(self):
+        self.ticket(TODO, created=iso(D, 8, 30))
+        self.my_commit(8, 0)
+        self.prs([{"number": 7, "branch": BRANCH, "ticket": A, "created_at": iso(D, 8, 15)}])
+        self.assertEqual(self.counted(), {})
+        self.my_commit(9, 45)
+        self.assertEqual(self.counted(), {A: 60})
+
+    def test_a_commit_after_completion_does_not_prove_earlier_work(self):
+        self.ticket(DONE, ((11, 0), TODO, DONE))
+        self.my_commit(12, 0)
+        self.assertEqual(self.counted(), {})
+
+    def test_a_commit_on_another_profile_workday_is_not_proof(self):
+        from chitragupta import profile
+        self.my_commit(9, 45)
+        with mock.patch.object(profile, "day_of", return_value=NEXT):
+            self.assertEqual(self.counted(), {})
 
     def test_a_pull_request(self):
         self.prs([{"number": 7, "branch": BRANCH, "ticket": A, "created_at": iso(D, 11, 0)}])
@@ -258,6 +285,39 @@ class StrictPolicy(Late):
 class AfterTheEveningMessage(Background):
     """You read the 20:00 message, move the ticket, and the time follows in the one corrected update."""
 
+    def test_move_after_the_last_session_is_seen_before_sending(self):
+        self.jira_server.add(A, TODO)
+        self.turn("s1", 9, 0, 60, BRANCH)
+        self.read(D, 11, 0)
+        self.jira_server.add(A, DEV, moved(16, 0, TODO, DEV))
+        self.tick(D, 20, 1)
+        self.assertEqual(self.jira_server.at, ["11:00", "20:01"])
+        self.assertEqual(self.draft_minutes(self.draft()), {A: 60})
+        self.assertFalse(self.sheet().get("pending_minutes"))
+        self.assertIn(A, self.sent[0])
+
+    def test_move_after_the_message_without_any_more_work(self):
+        self.jira_server.add(A, TODO)
+        self.turn("s1", 9, 0, 60, BRANCH)
+        self.tick(D, 20, 1)
+        self.assertEqual(self.sheet()["pending_minutes"], 60)
+        self.jira_server.add(A, DEV, moved(20, 30, TODO, DEV))
+        for hh, mm in ((9, 0), (9, 20), (10, 30)):
+            self.tick(NEXT, hh, mm)
+        self.assertEqual(self.jira_server.at, ["20:01", "+09:00"])
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(self.draft_minutes(self.draft()), {A: 60})
+
+    def test_no_move_closes_the_wait_once_without_another_message(self):
+        self.jira_server.add(A, TODO)
+        self.turn("s1", 9, 0, 60, BRANCH)
+        self.tick(D, 20, 1)
+        for hh, mm in ((9, 0), (9, 20), (10, 30)):
+            self.tick(NEXT, hh, mm)
+        self.assertEqual(self.jira_server.at, ["20:01", "+09:00"])
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.draft()["held"][0]["state"], "held")
+
     def test_moved_after_the_message(self):
         self.jira_server.add(A, TODO)
         self.turn("s1", 18, 0, 60, "main", "Start with ABC-1001: how the order list is cached.")
@@ -273,6 +333,31 @@ class AfterTheEveningMessage(Background):
         self.assertEqual(len(self.sent), 2)
         self.assertIn(A, self.sent[1])
         self.assertEqual(self.draft_minutes(self.draft()), {A: 60})
+
+
+class StaleMorningRead(Background):
+    def test_afternoon_assignment_and_move_after_the_daily_budget_is_spent(self):
+        from chitragupta import common, jiraworklog
+        self.read(D, 10, 56)
+        self.turn("s1", 12, 35, 225, BRANCH)
+        self.turn("s2", 16, 21, 235, BRANCH)  # a one-minute gap, then the preview cuts the reading tail
+        self.jira_server.add(A, DEV, given(12, 29, "", "jira-me"), moved(16, 18, TODO, DEV))
+        health = common.read_json(common.wl("health.json"))
+        health["mcp"]["calls"][D] = 10
+        common.write_json(common.wl("health.json"), health)
+        self.clock(D, 20, 12)
+        self.assertIn("waiting for a Jira read after the last one at 10:56", jiraworklog.preview(D)["note"])
+        r = jiraworklog.refresh_facts(D, wait_s=1)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual([(e["ticket"], e["start"], e["minutes"]) for e in r["preview"]["entries"]],
+                         [(A, "12:35", 456)])
+
+    def test_exact_preview_leaves_the_reserved_status_reads(self):
+        from chitragupta import jiraworklog
+        a = self.agent()
+        for used, blocked in ((3, False), (4, True)):
+            a.health.setdefault("mcp", {})["calls"] = {D: used}
+            self.assertEqual(jiraworklog._over_budget(a), blocked)
 
 
 class RefreshFromJira(Background):
@@ -329,6 +414,71 @@ class RefreshFromJira(Background):
         self.turn("old", 10, 0, 30, "feature/ABC-1002-evict", day="2026-10-29")
         self.assertTrue(self.refresh("2026-10-29")["ok"])
         self.assertEqual(self.jira_server.batches[-1][0], B)
+
+    def test_selected_day_gets_first_place_even_with_a_full_queue(self):
+        for i in range(1100, 1141):
+            key = "ABC-%d" % i
+            self.jira_server.add(key, TODO)
+            self.turn(str(i), 10, 0, 15, "feature/" + key, day=NEXT)
+        self.clock(NEXT, 16, 0)
+        r = self.refresh()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((len(self.jira_server.batches[-1]), self.jira_server.batches[-1][0]), (40, A))
+        self.assertEqual(self.draft_minutes(self.draft()), {A: 60})
+
+    def test_more_than_one_batch_on_the_requested_day_rotates(self):
+        for i in range(1100, 1140):
+            key = "ABC-%d" % i
+            self.jira_server.add(key, TODO)
+            self.turn(str(i), 10, 0, 15, "feature/" + key)
+        r = self.refresh()
+        self.assertFalse(r["ok"])
+        self.assertIn("40", r["skipped"])
+        first = set(self.jira_server.batches[-1])
+        self.clock(D, 16, 15)
+        self.refresh()
+        second = set(self.jira_server.batches[-1])
+        self.assertEqual((len(first), len(second), len(first | second)), (40, 40, 41))
+
+    def test_worklogs_include_the_ticket_selected_over_the_observed_branch(self):
+        from chitragupta import mcpjobs
+        self.jira_server.add(C, DEV)
+        self.pick("active: 09:00 ABC-1003 in " + REPO)
+        with mock.patch.object(mcpjobs, "jira_evening") as facts:
+            r = self.refresh()
+        self.assertEqual(r["preview"]["entries"][0]["ticket"], C)
+        self.assertIn(C, facts.call_args.args[1])
+
+    def test_an_omitted_history_does_not_report_success(self):
+        self.jira_server.omit = {A}
+        r = self.refresh()
+        self.assertFalse(r["ok"])
+        self.assertIn(A, r["skipped"])
+        self.assertEqual((r["preview"]["entries"], self.facts_jobs), ([], 1))
+        self.jira_server.omit.clear()
+        self.assertTrue(self.refresh()["ok"])
+
+    def test_incomplete_search_preserves_the_useful_part(self):
+        self.jira_server.page = {"total": 70}
+        r = self.refresh()
+        self.assertFalse(r["ok"])
+        self.assertIn("incomplete", r["skipped"])
+        self.assertEqual(self.facts_jobs, 1)
+        self.assertEqual(self.draft_minutes(self.draft()), {A: 60})
+
+    def test_losing_the_lock_stops_before_the_second_job(self):
+        from chitragupta import common
+        real = self.jira_server.__class__.__call__
+
+        def lose(stub, *a, **kw):
+            answer = real(stub, *a, **kw)
+            common.write_text(common.wl("locks", "agent.lock"), "another run")
+            return answer
+        with mock.patch.object(self.jira_server.__class__, "__call__", lose):
+            r = self.refresh()
+        self.assertFalse(r["ok"])
+        self.assertIn("another run", r["skipped"])
+        self.assertEqual(self.facts_jobs, 0)
 
     def test_a_failed_read_says_so_and_holds_nothing_back(self):
         self.jira_server.down = True
