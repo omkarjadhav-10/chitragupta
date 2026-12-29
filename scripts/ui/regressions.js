@@ -36,10 +36,12 @@ const cases = {
       if (r.method() !== 'GET' || !r.url().startsWith(base) || r.url().includes('IntegrityError')) errors.push(r.url());
     });
     try {
-      let debugging;
+      await page.clock.install();
+      let debugging, reads = 0;
       await page.route('**/api/home', async r => {
+        reads++;
         const home = await (await r.fetch()).json();
-        await r.fulfill({ json: { ...home, debugging } });
+        await r.fulfill({ json: { ...home, delivery_expires_in: 3600, debugging } });
       });
       await page.goto(base + '#/today');
       await page.locator('.today-focus').waitFor();
@@ -62,9 +64,14 @@ const cases = {
       check(await panel.locator('dl').isHidden(), 'hide the diagnostic details');
       await panel.getByRole('button', { name: 'Show similar bugs' }).click();
       check(await panel.getByRole('link').getAttribute('href') === '#/tickets/ABC-1002', 'the link opens the selected ticket');
+      await page.clock.runFor(100);  // flush after-paint effects before skipping time
+      const before = reads;
+      await page.clock.fastForward(240000);
+      check(reads === before && await panel.isVisible(), 'the match stays visible without polling');
       debugging = null;
-      await moveCursor(page, 'debug-expired');
+      await page.clock.fastForward(70000);
       await panel.waitFor({ state: 'hidden', timeout: 4000 });
+      check(reads === before + 1, 'the match expires once, before the later delivery warning, even without live events');
       check(!errors.length, 'debugging stays local and read-only ' + errors.join(' '));
     } finally { await page.close(); }
   },
@@ -164,6 +171,9 @@ const cases = {
       await page.goto(base + '#/today');
       await page.locator('#quick-tickets').click();
       await page.locator('.daily-tickets li').first().waitFor();
+      // Rows can paint before MyTickets registers its two-hour timer. Let Preact
+      // run the effect now so fastForward cannot register it an hour late.
+      await page.clock.runFor(100);
       const before = seen.reads;
       await page.clock.fastForward(3600000);
       check(seen.reads === before, 'nothing polls while the list is fresh');
