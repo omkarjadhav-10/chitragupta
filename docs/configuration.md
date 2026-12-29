@@ -111,6 +111,8 @@ Your developer profile: who you are and which identities and scope are yours. Ev
 | `profile.focus` | string | `""` | Current projects or responsibilities (at most 400 characters), given to Claude as planning context. |
 | `profile.role` | string | `""` | Optional planning context. |
 | `profile.technologies` | list of strings | `[]` | Optional planning context: up to eight appear as *Prefers: …* in the profile line Claude sees at session start. |
+| `profile.working_style` | string | `""` | Optional guidance for Claude Code on planning, testing or reviewing changes. Up to 160 characters. Omitted from progress reports. |
+| `profile.session_context` | bool | `true` | Include the cached profile summary in new Claude Code sessions. Turning it off skips that summary immediately. Ticket recall and activity tracking are independent. |
 | `profile.timezone` | string | `""` | Empty: this machine's zone. Or a UTC offset such as `+05:30`, or a zone name this machine has data for (Windows needs the `tzdata` package for names). Progress days and reminders follow it, with `day_starts_at`. |
 | `profile.tracking_start` | `YYYY-MM-DD` | `""` | History before this day isn't collected. Empty: the day Chitragupta first ran. |
 | `profile.backfill_days` | int | `90` | At most this many days of commits and PRs are imported (1 to 365). |

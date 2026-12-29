@@ -985,7 +985,7 @@ def _metric_line(label, m, extra=""):
 
 def markdown(period="today", date=None, cfg=None, now=None, include_ids=False):
     cfg = cfg if cfg is not None else common.load_config()
-    head = profile.context_text(cfg)
+    head = profile.context_text(cfg, session=False)
     L = []
     if head:
         L += [head, ""]

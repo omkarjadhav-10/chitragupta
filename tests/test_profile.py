@@ -456,6 +456,24 @@ class Candidates(Base, unittest.TestCase):
             self.assertNotIn(secret, text)
         self.assertLessEqual(len(text), profile.CONTEXT_MAX)
 
+    def test_cli_context_uses_the_saved_profile_when_automatic_context_is_off(self):
+        from chitragupta import cli, profile
+        cfg = self.config(profile={"role": "Developer", "technologies": ["SQL"], "session_context": False,
+                                   "accounts": [{"provider": "gitlab", "instance": "gitlab.com", "login": ME}],
+                                   "working_style": "Explain trade-offs."})
+        with mock.patch.object(cli, "out") as emit, mock.patch.object(profile, "status", side_effect=AssertionError):
+            self.assertEqual(cli.main(["profile", "context"]), 0)
+            emit.assert_called_once_with(profile.context_text(cfg))
+            self.assertEqual(cli.main(["profile", "context", "--json"]), 0)
+            self.assertEqual(json.loads(emit.call_args.args[0]),
+                             {"context": profile.context_text(cfg), "session_context": False})
+        with mock.patch.object(cli, "out") as emit:
+            self.assertEqual(cli.main(["profile", "show"]), 0)
+            shown = "\n".join(call.args[0] for call in emit.call_args_list)
+            self.assertIn("Tech stack: SQL", shown)
+            self.assertIn("Profile at session start: off", shown)
+            self.assertNotIn(ME, shown)
+
 
 class Reconcile(Base, unittest.TestCase):
     def setUp(self):
@@ -543,6 +561,15 @@ class Reconcile(Base, unittest.TestCase):
         profile.tick(Store(), cfg, state)
         self.assertIn("Dev Example", common.read_text(profile.context_path()))
         self.assertEqual(state["profile_candidates_day"], common.workday(common.now(), cfg))
+        cfg["profile"].update(working_style="Pair on tests with " + ME)
+        profile.tick(Store(), cfg, state)
+        cached = common.read_text(profile.context_path()).strip()
+        self.assertEqual(cached, profile.context_text(cfg))
+        self.assertIn("Pair on tests", cached)
+        self.assertNotIn(ME, cached)
+        cfg["profile"]["session_context"] = False
+        profile.tick(Store(), cfg, state)
+        self.assertEqual(common.read_text(profile.context_path()), "")
 
     def test_ownership_follows_the_confirmed_jira_account(self):
         """Ownership recorded against one Jira account says nothing once that account is removed or replaced; after a

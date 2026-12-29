@@ -76,6 +76,10 @@ STATIC = [
     _i("profile.role", "Role", "Optional planning context, not ownership evidence.", "line", "profile", maxlen=80,
        default_value=""),
     _i("profile.technologies", "Preferred technologies", "Optional, one per line.", "tags", "profile", default_value=[]),
+    _i("profile.working_style", "Working style", "How you prefer to plan, test or review changes with Claude Code.",
+       "longtext", "profile", maxlen=160, default_value=""),
+    _i("profile.session_context", "Include profile at session start", "Give Claude Code your short profile summary "
+       "when a session starts.", "bool", "profile", default_value=True),
     _i("profile.timezone", "Time zone", "Days and reminders follow it. Empty: this machine's zone. Or a UTC offset such "
        "as +05:30, or a zone name this machine has data for.", "timezone", "profile", default_value=""),
     _i("profile.tracking_start", "Tracking starts", "History before this day isn't collected. Empty: the day "

@@ -105,6 +105,10 @@ iterating, `CG_UI_DB_QUICK=light:1440` runs one theme and width, `CG_UI_DB_WALKS
 
 The page is plain ES modules with no build step: `chitragupta/dashboard/app/` (`main.js`, `lib/`, `pages/`, `app.css`) and the vendored Preact in `third_party/preact/`. Components use a small tagged-template helper (`lib/html.js`) instead of JSX.
 
+Set `CG_UI_FOCUS=profile` for the profile walkthrough. It checks masking, tag editing, working preferences,
+review and copy, a settings save and undo, drafts, repository filtering and all four profile sections on
+320–1440 px screens. Use `--shots notes/local-tests/profile-ui` for the synthetic profile screenshots.
+
 ### Debugging lookup benchmark
 
 Run `python scripts/benchmark_debugging.py` for 1,000 and 10,000 synthetic tickets. It reports the initial search index build time separately, then times diagnostic parsing, a fresh read-only SQLite connection, candidate selection, personal scope checks, ranking and redaction. Each case checks the answer and reports the first lookup, median and p95 over 100 subsequent runs. Process startup, hook capture and browser rendering are outside the measurement.

@@ -77,7 +77,9 @@ Choose a requirement in **Evidence graph** to see its trace. **What changed** lo
 
 ## Manage the workspace
 
-**Profile** separates Identity, Scope and Preferences. You can switch sections without losing your drafts. Review the effect of changes before saving. In **Settings**, pick a section and then a topic. **All settings** remains available for a complete view.
+**Profile** opens on **Identity**. Edit your [developer details](progress.md#personalize-claude-code) and preview the summary for Claude Code. **Scope** controls which work counts, **Preferences** sets your workweek and progress options, and **Tracking** shows when each source was last read. Switching sections keeps your drafts. Review changes before saving.
+
+In **Settings**, pick a section and then a topic. **All settings** remains available for a complete view.
 
 **Setup** shows what you can do now: one next step, your saved ticket and any repair. The full checks run when you open them ([Your first task](first-task.md)). **Health** shows current problems with links to repairs. Open **All components and diagnostics** for detailed checks. The empty **Team notes** page links to sharing settings.
 

@@ -340,6 +340,12 @@ class Surfaces(Case):
         self.assertEqual(p.returncode, 0)
         ctx = json.loads(p.stdout.decode())["hookSpecificOutput"]["additionalContext"]
         self.assertIn("Developer profile: Dev Example.", ctx)
+        from chitragupta import settings
+        settings.apply({"profile.session_context": False})
+        p = run_hook("session-start", {"session_id": "off", "cwd": cwd, "source": "startup"}, env)
+        self.assertEqual(p.returncode, 0)
+        self.assertNotIn(b"Developer profile:", p.stdout)
+        settings.apply({"profile.session_context": True})
         os.remove(common.wl("cache", "profile-context.md"))
         os.makedirs(common.wl("cache", "profile-context.md"))  # unreadable: the hook still exits 0
         p = run_hook("session-start", {"session_id": "s2", "cwd": cwd, "source": "startup"}, env)

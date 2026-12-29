@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- Personalize your [developer profile](docs/progress.md#personalize-claude-code) with your role, tech stack,
+  current focus and working style. Preview and copy the summary for Claude Code or turn it off at session start.
+  The same summary is available from `cli profile context`.
+  Filter repositories, edit collaborative ticket reasons, set the ticket map threshold and check source freshness
+  on the new Tracking tab.
 - [Knowledge service guides](docs/dashboard.md#ask-about-your-work) group ticket evidence into paths,
   show table access and let you explore exact column joins with their SQL citations. Earlier behavior,
   fixes and questionable relationships have separate sections.

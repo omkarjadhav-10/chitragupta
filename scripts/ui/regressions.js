@@ -2045,6 +2045,7 @@ const cases = {
     } finally { await ctx.close(); }
   },
   workInbox: require('./work-inbox.js'),
+  profile: require('./profile.js'),
 };
 exports.run = async (browser, base, check, focus, shots) => {
   for (const [name, run] of Object.entries(cases)) if (!focus || focus === name) await run(browser, base, check, shots);
