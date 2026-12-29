@@ -241,11 +241,12 @@ class HistoryCoverage(Reader):
         self.turn("s1", 10, 0, 30, BRANCH)
         self.turn("s2", 15, 0, 30, BRANCH)
         self.clock(D, 16, 0)
-        self.read([A, C], [issue(A), issue(C)], [history(A, moved(12, 0, TODO, DEV)), history(C)])
-        self.assertEqual(self.minutes(), {A: 30})  # only the turn after noon
+        gone = issue(A, "In Review")  # out of development at noon (into it, the turn before would count: test_late_status)
+        self.read([A, C], [gone, issue(C)], [history(A, moved(12, 0, DEV, "In Review")), history(C)])
+        self.assertEqual(self.minutes(), {A: 30})  # only the turn before noon
         before = self.ev()
         self.clock(D, 20, 0)
-        rec = self.read([A, C], [issue(A), issue(C)], [history(C)])
+        rec = self.read([A, C], [gone, issue(C)], [history(C)])
         ev = self.ev()
         self.assertEqual((ev["history_state"], ev["last_verified_at"]), ("omitted", iso(D, 16, 0)))
         self.assertEqual((ev["status_history"], ev["verified_status"], ev["verified_owner"]),
@@ -255,8 +256,8 @@ class HistoryCoverage(Reader):
         self.assertEqual(rec["histories"]["missing"], [A])
         self.assertEqual(self.minutes(), {A: 30})
         snap = self.snapshot()
-        self.assertEqual(snap.facts_at(A, at(D, 10, 0))["status"], TODO)
-        self.assertEqual(snap.facts_at(A, at(D, 12, 0))["status"], DEV)
+        self.assertEqual(snap.facts_at(A, at(D, 10, 0))["status"], DEV)
+        self.assertEqual(snap.facts_at(A, at(D, 12, 0))["status"], "In Review")
         self.assertEqual(snap.facts_at(A, at(D, 16, 1))["state"], "unknown")  # an omission never extends coverage
 
     def test_verified_empty_then_failed_keeps_the_earlier_work_verifiable(self):

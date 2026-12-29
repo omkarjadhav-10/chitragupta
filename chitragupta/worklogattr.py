@@ -28,7 +28,10 @@ Inputs
 
 Rules (docs/worklog-planning.md, "Jira-aware attribution")
   1  Eligible: assigned to one of your confirmed Jira accounts, in a configured status (jira_worklog.attribution
-     dev_statuses / completed_statuses: names or ids, never a status category), at the time of the work.
+     dev_statuses / completed_statuses: names or ids, never a status category), at the time of the work. A ticket you
+     started before you moved it counts as In Development from your first work on it that work day, once its move to In
+     Development later that day, or a commit or PR of yours for it that day, shows it (worklogstart). Until the day is
+     over that time is pending with what to do; after a read past the end of the day without either it is held.
   2  Each working context (a worktree, else a session) keeps one active In Development ticket, decided in this order:
      a. your pick (`active:`) or your own words ("switch my work to ABC-1003"; naming your In Development ticket while
         nothing is active) hold on the branch where you made them, until that context checks out another branch (a
@@ -39,7 +42,9 @@ Rules (docs/worklog-planning.md, "Jira-aware attribution")
         Development Completed, rule 3 when the branch is verified as yours; another status, the time is held on it;
      c. else the selection the context has (made earlier today, or carried from up to carry_days work days back);
         a colleague's branch, a release branch, detached HEAD or a comparison is inspected for it;
-     d. with no selection, your only In Development ticket; otherwise you choose (pending).
+     d. with no selection, your only In Development ticket; otherwise you choose (pending). A ticket that counts only
+        since you started on it (rule 1) is a candidate only for work that is about it. It cannot become the
+        default for unrelated work in another context.
      A plain mention (or its continuation) never switches or pins: a mention of another eligible ticket while one is
      active, a comparison, a checkout, a URL or pasted text never switches it, and a mention of the selected ticket
      follows these rules like any other turn; a plain mention stays pending until you confirm. Work you name on
@@ -71,8 +76,9 @@ from bisect import bisect_right
 
 from . import common
 from . import worklogpolicy as P
+from . import worklogstart as S
 
-RULES_V = 4
+RULES_V = 6
 DEFAULTS = {"enabled": True, "dev_statuses": ["In Development"], "completed_statuses": ["Development Completed"],
             "refresh_minutes": 60, "reads_per_day": 6, "carry_days": 3}
 INSPECTED_LINE = "Compared a related implementation on another branch."
@@ -176,8 +182,8 @@ class Reason(str):
 # yours (NEEDS_YOU). Any other code (and a held row) is kept out as decided.
 SETTLES = ("jira_read", "jira_partial", "jira_missing", "history", "assignee",
            "pr_wait", "pr_stale", "pr_other_day", "pr_author", "pr_repo")
-NEEDS_YOU = ("choose", "named", "not_yours_named", "pr_partial", "pr_link", "pr_day", "branch_unverified", "created",
-             "blocked")
+NEEDS_YOU = ("choose", "named", "not_yours_named", "not_moved", "pr_partial", "pr_link", "pr_day", "branch_unverified",
+             "created", "blocked")
 
 
 def _dated_v1(rec):
@@ -336,6 +342,26 @@ class Evidence:
                                 "for %s, log it with a `time:` line in /cg:log" % (key, _hhmm(first), key),
                                 "created", ticket=key)
         return None, Reason("waiting for the status history of %s" % key, "history", ticket=key)
+
+    def moves(self, key):
+        """`key`'s way into development as its verified history tells it: {"floor" (its creation, or the first dated sign
+        of it), "reached" (when it first was in a development or completed status, None: not up to `through`), "into"
+        [(when, status)] (its moves into a development status), "through" (how far the history reaches)}. None for a
+        ticket whose history wasn't read."""
+        e = self.issues.get(key)
+        through = _at(e["last_verified_at"]) if e else None
+        if not through:
+            return None
+        rows, vs = e["status_history"], e["verified_status"]
+        first = (rows[0]["from"], rows[0]["from_id"]) if rows else (vs["name"], vs["id"])
+        floor = _at(e["created_at"]) or min(t for t in [_at(e["first_observed_at"])] + self._cuts_of(key) if t)
+        reached, into = floor if status_kind(*first, self.s) != "other" else None, []
+        for r in rows:
+            at, kind = _at(r["at"]), status_kind(r["to"], r["to_id"], self.s)
+            reached = reached or (at if kind != "other" else None)
+            if kind == "dev":
+                into.append((at, str(r["to"] or r["to_id"])))
+        return {"floor": floor, "reached": reached, "into": into, "through": through}
 
     @staticmethod
     def _not_mine(key):
@@ -763,7 +789,7 @@ def _explicit(sel):
 
 class Resolver:
     def __init__(self, cfg, day, ev=None, leds=None, cal=None, carried=None, verify=None, prs=None, link=None,
-                 scope=None):
+                 scope=None, work=None):
         self.cfg = cfg or {}
         self.day = day
         self.ev = ev or Evidence(self.cfg)
@@ -774,6 +800,8 @@ class Resolver:
         self.verify = verify  # callable(ticket, branch, repo) -> bool | None (no branch is verified)
         self.link = link  # callable(branch, repo) -> (ticket, how, mine) | None: branch tracking's link (gittrack)
         self.scope = scope  # callable(ticket) -> {repository keys with its branches or commits} | None
+        self.work = work  # callable() -> (intervals, controls) of the whole work day, or None: those resolve() is given
+        self._starts, self._given = None, ((), ())
         self.policy = P.effective(self.cfg)
         self._edges = P.day_edges(day, self.cfg)  # the work day in a time zone of the profile's own, else None
         self._proofs, self._repos = {}, {}  # this resolver only: one day, one build
@@ -807,6 +835,57 @@ class Resolver:
     def _yours(self, ticket, iv):
         """`ticket` is assigned to you at the time of the interval (in any status)."""
         return self.ev.state(ticket, iv["start"], iv["end"])[0] in ("dev", "completed", "other")
+
+    @property
+    def starts(self):
+        """{KEY: start} of the tickets whose time counts, or still may, from your first work on them that day although
+        their status came later (worklogstart). From the whole day, never a build's own window or your Jira comments, so
+        every build of the day and every folder's decision has the same ones."""
+        if self._starts is None:
+            moves = getattr(self.ev, "moves", None)
+            rows, ctls = self.work() if self.work and moves else self._given
+            self._starts = S.starts(self.day, self.cfg, rows, ctls, self._branch_ticket, moves,
+                                    lambda k: self.prs.by_ticket.get(k)) if moves else {}
+        return self._starts
+
+    def _state(self, ticket, t0, t1):
+        """Evidence.state, except that your ticket in another status counts as In Development ("dev") where its later
+        move, or your commit or PR, shows that you were developing it already."""
+        kind, detail = self.ev.state(ticket, t0, t1)
+        if kind == "other" and S.proof(self.starts.get(ticket), t0, t1):
+            return "dev", detail
+        return kind, detail
+
+    def _dev(self, iv):
+        """(your In Development tickets at the interval, why): Evidence.dev_tickets, and the ones you had started before
+        their status said so. A late start needs a link to this interval. An existing selection in this worktree was
+        already handled by _active, and work elsewhere cannot create one here."""
+        t0, t1 = iv["start"], iv["end"]
+        dev, why = self.ev.dev_tickets(t0, t1)
+        if dev is None or not self.starts:
+            return dev, why
+        about = S.about(iv, self._branch_ticket)
+        late = [k for k in about if k in self.starts and k not in dev and self._state(k, t0, t1)[0] == "dev"]
+        return sorted(dev + late), why
+
+    def _late(self, row):
+        """Why time on a ticket that was in another status then counts as In Development, as text, or None."""
+        start = self.starts.get(row["ticket"])
+        why = S.proof(start, row["start"], row["end"])
+        kind, detail = self.ev.state(row["ticket"], row["start"], row["end"]) if why else (None, None)
+        return "it was %s then and counts from your first work on it that day (%s): %s" % (
+            detail, _hhmm(start["since"]), why) if kind == "other" else None
+
+    def _not_dev(self, iv, t, detail, how=""):
+        """Time on your ticket `t` in another status, without anything that shows development. Pending while its move to
+        In Development that work day, or a commit or PR of yours for it, still would; else held on it."""
+        if S.waits(self.starts.get(t), iv["start"], iv["end"]):
+            also = " (your own PR for it that day is needed too)" if P.needs_pr(self.policy["value"], "dev") else ""
+            return _row(iv, t, "pending", Reason(
+                "%s was %s: move it to In Development the same day, or commit to it, and this time counts%s" % (
+                    t, detail, also), "not_moved", ticket=t, day=self.day))
+        return _row(iv, t, "held", Reason("%s was %s, not In Development or Development Completed%s" % (t, detail, how),
+                                          "status_other", ticket=t, day=self.day))
 
     @staticmethod
     def _moved(iv, sel):
@@ -844,7 +923,7 @@ class Resolver:
         if self._held(iv, sel):
             if sel.get("choose"):
                 return self._ask(iv, sel), sel
-            kind, detail = self.ev.state(sel["ticket"], t0, t1)
+            kind, detail = self._state(sel["ticket"], t0, t1)
             if kind is None:
                 return _row(iv, None, "pending", detail), sel
             if kind == "dev":
@@ -853,7 +932,7 @@ class Resolver:
                 return self._left(iv, sel, kind, detail)
             sel = None  # it left development (or you): the branch, then the rest decide
         if bt and iv.get("intent") != "reference":
-            kind, detail = self.ev.state(bt, t0, t1)
+            kind, detail = self._state(bt, t0, t1)
             if kind == "dev":
                 if not sel or sel["ticket"] != bt:
                     sel = _sel(bt, t0, "branch", iv)
@@ -868,9 +947,7 @@ class Resolver:
                     "you worked on %s's branch, which isn't verified as yours (no commit or PR of yours from it): %s"
                     % (bt, hint), "branch_unverified", ticket=bt)), sel
             if kind == "other":
-                return _row(iv, bt, "held", Reason(
-                    "%s was %s, not In Development or Development Completed (you worked on its branch)" % (bt, detail),
-                    "status_other", ticket=bt, day=self.day)), sel
+                return self._not_dev(iv, bt, detail, " (you worked on its branch)"), sel
             if kind is None:
                 return _row(iv, None, "pending", detail), sel
             # not yours (a colleague's ticket, or not in a development status): inspected for the active ticket
@@ -878,7 +955,7 @@ class Resolver:
         if sel and sel.get("choose"):
             return self._ask(iv, sel), sel
         if sel:
-            kind, detail = self.ev.state(sel["ticket"], t0, t1)
+            kind, detail = self._state(sel["ticket"], t0, t1)
             if kind is None:
                 return _row(iv, None, "pending", detail), sel
             if kind == "dev":
@@ -886,7 +963,7 @@ class Resolver:
             if _explicit(sel) and kind in ("completed", "other"):
                 return self._left(iv, sel, kind, detail)
             sel = None  # it left development (or you): choose again
-        dev, why = self.ev.dev_tickets(t0, t1)
+        dev, why = self._dev(iv)
         if dev is None:
             return _row(iv, None, "pending", why), None
         if why and len(dev) <= 1:  # a ticket of yours whose status isn't read yet may be In Development too
@@ -897,6 +974,11 @@ class Resolver:
         if len(dev) == 1:
             sel = _sel(dev[0], t0, "only", iv)
         elif not dev:
+            t = iv.get("observed") if iv.get("intent") != "reference" else None
+            if t and S.waits(self.starts.get(t), t0, t1):  # this work is about a ticket of yours you haven't moved yet
+                kind, detail = self.ev.state(t, t0, t1)
+                if kind == "other":
+                    return self._not_dev(iv, t, detail), None
             return _row(iv, None, "held", none), None
         else:
             folder = pick_folder(iv)
@@ -978,6 +1060,9 @@ class Resolver:
             return row
         row = dict(row)
         kind, t = row.pop("_kind", "dev"), row["ticket"]
+        late = self._late(row) if kind == "dev" else None
+        if late:
+            row["reason"] = "%s; %s" % (row["reason"], late)
         proof = {"policy": self.policy["value"], "kind": kind, "state": "not_needed"}
         if self.policy["why"]:
             return dict(_row(row, t, "pending", Reason(self.policy["why"], "blocked")), proof=dict(proof, state="waiting"))
@@ -998,12 +1083,11 @@ class Resolver:
     def _left(self, iv, sel, kind, detail):
         """The ticket your pick or your words selected is no longer In Development at the interval, but still yours:
         as if you named it (never your only In Development ticket in its place). Development Completed: the PR rule;
-        another status: held on it, with the `time:` line to add if the work was for another ticket."""
+        another status: _not_dev."""
         t = sel["ticket"]
         if kind == "completed":
             return self._chosen(iv, t), sel
-        return _row(iv, t, "held", Reason("%s was %s, not In Development or Development Completed (%s)" % (
-            t, detail, SOURCES.get(sel.get("source"), "selected")), "status_other", ticket=t, day=self.day)), sel
+        return self._not_dev(iv, t, detail, " (%s)" % SOURCES.get(sel.get("source"), "selected")), sel
 
     @staticmethod
     def _switched(iv, sel, at):
@@ -1044,7 +1128,7 @@ class Resolver:
             return self._overruled(iv, sel)
         turn = iv.get("turn") or iv.get("id")
         if (turn in said or (asked is None and sel and intent != "named")) and \
-                self.ev.state(x, iv["start"], iv["end"])[0] == "dev":
+                self._state(x, iv["start"], iv["end"])[0] == "dev":
             if asked is None:  # typed on the work day before: the carried selection is what came of it
                 return self._overruled(iv, sel)
             after = bool(moved and moved > asked)
@@ -1071,7 +1155,7 @@ class Resolver:
         if iv.get("kind") != "turn":  # a commit, run or comment: its own ticket or nothing (no context to fall to)
             if not x:
                 return _row(iv, None, "held", Reason("no ticket", "no_ticket")), sel
-            kind, detail = self.ev.state(x, t0, t1)
+            kind, detail = self._state(x, t0, t1)
             if kind is None:
                 return _row(iv, None, "pending", detail), sel
             if kind == "dev":
@@ -1079,13 +1163,12 @@ class Resolver:
             if kind == "completed":
                 return self._chosen(iv, x), sel
             if kind == "other":
-                return _row(iv, x, "held", Reason("%s was %s, not In Development or Development Completed" % (
-                    x, detail), "status_other", ticket=x, day=self.day)), sel
+                return self._not_dev(iv, x, detail), sel
             return _row(iv, None, "held", detail), sel
         sel = self._moved(iv, sel)  # a checkout ends the hold on every path below, not only through _active
         if intent == "reference" or not x:
             return self._active(iv, sel)
-        kind, detail = self.ev.state(x, t0, t1)
+        kind, detail = self._state(x, t0, t1)
         if kind is None:
             return _row(iv, None, "pending", detail), sel
         if kind == "dev":
@@ -1113,8 +1196,7 @@ class Resolver:
         if kind == "completed":
             return self._chosen(iv, x), sel
         if kind == "other":
-            return _row(iv, x, "held", Reason("%s was %s, not In Development or Development Completed" % (x, detail),
-                                              "status_other", ticket=x, day=self.day)), sel
+            return self._not_dev(iv, x, detail), sel
         # someone else's ticket (or not one of yours in a development status)
         if intent == "switch":
             return _row(iv, None, "held", detail), sel
@@ -1138,8 +1220,10 @@ class Resolver:
             moves.setdefault(c["ctx"], []).append(c)
         named = {p["ctx"] for p in self.picks if p["ctx"]}
         rows, final = [], {}
+        if self.work is None:
+            self._starts, self._given = None, (list(intervals), list(controls))
         cuts = self.ev.cut_points() if hasattr(self.ev, "cut_points") else []
-        cuts = sorted(set(cuts) | set(self._edges or ()))
+        cuts = sorted(set(cuts) | set(self._edges or ()) | {s["since"] for s in self.starts.values()})
         seen = sorted(set(by) | set(moves) | {c for c in contexts if ctx_key(c) in named}, key=lambda c: c or "")
         for ctx in seen:
             if ctx is None:  # lead-up windows outside any session: their own ticket or nothing
@@ -1163,7 +1247,7 @@ class Resolver:
                     ctx_sel = self._moved(x, ctx_sel)
                     moved = x["at"] if x["from"] else moved
                 elif rank == L.PROMPT:  # you switched in a turn that did nothing else but check a branch out
-                    if self.ev.state(x["ticket"], x["at"], x["at"])[0] == "dev":
+                    if self._state(x["ticket"], x["at"], x["at"])[0] == "dev":
                         ctx_sel = dict(self._switched(dict(x, explicit=x["ticket"]), ctx_sel, x["at"]), by=x["id"])
                 elif rank in (L.PICK_ALL, L.PICK_HERE):
                     ctx_sel, picked = self._picked(x, rank == L.PICK_HERE), x["at"]
@@ -1209,9 +1293,9 @@ def _group_reason(code, rows, minutes):
         end = max(r["end"] for r in rows)
         whole = abs((end - at).total_seconds() / 60 - minutes) < 1.5  # one stretch: the line can carry its start
         line = "`time: %s %s%s %s <what you did>`" % (day, (_hhmm(at) + " ") if whole else "", T.jira_dur(minutes),
-                                                      p.get("cur") or "<KEY>")
+                                                      p.get("cur") or (code == "status_other" and p.get("ticket")) or "<KEY>")
         if code == "status_other":
-            hint = "if it was for another ticket, add %s with /cg:log" % line
+            hint = "to log it anyway, or for another ticket, add %s with /cg:log" % line
             return "%s: %s" % (first["reason"], hint), hint
         hint = "if it was for %s, add %s with /cg:log" % (p.get("cur") or "a ticket of yours", line)
         return "%s, and this work doesn't say it was for %s: %s" % (

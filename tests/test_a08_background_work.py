@@ -926,6 +926,73 @@ class ADay(Background):
         self.assertIn("5h", self.sent[0])
 
 
+class KeptReads(Background):
+    """The day's other jobs leave three of its ten units for this read, beside the evening's three, and those three last
+    until the evening."""
+
+    def setUp(self):
+        super().setUp()
+        from chitragupta import kbjobs
+        self.jira_server.add(A, TODO)
+        self.read("2026-11-03", 18, 0)  # known since the day before
+        self.jira_server.at.clear()
+        self.config(lambda c: c["mcp"]["jira"].update(cards=True))
+        self.cards = 0
+
+        def cards(jobs, today, limit=2, force=None):  # there is always another ticket card to read
+            calls = jobs.h.setdefault("calls", {})
+            calls[today] = int(calls.get(today) or 0) + limit
+            self.cards += limit
+            return limit
+        for name, new in (("jira_cards", cards), ("jira_completion_batch", lambda *a, **k: 0)):
+            p = mock.patch.object(kbjobs.KBJobs, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def hours(self, first, last):
+        """Ticks every 10 minutes; from 10:00 on you work 55 minutes of each hour on the ticket's branch."""
+        for m in range(first * 60, last * 60 + 1, 10):
+            hh, mm = divmod(m, 60)
+            if mm == 0 and hh > 10:
+                self.turn("s%d" % hh, hh - 1, 0, 55, BRANCH)
+            self.tick(D, hh, mm)
+
+    def test_a_ticket_moved_in_the_afternoon_is_known_before_the_evening(self):
+        self.hours(7, 16)
+        self.assertEqual((self.cards, self.jira_server.at), (4, ["11:00", "14:00"]))
+        self.assertEqual(self.draft_minutes(self.draft()), {})
+        self.jira_server.add(A, DEV, moved(16, 5, TODO, DEV))
+        self.hours(17, 17)
+        self.assertEqual(self.draft_minutes(self.draft()), {A: 7 * 55})  # from the first work at 10:00
+        self.hours(18, 20)
+        self.assertEqual((self.cards, self.jira_server.at), (4, ["11:00", "14:00", "17:00", "20:00"]))
+        self.assertEqual(self.agent().health["mcp"]["calls"][D], 8)  # the 20:00 call and its retry had their units
+
+    def test_a_ticket_jira_was_never_asked_about_does_not_wait_that_long(self):
+        self.hours(7, 11)
+        self.jira_server.add(C, DEV)
+        self.turn("n1", 11, 10, 30, "feature/ABC-1003-retry")
+        self.tick(D, 11, 50)
+        self.assertEqual(self.jira_server.at, ["11:00"])
+        self.tick(D, 12, 0)
+        self.assertEqual(self.jira_server.at, ["11:00", "12:00"])
+        self.assertIsNotNone(self.verified(C))
+
+    def test_how_many_are_kept(self):
+        from chitragupta import common, kbjobs, worklogattr as W
+        cfg = common.load_config()
+        for budget, kept in ((3, 0), (4, 0), (5, 1), (10, 3), (12, 4), (40, 6)):  # never more than reads_per_day
+            cfg["mcp"]["daily_call_budget"] = budget
+            self.assertEqual((budget, kbjobs.status_reads_kept(cfg, D)), (budget, kept))
+        cfg["mcp"]["daily_call_budget"] = 10
+        for made, kept in ((1, 2), (3, 0), (5, 0)):
+            common.write_json(W.tickets_path(), dict(self.record(), reads={D: made}))
+            self.assertEqual((kbjobs.status_reads_kept(cfg, D), kbjobs.reserve(cfg, D)), (kept, 3 + kept))
+        self.assertEqual(kbjobs.status_reads_kept(cfg, NEXT), 3)
+        cfg["jira_worklog"]["attribution"]["enabled"] = False
+        self.assertEqual(kbjobs.reserve(cfg, NEXT), 3)
+
+
 # =============================================================================== the agent lock
 
 CONTENDER = r"""

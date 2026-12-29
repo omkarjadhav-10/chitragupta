@@ -1,5 +1,5 @@
-"""Allowlisted dashboard actions (POST /api/actions/<name>). Worklog refresh and exact preview use the daily MCP budget
-and keep the evening reserve. Brief refresh uses the brief and model budgets."""
+"""Allowlisted dashboard actions (POST /api/actions/<name>). Exact preview uses the daily MCP budget and keeps the evening
+reserve; worklog refresh counts with the runs you ask for. Brief refresh uses the brief and model budgets."""
 import datetime as _dt
 import os
 import re
@@ -97,7 +97,8 @@ def _preview_answer(name, res):
 
 @action("worklog-refresh", cap=256)
 def worklog_refresh(body):
-    """Refresh from Jira: one read-only evening-facts job for the day, then the preview from the fresh data."""
+    """Refresh from Jira: the status of your tickets and the day's evening facts, at most two read-only jobs outside the
+    daily MCP budget, then the preview from the fresh data."""
     from .. import jiraworklog
     day = _day(body)
     if not day:

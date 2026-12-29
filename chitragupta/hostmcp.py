@@ -265,10 +265,10 @@ def fetch_prs(cfg, info, provider, branches, known, health, day=None):
     if not _valid(provider, info):
         raise Deferred("unexpected characters in the remote's names")
     day = day or common.workday(common.now(), cfg)
-    if common.env("MCP_MANUAL") != "1":
-        from .kbjobs import EVENING_RESERVE
-        if mcpjobs.budget_left(health, cfg, day) <= EVENING_RESERVE:
-            raise Deferred("daily MCP budget left is kept for the 20:00 Jira call")
+    if not mcpjobs.asked():
+        from .kbjobs import reserve
+        if mcpjobs.budget_left(health, cfg, day) <= reserve(cfg, day):
+            raise Deferred("the daily MCP budget left is kept for the worklog's own Jira reads")
     branches = [b for b in branches if SAFE_ARG.match(b or "")][:MAX_BRANCHES]
     if not branches:
         raise Deferred("no branch to check")

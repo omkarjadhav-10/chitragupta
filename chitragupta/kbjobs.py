@@ -21,6 +21,26 @@ OFFLINE_PROBE_S = 2 * 3600  # while a server is known offline, at most one probe
 EVENING_RESERVE = 3  # budget kept for the evening: the pre-send attribution read, the 20:00 Jira call and one retry
 
 
+def status_reads_kept(cfg, day):
+    """How many of `day`'s jobs are still kept for the attribution read (KBJobs.worklog_refresh), beside the evening's
+    part: half of what that part leaves of mcp.daily_call_budget, at most attribution.reads_per_day, less the reads made
+    that day. The read becomes due only once you have worked; without this the cards, Home's list, release tracking and
+    the database jobs had used the day up by then, and a ticket you moved in the afternoon was unknown until the evening.
+    0 while Jira isn't read for attribution. Cached records only."""
+    from . import worklogattr as W
+    if not mcpjobs.enabled(cfg, "jira") or not W.active(cfg):
+        return 0
+    rec = common.read_json(W.tickets_path(), {})
+    reads = rec.get("reads") if isinstance(rec, dict) and isinstance(rec.get("reads"), dict) else {}
+    return max(0, min(W.settings(cfg)["reads_per_day"], (mcpjobs.daily_budget(cfg) - EVENING_RESERVE) // 2)
+               - int(reads.get(day) or 0))
+
+
+def reserve(cfg, day):
+    """What every other background job leaves of `day`'s budget: the evening's part and the attribution reads still kept."""
+    return EVENING_RESERVE + status_reads_kept(cfg, day)
+
+
 # the nightly backup skips these, by their path in the data home: raw capture, logs, locks, the sandbox, a database
 # job's pin, call ledger and transient raw buffer (cache/db-jobs) and the migration backups (already copies)
 BACKUP_SKIP_DIRS = frozenset(".worklog/" + d for d in ("raw", "sandbox", "logs", "locks", "cache/db-jobs", "backups"))
@@ -221,22 +241,23 @@ class KBJobs:
         from . import worklogattr
         if mcpjobs.enabled(self.cfg, "jira") and worklogattr.active(self.cfg):
             self.worklog_refresh(today, st, left)  # first: the evening message depends on it
+        keep = reserve(self.cfg, today)  # after that read: the ones below leave the evening's part and the reads still kept
         from . import assignment_sync
         assignment_sync.run(self, left)  # Home's list: after the worklog's own read, before the enrichment below
-        if mcpjobs.enabled(self.cfg, "jira") and configstore.on(self.cfg, "mcp.jira.cards") and left() > EVENING_RESERVE:
-            self._job("jira", lambda: self.jira_cards(today, limit=min(2, left() - EVENING_RESERVE)))
+        if mcpjobs.enabled(self.cfg, "jira") and configstore.on(self.cfg, "mcp.jira.cards") and left() > keep:
+            self._job("jira", lambda: self.jira_cards(today, limit=min(2, left() - keep)))
             self.jira_completion_batch(today, st, left)
         from . import release
-        if mcpjobs.enabled(self.cfg, "jira") and release.enabled(self.cfg) and left() > EVENING_RESERVE:
-            self._job("jira", lambda: self.release_jobs(st, limit=min(2, left() - EVENING_RESERVE)))
+        if mcpjobs.enabled(self.cfg, "jira") and release.enabled(self.cfg) and left() > keep:
+            self._job("jira", lambda: self.release_jobs(st, limit=min(2, left() - keep)))
         if mcpjobs.enabled(self.cfg, "database") and mcpjobs.server_name(self.cfg, "database") \
                 and mcpjobs.database_conn(self.cfg):  # each job re-checks: one failure stops the rest of the tick
-            if left() > EVENING_RESERVE:
+            if left() > keep:
                 self._job("database", self.schema_cards, today)
-            if left() > EVENING_RESERVE and configstore.on(self.cfg, "mcp.database.trace"):
+            if left() > keep and configstore.on(self.cfg, "mcp.database.trace"):
                 self._job("database", self.qa_traces, today)
             week_ago = (_dt.date.fromisoformat(today) - _dt.timedelta(days=7)).isoformat()
-            if left() > EVENING_RESERVE and configstore.on(self.cfg, "mcp.database.linkmap") \
+            if left() > keep and configstore.on(self.cfg, "mcp.database.linkmap") \
                     and st.get("linkmap_day", "") < week_ago:
                 if self._job("database", self.link_map, today):
                     st["linkmap_day"] = today
@@ -253,11 +274,13 @@ class KBJobs:
             plan["cursor"], common.read_json(W.tickets_path(), {}), **row)
 
     def worklog_refresh(self, today, st, left):
-        """The regular attribution read of a tick, when it is due and the budget beyond the evening's part allows it.
-        -> jobs run (0 or 1)."""
+        """The regular attribution read of a tick, when it is due and the budget beyond the evening's part allows it. Once
+        only the reads kept for it are left there, they are spread over the day (worklogrefresh.plan). -> jobs run (0 or
+        1)."""
         from . import worklogrefresh as R
         try:
-            plan = R.plan(self.a, today, st)
+            spare = left() - EVENING_RESERVE
+            plan = R.plan(self.a, today, st, spread=spare if 0 < spare <= status_reads_kept(self.cfg, today) else 0)
         except Exception:  # noqa: the other jobs still run; the next tick decides again
             common.log("agent", "attribution read could not be planned: " + traceback.format_exc())
             self.a.health.setdefault("jira_worklog", {})["jira_read"] = {
@@ -272,14 +295,16 @@ class KBJobs:
             return 0
         return self._job("jira", self.worklog_tickets, today, st, plan=plan)
 
-    def worklog_tickets(self, today, st, pre_send=False, plan=None):
+    def worklog_tickets(self, today, st, pre_send=False, plan=None, asked=None):
         """The attribution read (mcpjobs.jira_worklog_tickets) when worklogrefresh.plan says it is due, for the at most
         40 tickets it picked. At most attribution.reads_per_day a work day. `pre_send`: the read right before the
         evening message is built (pre_send_read): outside refresh_minutes and reads_per_day (it is not counted there).
+        `asked`: the day you want refreshed (jiraworklog.refresh_facts, inside mcpjobs.asked_for): now, also when nothing
+        is due, and outside those two and the daily budget.
         What it asked for and the rotation are kept in `st["worklog_tickets"]`. After a good read, a day already
         messaged whose pending time it settled gets a corrected update (JiraWorklog.check_settled). -> jobs run (0 or 1)."""
         from . import jiraevidence, worklogrefresh as R
-        plan = plan or R.plan(self.a, today, st, pre_send)
+        plan = plan or R.plan(self.a, today, st, pre_send, asked=asked)
         if not plan["due"]:
             self._read_state(plan, "blocked" if plan["code"] == "reads_used" else "waiting" if plan["code"] else "idle")
             return 0
@@ -292,14 +317,16 @@ class KBJobs:
         try:
             rec = mcpjobs.jira_worklog_tickets(self.cfg, self.a.health, plan["keys"], priority=plan["priority"])
         except mcpjobs.JobError as ex:
-            self._skipped("jira", ex)
+            if not mcpjobs.asked():  # an attempt of yours never makes the background jobs back off
+                self._skipped("jira", ex)
             self._read_state(plan, "failed", error=str(ex)[:200])
             return 0
         if pre_send:  # a good read (it counted in the record's reads): kept apart from reads_per_day
             cur["pre_send"] = {today: extra + 1}
         rec = rec if isinstance(rec, dict) else {}
         plan["cursor"] = R.cursor(st, rec, jiraevidence.load(self.cfg, rec), self.cfg)
-        self._read_state(plan, "read")
+        warning = R.refresh_warning(plan, rec) if asked else ""
+        self._read_state(plan, "read", warning=warning)
         try:
             self.a.jwl.check_settled()
         except Exception:  # noqa: the read is saved; the next tick checks again
@@ -376,11 +403,12 @@ class KBJobs:
     def jira_completion_batch(self, today, st, left):
         """One batched completions job (mcpjobs.jira_completions: one jira_search for up to 50 tickets) when tickets
         need it: at most COMPLETION_CALLS_PER_DAY a work day, each ticket asked at most once a day, within the budget and
-        never from the 20:00 reserve. Ownership is recorded from each returned assignee. -> jobs run (0 or 1)."""
+        never from what the worklog keeps of it (reserve). Ownership is recorded from each returned assignee. -> jobs
+        run (0 or 1)."""
         cs = st.get("completions") if isinstance(st.get("completions"), dict) else {}
         if cs.get("day") != today:
             cs = {"day": today, "calls": 0, "checked": []}
-        if int(cs.get("calls") or 0) >= COMPLETION_CALLS_PER_DAY or left() <= EVENING_RESERVE:
+        if int(cs.get("calls") or 0) >= COMPLETION_CALLS_PER_DAY or left() <= reserve(self.cfg, today):
             return 0
         checked = set(cs.get("checked") or [])
         want = [k for k in self.jira_completion_wanted() if k not in checked][:mcpjobs.COMPLETION_BATCH]

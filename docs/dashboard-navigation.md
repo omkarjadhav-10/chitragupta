@@ -21,7 +21,7 @@ Press **c** on Today to copy the current Jira message even with the preview clos
 
 ### When Active tickets is checked
 
-One background check runs every three hours, right after the reads your worklog needs. It uses one read of the daily MCP budget and never the three kept for the evening. The first line of the panel says when Jira was checked and when it can be checked next.
+One background check runs every three hours, right after the reads your worklog needs. It uses one read of the daily MCP budget and never those kept for your worklog: three for the evening and, with Jira-aware attribution on, up to three more for your tickets' status during the day. The first line of the panel says when Jira was checked and when it can be checked next.
 
 | The panel says | Meaning |
 |---|---|
