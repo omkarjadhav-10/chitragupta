@@ -6,6 +6,7 @@ Chitragupta is a Claude Code plugin that writes your worklog for you. Hooks reco
 
 - a **daily note** with a summary, a standup draft and a section for each ticket
 - **ticket notes** with findings, root causes, queries, the APIs you called, saved requests you can replay, a DB-flow map and the files you produced
+- a [**smart debugging assistant**](docs/debugging.md) that finds similar historical errors, root causes and applied fixes in Claude Code and on Today, with QA and test evidence where available
 - a local **knowledge base** of tables, APIs, integrations and branches
 - **branch tracking** per ticket: its branches and their parents, the PRs, and whether every commit reached every branch your branching strategy requires, with warnings on the ticket page, at session start, while you work and at 20:00 (see [docs/branch-tracking.md](docs/branch-tracking.md))
 - **release tracking** (opt-in): the Jira release each ticket ships in, the release branch to start from and target in each repo it touches, whether its changes reached release, QA and required UAT, UAT reminders, a planning brief at session start and a monthly Releases overview (see [docs/releases.md](docs/releases.md))

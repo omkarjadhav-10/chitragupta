@@ -3,9 +3,9 @@
 Usage through the plugin launcher in hooks/hooks.json:
     bin/cg-hook hook session-start      (sync; may print SessionStart context)
     bin/cg-hook hook cg-expand          (sync UserPromptExpansion for /cg: commands; prints nothing)
-    bin/cg-hook hook user-prompt|post-tool|stop|session-end   (async)
+    bin/cg-hook hook user-prompt|post-tool|tool-failure|stop|session-end   (async)
 
-Rules: never call claude, never print except SessionStart output, always exit 0.
+Rules: never call claude, only print SessionStart or matching debug context, always exit 0.
 Until setup has run (plugin.is_set_up), SessionStart prints one "not set up" line and every other event exits
 without writing anything. Once set up, SessionStart also starts the detached maintenance process (plugin.py).
 """
@@ -255,6 +255,18 @@ def main():
             plugin.after_session_start()
 
 
+def _debug(event, inp, payload, cfg, current, repo):
+    """Debugging is optional. Never log diagnostic text or interfere with capture."""
+    try:
+        from . import debugging
+        response = debugging.suggest(event, inp, payload, cfg, current, repo)
+        if response and sys.stdout:
+            sys.stdout.write(json.dumps(response, ensure_ascii=True) + "\n")
+            sys.stdout.flush()
+    except Exception:  # noqa: BLE001 - fail open even if history is damaged
+        pass
+
+
 def _capture(event, common):
     if os.path.exists(common.wl("PAUSED")):
         return
@@ -275,6 +287,12 @@ def _capture(event, common):
     prefixes = cfg.get("ticket_prefixes") or []
     pt = ps = None  # the prompt's ticket; the hook keeps no turn memory (the engine recomputes each turn)
     extra = {}
+
+    if event == "tool-failure":
+        # Never append a raw event for a failed tool. Its input may describe an
+        # edit that didn't happen, and its error may include sensitive output.
+        _debug(event, inp, {}, cfg, common.work_branch_ticket(branch, cfg, repo_root), repo_root)
+        return
 
     payload = {}
     if event == "session-start":
@@ -337,6 +355,8 @@ def _capture(event, common):
 
     if event == "session-start":
         _session_start_output(cfg, common, ev, inp)
+    elif event == "user-prompt" or (event == "post-tool" and payload["tool"] in ("Bash", "PowerShell")):
+        _debug(event, inp, payload, cfg, ticket, repo_root)
     if common.env("HOOK_TIMING"):
         common.log("hook-timing", "%s %.1fms" % (event, (time.perf_counter() - _T0) * 1000))
 

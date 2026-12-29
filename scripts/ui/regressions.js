@@ -28,6 +28,53 @@ async function stubAssignments(page) { await serveList(page, () => savedList());
 const moveCursor = (page, value) => page.evaluate(async v => (await import('/app/lib/core.js')).cursor.set(v), value);
 
 const cases = {
+  async debugging(browser, base, check) {
+    const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('request', r => {
+      if (r.method() !== 'GET' || !r.url().startsWith(base) || r.url().includes('IntegrityError')) errors.push(r.url());
+    });
+    try {
+      await page.clock.install();
+      let debugging, reads = 0;
+      await page.route('**/api/home', async r => {
+        reads++;
+        const home = await (await r.fetch()).json();
+        await r.fulfill({ json: { ...home, delivery_expires_in: 3600, debugging } });
+      });
+      await page.goto(base + '#/today');
+      await page.locator('.today-focus').waitFor();
+      const panel = page.getByRole('region', { name: 'Similar bugs' });
+      check(await panel.count() === 0, 'no debugging panel until there is a match');
+      const bug = { key: 'ABC-1001', date: '2026-10-01', symptom: 'IntegrityError ' + 'a'.repeat(160),
+        cause: 'Retry inserted <b>two</b> orders.', confidence: 'confirmed', reason: 'Same error signature',
+        fix: 'Reuse the first order.', qa: true };
+      debugging = { at: new Date().toISOString(), expires_in: 300, matches: [bug, { ...bug, key: 'ABC-1002',
+        cause: '', fix: '', qa: false }] };
+      await moveCursor(page, 'debug-match');
+      await panel.waitFor({ timeout: 4000 });
+      check((await panel.innerText()).includes('Ticket passed QA') && (await panel.innerText()).includes('<b>two</b>')
+        && !await panel.locator('b').count(), 'Today shows historical evidence as plain text');
+      check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'long exceptions fit on mobile');
+      await panel.getByRole('button', { name: 'Next similar bug' }).press('Enter');
+      check((await panel.innerText()).includes('No applied fix recorded.') && !await panel.locator('.status.ok').count(),
+        'the next match keeps missing evidence separate');
+      await panel.getByRole('button', { name: 'Hide similar bugs' }).click();
+      check(await panel.locator('dl').isHidden(), 'hide the diagnostic details');
+      await panel.getByRole('button', { name: 'Show similar bugs' }).click();
+      check(await panel.getByRole('link').getAttribute('href') === '#/tickets/ABC-1002', 'the link opens the selected ticket');
+      await page.clock.runFor(100);  // flush after-paint effects before skipping time
+      const before = reads;
+      await page.clock.fastForward(240000);
+      check(reads === before && await panel.isVisible(), 'the match stays visible without polling');
+      debugging = null;
+      await page.clock.fastForward(70000);
+      await panel.waitFor({ state: 'hidden', timeout: 4000 });
+      check(reads === before + 1, 'the match expires once, before the later delivery warning, even without live events');
+      check(!errors.length, 'debugging stays local and read-only ' + errors.join(' '));
+    } finally { await page.close(); }
+  },
   async activeTickets(browser, base, check) {
     // The saved list shows at once. Opening, closing, reloading, focus, a due check and changes elsewhere only read.
     const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
@@ -124,6 +171,9 @@ const cases = {
       await page.goto(base + '#/today');
       await page.locator('#quick-tickets').click();
       await page.locator('.daily-tickets li').first().waitFor();
+      // Rows can paint before MyTickets registers its two-hour timer. Let Preact
+      // run the effect now so fastForward cannot register it an hour late.
+      await page.clock.runFor(100);
       const before = seen.reads;
       await page.clock.fastForward(3600000);
       check(seen.reads === before, 'nothing polls while the list is fresh');

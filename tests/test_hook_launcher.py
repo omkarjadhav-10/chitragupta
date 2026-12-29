@@ -46,7 +46,7 @@ class HookLauncher(support.Isolated, unittest.TestCase):
                         self.assertNotIn("args", hook)
                         self.assertTrue(hook["command"].startswith(LAUNCH + " hook "))
                         self.assertEqual(bool(hook.get("async")),
-                                         event in ("UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"))
+                                         event in ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd"))
 
     def test_expansion_and_guard_through_the_installed_commands(self):
         skill = (ROOT / "skills/today/SKILL.md").read_text(encoding="utf-8")

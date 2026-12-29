@@ -49,6 +49,8 @@ versioned file on the first save, leaving existing records untouched. The dashbo
 all dates on Today and one day on Worklog. Only measured activity and explicit worklog adjustments enter the
 existing time calculations. Tests live in `tests/test_workinbox.py` and the `workInbox` browser case.
 
+[Smart debugging](debugging.md) uses the search cache's indexed `bug_terms` table. `bugmatch.py` extracts symptoms and ranks live evidence. `debugging.py` reads a bounded shortlist for asynchronous tool failures, shell outcomes and pasted diagnostics. It returns redacted history in the session and publishes only references for Today. The dashboard checks visibility and evidence again. Tests live in `tests/test_debugging.py` and the `debugging` browser case.
+
 ### Backend module boundaries
 
 `agent.py` owns the tick and checkpoints. `sessionevents.py` reads and attributes raw events.
