@@ -351,12 +351,12 @@ function Focus({ p }) {
     ${lead}</div>`;
 }
 
-// Expire an old warning even if the background tracker has stopped sending updates.
+// Refresh at the next expiry, even when no new event arrives.
 function useHome(path) {
   const result = useApi(path);
   useEffect(() => {
-    const seconds = result.data?.delivery_expires_in;
-    if (!(seconds > 0)) return;
+    const seconds = Math.min(result.data?.delivery_expires_in ?? Infinity, result.data?.debugging?.expires_in ?? Infinity);
+    if (!Number.isFinite(seconds) || seconds <= 0) return;
     const timer = setTimeout(() => result.reload({ fresh: true }), Math.ceil(seconds * 1000));
     return () => clearTimeout(timer);
   }, [result.data]);
@@ -375,6 +375,48 @@ function OtherActions({ setup }) {
       : html`<${AlsoNeedsYou} rows=${rows} more=${actions.data.next_actions.more} away=${away} />`}
     ${att.error ? html`<p class="muted">Task updates unavailable.</p>` : null}
     <a class="more-active" href="#/progress">View progress and sources <${Icon} name="arrow" size=${16} /></a></div>`;
+}
+
+// The hook found these tickets. Opening Today never starts a search or sends a diagnostic.
+function SimilarBugs({ hint }) {
+  // The evidence stays readable if its optional stylesheet fails to load.
+  useEffect(() => { loadStyle('debugging').catch(() => {}); }, []);
+  const [index, setIndex] = useState(0);
+  const [open, setOpen] = useState(true);
+  const n = hint.matches.length, i = Math.min(index, n - 1), row = hint.matches[i];
+  const verification = row.qa ? 'Ticket passed QA' : row.rerun ? 'Test passed on rerun' : 'Verification unknown';
+  return html`<section class="debug-history" aria-labelledby="debug-title">
+    <div class="debug-head">
+      <h2 id="debug-title"><${Icon} name="history" size=${19} />Similar bugs</h2>
+      <span class="small muted">Matched at <time datetime=${hint.at}>${fmtTs(hint.at)}</time></span>
+      <button type="button" class="btn quiet" aria-expanded=${String(open)} aria-controls="debug-detail"
+        onClick=${() => setOpen(!open)}>${open ? 'Hide' : 'Show'}<span class="sr"> similar bugs</span>
+        <${Icon} name=${open ? 'up' : 'down'} size=${16} /></button>
+    </div>
+    <div id="debug-detail" hidden=${!open}>
+      <div class="debug-nav">
+        <a class="tkey" href=${'#/tickets/' + encodeURIComponent(row.key)}>${row.key} <${Icon} name="arrow" size=${16} /></a>
+        ${row.date ? html`<time class="small muted" datetime=${row.date}>${row.date}</time>` : null}
+        ${n > 1 ? html`<div class="debug-pages small">
+          <button type="button" class="btn quiet" aria-label="Previous similar bug" disabled=${!i}
+            onClick=${() => setIndex(i - 1)}><${Icon} name="left" size=${16} /></button>
+          ${i + 1} of ${n}
+          <button type="button" class="btn quiet" aria-label="Next similar bug" disabled=${i === n - 1}
+            onClick=${() => setIndex(i + 1)}><${Icon} name="right" size=${16} /></button>
+        </div>` : null}
+      </div>
+      <div aria-live="polite" aria-atomic="true">
+        <p class="debug-symptom"><span class="sr">${row.key} </span>${row.symptom}</p>
+        <p class="small muted">${row.reason}</p>
+        <dl>
+          <dt>Root cause</dt><dd>${row.cause || 'No root cause recorded.'}
+            ${row.cause ? html` <span class="small muted">(${row.confidence})</span>` : null}</dd>
+          <dt>Applied fix</dt><dd>${row.fix || 'No applied fix recorded.'}
+            ${row.fix ? html` <${Status} kind=${row.qa || row.rerun ? 'ok' : 'off'} quiet>${verification}</${Status}>` : null}</dd>
+        </dl>
+      </div>
+    </div>
+  </section>`;
 }
 
 function InboxPreview({ onChange }) {
@@ -450,6 +492,7 @@ export function TodayPage() {
       <button type="button" class="btn" onClick=${home.reload}>Retry</button></p>` : null}
     ${p ? html`<${Focus} p=${p} />` : html`<${QuietPanel} heading=${home.error ? 'Next step unavailable' : 'Finding your next step…'}>
       ${home.error ? html`<button type="button" class="btn" onClick=${() => home.reload()}>Retry</button>` : null}</${QuietPanel}>`}
+    ${p?.debugging?.matches?.length && !home.error ? html`<${SimilarBugs} key=${p.debugging.at} hint=${p.debugging} />` : null}
     <${QuickViews} inboxOpen=${p?.inbox_open} onChange=${home.reload} setup=${p && p.status.state === 'setup'} />
   </${Desk}>`;
 }

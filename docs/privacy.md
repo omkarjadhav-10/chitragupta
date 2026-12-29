@@ -14,6 +14,8 @@ The hooks record five Claude Code events into `<home>\.worklog\raw\<work day>\<s
 | Stop | Claude's last message, up to 12,000 characters, plus any `worklog-requests` / `worklog-dbflow` blocks |
 | SessionEnd | The fact that the session ended |
 
+The [debugging assistant](debugging.md) also listens for PostToolUseFailure. It reads a limited part of the error in memory and adds no raw event for a failed call. Its summary contains redacted excerpts from matching historical tickets and goes into the active Claude Code conversation. The dashboard's local preview stores references and fingerprints only.
+
 All of it passes through redaction (see [Redaction](#redaction)) before it is written.
 
 The hooks never call a model and never touch the network. Only two hooks are waited for: SessionStart (a 10-second budget) and, when you type a `/cg:` command, a UserPromptExpansion hook that stores only that prompt's ID and the session ID in `<home>\.worklog\cache\cg-active\<session>` for the safety guard ([safety.md](safety.md)); it records no prompt text.

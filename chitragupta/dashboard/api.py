@@ -18,7 +18,7 @@ from .. import common
 from .. import configstore
 from .. import store
 from .. import supersede
-from .. import workinbox
+from .. import debugging, workinbox
 
 TICKET_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d{1,6}$")
 FINDING_KINDS = ["root_cause", "finding", "how_it_works", "fix", "decision", "risk", "config", "repro_test", "reference",
@@ -1487,6 +1487,7 @@ def _watch_paths(cfg):
     yield common.wl("health.json")
     yield common.hp("data", "calendar.json")
     yield workinbox.path()
+    yield debugging.latest_path()
     yield common.hp("data", "catalog.json")
     yield common.hp("data", "db-schema", "_linkmap.json")
     yield common.hp("daily", day[:4], day[5:7], day + ".md")
@@ -1820,6 +1821,12 @@ def home(view="", cfg=None, now=None):
     out = {"day": _today(cfg, now), "status": status, "title": title,
            "next_actions": {**na, "actions": actions}, "tickets": alerts, "away": away}
     if not view:
+        try:
+            hint = debugging.latest(cfg, now)
+            if hint:
+                out["debugging"] = hint
+        except (OSError, TypeError, ValueError, AttributeError, KeyError, RecursionError):
+            pass  # optional derived data must never prevent Today from opening
         # Only a count on first paint. The panel reads task text on demand.
         inbox = read_json_cached(workinbox.path())
         if isinstance(inbox, dict) and isinstance(inbox.get("items"), list):

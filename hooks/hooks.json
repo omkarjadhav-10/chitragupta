@@ -157,6 +157,18 @@
         ]
       }
     ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook tool-failure",
+            "async": true,
+            "shell": "bash"
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

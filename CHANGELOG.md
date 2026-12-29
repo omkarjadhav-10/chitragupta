@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- Surface [similar bugs](docs/debugging.md) in Claude Code and on Today after a tool failure or pasted diagnostic. Matches include recorded root causes, applied fixes and the evidence for verification. The existing local search index keeps lookups bounded.
+
 - Save requests from calls and messages in [Today → Task inbox](docs/worklog-planning.md#unassigned-work), Worklog → Day or with `/cg:log task: call Review the refund flow`. Open tasks carry across days. No Jira ticket is required and task notes leave time totals unchanged.
 
 - Show time without a ticket in the [Worklog inbox](docs/worklog-planning.md#unassigned-work). Jira drafts use recorded minutes and manual entries even with attribution off. The daily target stays separate.

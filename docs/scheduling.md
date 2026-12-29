@@ -100,7 +100,7 @@ The data home is `~/Chitragupta` and the runtime `~/.chitragupta`, as on Windows
 
 ## Check the plugin hooks
 
-Claude Code starts the quoted `bin/cg-hook` in the plugin directory for capture and the `/cg:` session guard. It uses `python3` then `python` on macOS and Linux. On Windows the shell is Git Bash and the launcher prefers `py -3` (`pyw -3` for background capture). PowerShell tool commands can still call the Windows launcher directly.
+Claude Code starts the quoted `bin/cg-hook` in the plugin directory for capture and the `/cg:` session guard. It uses `python3` then `python` on macOS and Linux. On Windows the shell is Git Bash and the launcher prefers `py -3` (`pyw -3` for Stop and SessionEnd, which need no output). PowerShell tool commands can still call the Windows launcher directly.
 
 1. From a development checkout, run `python3 -m unittest tests.test_hook_launcher tests.test_cli.SkillFilesTest` (use `py -3` on Windows). This checks the registered commands and exercises capture, redaction and guard decisions with synthetic input.
 2. After setup, start a fresh Claude Code session. Run `/cg:doctor` and check the hook and safety status. Run `/cg:today` and check that a normal session on a ticket branch is recorded after the next tick.
