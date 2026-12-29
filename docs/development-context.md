@@ -49,6 +49,11 @@ versioned file on the first save, leaving existing records untouched. The dashbo
 all dates on Today and one day on Worklog. Only measured activity and explicit worklog adjustments enter the
 existing time calculations. Tests live in `tests/test_workinbox.py` and the `workInbox` browser case.
 
+Knowledge opens on [Ask](dashboard.md#ask-about-your-work). The dashboard and MCP `search(type="knowledge")`
+share `dashboard/answers.py` over personal ticket records. Only the dashboard rechecks fingerprinted worktree
+citations through `endpoint_traces.worktree_checker`. Run `tests.test_knowledge_answers`, `tests.test_endpoint_traces`
+and the `askKnowledge` browser case for this feature.
+
 ### Backend module boundaries
 
 `agent.py` owns the tick and checkpoints. `sessionevents.py` reads and attributes raw events.

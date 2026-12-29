@@ -30,7 +30,8 @@ function Filters({ p }) {
 // none needs its name known first. Plain links (no request): the first view of Search stays one page load.
 const BROWSE = [
   { id: 'knowledge', title: 'Knowledge', icon: 'knowledge', links: [
-    ['#/knowledge', 'Tables and links', 'The DB map of every table your investigations touched'],
+    ['#/knowledge', 'Ask about your work', 'How services work and which tables they use across your tickets'],
+    ['#/knowledge?tab=db', 'Tables and links', 'The DB map of every table your investigations touched'],
     ['#/knowledge?tab=apis', 'APIs', 'Endpoints seen in your requests and code'],
     ['#/knowledge?tab=integrations', 'Integrations', 'Systems your tickets talked to'],
     ['#/knowledge?tab=connections', 'Connections', 'One-hop links between endpoints, handlers and tables']] },

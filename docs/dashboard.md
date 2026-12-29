@@ -226,6 +226,28 @@ The same file comes from `/cg:ticket <KEY> --export [--mode shareable]`, which s
 - **The Today preview is exact only when its data is.** Until the Jira data is refreshed and the marked lines are condensed (by the buttons, or by the sender at 20:00), it says which parts may still change.
 - **The Markdown renderer is basic.** Links show as text.
 
+### Ask about your work
+
+Open **Knowledge → Ask** or `#/knowledge?q=order%20service`. Try “How does order service work and which tables does it use?”
+You can also choose a recurring topic, a recent finding, an endpoint, a table or a ticket key.
+Your profile supplies the display name and ticket scope. The page includes current tickets and your earlier
+work, including completed tickets. It omits context-only parents. Your focus and technologies help break ties
+between topics seen on equally many tickets.
+
+Ask matches words in saved records, including names such as `OrderService` and `order-service`. Use the shortest
+distinctive name if a long question has no match. It groups current findings and recorded operations across
+tickets. Follow a ticket key to see the evidence. **Other tables on these tickets** are leads only. A sent SQL
+match means the same ticket has a query listing that qualified table name. It cannot prove the service ran it.
+The page shows up to 12 entries per section and 12 source tickets. Narrow the question to see more.
+When asking about a service, use its recorded name. If components use a different label, try the exact
+handler or endpoint. The local read is `/api/knowledge/ask?q=...`.
+
+For saved worktree traces the dashboard compares the captured file fingerprints with the local checkout
+when a single repository matches both the profile and the approved repository scope. It checks the route,
+handler, intermediate calls, access and mapping citations, up to 24 locations per answer. Unchanged files
+establish citation freshness only. A saved commit is historical evidence. Ask runs no command, model or
+database query. The submitted question appears in the local address and browser history, so leave out secrets.
+
 ### Knowledge connections
 
 Open **Knowledge → Connections** or `#/knowledge?tab=connections`. Start with a ticket to see which APIs and tables appear in its records. Select a table to see which components read or write it. **Link evidence** shows the recorded column change or the supporting database evidence when available. From a ticket, **Trace requirement evidence** opens its plan, code, test and delivery trace.

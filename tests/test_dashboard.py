@@ -165,7 +165,8 @@ def build_home(home, now=None):
             {"n": 2, "name": "Create order", "method": "POST", "url": "{{shopBaseUrl}}/orders", "expected": "201", "owner": "user"},
         ], "dropped": [{"call_id": "x", "reason": "duplicate"}]},
         "api_calls": {"c1": {"method": "POST", "url": "https://api.acme.test/orders"}},
-        "data_flow": {"f1": {"table": "shop.orders", "operation": "insert"}},
+        "data_flow": {"f1": {"table": "shop.orders", "operation": "insert", "component": "OrderService.create",
+                             "trigger": "POST /orders", "step": 1, "scenario": "Create order"}},
         "artifacts": {"a1": {"name": "order-trace.md", "kind": "analysis", "purpose": "Trace of the order insert",
                              "date": yday, "last": day, "stored_name": yday + "_order-trace.md", "versions": [1, 2]}},
         "files": {"src/OrderService.java": {"path": "src/OrderService.java", "role": "service", "changed": True, "last": day}},
@@ -592,6 +593,7 @@ class TestHttp(Base):
         for p in ("/", "/api/today", "/api/today?view=summary", "/api/tickets", "/api/tickets/ABC-1001", "/api/tickets/ABC-1002", "/api/timesheet",
                   "/api/timesheet?period=month", "/api/timesheet.csv", "/api/status", "/api/changes", "/api/health",
                   "/api/day/" + self.days["yday"], "/api/calendar", "/api/knowledge", "/api/search?q=order",
+                  "/api/knowledge/ask", "/api/knowledge/ask?q=order",
                   "/api/graph?view=summary&ticket=ABC-1001", "/api/graph?view=changes&ticket=ABC-1001"):
             self.assertEqual(self.get(p)[0].status, 200, p)
         self.assertEqual(snapshot(self.home), before, "the dashboard wrote into the data home")

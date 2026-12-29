@@ -28,6 +28,44 @@ async function stubAssignments(page) { await serveList(page, () => savedList());
 const moveCursor = (page, value) => page.evaluate(async v => (await import('/app/lib/core.js')).cursor.set(v), value);
 
 const cases = {
+  async askKnowledge(browser, base, check, shots) {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    try {
+      page.setDefaultTimeout(6000);
+      await page.goto(base + '#/knowledge');
+      const box = page.getByRole('searchbox', { name: 'Ask about your work' });
+      await page.locator('.kn-scope').waitFor();
+      check(await page.getByRole('tab', { name: 'Ask' }).getAttribute('aria-selected') === 'true',
+        'Knowledge opens on personal questions');
+      if (shots) {
+        require('fs').mkdirSync(shots, { recursive: true });
+        await page.screenshot({ path: require('path').join(shots, 'ask.png') });
+      }
+      await box.fill('How does order service work and what DB tables are involved?');
+      await box.press('Enter');
+      await page.locator('.kn-facts').first().waitFor();
+      const answer = await page.locator('.kn-ask').innerText();
+      check(['ABC-1001', 'shop.orders', 'OrderService.create', 'INSERT'].every(part => answer.includes(part)),
+        'the answer cites the order ticket, component, operation and table');
+      if (shots) await page.screenshot({ path: require('path').join(shots, 'answer.png'), fullPage: true });
+      for (const width of [390, 320]) {
+        await page.setViewportSize({ width, height: 740 });
+        check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'answer fits ' + width);
+      }
+      await page.locator('.kn-facts a.tkey').first().click();
+      await page.waitForURL(/tickets\/ABC-1001/);
+      await page.goBack();
+      await page.locator('.kn-facts').first().waitFor();
+      check((await box.inputValue()).startsWith('How does order'), 'Back restores the submitted question');
+      await box.fill('unrecorded-service');
+      await box.press('Enter');
+      await page.getByText(/No matching ticket evidence/).waitFor();
+      check(!await page.locator('.kn-facts').count(), 'an unanswered question clears previous evidence');
+      await page.getByRole('tab', { name: /DB map/ }).click();
+      await page.locator('#kn-q').waitFor({ state: 'attached' });
+      check(true, 'DB map is still available');
+    } finally { await page.close(); }
+  },
   async activeTickets(browser, base, check) {
     // The saved list shows at once. Opening, closing, reloading, focus, a due check and changes elsewhere only read.
     const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
@@ -891,9 +929,10 @@ const cases = {
       await page.route('**/api/knowledge', route => route.fulfill({ json: { ...catalog, tables: [], relations: [],
         apis: [{ method: 'GET', host: 'shop.acme.test', path: '/orders', tickets: ['ABC-1002'] }] } }));
       await page.goto(base + '#/knowledge');
+      await page.getByRole('tab', { name: 'Connections' }).click();
       await page.locator('.kn-map').waitFor();
       check(await page.locator('.kn-map').getByText('GET /orders', { exact: true }).isVisible(),
-        'Knowledge opens an available graph when its table catalog is empty');
+        'Knowledge can still open the graph when its table catalog is empty');
     } finally { await page.close(); }
   },
   async connections(browser, base, check) {

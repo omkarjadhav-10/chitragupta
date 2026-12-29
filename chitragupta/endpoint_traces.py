@@ -175,3 +175,38 @@ def visible(tk):
 
 def cite_text(source):
     return source["at"] + (" (SHA-256 %s)" % source["sha256"] if source.get("sha256") else "")
+
+
+def worktree_checker(cfg):
+    """Check a bounded set of previously fingerprinted files in a uniquely approved local checkout.
+
+    Matching bytes only establish that the citations still refer to the same files.
+    """
+    from . import profile
+    roots, checked = None, {}
+
+    def check(repo, sources):
+        nonlocal roots
+        if roots is None:
+            approved = dbaccess.approved_scope(cfg)["repo_roots"].values()
+            roots = [r for r in approved if os.path.isabs(r) and not r.startswith(("//", "\\\\"))]
+        matches = [r for r in roots if os.path.normcase(os.path.basename(os.path.normpath(r))) == os.path.normcase(repo)]
+        if len(matches) != 1 or not profile.Policy(cfg).repo_in_scope(matches[0]) or common.repo_ignored(matches[0]):
+            return "Checkout unavailable"
+        root = os.path.realpath(matches[0])
+        for source in sources:
+            at = source.get("at")
+            if not at or not source.get("sha256"):
+                return "Missing fingerprint"
+            key = (root, at)
+            if key not in checked:
+                if len(checked) >= 24:
+                    return "File check limit reached"
+                checked[key] = _source(at, root)
+            current = checked[key]
+            if not current:
+                return "Citation unavailable"
+            if source["sha256"] != current["sha256"]:
+                return "Source changed"
+        return "Cited files unchanged"
+    return check

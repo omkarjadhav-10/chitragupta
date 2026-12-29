@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Ask about your work](docs/dashboard.md#ask-about-your-work) in Knowledge or use MCP `search(type="knowledge")`.
+  Combine findings and table operations across your profile's tickets, follow the citations and check whether
+  fingerprinted local source files have changed in the dashboard.
+
 - Save requests from calls and messages in [Today → Task inbox](docs/worklog-planning.md#unassigned-work), Worklog → Day or with `/cg:log task: call Review the refund flow`. Open tasks carry across days. No Jira ticket is required and task notes leave time totals unchanged.
 
 - Show time without a ticket in the [Worklog inbox](docs/worklog-planning.md#unassigned-work). Jira drafts use recorded minutes and manual entries even with attribution off. The daily target stays separate.

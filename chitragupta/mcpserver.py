@@ -30,7 +30,7 @@ INSTRUCTIONS = ("Chitragupta is the user's automatic worklog: tickets (findings,
 
 SECTIONS = ("brief", "findings", "requests", "queries", "dbflow", "branches", "artifacts", "timeline", "notes")
 SEARCH_TYPES = ("ticket", "finding", "query", "artifact", "api", "table", "integration", "day", "request", "branch",
-                "pr", "dblink")
+                "pr", "dblink", "knowledge")
 PERIODS = ("week", "month", "day")
 
 
@@ -55,7 +55,7 @@ _DATE_TEXT = "YYYY-MM-DD, today, yesterday or -N"
 
 TOOLS = [
     {"name": "search",
-     "description": "Search the worklog: tickets, findings, queries, artifacts, APIs, tables, days; with file paths.",
+     "description": "Find worklog records. Use type=knowledge for how a service works and its tables across your tickets.",
      "inputSchema": {"type": "object", "properties": {
          "q": _s(), "type": _s(enum=SEARCH_TYPES), "ticket": _s(), "repo": _s(), "from": _s(_DATE), "to": _s(_DATE),
          "limit": _s(kind="integer"), "offset": _s(kind="integer"), "page": _PAGE}, "required": ["q"]}},
@@ -248,6 +248,23 @@ def _result_path(r):
 def tool_search(args, cfg):
     q = _arg(args, "q", True)
     t = _arg(args, "type")
+    if t == "knowledge":
+        from .dashboard import answers
+        if any(args.get(k) for k in ("ticket", "repo", "from", "to", "limit", "offset")):
+            raise ToolError("Knowledge searches all your tickets. Use only q, type and page.")
+        result = answers.answer(q, cfg)
+        lines = ["# %s — %d of %d tickets" % (_one(q, 240), result["matched"], result["total"]),
+                 result["message"], "Saved evidence only. Check current code before relying on it. "
+                 "A query name match does not establish a service call."]
+        for section in result["sections"]:
+            lines.append("\n## %s (%d of %d)" % (section["name"], len(section["rows"]), section["total"]))
+            for r in section["rows"]:
+                parts = [r["kind"], r["text"], r["operation"], r["db"], r["table"], r["check"], r["cite"],
+                         "Table also in sent SQL" if r["query"] else "", ", ".join(r["tickets"])]
+                lines.append("- " + " · ".join(x for x in parts if x))
+        for source in result["sources"]:
+            lines.append("%s · %s · %s" % (source["key"], source["last"], _home("tickets", source["key"], "README.md")))
+        return "\n".join(lines)
     if t and t not in SEARCH_TYPES:
         raise ToolError("`type` must be one of %s" % ", ".join(SEARCH_TYPES))
     ticket = _arg(args, "ticket")

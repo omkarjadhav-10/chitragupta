@@ -513,6 +513,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(ticket_map(cfg))
         if path == "/api/knowledge":
             return self.send_json(api.knowledge())
+        if path == "/api/knowledge/ask":
+            from . import answers
+            return self.send_json(answers.answer(q("q"), cfg, check_files=True))
         if path == "/api/search":
             from . import search
             types = [t for t in re.split(r"[,\s]+", q("type")) if t] or None

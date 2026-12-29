@@ -127,7 +127,7 @@ class TestProtocol(McpBase):
         graph = next(t for t in tools if t["name"] == "get_graph")
         self.assertTrue({"workflow", "cursor", "basis", "history", "privacy"} <=
                         set(graph["inputSchema"]["properties"]))
-        # 3,975 characters with graph continuation and privacy advertised.
+        # Keep the compact schema within the tool discovery budget.
         self.assertLess(len(json.dumps(tools, separators=(",", ":"))), 4100)
 
     def test_tool_argument_errors_are_results(self):
@@ -156,6 +156,10 @@ class TestProtocol(McpBase):
 
 class TestTools(McpBase):
     def test_search(self):
+        knowledge = self.text("search", q="how does order service work?", type="knowledge")
+        self.assertIn("OrderService.create", knowledge)
+        self.assertIn("shop.orders", knowledge)
+        self.assertIn(TICKET, knowledge)
         t = self.text("search", q="discount")
         self.assertIn("Discount applied twice", t)
         self.assertIn(os.path.join(self.home, "tickets", TICKET, "README.md"), t)
