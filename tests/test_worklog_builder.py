@@ -130,19 +130,20 @@ class PreviewIsTheMessage(BuilderCase):
         self.clock("2026-10-17", 20, 5)  # a past day with nothing tracked: no late nudge, in the preview as at send
         self.assertEqual(self.agent().jwl.build("2026-10-15", facts=None, condense="cache")["kind"], "none")
 
-    def test_refresh_respects_budget_and_switch(self):
-        from chitragupta import agent, common, jiraworklog, kbjobs
+    def test_refresh_is_outside_the_budget_and_exact_within(self):
+        from chitragupta import agent, common, jiraworklog, kbjobs, mcpjobs
         self.day_with_lines()
         a = self.agent()
         a.health.setdefault("mcp", {})["calls"] = {D: 10 - kbjobs.EVENING_RESERVE}
         agent.save_state(a)
-        r = jiraworklog.refresh_facts(D)
+        r = jiraworklog.preview_exact(D)
         self.assertFalse(r["ok"])
         self.assertIn("budget", r["skipped"])
         self.assertIn("text", r["preview"])
-        r = jiraworklog.preview_exact(D)
-        self.assertIn("budget", r["skipped"])
         self.assertEqual((self.jira, self.calls), ([], []))
+        self.assertTrue(jiraworklog.refresh_facts(D)["ok"])  # you asked for it: test_late_status.RefreshFromJira
+        self.assertEqual((len(self.jira), self.calls), (1, []))
+        self.assertFalse(mcpjobs.asked())  # only while it ran
         cfg = common.read_json(common.wl("config.json"))
         cfg["mcp"]["jira"]["enabled"] = False
         common.write_json(common.wl("config.json"), cfg)

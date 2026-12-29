@@ -8,7 +8,8 @@ or PR read settles time its message left pending (check_settled).
 One builder, JiraWorklog.build(), makes the 20:00 text; the sender (run_day) and every preview (dashboard, `/cg:today`,
 `agent worklog-show`) call it, so a preview from the same inputs is the message byte for byte. A preview reads the
 latest evening-facts cache (data/jira/_evening/<day>.json) and the condensed-line cache (.worklog/cache/condense/<day>.json)
-and calls neither Jira nor the model; refresh_facts() and preview_exact() are the two asked-for calls, within budget.
+and calls neither Jira nor the model; refresh_facts() (Jira, counted with the runs you ask for) and preview_exact() (the
+model, within the daily MCP budget) are the two asked-for calls.
 """
 import contextlib
 import datetime as _dt
@@ -753,11 +754,13 @@ class JiraWorklog:
 
     def _resolver(self, day, cal, carried):
         """worklogattr.Resolver for `day` on this JiraWorklog's shared inputs: the Jira read, your PRs, your picks,
-        your verified branches, branch tracking's links and each ticket's repositories."""
+        your verified branches, branch tracking's links, each ticket's repositories and the whole day's work (from when
+        a ticket moved late counts, whichever window or folder is asked about)."""
         from . import worklogattr as W
         ev, prs = self._attr_inputs()
         return W.Resolver(self.cfg, day, ev=ev, prs=prs, cal=cal, carried=carried, verify=self.verified_branch,
-                          link=self.branch_link, scope=self.ticket_repos)
+                          link=self.branch_link, scope=self.ticket_repos,
+                          work=lambda: (self.intervals(day), self.controls(day)))
 
     def _carried(self, day, contexts, cal):
         """Replay only the requested contexts, oldest day first. Yesterday's final selection depends on which
@@ -1771,10 +1774,6 @@ def preview(day, with_blocks=False):
     return out
 
 
-def _manual():
-    return common.env("MCP_MANUAL") == "1"  # CLI runs the user typed: counted apart from the background budget
-
-
 def _held(lock):
     """True while the lock file still holds `lock`'s token: a holder that looked stale (agent.LOCK_STALE_S) may have
     been taken over by another run."""
@@ -1817,38 +1816,46 @@ def _locked(wait_s, fn):
 def _over_budget(a):
     from . import kbjobs
     today = common.workday(common.now(), a.cfg)
-    return not _manual() and mcpjobs.budget_left(a.health, a.cfg, today) <= kbjobs.EVENING_RESERVE
+    return not mcpjobs.asked() and mcpjobs.budget_left(a.health, a.cfg, today) <= kbjobs.EVENING_RESERVE
 
 
 _BUDGET = "the daily MCP call budget is used up (the 20:00 calls are kept)"
 
 
 def refresh_facts(day, wait_s=None):
-    """"Refresh from Jira": one read-only jira-evening job for `day` (comments, worklogs, status moves) within the
-    daily MCP budget (the 20:00 reserve is kept); then the preview from the fresh cache.
+    """"Refresh from Jira": what Jira says now. At most two read-only jobs, both counted with the runs you ask for, never
+    against the daily MCP budget (mcpjobs.asked_for): with Jira-aware attribution the status of your tickets
+    (KBJobs.worklog_tickets, so a ticket you just moved counts), then the comments, worklogs and status moves of `day`'s
+    tickets (jira-evening). Then the preview from the fresh caches; when one read fails, with what the other brought.
     -> {"ok": True, "preview": preview_view()} | {"ok": False, "skipped": why[, "preview"]}"""
     _dt.date.fromisoformat(day)
 
     def go(a):
-        j = a.jwl
+        from . import worklogattr
+        j, missed = a.jwl, []
 
-        def skip(why):
-            return {"ok": False, "skipped": why, "preview": preview_view(j.preview(day), j.ts)}
+        def answer():
+            out = {"ok": not missed, "preview": preview_view(j.preview(day), j.ts)}
+            return dict(out, skipped="; ".join(missed)) if missed else out
         if not mcpjobs.enabled(a.cfg, "jira"):
-            return skip("Jira is off (mcp.jira.enabled)")
-        if _over_budget(a):
-            return skip(_BUDGET)
-        today = common.workday(common.now(), a.cfg)
+            missed.append("Jira is off (mcp.jira.enabled)")
+            return answer()
+        today, status = common.workday(common.now(), a.cfg), worklogattr.active(a.cfg)
+        if status and not a.jobs.worklog_tickets(today, a.state.setdefault("kbjobs", {}), asked=day):
+            missed.append("the status of your tickets was not read (%s)" % (
+                a.health["jira_worklog"]["jira_read"].get("error") or "no answer"))
         tickets = j.fact_tickets(j.blocks(day, common.now() if day == today else None), j.manual_for(day, load_cal()))
-        if not tickets:
-            return skip("no tickets on %s" % day)
-        try:
-            mcpjobs.jira_evening(day, tickets, a.cfg, a.health)
-        except mcpjobs.JobError as ex:
-            return skip(str(ex))
-        a.health.setdefault("jira_worklog", {})["jira_facts"] = common.now_iso()
-        return {"ok": True, "preview": preview_view(j.preview(day), j.ts)}
-    return _locked(wait_s, go)
+        if tickets:
+            try:
+                mcpjobs.jira_evening(day, tickets, a.cfg, a.health)
+                a.health.setdefault("jira_worklog", {})["jira_facts"] = common.now_iso()
+            except mcpjobs.JobError as ex:
+                missed.append("the day's comments and worklogs were not read (%s)" % ex)
+        elif not status:
+            missed.append("no tickets on %s" % day)
+        return answer()
+    with mcpjobs.asked_for():
+        return _locked(wait_s, go)
 
 
 def preview_exact(day, wait_s=None):
@@ -1868,7 +1875,7 @@ def preview_exact(day, wait_s=None):
         res = j.build(day, facts="cached", condense="model")
         if j.condense_calls:
             today = common.workday(common.now(), a.cfg)
-            calls = a.health.setdefault("mcp", {}).setdefault("manual_calls" if _manual() else "calls", {})
+            calls = a.health.setdefault("mcp", {}).setdefault("manual_calls" if mcpjobs.asked() else "calls", {})
             calls[today] = int(calls.get(today) or 0) + j.condense_calls
         return {"ok": True, "preview": preview_view(res, j.ts), "model_calls": j.condense_calls}
     return _locked(wait_s, go)

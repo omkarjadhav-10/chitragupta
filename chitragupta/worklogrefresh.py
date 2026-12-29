@@ -21,6 +21,8 @@ Due (plan): any of
                                         for that alone, and never the day's last one
   upgrade                               a record of an earlier version
 Every limit stays with the caller's settings: refresh_minutes, reads_per_day, the daily MCP budget and its reserve.
+Once only the reads kept for this are left of that budget (kbjobs.status_reads_kept), a read that only follows new work
+(work, behind) waits longer, so that they reach until the evening message instead of being used up by noon.
 
 Order (batch): tickets of your work with a missing history, then other missing histories, then the oldest coverage; in
 a group the one asked for longest ago comes first. `asked` {KEY: time} is the rotation cursor, bound to the record's
@@ -52,6 +54,7 @@ WHY = {
     "behind": "an older status history",
     "retry": "a status history Jira's answer left out",
     "upgrade": "the saved Jira read is from an earlier version",
+    "asked": "you asked for it",
 }
 
 
@@ -229,16 +232,22 @@ def _days(agent, today):
 
 # --------------------------------------------------------------------------- is a read due
 
-def plan(agent, today, st, pre_send=False):
+def plan(agent, today, st, pre_send=False, spread=0, asked=None):
     """Whether the attribution read is due now -> {"due", "code", "codes", "reason", "next_at" (when it is, if not now),
     "retry_only", "priority", "keys", "revision", "cursor"}. `pre_send`: right before the evening message, outside
-    refresh_minutes and reads_per_day; its work is measured up to now, a turn's reading time included."""
+    refresh_minutes and reads_per_day; its work is measured up to now, a turn's reading time included. `spread`: how
+    many reads the budget still has for this today, to divide the time until the evening message by; 0: more than that.
+    `asked`: the day you want refreshed: now, whatever is due (a ticket you just moved shows in no record yet), with that
+    day's tickets first."""
     from . import jiraevidence as E, profile, worklogattr as W
     cfg, now, s = agent.cfg, common.now(), W.settings(agent.cfg)
     rec = common.read_json(W.tickets_path(), {})
     rec = rec if isinstance(rec, dict) else {}
     snap = E.load(cfg, rec)
-    cur, wk = cursor(st, rec, snap, cfg), work(agent, _days(agent, today))
+    days = _days(agent, today)
+    if asked and asked not in days:
+        days.append(asked)
+    cur, wk = cursor(st, rec, snap, cfg), work(agent, days)
     pol = profile.Policy(cfg)
     tickets = {}
     for row in wk.values():
@@ -262,6 +271,7 @@ def plan(agent, today, st, pre_send=False):
     done = int(_dict(rec.get("reads")).get(today) or 0) - int(_dict(cur.get("pre_send")).get(today) or 0)
     left = s["reads_per_day"] - done
     last_try, every = _ts(cur.get("at")), _dt.timedelta(minutes=s["refresh_minutes"])
+    calm = max(every, (agent.jwl.send_time(today) - last_try) / (spread + 1)) if spread and last_try else every
     due = []  # (from when, code)
 
     def after(gap):
@@ -274,7 +284,7 @@ def plan(agent, today, st, pre_send=False):
         if end and pre_send:
             end = min(end, now) - _dt.timedelta(minutes=1)  # less than a minute never shows as time waiting
         if end and end > read_at:
-            due.append((after(every), "work"))
+            due.append((after(calm), "work"))
         if any(k not in issues and k not in cur["asked"] for k in tickets):
             due.append((after(every), "new_ticket"))
         if snap.legacy and not pre_send:
@@ -295,7 +305,7 @@ def plan(agent, today, st, pre_send=False):
             elif t is None or w and t < min(w, read_at):
                 due.append((after(_dt.timedelta(seconds=ASK_S)), "history"))
             elif k in mine and end and t < min(end, read_at):
-                due.append((after(every), "behind"))
+                due.append((after(calm), "behind"))
     codes = list(dict.fromkeys(c for at, c in sorted(due, key=lambda d: d[0]) if at <= now))
     out = {"due": bool(codes), "code": codes[0] if codes else None, "codes": codes, "next_at": None,
            "retry_only": codes == ["retry"], "priority": [], "keys": [], "cursor": cur,
@@ -308,6 +318,10 @@ def plan(agent, today, st, pre_send=False):
     elif due:
         at, code = min(due, key=lambda d: d[0])
         out.update(code=code, next_at=_iso(at), reason=WHY[code])
+    if asked:
+        out.update(due=True, retry_only=False, next_at=None, code=codes[0] if codes else "asked",
+                   reason="; ".join(WHY[c] for c in ["asked"] + codes))
+        through = dict(through, **dict.fromkeys(wk[asked]["tickets"]))  # read again, however far they were verified
     if out["due"]:
         out["priority"], out["keys"] = _select(cands, tickets, through, cur["asked"])
     return out

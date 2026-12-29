@@ -563,6 +563,16 @@ class WorklogFirst(WithWorklog):
         self.tick(D, 9, 40)
         self.assertEqual([j for _, j in self.server.jobs], ["jira-worklog-tickets"])
 
+    def test_the_reads_kept_for_the_worklog_are_not_homes(self):
+        """After the worklog's first read two more are kept, beside the evening's three: Home may not go below five."""
+        self.turn("s1", 9, 0, 30, "feature/ABC-1001-cache")
+        for spent, jobs in ((4, ["jira-worklog-tickets"]), (3, [SEARCH])):
+            self.spend(spent)
+            self.tick(D, 9, 40 + 5 * (4 - spent))
+            self.assertEqual([j for _, j in self.server.jobs], jobs)
+            self.server.jobs.clear()
+            self.spend(5)
+
     def test_both_run_in_order_with_room_for_both(self):
         self.turn("s1", 9, 0, 30, "feature/ABC-1001-cache")
         self.tick(D, 9, 40)

@@ -151,16 +151,22 @@ class YourOwnTicketsBranch(Selection):
         self.turn("s1", 9, 30, 30, "feature/ABC-1001-x", "Keep going with the change.")
         self.assertEqual(self.jira_minutes(self.build()), {C: 60})
 
-    def test_your_ticket_still_in_to_do_is_held_on_it(self):
-        self.jira({A: ("To Do", True, []), C: ("In Development", True, [])})
+    def test_your_ticket_still_in_to_do_keeps_its_time(self):
+        """Never C's, your only In Development ticket. The day still running: the note says to move A (what a move does:
+        tests/test_late_status.py). The day read to its end without one: held, with the line that logs it anyway."""
         self.turn("s0", 16, 0, 30, "main", "Let's work on ABC-1003: the retry change.", day=PREV)
         self.turn("s1", 9, 0, 60, "feature/ABC-1001-x", "Start the cache expiry change for the order list.")
-        res = self.build()
-        self.assertNotIn(C, self.jira_minutes(res))
-        held = [h for h in res["attribution"]["held"] if h.get("ticket") == A]
-        self.assertEqual([(h["state"], h["minutes"]) for h in held], [("held", 60)])
-        self.assertIn("ABC-1001 was To Do", held[0]["reason"])
-        self.assertIn("`time: 2026-11-04 09:00 1h <KEY> <what you did>`", held[0]["reason"])
+        for read_at, want, text in ((iso(D, 19, 0), ("pending", "not_moved", 60), "move it to In Development the same day"),
+                                    (iso("2026-11-05", 9, 0), ("held", "status_other", 60),
+                                     "`time: 2026-11-04 09:00 1h ABC-1001 <what you did>`")):
+            with self.subTest(read_at=read_at):
+                self.jira({A: ("To Do", True, []), C: ("In Development", True, [])}, read_at=read_at)
+                res = self.build()
+                self.assertNotIn(C, self.jira_minutes(res))
+                held = [h for h in res["attribution"]["held"] if h.get("ticket") == A]
+                self.assertEqual([(h["state"], h["code"], h["minutes"]) for h in held], [want])
+                self.assertIn("ABC-1001 was To Do", held[0]["reason"])
+                self.assertIn(text, held[0]["reason"])
 
     def test_a_colleagues_branch_is_still_inspected_for_the_active_ticket(self):
         self.jira({A: ("In Development", True, []), B: ("In Development", False, [])})

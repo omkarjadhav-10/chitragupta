@@ -73,7 +73,9 @@ One read asks for the histories of at most 40 tickets: those you worked on first
 
 **A ticket whose history Jira leaves out** is asked for again after 10 minutes and after an hour, then not before the next work day unless another read is due anyway. At most two reads a day are made for that alone, and never the day's last one. Its time stays pending with the reason.
 
-The limits are `attribution.reads_per_day` and the daily MCP budget, with the evening's part kept. Right before the evening message one more read may run from that part. The message never waits for a read that can't run. `health.json` `jira_worklog.jira_read` says what the read is waiting for: `state` (`idle`, `waiting`, `blocked`, `read`, `failed`), `reason`, `next_at`, the last attempt, the last good read, whether the last search was complete, and the tickets left out.
+The limits are `attribution.reads_per_day` and the daily MCP budget, with the evening's part kept. Half of the rest of that budget is kept for these reads (3 of the default 10 calls), so other jobs can't use it up. When only those are left, they are spread over the time until the evening message. Right before the evening message one more read may run from the evening's part. The message never waits for a read that can't run. `health.json` `jira_worklog.jira_read` says what the read is waiting for: `state` (`idle`, `waiting`, `blocked`, `read`, `failed`), `reason`, `next_at`, the last attempt, the last good read, whether the last search was complete, and the tickets left out.
+
+To read now, press **Refresh from Jira** on the Worklog page or run `agent worklog-show --jira`. It reads the status of your tickets, then the day's comments and worklogs, outside all these limits. When it fails, it says why. The other Jira jobs carry on, and the next background read comes after `attribution.refresh_minutes` as usual.
 
 ## Corrections after the message
 

@@ -396,7 +396,7 @@ class NextAction(Home):
         self.health(calls={today: 10})
         out = self.read()
         self.assertEqual(self.kind(out), "budget")
-        self.assertIn("budget is used up", out["next_action"])
+        self.assertIn("budget is used up (0 left, 6 kept for the worklog)", out["next_action"])
         self.health()
         os.remove(store.day_path("2026-11-08"))
         out = self.read()

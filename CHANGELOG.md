@@ -38,6 +38,19 @@ All notable changes to this project are documented here. The format follows [Kee
 - Isolate activity evidence across remote changes and preserve namesake repository PR coverage; separate namesake branch-cache writes.
 
 ### Changed
+- **Forgot to move a ticket to In Development?** Its worklog time now counts from your first recorded work on it that
+  day. Before, everything you did before the move stayed out of Jira. The ticket must be assigned to you, and you need
+  one of two things the same day: the move, however late, or your own commit or PR for it. While both are missing, the
+  note under the draft names the ticket to move. A ticket already past development, in testing for example, has to be
+  moved back that day. Drafts you haven't posted need a new review.
+  [A status changed late](docs/worklog-planning.md#a-status-changed-late)
+- **Refresh from Jira** on the Worklog page now reads the status of your tickets as well as the day's worklogs, so a
+  ticket you just moved counts at once. It works even when the day's Jira calls are used up. An empty day also shows
+  what keeps time on a ticket out. [Worklog page](docs/dashboard.md)
+- Background jobs can no longer use up the Jira calls that the worklog needs. Of the default 10 calls a day, 3 are kept
+  for reading your tickets' status, next to the 3 kept for the evening. Ticket cards, Home's list and the other jobs
+  share the remaining 4. Raise `mcp.daily_call_budget` if they fall behind.
+  [When Jira is read](docs/scheduling.md#when-jira-is-read-for-the-worklog)
 - **Evidence graph** adds a review queue, requirement search, explanations by task, an interactive diagram with a link list, history windows, reverse impact and a copyable pre-PR review. **Only gaps** includes missing evidence and failures. Filtering links preserves their associations. Suggested links require confirmation in Plan & verify. [Using the explorer](docs/evidence-graph.md#using-the-explorer-on-the-dashboard)
 - **My ticket map** now opens in Singularity. The whole map fits in one window, with stars sized by tracked session time and coloured by status. Zoom, drag or search to locate a ticket, then select it to bring related work into orbit and compare the evidence. [Ticket map controls](docs/dashboard.md#my-ticket-map)
 - [A13] **Setup** starts with what you can do now: one next step with its reason, your saved ticket with the time it was read (also while Jira can't be reached), and whether reading and recording work on this machine. Optional parts are folded and no longer look like faults. Opening the page starts nothing; the checks that run git, Claude Code and the scheduler run when you open **All checks on this machine**. `/cg:doctor` and the new `setup ready` give the same reasons. **Copy diagnostics** now holds only versions, reason codes and times; Health's full text is a separate button. A setup that was stopped is named and finished by the next one, and a scheduled task you declined stays declined until `setup apply --task`. [Your first task](docs/first-task.md)

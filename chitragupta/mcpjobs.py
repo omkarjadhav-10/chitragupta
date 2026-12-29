@@ -12,10 +12,12 @@ Its tool names come from mcp.database.tools {query, describe_table, list_tables,
 (defaults: run_query, describe_table, list_tables, list_schemas, list_connections), so any read-only database MCP
 can be wired by config. Argument names (connectionId, schema, table, limit, sql) are that server's API.
 """
+import contextlib
 import datetime as _dt
 import json
 import os
 import re
+import threading
 import time
 
 from . import common
@@ -184,6 +186,30 @@ class JobError(Exception):
         self.transient = transient  # a server still connecting ("pending") when the job started: worth a later retry
 
 
+_ASKED = threading.local()
+
+
+@contextlib.contextmanager
+def asked_for():
+    """Jobs run inside are ones you asked for: counted apart (mcp.manual_calls), never against the daily budget, like the
+    CLI's. Per thread: the dashboard answers other requests meanwhile."""
+    before, _ASKED.on = getattr(_ASKED, "on", False), True
+    try:
+        yield
+    finally:
+        _ASKED.on = before
+
+
+def asked():
+    """Whether you asked for the job that runs now: the CLI (MCP_MANUAL), or asked_for()."""
+    return getattr(_ASKED, "on", False) or common.env("MCP_MANUAL") == "1"
+
+
+def daily_budget(cfg):
+    """mcp.daily_call_budget: the background jobs a work day may run."""
+    return int(((cfg.get("mcp") or {}).get("daily_call_budget")) or 10)
+
+
 def budget_left(health, cfg, day):
     """Jobs left today. A unit is spent only by a run that made at least one MCP tool call (mcp.calls); runs that made
     none (a server down, the model gave up) are counted apart (mcp.empty) under their own cap of the same size, so a
@@ -195,7 +221,7 @@ def budget_left(health, cfg, day):
         for d in list(counts):
             if d < cut:
                 del counts[d]
-    budget = int(((cfg.get("mcp") or {}).get("daily_call_budget")) or 10)
+    budget = daily_budget(cfg)
     return min(budget - int(calls.get(day) or 0), budget - int((m.get("empty") or {}).get(day) or 0))
 
 
@@ -377,7 +403,7 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
     which allows only that entry's jira_add_worklog (CHITRAGUPTA_JIRA_POST_PIN), on the resolved Jira server only."""
     day = day or common.workday(common.now(), cfg)
     profile = "jira-worklog-post" if post_pin else "mcp"
-    manual = common.env("MCP_MANUAL") == "1"  # CLI / asked-for runs: counted apart from the background budget
+    manual = asked()  # counted apart from the background budget
     if not manual and budget_left(health, cfg, day) <= 0:
         raise JobError("daily MCP call budget used up", skip=True)
     merged, refs = {"mcpServers": {}}, set()
@@ -1042,7 +1068,8 @@ def jira_worklog_tickets(cfg, health, keys=(), priority=()):
         job_error(health, "jira-worklog-tickets", "jira_batch_get_changelogs: " + rec["changelog_error"])
     day = common.workday(common.now(), cfg)
     rec["reads"] = {d: n for d, n in rec["reads"].items() if d >= day} if day else {}
-    rec["reads"][day] = int(rec["reads"].get(day) or 0) + 1
+    if not asked():  # reads_per_day limits the background's own
+        rec["reads"][day] = int(rec["reads"].get(day) or 0) + 1
     jiraevidence.backup(path, old)
     common.write_json(path, rec)
     return rec

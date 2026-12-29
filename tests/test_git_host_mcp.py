@@ -8,6 +8,7 @@ Nothing here runs a model or reaches a server: the `claude -p` process is replac
 import json
 import os
 import unittest
+from unittest.mock import patch
 
 from tests.support import ROOT, Isolated, rd, write_config
 from tests import test_branch_tracking as tb
@@ -191,6 +192,26 @@ class OneJob(Case):
         self.assertEqual(self.runs, [])
         self.assertEqual(self.health["mcp"]["calls"]["2026-10-10"], budget - EVENING_RESERVE)
         self.fetch("github", GH_INFO, health={"mcp": {"calls": {"2026-10-10": budget - EVENING_RESERVE - 1}}})
+        self.assertEqual(len(self.runs), 1)
+        from chitragupta import kbjobs
+        with patch.object(kbjobs, "status_reads_kept", return_value=2), self.assertRaises(hostmcp.Deferred):
+            self.fetch("github", GH_INFO, health={"mcp": {"calls": {"2026-10-10": budget - EVENING_RESERVE - 2}}})
+        self.assertEqual(len(self.runs), 1)
+
+    def test_a_run_you_asked_for_is_counted_apart_from_the_budget(self):
+        """mcpjobs.asked_for, what "Refresh from Jira" runs its jobs in: this thread's jobs only, and only inside it."""
+        import threading
+        from chitragupta import hostmcp, mcpjobs
+        day, elsewhere = "2026-10-10", []
+        with mcpjobs.asked_for():
+            self.fetch("github", GH_INFO, health={"mcp": {"calls": {day: 10}}})
+            t = threading.Thread(target=lambda: elsewhere.append(mcpjobs.asked()))
+            t.start()
+            t.join()
+        self.assertEqual((len(self.runs), elsewhere), (1, [False]))
+        self.assertEqual((self.health["mcp"]["calls"], self.health["mcp"]["manual_calls"]), ({day: 10}, {day: 1}))
+        with self.assertRaises(hostmcp.Deferred):
+            self.fetch("github", GH_INFO, health=self.health)
         self.assertEqual(len(self.runs), 1)
 
     def test_not_configured_and_bad_names_never_call(self):

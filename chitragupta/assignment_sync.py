@@ -169,7 +169,8 @@ def held_back(cfg, now, health):
         return "paused", None
     mcp = _dict(_dict(health).get("mcp"))
     copy = {"mcp": dict(mcp, calls=dict(_dict(mcp.get("calls"))), empty=dict(_dict(mcp.get("empty"))))}  # budget_left prunes
-    if mcpjobs.budget_left(copy, cfg, common.workday(now, cfg)) <= kbjobs.EVENING_RESERVE:
+    day = common.workday(now, cfg)
+    if mcpjobs.budget_left(copy, cfg, day) <= kbjobs.reserve(cfg, day):
         return "budget", next_day(cfg, now)
     until = kbjobs.KBJobs(types.SimpleNamespace(cfg=cfg, health=copy)).held_until("jira")
     return ("offline", until) if until else ("", None)
@@ -408,7 +409,8 @@ def imports(jobs, left):
             _settle(req, "added" if row else "refused", "" if row else "gone")
             continue
         wait = _ts(req.get("next_at"))
-        if n >= IMPORTS_PER_RUN or left() <= kbjobs.EVENING_RESERVE or wait and now < wait:
+        if n >= IMPORTS_PER_RUN or left() <= kbjobs.reserve(agent.cfg, common.workday(now, agent.cfg)) or \
+                wait and now < wait:
             continue
         n += jobs._job("jira", _import, jobs, req, binding, row)
     return n
@@ -449,10 +451,9 @@ def _import(jobs, req, binding, row):
 
 def run(jobs, left):
     """Home's part of a background run (KBJobs.tick): the due check, then what you asked to add. -> jobs run"""
-    from . import kbjobs
     n = 0
     try:
-        if left() > kbjobs.EVENING_RESERVE and plan(jobs.cfg, common.now(), jobs.a.health)["code"] == "due":
+        if plan(jobs.cfg, common.now(), jobs.a.health)["code"] == "due":  # the budget included (held_back)
             n += jobs._job("jira", check, jobs.a)
         n += imports(jobs, left)
     except Exception:  # noqa: the other jobs still run; the next tick decides again

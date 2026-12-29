@@ -1358,6 +1358,13 @@ const cases = {
       await page.locator('.day-total').waitFor();
       check((await page.locator('.day-total').innerText()).includes('On leave. No daily target.') && !(await page.locator('.day-total').innerText()).includes('of 8h'),
         'a leave day has no invented target');
+      const note = 'Not in the Jira entries (1h): Needs you: 1h on ABC-1001 from 10:00 (ABC-1001 was To Do: move it to In Development the same day, or commit to it, and this time counts).';
+      variant = { ...variant, day_kind: 'workday', total_minutes: 80, target_minutes: 480, jira_on: true, preview_buttons: true,
+        unassigned: [{ group: 'shop · main', minutes: 20 }], unassigned_minutes: 20,
+        worklog_preview: { kind: 'message', entries: [], unassigned: 20, note, attribution: { on: true, held: [{ state: 'pending', code: 'not_moved', ticket: 'ABC-1001', minutes: 60 }] } } };
+      await page.reload();
+      await page.getByRole('button', { name: 'Refresh from Jira' }).waitFor();
+      check((await page.locator('.worklog-ledger').innerText()).includes(note), 'a day without entries names the ticket to move, also beside unassigned work');
       const other = [{ group: 'shop · main', minutes: 90 }];
       variant = { ...variant, day_kind: 'workday', total_minutes: 90, target_minutes: 480, other,
         unassigned: other, unassigned_minutes: 90, worklog_preview: { kind: 'message', entries: [], unassigned: 90 } };

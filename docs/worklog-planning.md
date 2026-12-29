@@ -87,12 +87,14 @@ one `jira_search` for tickets assigned to your confirmed Jira accounts in `attri
 `attribution.completed_statuses` (names or ids, never a status category such as Done) within your profile's Jira
 projects, plus the tickets your work touched; and one `jira_batch_get_changelogs` (status and assignee) for the tickets
 already known. It runs when there is work newer than the last read, at most every `attribution.refresh_minutes` and
-`attribution.reads_per_day` times a work day, within `mcp.daily_call_budget` and never from the 20:00 reserve. Right
-before a day's evening message is built, one more read runs when there is work newer than the last one, so the message
-doesn't leave the afternoon pending: it is the evening reserve's own unit, outside `refresh_minutes` and
-`reads_per_day`, and it waits when the 20:00 Jira call and its retry would lose their units. A later read that settles
-time a sent message left pending sends that day (within `late_days`) one "Corrected update". The
-record is `data/jira/_worklog/tickets.json` (account ids only). Hooks stay offline and fast: they record nothing new.
+`attribution.reads_per_day` times a work day, within `mcp.daily_call_budget` and never from the 20:00 reserve. Half of
+the budget outside that reserve is kept for these reads (3 of the default 10 calls), so ticket cards, Home's list and
+the other jobs can't use it up. **Refresh from Jira** on the Worklog page runs the read when you ask for it, outside
+all these limits. Right before a day's evening message is built, one more read runs when there is work newer than the
+last one, so the message doesn't leave the afternoon pending: it is the evening reserve's own unit, outside
+`refresh_minutes` and `reads_per_day`, and it waits when the 20:00 Jira call and its retry would lose their units. A
+later read that settles time a sent message left pending sends that day (within `late_days`) one "Corrected update".
+The record is `data/jira/_worklog/tickets.json` (account ids only). Hooks stay offline and fast: they record nothing new.
 
 What a read proves:
 
@@ -115,9 +117,10 @@ opened, each tied to one ticket or to none by the same decision Today and My pro
 1. *Eligible tickets* are yours (assignee) and in a configured status **at the time of the work**, from the dated
    status and assignee history. Work after the last Jira read, or on a ticket whose history wasn't read yet, is
    *pending* with a reason and is settled by a later read; repeating a build gives the same result, and a later status
-   change does not rewrite earlier minutes. When a later read gets a ticket's status but not its history, the history
-   read before still decides the work up to that earlier read. A ticket whose history is missing holds up only the
-   decisions that need it (its branch, a pick of it, or whether another ticket is your only one In Development), and
+   change does not rewrite earlier minutes. The one exception is a ticket whose
+   [status was changed late](#a-status-changed-late). When a later read gets a ticket's status but not its history, the
+   history read before still decides the work up to that earlier read. A ticket whose history is missing holds up only
+   the decisions that need it (its branch, a pick of it, or whether another ticket is your only one In Development), and
    the reason names that ticket.
 2. *One active In Development ticket per working context* (a worktree; a session outside a repository is its own).
    It is decided in this order:
@@ -134,7 +137,8 @@ opened, each tied to one ticket or to none by the same decision Today and My pro
      worktree. It does so even when you did no work on the other branch. A failed switch or a listing is no checkout.
      Returning to the old branch does not restore it. If your selected ticket leaves
      In Development, its minutes stay with it even when you selected it on an earlier workday. Development
-     Completed follows rule 3. In another status, time is *held* on the ticket. Reassignment ends the pick.
+     Completed follows rule 3. In another status, time is *held* on the ticket unless its
+     [status was changed late](#a-status-changed-late). Reassignment ends the pick.
    - **Your own ticket's branch.** The branch's ticket is your `/cg:branch link` for it, else the key in its name, else
      the ticket branch tracking found from the commit messages on it or the session that created it (never a patch-id
      match). When that ticket is yours and In Development it becomes the active ticket, with or without a commit. When
@@ -142,8 +146,8 @@ opened, each tied to one ticket or to none by the same decision Today and My pro
      ticket on it, the source branch of a PR of yours for it, or your link). This proof belongs to the repository
      where you worked, including its linked worktrees. The same branch name elsewhere does not count. Without
      verification the time stays *pending* with the `/cg:branch link` command that settles it. In another status
-     the time is *held* on it, with a `time:` line to add if it was for another ticket. Work on your own ticket's
-     branch is never "inspected".
+     the time is *held* on it, with a `time:` line to log it anyway or for another ticket, unless its
+     [status was changed late](#a-status-changed-late). Work on your own ticket's branch is never "inspected".
    - **The context's selection**: made earlier that day, or carried from the last `attribution.carry_days` work days
      (a day with work, or a work day or half day in your calendar; at most 14 calendar days back), across checkouts
      and restarts. The resolver follows the workdays in that window in order, so an intervening day on the
@@ -205,6 +209,29 @@ opened, each tied to one ticket or to none by the same decision Today and My pro
    checkout comes first, then your prompt, then a pick for every folder, then a pick for this one. Times before `day_starts_at` (a turn after
    midnight, a pick or a `time:` start such as `00:10`) belong to the same work day.
 
+### A status changed late
+
+You start on a ticket, create its branch and commit, and move it to In Development hours later. Its time then counts
+from your **first recorded work on it that work day**, not from the move, when one of these shows that you were
+developing it:
+
+- **The move.** The ticket went into a development status later the same work day.
+- **Your commit or PR.** You have one of your own for it that work day. This counts only while the ticket had not
+  reached development yet. One that is already past it, in testing for example, has to be moved back the same day.
+
+First work is a turn about the ticket or on its branch, a commit, a Bruno run, or your own words naming it. Checking out
+its branch, comparing with it or commenting in Jira is not. Time before the ticket was created or assigned to you never
+counts.
+
+Until something shows it, the time is *pending* (reason code `not_moved`) and the note says what to do: "ABC-1001 was To
+Do: move it to In Development the same day, or commit to it, and this time counts". When a Jira read after the day still
+shows neither, it is *held*, and only a `time:` line logs it. A move that Jira shows after the evening message sends one
+"Corrected update".
+
+A ticket that really was In Development at the time keeps its minutes: a late one takes only work that is about it or on
+its branch. The strict pull request rule below still asks for your PR. A counted minute says why it counts: "it was To
+Do then and counts from your first work on it that day (09:00): it moved to In Development at 16:00".
+
 ### The pull request rule
 
 `jira_worklog.attribution.pr_policy` says which automatic time needs that same-day PR of yours:
@@ -247,8 +274,9 @@ Each interval keeps a short reason ("ABC-1001 was active while ABC-1002 was insp
 evidence") and a reason code. The closing note of the message and the draft table list what was kept out of Jira and
 why (local only: the DM to yourself, the preview, the draft; never a Jira comment). Time kept out for the same cause
 and ticket is one item: its minutes added up, from its earliest time. Items come in up to three parts:
-**Needs you** (choose the active ticket, confirm a ticket you named, work on someone else's ticket, a branch not
-verified as yours, a partial PR read, a PR that names two tickets, two clocks that disagree, attribution blocked), each
+**Needs you** (choose the active ticket, confirm a ticket you named, work on someone else's ticket, a ticket to move to
+In Development, a branch not verified as yours, a partial PR read, a PR that names two tickets, two clocks that
+disagree, attribution blocked), each
 with what settles it, ready to paste with the day and the worktree where a line does; **Settles by itself** (waiting for
 a Jira read, a status history or your PR); and
 **Kept out** (held). For example: "Not in the Jira entries (1h 10m): Needs you: 40m from 10:00 (choose the active

@@ -75,7 +75,8 @@ function Lanes({ lanes, commits, slots, entries, isToday }) {
     </table></${Scroll}></details>`;
 }
 
-// Refresh from Jira / Preview exactly: each is one read-only call within the daily MCP budget, run on request.
+// Refresh from Jira reads the status of your tickets and the day's comments and worklogs, outside the daily MCP budget.
+// Preview exactly is one condensing call within it. Both run on request only.
 function PreviewButtons({ d, pv, onDone }) {
   const [busy, setBusy] = useState('');
   if (!d.preview_buttons || pv.kind !== 'message' || !(d.jira_on || pv.pending_condense)) return null;
@@ -86,7 +87,7 @@ function PreviewButtons({ d, pv, onDone }) {
   };
   return html`<div class="btnline" style="margin-top:12px">
     ${d.jira_on ? html`<button type="button" class="btn" disabled=${!!busy} onClick=${() => run('worklog-refresh', () => 'Jira data refreshed')}
-      title="One read-only Jira call within the daily MCP budget"><${Icon} name="reset" size=${15} />${busy === 'worklog-refresh' ? 'Reading Jira…' : 'Refresh from Jira'}</button>` : null}
+      title="Reads the status of your tickets and this day's worklogs in Jira now. Read-only, and not counted in the daily MCP budget"><${Icon} name="reset" size=${15} />${busy === 'worklog-refresh' ? 'Reading Jira…' : 'Refresh from Jira'}</button>` : null}
     ${pv.pending_condense ? html`<button type="button" class="btn" disabled=${!!busy} onClick=${() => run('worklog-exact', (r) => r.model_calls ? 'Descriptions condensed as at 20:00' : 'Already exact')}
       title="One condensing call within the daily MCP budget; the 20:00 message reuses its lines"><${Icon} name="check" size=${15} />${busy === 'worklog-exact' ? 'Condensing…' : 'Preview exactly'}</button>` : null}</div>`;
 }
@@ -204,7 +205,9 @@ function Entries({ d, isToday, timelineGone, onReload, onCompare, taskCount }) {
     const why = pv.kind === 'error' ? pv.reason : tracked || d.unassigned_minutes || taskCount ? 'No Jira entries yet.'
       : pv.kind === 'nudge' ? (isToday ? 'Nothing tracked yet today.' : 'Nothing was tracked that day.')
         : pv.reason ? 'No Jira worklog for this day: ' + pv.reason + '.' : 'No Jira worklog yet.';
-    const detail = d.unassigned_minutes ? 'Review the unassigned work above. Only time linked to a ticket can appear in the draft.'
+    const onTicket = (pv.attribution?.held || []).some((h) => h.ticket);  // kept-out time that the inbox above doesn't list
+    const detail = onTicket && pv.note ? pv.note
+      : d.unassigned_minutes ? 'Review the unassigned work above. Only time linked to a ticket can appear in the draft.'
       : taskCount && !tracked ? 'Your tasks are saved in the inbox. Add time with /cg:log if you get a ticket.'
       : pv.note || (tracked ? 'Tracked activity is still available under Compare activity and entries.' : 'Use /cg:log to record work by hand.');
     body = html`<${Empty} title=${why} icon="timesheet">${detail}</${Empty}>`;
