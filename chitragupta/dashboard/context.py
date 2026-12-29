@@ -42,7 +42,7 @@ class _Day:
     def __init__(self, path):
         self.path = path
         self.lock = threading.Lock()
-        self.signature = self.snapshot = None
+        self.path_signature = self.handle_signature = self.snapshot = None
         self.tail = b""
 
     @staticmethod
@@ -54,14 +54,17 @@ class _Day:
             st = os.stat(self.path, follow_symlinks=False)
             if not stat.S_ISREG(st.st_mode):
                 raise OSError("unavailable context measurements")
-            if self._signature(st) == self.signature:
+            # On Windows stat(path) and fstat(fd) can describe the same file
+            # differently. Compare paths for cache hits and handles for appends.
+            path_signature = self._signature(st)
+            if path_signature == self.path_signature:
                 return self.snapshot
             with open(self.path, "rb") as stream:
                 current = self._signature(os.fstat(stream.fileno()))
                 size = current[2]
                 start = max(0, size - MAX_DAY_BYTES)
                 # Rebuild after a replacement, truncation, incomplete line or changed boundary.
-                old = self.signature
+                old = self.handle_signature
                 if (not start and old and old[:2] == current[:2] and old[2] < size and self.tail.endswith(b"\n")):
                     stream.seek(old[2] - len(self.tail))
                     if stream.read(len(self.tail)) == self.tail:
@@ -97,7 +100,8 @@ class _Day:
                 elif result["operation"] in contextbudget.MCP_JOBS:
                     jobs[result["operation"]].update(calls=1, tokens=result["tokens"],
                                                      input=result["input"], output=result["output"])
-            self.signature = current
+            self.path_signature = path_signature
+            self.handle_signature = current
             self.snapshot = rows, jobs, list(recent), partial
             return self.snapshot
 

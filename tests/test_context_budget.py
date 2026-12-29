@@ -213,6 +213,27 @@ class Report(test_dashboard.Base):
             self.assertEqual(result["retrieval"]["calls"], 2)
             self.assertTrue(result["partial"])
 
+    def test_cache_hit_when_path_and_handle_metadata_differ(self):
+        path = budget.path(self.days["day"])
+        line = json.dumps([common.now_iso(), "get_day", 10, 30])
+        common.append_line(path, line)
+        day = context._Day(path)
+        actual_fstat = os.fstat
+
+        def handle_stat(fd):
+            st = actual_fstat(fd)
+            return mock.Mock(st_dev=st.st_dev, st_ino=st.st_ino + 1, st_size=st.st_size,
+                             st_mtime_ns=st.st_mtime_ns, st_ctime_ns=st.st_ctime_ns + 1)
+
+        with mock.patch.object(os, "fstat", side_effect=handle_stat):
+            first = day.read()
+            with mock.patch("builtins.open", side_effect=AssertionError("cache miss")):
+                self.assertIs(day.read(), first)
+            common.append_line(path, line)
+            with mock.patch.object(context, "_sample", wraps=context._sample) as sample:
+                self.assertEqual(day.read()[0]["get_day"]["calls"], 2)
+                self.assertEqual(sample.call_count, 1)
+
     def test_in_flight_append_waits_for_a_complete_record(self):
         path = budget.path(self.days["day"])
         line = json.dumps([common.now_iso(), "get_day", 10, 30])
