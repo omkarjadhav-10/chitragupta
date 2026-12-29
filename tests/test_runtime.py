@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.support import PY, Isolated, rd, rmtree, wr
+from tests.support import PY, ROOT, Isolated, rd, rmtree, wr
 
 
 def fake_plugin(root, version, extra=None):
@@ -238,6 +238,18 @@ class RuntimeTests(Isolated, unittest.TestCase):
                 self.rt.install(pkg)
         self.assertTrue(self.rt.differs(pkg))
         self.assertTrue(self.rt.install(pkg)["changed"])
+
+    def test_the_lock_of_a_killed_tick_does_not_hold_up_an_install(self):
+        from chitragupta import agent
+        pkg = fake_plugin(self.src, "0.6.0")
+        self.rt.install(pkg)
+        wr(os.path.join(pkg, "mod.py"), "B")
+        left = "import os; from chitragupta.agent import Lock; os._exit(0 if Lock().acquire() else 1)"
+        subprocess.run([PY, "-c", left], cwd=ROOT, check=True)
+        path = agent.Lock().path
+        self.assertTrue(os.path.exists(path))
+        self.assertTrue(self.rt.install(pkg)["changed"])
+        self.assertTrue(os.path.exists(path))  # the next run takes it over; an install never touches it
 
     def test_staging_failures_retry(self):
         pkg = fake_plugin(self.src, "0.6.0")

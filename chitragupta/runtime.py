@@ -323,8 +323,10 @@ def _publish(ver, cur, stage, target, record, meta, disk, desired, held):
     """Commit point: build.json within the current version, otherwise the version-only current file.
     The original generation never moves. An abandoned candidate cannot be selected by a launcher."""
     # A running tick keeps its generation. Do not claim agent.lock here: a crashed publisher
-    # must never strand a tick lock, nor make a scheduled child skip its only pass.
-    if os.path.exists(common.wl("locks", "agent.lock")):
+    # must never strand a tick lock, nor make a scheduled child skip its only pass. A lock whose tick
+    # was killed holds nothing up; the next tick takes it over.
+    from .agent import Lock
+    if os.path.exists(common.wl("locks", "agent.lock")) and not Lock().abandoned():
         raise RuntimeError("agent tick active, runtime refresh deferred")
     base = _base(ver)
     descriptor = os.path.join(base, "build.json")

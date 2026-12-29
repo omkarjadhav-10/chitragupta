@@ -18,7 +18,7 @@ class TickTimings(Isolated,unittest.TestCase):
     def test_cmd_records_monotonic_total_and_steps(self):
         from chitragupta import agent,migrate,ticklog
         a=SimpleNamespace(health={},steps={"pathcheck":45},tick=lambda:None)
-        lock=SimpleNamespace(acquire=lambda:True,release=lambda:None)
+        lock=SimpleNamespace(acquire=lambda:True,release=lambda:None,ended="")
         with mock.patch.object(agent,"Agent",return_value=a),mock.patch.object(agent,"Lock",return_value=lock),mock.patch.object(agent,"save_state"),mock.patch.object(migrate,"run_in_tick"),mock.patch.object(agent.time,"monotonic",side_effect=[10,10.5]),mock.patch.object(agent.time,"time",side_effect=[100,-999]):
             self.assertEqual(agent.cmd_tick(),0)
         row=ticklog.recent()[-1];self.assertEqual(row["ms"],500);self.assertEqual(row["steps"],a.steps)
