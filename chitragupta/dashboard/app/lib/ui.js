@@ -9,6 +9,7 @@ const P = {
   filter: '<path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>',
   arrow: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
   today: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+  history: '<path d="M3 5v5h5M3.5 10a9 9 0 1 1 1 7M12 7v5l3 2"/>',
   tickets: '<path d="M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4zM15 8v1m0 3v1m0 3v.2"/>',
   timesheet: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 5v15"/>',
   knowledge: '<path d="M5 5h6v14H5zM13 5h6v14h-6z"/>',

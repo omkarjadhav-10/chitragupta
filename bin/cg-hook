@@ -12,7 +12,7 @@ esac
 if [ "${1:-}" = hook ]; then
   if [ "${OS:-}" = Windows_NT ] && command -v pyw >/dev/null 2>&1; then
     case "${2:-}" in
-      user-prompt|post-tool|stop|session-end) capture pyw -3 "$run" "$@" ;;
+      stop|session-end) capture pyw -3 "$run" "$@" ;;
     esac
   fi
 fi
