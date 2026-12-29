@@ -49,6 +49,11 @@ Two layers make this hold:
 
 ## The dashboard's writes
 
+All Evidence graph routes are reads. Reviewing a suggested evidence link opens the task's verification
+screen. Only **Confirm mapping** invokes the existing Companion `record_evidence` action. It rechecks
+the workflow revision, source, baseline and plan, then pins a partial mapping. An older suggestion cannot
+silently move to another source or step. No command, provider call or automatic verification follows.
+
 The dashboard reads with GET and HEAD. It writes only through a short allowlist of routes (`chitragupta/dashboard/writes.py`), each answered only for a request from the dashboard page itself: Host and Origin must be this server, the request must carry the token the server minted when it started, the body must be JSON within the route's size limit, and at most 30 writes a minute are accepted. Every write is recorded in `settings-history.jsonl`.
 
 - **Settings.** The dashboard may change my configuration only through the same validated write path as `/cg:setup`, only for settings marked editable, only on a request from my own browser carrying the per-start token, and every change is recorded with its old and new value. It can never change the safety rules, MCP tool lists, secrets, the data folder or the GitHub repo.

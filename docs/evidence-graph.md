@@ -99,24 +99,77 @@ asks the graph; the graph never calls Resume, and the resume candidate offered n
 
 ## Using the explorer on the dashboard
 
-Open **Evidence graph** from the More menu (<kbd>g</kbd> <kbd>v</kbd>), from **Evidence graph** on a ticket's page, or
-from the Companion's Verification tab, and pick a ticket.
+[Desktop diagram](images/evidence-graph.png) · [Phone trace](images/evidence-graph-phone.png)
+
+Open **Evidence graph** from the More menu (<kbd>g</kbd> <kbd>v</kbd>), from a ticket's Actions or Evidence tab,
+or from the Companion's Verification tab. The start page shows recently active tickets. Search the visible list by
+key, title or repository. A ticket's dot and status describe its work stage. Verification is shown separately
+after you open the ticket. Use **Ticket map**, **Knowledge connections** or **Plan & verify** to continue with the
+same ticket.
 
 - **Requirements**: each row shows the alias, the wording and the three statuses as an icon and a word; *Critical*
   marks what needs attention first. Requirements not confirmed in a task baseline and ones removed from Jira have their
   own groups. <kbd>↑</kbd> / <kbd>↓</kbd> move between requirements and <kbd>Enter</kbd> selects one.
-- **Trace**: the selected requirement and one column per layer — plan steps, code, commits, tests, pull requests,
-  release — read left to right. Each card says how it is linked: `observed · …`, `declared · …` or
+- **Requirement trace** opens on selection. On wide screens, the list stays alongside the trace. On a phone the
+  trace comes first. **Back to requirements** returns to the corresponding row. Each loaded requirement has separate
+  reasons for its plan, implementation and verification results. **Evidence by repository** shows each task's
+  results and opens that task's verification ledger. **Find requirement** searches beyond the loaded page. Select
+  **Has gaps**, **Critical** or **Excluded** to narrow the list. A bookmark can open a later row directly.
+  Expand **Why these results?** to inspect direct citations for the current wording.
+- **Evidence cards** are grouped into plan steps, code, commits, tests, pull requests and release. Each card shows
+  the first link that reached it, such as `observed · …`, `declared · …` or
   `inferred · 0.5 · …`; an inferred card is dashed and labelled *Inferred: a suggestion, not counted*. Select a card
   (<kbd>Tab</kbd> to it, <kbd>Enter</kbd>) to open its details in place: its source, lifecycle, the link and its
   evidence, whether it applies now and why, and who declared it. <kbd>Esc</kbd> closes it.
-- **Filters**: *All links*, *Observed*, *Declared* or *Inferred*; *Include historical* adds earlier wording and
-  superseded links; *Only gaps* keeps what does not count as it stands (historical, inferred, not applicable now) and
-  shows the empty layers. Filters are part of the address, so they keep your selection and survive a reload.
+- **Filters** apply to the selected trace. *Observed*, *Declared* and *Inferred* filter the initial associations.
+  Follow-on links may have another basis. *Include historical* adds earlier wording and superseded links. When
+  multiple revisions are available, open **Compare wording**. *Only gaps* keeps failed results, ambiguous or inferred
+  associations and historical or inapplicable evidence among the loaded linked items. These are review prompts.
+  The verification verdict comes from the ledger. Filters stay in the address on reload.
 - **Show as text**: the same trace as a nested list, for reading or copying.
-- **Other evidence on this ticket**: commits, runs and pull requests of the ticket that are not linked to this
-  requirement.
-- **What changed**: the changes since the last one, or since a journal position you enter, fifty at a time with **Load more changes**.
+- **Other evidence on this ticket** includes commits, runs and pull requests outside the displayed trace.
+  When the default trace has no linked items, this group opens automatically if it contains evidence.
+  Use **Plan & verify** to review the mapping before treating any of it as coverage.
+  A basis filter now hides matching associations without moving their nodes into this group.
+- **Needs attention** on the start page ranks visible tickets by their first matching issue. Filter by failure,
+  changed wording, unlinked implementation or stale evidence. **Verified in last 7 days** requires a retained
+  verification transition and a still-verified requirement. The index keeps up to 50 such transitions per ticket
+  from the current profile. An older index may need another sync before it can supply these dates.
+  Source freshness is checked when you open a ticket. **Inspect** goes directly to the requirement. A missing check can show up under
+  **Only gaps** even if there is no card. A mapped plan can show **Covered** and still need evaluation.
+  That review appears after failures and missing links.
+- **Relationships** draws recorded links, including a test run reached through several parents. Select a node
+  to inspect its incoming and outgoing links. Use **Link list** for the same edges in text. Phones start in
+  the list. Review the limits before drawing conclusions about missing links.
+- **Investigate impact** starts from a file, commit, test, PR or release fact. Expand **What could this affect?**
+  for upstream requirements and associated checks. Earlier relationships are optional. Exact paths and full
+  commit IDs can connect tickets when the repository identity is strong. Ticket-level Knowledge connections
+  provide the session-cited API and handler trail. Database relationships are separately scoped by the
+  authorized database graph. An empty result leaves impact unknown.
+- **Review suggested links** lets you dismiss a suggestion for this visit or open **Plan & verify**.
+  A source can explicitly mention an acceptance criterion, a changed test can have a previous mapping, or a
+  changed file can match the exact path named by a plan. File matches require a step choice. Confirm only
+  after checking the source and target. The Companion saves partial evidence. The next sync refreshes the
+  graph. A suggestion, a click to review it or a dismissal never changes coverage.
+- **What changed** lists transitions in the latest update, since yesterday, over a work-day range or after
+  a recorded checkpoint, verification or wording change. Select a requirement for task-specific windows.
+  **Lost coverage** isolates gaps that opened. An unavailable or truncated baseline is explained. **Journal
+  position** retains the earlier folded comparison.
+- **Review before PR** previews coverage counts, unresolved issues, recorded PR checks, release facts and source limits.
+  Load all pages before copying. A change in the publication or profile requires another review. Copying
+  never posts or creates a PR.
+
+### Dashboard read contract
+
+The existing summary, trace and changes retain their CLI and MCP operations. Additional dashboard-only
+`GET /api/graph` views are `overview`, `gaps`, `find`, `explain`, `subgraph`, `review`, `history`,
+`investigate`, `impact`, `catalog` and `suggestions`. Only overview omits the ticket. Each projection uses the
+current profile and a bounded paged response. An access denial clears the selected ticket.
+
+The diagram starts with up to 50 wording revisions and follows up to six hops, 250 nodes and 500 edges.
+A partial neighborhood identifies pending nodes. Expanding one shows its direct links. Impact displays up to
+50 requirements and 20 checks. Cross-ticket matching inspects up to 50 exact candidates and marks a capped
+lookup. Counts and check lists concern recorded data only.
 
 ## The evidence model
 
@@ -348,4 +401,8 @@ These are the limits that ship. The graph says so where it applies, rather than 
 - No real Jira, Git host or CI provider was called: every test reads synthetic cached records.
 - The dashboard page was checked with the browser checks in `scripts/ui/` against a synthetic home.
 
-Opening a ticket displays the first current requirement trace when available. Select another requirement to inspect its evidence. For a ticket without requirements, the dashboard displays its recorded Knowledge connections when available. During index preparation, **Knowledge connections** opens the independent catalog explorer.
+Opening a ticket starts with the requirements overview unless the address selects a trace. For a ticket without
+requirements, the dashboard displays its recorded Knowledge connections when available. During index preparation,
+**Knowledge connections** opens the independent catalog explorer.
+
+See the [five-phase implementation plan](evidence-graph-plan.md) for design decisions and release checks.

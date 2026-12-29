@@ -219,6 +219,23 @@ class Reader:
             out.setdefault(edge["src"], []).append(edge)
         return out
 
+    def browse(self, kinds):
+        """Only identifiers and kind for an authorized ticket inventory, in display order."""
+        return [(i, k) for k in kinds for (i,) in self._select(
+            "SELECT id FROM nodes WHERE ticket = ? AND type = ?" + self._visible + " ORDER BY id", (k,))]
+
+    def adjacent(self, node, reverse=False):
+        """Stream in stable batches, authorizing both endpoints even across a page boundary."""
+        column = "dst" if reverse else "src"
+        after = ""
+        while True:
+            rows = self._select("SELECT %s FROM edges WHERE ticket = ? AND %s = ? AND id > ? ORDER BY id LIMIT 64"
+                                % (", ".join(self._OUT), column), (node, after))
+            yield from self._edges(rows, self._OUT)
+            if len(rows) < 64:
+                return
+            after = rows[-1][0]
+
     # ---- what the views ask
     def core(self):
         """What the combined statuses need: the requirements, their workflow rows, whether any change is recorded."""
@@ -329,6 +346,15 @@ class _Lazy(dict):
 
 class Whole:
     """`Reader`'s answers from `graphviews._filtered`'s view: every row materialized, then picked from."""
+
+    def adjacent(self, node, reverse=False):
+        if reverse:
+            yield from sorted((e for e in self.view["edges"] if e["dst"] == node), key=lambda e: e["id"])
+        else:
+            yield from self._out.get(node, ())
+
+    def browse(self, kinds):
+        return [(i, k) for k in kinds for i, n in sorted(self.view["nodes"].items()) if n["type"] == k]
 
     def __init__(self, view, stored):
         self.view, self._stored = view, stored
