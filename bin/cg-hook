@@ -1,16 +1,33 @@
 #!/bin/sh
-# Chitragupta's launcher for its hooks and /cg: commands: runs hooks/run.py with the first Python 3 found.
-# macOS / Linux: python3, then python. Windows (Git Bash, which runs Claude Code's shell-form hooks): py -3 first.
-# PowerShell without Git Bash runs bin/cg-hook.cmd instead. Hooks fail open: with no Python, `hook` exits 0.
+# The plugin path and the work repo may both contain spaces. Keep every argument intact.
+# Only capture fails open unconditionally. A running session guard must propagate a denial.
 run="${0%/*}/../hooks/run.py"
-if [ "${OS:-}" = "Windows_NT" ] && command -v py >/dev/null 2>&1; then
+capture() {
+  "$@" || :
+  exit 0
+}
+case "${1:-} ${2:-}" in
+  'hook '*|'safety session') [ -r "$run" ] || exit 0 ;;
+esac
+if [ "${1:-}" = hook ]; then
+  if [ "${OS:-}" = Windows_NT ] && command -v pyw >/dev/null 2>&1; then
+    case "${2:-}" in
+      stop|session-end) capture pyw -3 "$run" "$@" ;;
+    esac
+  fi
+fi
+if [ "${OS:-}" = Windows_NT ] && command -v py >/dev/null 2>&1; then
+  [ "${1:-}" = hook ] && capture py -3 "$run" "$@"
   exec py -3 "$run" "$@"
 fi
 for py in python3 python; do
   if command -v "$py" >/dev/null 2>&1; then
+    [ "${1:-}" = hook ] && capture "$py" "$run" "$@"
     exec "$py" "$run" "$@"
   fi
 done
-[ "${1:-}" = "hook" ] && exit 0
-echo "Chitragupta: Python 3 not found (tried python3, python)" >&2
+case "${1:-} ${2:-}" in
+  'hook '*|'safety session') exit 0 ;;
+esac
+echo "Chitragupta: Python 3.10+ not found (tried python3, python)" >&2
 exit 127

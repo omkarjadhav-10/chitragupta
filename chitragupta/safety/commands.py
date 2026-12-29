@@ -21,6 +21,7 @@ before anything starts. Anything not listed is blocked, logged to security.log a
   cron       crontab -l, and crontab - with a table whose other lines are exactly the current ones (Linux)
   probe      py -3 --version
 """
+import hashlib
 import json
 import os
 import re
@@ -789,6 +790,70 @@ def spawn(argv, cwd=None, env_extra=None, log_path=None, internal=True, cfg=None
     finally:
         if logf:
             logf.close()
+
+
+def process_space():
+    """Whose process numbers this process sees, as a short hash: this computer's, or this WSL distribution's or
+    container's own (they can share a data home with Windows, but not its process numbers). "" when it can't be told."""
+    if os.name == "nt":
+        import ctypes
+        buf = ctypes.create_unicode_buffer(256)
+        size = ctypes.c_ulong(len(buf))
+        name, inner = buf.value if ctypes.windll.kernel32.GetComputerNameW(buf, ctypes.byref(size)) else "", ""
+    else:
+        name = os.uname().nodename
+        try:
+            inner = os.readlink("/proc/self/ns/pid")
+        except OSError:
+            inner = ""
+    if not name:
+        return ""
+    return hashlib.sha256("|".join((sys.platform, name, inner)).encode("utf-8", "replace")).hexdigest()[:12]
+
+
+def process_start(pid):
+    """When process `pid` started, in the system's own count: only ever compared with itself, to tell a process from
+    a later one with the same number. None when no such process runs any more; "" when it runs, or may run, but its
+    start can't be told. It only looks: nothing is sent to the process."""
+    if pid <= 0:  # 0 and negative numbers mean process groups to POSIX
+        return ""
+    if os.name == "nt":
+        return _process_start_nt(pid)
+    try:
+        os.kill(pid, 0)  # POSIX only: signal 0 checks and sends nothing (on Windows it would stop the process)
+    except ProcessLookupError:
+        return None
+    except OSError:
+        pass  # another user's process
+    try:
+        with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as f:
+            fields = f.read().rpartition(")")[2].split()  # the name before it may hold spaces and brackets
+        return None if fields[0] in ("Z", "X") else fields[19]  # ended, its parent just hasn't asked yet; starttime
+    except (OSError, IndexError):
+        return ""
+
+
+def _process_start_nt(pid):
+    import ctypes
+    from ctypes import wintypes as w
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.argtypes, k.OpenProcess.restype = [w.DWORD, w.BOOL, w.DWORD], w.HANDLE
+    k.GetExitCodeProcess.argtypes = [w.HANDLE, ctypes.POINTER(w.DWORD)]
+    k.GetProcessTimes.argtypes = [w.HANDLE] + [ctypes.POINTER(w.FILETIME)] * 4
+    k.CloseHandle.argtypes = [w.HANDLE]
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None if ctypes.get_last_error() == 87 else ""  # ERROR_INVALID_PARAMETER: no process has this number
+    try:
+        code = w.DWORD()
+        if k.GetExitCodeProcess(h, ctypes.byref(code)) and code.value != 259:  # STILL_ACTIVE
+            return None  # ended; somebody just still has it open
+        made, ended, kernel, user = w.FILETIME(), w.FILETIME(), w.FILETIME(), w.FILETIME()
+        if not k.GetProcessTimes(h, *(ctypes.byref(t) for t in (made, ended, kernel, user))):
+            return ""
+        return str(made.dwHighDateTime << 32 | made.dwLowDateTime)
+    finally:
+        k.CloseHandle(h)
 
 
 def terminate(pid):

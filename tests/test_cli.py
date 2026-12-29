@@ -18,7 +18,8 @@ from chitragupta import timesheet as T
 
 SKILLS = ["today", "ticket", "timesheet", "trace", "log", "pause", "dashboard", "setup", "doctor", "branches", "check", "branch", "search", "share",
           "progress", "db", "plan", "resume", "graph", "worklog", "worklog-post"]
-LAUNCH = 'py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py"'
+LAUNCH = '"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook"'
+WINDOWS_LAUNCH = 'py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py"'
 
 
 def run_cli(*argv):
@@ -323,7 +324,7 @@ class SkillFilesTest(unittest.TestCase):
             self.assertTrue(allowed, name)
             for rule in allowed:
                 if rule.startswith(("Bash(", "PowerShell(")):
-                    self.assertIn(LAUNCH, rule, (name, rule))
+                    self.assertIn(LAUNCH if rule.startswith("Bash(") else WINDOWS_LAUNCH, rule, (name, rule))
             for cmd in re.findall(r"!`([^`]+)`", body):  # injected commands must be pre-approved
                 pats = [re.match(r"^(?:Bash|PowerShell)\((.*)\)$", r).group(1) for r in allowed
                         if r.startswith("Bash(")]

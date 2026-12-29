@@ -17,6 +17,7 @@ Needs Node and, once, `npm ci` in scripts/ui (playwright-core, which drives the 
 downloaded at run time). axe-core is vendored in vendor/.
 Dev only: nothing here ships in the runtime.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -26,6 +27,24 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def budget_fixture(days, clock):
+    from chitragupta import common, contextbudget, modelbudget
+    health = common.read_json(common.wl("health.json"))
+    for index, (when, op, first, second) in enumerate([
+        ("yday", "extract", 14300, 2100), ("yday", "consolidate", 4650, 812),
+        ("yday", "session_start", 586, 9520), ("yday", "search", 804, 4560),
+        ("day", "session_start", 694, 9520), ("day", "extract", 10200, 1620),
+        ("day", "jira-card", 3120, 410), ("day", "get_ticket", 426, 4740),
+        ("day", "brief", 6820, 980), ("day", "get_graph", 264, None),
+    ]):
+        day = days[when]
+        at = day + clock.replace(hour=9 + index // 4, minute=12 * (index % 4)).isoformat(timespec="seconds")[10:]
+        common.append_line(contextbudget.path(day), json.dumps([at, op, first, second]))
+        if op in contextbudget.MODEL:
+            modelbudget.record(health, day, "mcp" if op in contextbudget.MCP_JOBS else op, first, second, 0.02)
+    common.write_json(common.wl("health.json"), health)
 
 
 def main(argv):
@@ -50,6 +69,7 @@ def main(argv):
     add_v2_fixtures(home, days)
     add_release_fixtures(home, days)
     add_progress_fixtures(home, days)
+    budget_fixture(days, fixed)
     sys.path.insert(0, HERE)
     import graphhome  # the Evidence Graph scenario: cached cards, then one graphstore.sync
     graph = graphhome.add(home)

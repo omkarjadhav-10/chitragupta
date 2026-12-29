@@ -48,7 +48,8 @@ def refresh_ticket(rec, cfg):
         except mcpjobs.JobError:
             raise ValueError("Fresh Jira read failed. Check the Jira connection and MCP budget.") from None
         finally:
-            common.write_json(common.wl("health.json"), health)
+            if lock.held():  # else health.json is another run's now
+                common.write_json(common.wl("health.json"), health)
     finally:
         lock.release()
 

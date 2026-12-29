@@ -126,10 +126,17 @@ class EndpointTraces(support.Isolated, unittest.TestCase):
             for s in [row["route_at"], row["handler_at"], row["accesses"][0]["at"],
                       row["accesses"][0]["via"][0], row["accesses"][0]["mapping_at"]]:
                 self.assertEqual(s["sha256"], fingerprint)
+            def check(config):
+                return endpoint_traces.worktree_checker(config)(row["repo"], [row["route_at"]])
+            self.assertEqual(check(cfg), "Cited files unchanged")
+            self.assertEqual(check({}), "Checkout unavailable")
+            self.assertEqual(check(dict(cfg, profile={"repos": [td]})), "Checkout unavailable")
             self.assertEqual(self.capture(dict(record, handler_at="src/handlers.py:40"), cfg=cfg), rows)
             (root / "src" / "routes.py").write_bytes((body + "change").encode())
+            self.assertEqual(check(cfg), "Source changed")
             self.assertEqual(len(self.capture(record, cfg=cfg)), 2)
             (root / "src" / ".worklog-ignore").touch()
+            self.assertEqual(check(cfg), "Citation unavailable")
             self.assertEqual(len(self.capture(dict(record, path="/ignored"), cfg=cfg)), 2)
             other = Path(td) / "other" / root.name
             other.mkdir(parents=True)

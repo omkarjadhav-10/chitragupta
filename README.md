@@ -6,6 +6,7 @@ Chitragupta is a Claude Code plugin that writes your worklog for you. Hooks reco
 
 - a **daily note** with a summary, a standup draft and a section for each ticket
 - **ticket notes** with findings, root causes, queries, the APIs you called, saved requests you can replay, a DB-flow map and the files you produced
+- a [**smart debugging assistant**](docs/debugging.md) that finds similar historical errors, root causes and applied fixes in Claude Code and on Today, with QA and test evidence where available
 - a local **knowledge base** of tables, APIs, integrations and branches
 - **branch tracking** per ticket: its branches and their parents, the PRs, and whether every commit reached every branch your branching strategy requires, with warnings on the ticket page, at session start, while you work and at 20:00 (see [docs/branch-tracking.md](docs/branch-tracking.md))
 - **release tracking** (opt-in): the Jira release each ticket ships in, the release branch to start from and target in each repo it touches, whether its changes reached release, QA and required UAT, UAT reminders, a planning brief at session start and a monthly Releases overview (see [docs/releases.md](docs/releases.md))
@@ -15,11 +16,11 @@ Chitragupta is a Claude Code plugin that writes your worklog for you. Hooks reco
 - a **dashboard** on `127.0.0.1`: today (with the exact 20:00 message), any past day, tickets, timesheet, the DB map, knowledge, search, team notes and settings, with a command palette, live updates and keyboard shortcuts
 - a read-only **MCP server**, so Claude asks the worklog through 14 tools (`search`, `get_ticket`, `get_day`, `get_timesheet`, `get_branch_status`, `get_db_table`, `get_db_flow`, `get_db_investigation`, `get_db_impact`, `get_db_comparison`, `list_tickets`, `get_alerts`, `get_progress`, `get_graph`) instead of reading files; about 200 tokens per session with tool search (see [docs/mcp.md](docs/mcp.md))
 
-It runs on Windows (the background job also has macOS and Linux backends; see [scheduling](docs/scheduling.md)) and uses only the Python standard library. Slack, Jira and a database MCP are optional. Daily notes stay local unless you configure a private GitHub remote. Companion can also send a Jira ticket and the selected plan or mapped evidence to Google for an opt-in [Gemini review](docs/companion.md#gemini-decision-1).
+The engine uses only the Python standard library. Plugin hooks and [background jobs](docs/scheduling.md) have launchers for Windows, macOS and Linux. Slack, Jira and a database MCP are optional. Daily notes stay local unless you configure a private GitHub remote. Companion can also send a Jira ticket and the selected plan or mapped evidence to Google for an opt-in [Gemini review](docs/companion.md#gemini-decision-1).
 
 ## Install
 
-You need Claude Code, Python 3.10+ (the `py` launcher), Git and Windows.
+You need Claude Code, Python 3.10+ and Git. Use `python3` or `python` on macOS and Linux. On Windows install Git Bash and the `py` launcher.
 
 ```
 claude plugin install cg --marketplace omkarjadhav-10/chitragupta
@@ -53,6 +54,7 @@ Setup asks where to keep the data home (default `%USERPROFILE%\Chitragupta`). It
 | `/cg:trace <KEY>` | The ticket's DB flow (tables and columns it changes, before → after) and its QA worked example; it can fetch a fresh example if a database MCP is connected |
 | `/cg:db table\|flow\|impact\|compare\|investigation\|plan <target>` | Navigate the cached database-flow evidence: a table's passport, a business flow, the impact of a change, a comparison of two permitted environments or snapshots, your investigations, or a trace plan to review; a live trace runs only when you explicitly ask |
 | `/cg:search <words> [--rebuild]` | Search everything recorded (tickets, findings, queries, requests, branches, PRs, tables, APIs, DB links, daily notes) with filters by type, ticket, repo and date; shows the file to read for each result |
+| `/cg:log task: call Review the refund flow` | Save a [task without a Jira ticket](docs/worklog-planning.md#unassigned-work). Use `message` for a request received in writing. |
 | `/cg:log <what>` | Change the evening worklog: extra time or a meeting, leave, a half day, a holiday, a working weekend day, or resend a day |
 | `/cg:worklog [day \| --from A --to B]` | Review a day's Jira worklog draft (one entry per ticket, with its hash) and edit an entry's time, start or comment. Nothing is sent |
 | `/cg:worklog-post <day> <hash>` | Add the reviewed draft's entries to Jira as worklogs: Chitragupta's one Jira write, off until you turn it on in `/cg:setup`, and only when you type this command with the draft's hash. See [docs/worklog-planning.md](docs/worklog-planning.md#posting-reviewed-worklogs-to-jira) |

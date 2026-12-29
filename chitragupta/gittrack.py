@@ -22,6 +22,7 @@ import re
 from . import branches as legacy
 from . import common
 from . import deliveryhistory
+from . import gitfacts
 from . import gitro
 from . import hosts
 from . import profile
@@ -33,6 +34,7 @@ from .redact import redact
 from .safety import commands
 
 ALGO = 3
+PR_BRANCH_READS = 10  # branches of one remote asked for one by one in a run, when its PR list is too long to hold all
 
 
 # --------------------------------------------------------------------------- storage
@@ -60,7 +62,7 @@ class RepoData:
 
     def _load(self, attr, fname, default):
         if getattr(self, attr) is None:
-            setattr(self, attr, common.read_json(gdir(self.name, fname), None) or default)
+            setattr(self, attr, common.read_json(gdir(self.name, fname), strict=True) or default)
         return getattr(self, attr)
 
     @property
@@ -121,14 +123,31 @@ def _ev_key(e):
             e.get("pr_url"))
 
 
+def _shared_names(cfg):
+    """{folder name: {storage key of each watched checkout with that name}} for the names several checkouts share. Such
+    a name was a checkout's own key until the second one came; nothing is written under it since."""
+    out = {}
+    for p in cfg.get("watched_repos") or []:
+        key = storage_key(cfg, p)
+        if key != repo_key(p):
+            out.setdefault(repo_key(p), set()).add(key)
+    return out
+
+
+def replaced_names(cfg, rx):
+    """The shared folder names whose checkouts in your scope were all read in this run (`rx`): what a ticket still keeps
+    under such a name is out of date."""
+    mine = {storage_key(cfg, p) for p in profile.Policy(cfg).p["repos"] if os.path.exists(os.path.join(p, ".git"))}
+    return {n for n, keys in _shared_names(cfg).items() if keys & mine and keys & mine <= set(rx)}
+
+
 def all_repo_names():
     root = common.hp("data", "git")
     try:
         names = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
         cfg = common.load_config()
-        paths = cfg.get("watched_repos") or []
-        ambiguous = {repo_key(p) for p in paths if storage_key(cfg, p) != repo_key(p)}
-        return [n for n in names if n not in ambiguous]
+        shared = _shared_names(cfg)
+        return [n for n in names if n not in shared]
     except OSError:
         return []
 
@@ -196,14 +215,15 @@ def reflog_events(repo, ref, since=None, limit=2000):
 class Repo:
     """A watched repo during one refresh: refs read once, git answers memoised."""
 
-    def __init__(self, cfg, path, data=None, now=None):
+    def __init__(self, cfg, path, data=None, now=None, facts=None):
         self.cfg, self.path = cfg, path
+        self.facts = facts  # gitfacts.Facts shared by every clone of a run, or None: each answer is asked of git
         self.name = storage_key(cfg, path)
         self.conf = repo_conf(cfg, repo_key(path))
         self.remote = self.conf["remote"]
         self.data = data or RepoData(self.name)
         self.now = now or common.now()
-        self._anc, self._mb, self._log = {}, {}, {}
+        self._anc, self._mb, self._log, self._rev = {}, {}, {}, {}
         self.containment_errors = set()
         self._hist, self._shallow = {}, None
         self.undo_ids = {}   # deliveryhistory.verify's patch-ids, for this refresh
@@ -248,13 +268,29 @@ class Repo:
 
     def sha(self, ref):
         r = self.refs.get(ref)
-        return r["sha"] if r else gitro.rev(self.cfg, self.path, ref)
+        if r:
+            return r["sha"]
+        if ref not in self._rev:
+            self._rev[ref] = gitro.rev(self.cfg, self.path, ref)
+        return self._rev[ref]
 
     def is_ancestor(self, a, b):
         k = (a, b)
         if k not in self._anc:
-            self._anc[k] = gitro.is_ancestor(self.cfg, self.path, a, b)
+            # by commit id: a branch may move while the run goes on, and a kept answer must be about this very tip
+            tip = b if gitfacts.full_id(b) else (self.refs.get(b) or {}).get("sha")
+            got = self.facts.contains(tip, a) if self.facts and tip else None
+            if got is None:
+                code, _, _ = gitro.run(self.cfg, self.path, ["merge-base", "--is-ancestor", a, tip or b])
+                got = code == 0
+                if code in (0, 1) and tip:  # any other code: git could not tell
+                    self._keep(tip, a, got)
+            self._anc[k] = got
         return self._anc[k]
+
+    def _keep(self, tip, sha, yes):
+        if self.facts and gitfacts.full_id(sha) and not self.shallow():
+            self.facts.put_contains(tip, sha, yes)
 
     def merge_base(self, a, b):
         k = (a, b)
@@ -266,22 +302,35 @@ class Repo:
         """Which of `refs` contain sha: one for-each-ref call per sha, however many refs."""
         key = (sha, tuple(refs))
         if key not in self._anc:
+            tips = {x: self.sha(x) for x in refs}
+            known = {x: self.facts.contains(t, sha) if self.facts else None for x, t in tips.items()}
+            if None not in known.values():
+                self._anc[key] = {x for x, yes in known.items() if yes}
+                return self._anc[key]
             full = ["refs/remotes/" + x if x.startswith(self.remote + "/") else "refs/heads/" + x for x in refs]
-            rc, so, _ = gitro.run(self.cfg, self.path, ["for-each-ref", "--contains", sha, "--format=%(refname)"] + full)
+            rc, so, _ = gitro.run(self.cfg, self.path, ["for-each-ref", "--contains", sha,
+                                                        "--format=%(refname) %(objectname)"] + full)
             if rc:
                 # An empty result from a failed command is not evidence of absence.
                 got = set()
                 for ref in refs:
-                    code, _, _ = gitro.run(self.cfg, self.path, ["merge-base", "--is-ancestor", sha, self.sha(ref)])
+                    code, _, _ = gitro.run(self.cfg, self.path, ["merge-base", "--is-ancestor", sha, tips[ref]])
                     if code == 0:
                         got.add(ref)
                     elif code != 1:
                         self.containment_errors.add((sha, ref))
                 self._anc[key] = got
                 return got
-            got = set()
-            for line in so.split():
-                got.add(line[len("refs/remotes/"):] if line.startswith("refs/remotes/") else line[len("refs/heads/"):])
+            got, moved = set(), set()
+            for line in so.splitlines():
+                ref, _, at = line.partition(" ")
+                ref = ref[len("refs/remotes/"):] if ref.startswith("refs/remotes/") else ref[len("refs/heads/"):]
+                got.add(ref)
+                if at != tips.get(ref):
+                    moved.add(ref)  # it moved since this refresh read it: the answer is about another tip
+            for ref in tips:  # a ref that moved forward and still lacks the commit lacked it before, too
+                if tips[ref] and ref not in moved:
+                    self._keep(tips[ref], sha, ref in got)
             self._anc[key] = got
         return self._anc[key]
 
@@ -419,8 +468,11 @@ class Tracker:
     """Runs inside the agent tick (the single writer)."""
 
     def __init__(self, cfg, state, store, now=None, pr_run=None, active_ticket=None, pr_fetch=None, force_fetch=False,
-                 only_tickets=None, health=None):
+                 only_tickets=None, health=None, late=None, alive=None):
         self.cfg, self.state, self.store = cfg, state, store
+        self.late = late or (lambda: False)  # True: ask for no more branches' PRs one by one in this run
+        self.alive = alive or (lambda: None)  # called before each repository (the agent keeps its lock fresh)
+        self.facts = gitfacts.Facts()
         self.health = health  # the agent's health.json: the MCP PR source needs it for the daily budget (None: no MCP)
         self.now = now or common.now()
         self.pr_run = pr_run or hosts._run
@@ -433,6 +485,7 @@ class Tracker:
         self.delivery_due = set()
         self.notes = []
         self._fetch_attempts = 0
+        self._pr_reads = {}  # (source, remote, branch or None) -> (rows, read at, error): one read for all its clones
 
     # ---- session events from the hook stream
     def add_session_event(self, ev):
@@ -466,6 +519,7 @@ class Tracker:
         for path in paths:
             if not os.path.exists(os.path.join(path, ".git")):
                 continue
+            self.alive()
             try:
                 out[storage_key(self.cfg, path)] = self.refresh_repo(path, fetch=fetch, force_pr=force_pr)
             except gitro.NotAllowed:
@@ -474,6 +528,12 @@ class Tracker:
                 import traceback
                 common.log("agent", "branch tracking failed for %s: %s" % (path, traceback.format_exc()))
         return out
+
+    def save_answers(self, rx):
+        """Keep what the delivery check worked out for good: each repository's patch-ids and the shared git answers."""
+        for r in rx.values():
+            r.data.save()
+        self.facts.save()
 
     def refresh_repo(self, path, fetch=True, force_pr=False):
         key = storage_key(self.cfg, path)
@@ -503,7 +563,7 @@ class Tracker:
             meta["identity_unknown"] = True
             data.touch("meta")
             data.save()
-            return Repo(self.cfg, path, data, self.now)
+            return Repo(self.cfg, path, data, self.now, self.facts)
         identity = activity.canonical_id(info, path)
         previous = meta.get("identity")
         if not previous and meta.get("host"):
@@ -532,7 +592,7 @@ class Tracker:
             self.maybe_fetch(path, data, pending)
         # Snapshot the tips once, after fetching. The delivery signature and the
         # ancestry checks must describe the same generation of remote refs.
-        r = Repo(self.cfg, path, data, self.now)
+        r = Repo(self.cfg, path, data, self.now, self.facts)
         # meta["path"] is the local folder; a GitHub / GitLab "owner/repo" path is kept apart as remote_path
         host = {k: v for k, v in info.items() if k != "path"}
         if info.get("path"):
@@ -918,6 +978,61 @@ class Tracker:
         return None
 
     # ---- PRs
+    def _remote_prs(self, info, src, branch=None):
+        """The PR list of a remote, or the PRs of one of its branches, read once per run whatever the number of clones
+        (a failure too). -> (rows, read at). Raises SourceError."""
+        key = (src, json.dumps(info, sort_keys=True), branch)
+        if key not in self._pr_reads:
+            at = common.now_iso()
+            try:
+                rows = hosts.prs_for_repo(self.cfg, info, src, run=self.pr_run) if branch is None else \
+                    hosts.prs_for_branch(self.cfg, info, src, branch, run=self.pr_run)
+                self._pr_reads[key] = (rows, at, None)
+            except (hosts.SourceError, OSError, ValueError) as e:
+                self._pr_reads[key] = (None, at, str(e))
+        rows, at, err = self._pr_reads[key]
+        if err is not None:
+            raise hosts.SourceError(err)
+        return rows, at
+
+    def _read_prs(self, info, src, data, due):
+        """The PRs of the due branches -> (rows, {branch: read at}, error or None). The remote's newest PRs come in one
+        list. When that list is full, it answers only for a branch read since the list's oldest PR was created and with
+        no open PR missing from it. Any other branch waits in meta["pr_waiting"] and is asked for by name, the longest
+        waiting first, at most PR_BRANCH_READS per remote and run, and none once the run has no time for it (late)."""
+        checked, waiting = data.meta["pr_checked"], data.meta["pr_waiting"]
+        got, done = [], {}
+        try:
+            if any(b not in waiting for b in due):
+                rows, at = self._remote_prs(info, src)
+                got += rows
+                whole, since = hosts.list_since(src, rows)
+                listed = {str(p.get("number")) for p in rows}
+                unseen = {p.get("source") for n, p in data.prs.items() if p.get("state") in ("open", "draft") and n not in listed}
+                for b in due:
+                    last = common.parse_ts((checked.get(b) or {}).get("at"))
+                    if whole or (since and last and last >= since and b not in unseen):
+                        done[b] = at
+                        waiting.pop(b, None)
+                    else:
+                        waiting.setdefault(b, at)
+            mine = (src, json.dumps(info, sort_keys=True))
+            for b in sorted((b for b in due if b in waiting), key=lambda b: (waiting[b], b)):
+                asked = {k[2] for k in self._pr_reads if k[:2] == mine and k[2] is not None}
+                if b not in asked and (len(asked) >= PR_BRANCH_READS or self.late()):
+                    continue  # the next run; a branch another clone already asked about costs nothing
+                try:
+                    rows, at = self._remote_prs(info, src, b)
+                except hosts.SourceError:
+                    waiting[b] = common.now_iso()  # to the back: one branch that can't be read never holds up the rest
+                    raise
+                got += rows
+                done[b] = at
+                waiting.pop(b)
+        except hosts.SourceError as e:
+            return got, done, e
+        return got, done, None
+
     def refresh_prs(self, r, force=False):
         data, meta = r.data, r.data.meta
         info = {k: meta.get(k) for k in ("host", "org", "project", "repo", "instance")}
@@ -961,6 +1076,9 @@ class Tracker:
                     ((has_open or not any(p.get("source") == b for p in prs.values()))
                      and (self.now - last).total_seconds() >= every):
                 due.append(b)
+        waiting = meta.setdefault("pr_waiting", {})  # {branch: since when} for _read_prs
+        for b in [b for b in waiting if b not in due] if not self.only_tickets else []:
+            waiting.pop(b)
         if src.startswith("mcp:"):
             self._prs_via_mcp(r, info, src[4:], due, force, win, every)
             data.touch("meta")
@@ -968,27 +1086,42 @@ class Tracker:
         if not due:
             data.touch("meta")
             return
-        try:
-            # Keep the injected per-branch test source; production CLIs list once per repository.
-            got = [p for b in due for p in self.pr_fetch(r,b)] if self.pr_fetch else \
-                hosts.prs_for_repo(self.cfg,info,src,run=self.pr_run)
-        except (hosts.SourceError,OSError,ValueError) as e:
-            meta["pr_error"] = common.now_iso() + " " + str(e)[:200]
-            data.touch("meta")
+        data.touch("meta")
+        fail = meta.get("pr_failed") or {}
+        failed, n = common.parse_ts(fail.get("at")), int(fail.get("n") or 0)
+        # one failure is tried again in the next run; after more in a row, 10, 20, 40 minutes, then the usual interval
+        wait = min(5 * 60 * 2 ** min(n - 1, 8), every) if n > 1 else 0
+        if failed and not force and (self.now - failed).total_seconds() < wait and \
+                not (win and failed < win[0] <= self.now < win[1]):  # once more just before the evening message
             return
-        meta.pop("pr_error", None)
+        if self.pr_fetch:  # the injected per-branch test source
+            try:
+                got, err = [p for b in due for p in self.pr_fetch(r, b)], None
+                done = dict.fromkeys(due, common.now_iso())
+            except (hosts.SourceError, OSError, ValueError) as e:
+                got, done, err = [], {}, e
+        else:
+            got, done, err = self._read_prs(info, src, data, due)
+        if err is not None:
+            meta["pr_failed"] = {"at": common.now_iso(), "n": n + 1}
+            meta["pr_error"] = meta["pr_failed"]["at"] + " " + str(err)[:200]
+        else:
+            meta.pop("pr_failed", None)
+            meta.pop("pr_error", None)
         for p in got:
             if p.get("source") in due:
                 self._merge_pr(r, prs, p)
+                data.touch("prs")
+        if not done:
+            return
         try:  # FLOW-03: CI checks of your own open GitHub PRs, only when their PR read just ran (same interval)
-            hosts.ci_refresh(self.cfg, info, src, [p for p in prs.values() if p.get("source") in due], run=self.pr_run)
+            hosts.ci_refresh(self.cfg, info, src, [p for p in prs.values() if p.get("source") in done], run=self.pr_run)
         except Exception as e:  # noqa: BLE001 - CI checks never fail the PR refresh
             common.log("agent", "CI checks for %s: %s" % (getattr(r, "name", "?"), e))
-        for b in due:
-            checked[b] = {"at": common.now_iso(), "tip": data.branches[b].get("remote_tip")}
-        meta["pr_refreshed_at"] = common.now_iso()
+        for b, at in done.items():  # the time of the read itself, so clones of one remote come due together
+            checked[b] = {"at": at, "tip": data.branches[b].get("remote_tip")}
+        meta["pr_refreshed_at"] = max(done.values())
         data.touch("prs")
-        data.touch("meta")
 
     def _prs_via_mcp(self, r, info, provider, due, force, win, every):
         """All due branches of this repo in ONE read-only MCP job (hostmcp.fetch_prs), at most once per

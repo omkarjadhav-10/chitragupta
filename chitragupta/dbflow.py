@@ -19,7 +19,7 @@ graph (dbingest) reads every entry.
 import json
 import re
 
-from . import common
+from . import common, dbrefs
 
 RANK = {"confirmed": 3, "likely": 2, "hypothesis": 1}
 OPS = ("select", "insert", "update", "delete", "upsert", "merge", "proc")
@@ -157,17 +157,35 @@ def _conflict(conflicts, rec, column, kept, kept_conf, other, other_conf, day):
 
 def entries(tk, levels=("core",)):
     """What the views show: the consolidated map when there is one, else the raw entries."""
-    v = tk.get("dbflow_view") or {}
+    v = {} if tk.get("dbflow_dirty") else tk.get("dbflow_view") or {}
     rows = v["data_flow"] if v.get("data_flow") else list(tk.get("data_flow", {}).values())
     return [e for e in rows if not e.get("archived") and not e.get("review") and e.get("relevance", "core") in levels
             and e.get("table")]  # event-only facts live in the canonical graph (dbingest), not the table views
 
 
-def relations(tk, levels=("core",)):
-    v = tk.get("dbflow_view") or {}
-    rows = v["table_relations"] if v.get("data_flow") else list(tk.get("table_relations", {}).values())
-    tables = {e["table"].lower() for e in entries(tk, levels)}
-    return [r for r in rows if all(any(str(r.get(side) or "").lower().startswith(t + ".") for t in tables) for side in ("from", "to"))]
+def relations(tk, levels=("core",), *, tables=None):
+    """Bind column owners within this ticket. A consolidation may omit an existing recorded join."""
+    v = {} if tk.get("dbflow_dirty") else tk.get("dbflow_view") or {}
+    rows = list((tk.get("table_relations") or {}).values())
+    if v.get("data_flow"):
+        rows.extend(v.get("table_relations") or [])
+    if tables is None:
+        tables = [e["table"] for e in entries(tk, levels)]
+    names = dbrefs.Tables(tables)
+    out = {}
+    for row in rows:
+        if not dbrefs.eligible(row):
+            continue
+        resolved = {}
+        for side in ("from", "to"):
+            owner, col = names.end(row.get(side))
+            if owner not in names.names or not col:
+                break
+            resolved[side] = names.column(row[side])
+        if len(resolved) == 2:
+            rec = dict(row, **resolved)
+            out.setdefault(rel_key(rec), rec)
+    return list(out.values())
 
 
 def consolidation_input(t, tk):
@@ -210,6 +228,7 @@ def consolidate(store, t, cfg, caller=None):
         return 0.0
     flows = [_norm_entry(e, tk.get("dbflow_updated") or "", "consolidated") for e in res.get("data_flow") or []
              if (e.get("table") or e.get("event")) and e.get("component")]
+    tk["dbflow_dirty"] = False
     if flows:
         tk["dbflow_view"] = {"overview": res.get("overview") or "", "scenarios": res.get("scenarios") or [],
                              "data_flow": flows,
@@ -224,7 +243,6 @@ def consolidate(store, t, cfg, caller=None):
                 tags[sc["name"]] = {"relevance": sc["relevance"], "hidden_reason": "" if sc["relevance"] == "core" else "supporting or outside the problem", "variant_of": ""}
         relevance.classify(tk)
         _catalog(store, t, tk)
-    tk["dbflow_dirty"] = False
     tk.pop("dbflow_dirty_since", None)
     tk.pop("dbflow_next", None)
     store.touch_ticket(t)
@@ -271,7 +289,10 @@ def _catalog(store, t, tk):
     for e in entries(tk, ("core", "supporting")):
         tbl = e["table"].lower()
         w = writers.setdefault(tbl, {"table": e["table"], "writes": {}, "reads": {}})
-        for c in e.get("columns_written") or []:
+        changes = e.get("columns_written") or []
+        if not changes and e["operation"] in ("insert", "update", "delete", "upsert", "merge"):
+            changes = [{"column": "", "change": e["operation"]}]
+        for c in changes:
             kk = "%s|%s" % (e["component"], c["column"])
             cur = w["writes"].setdefault(kk, {"component": e["component"], "column": c["column"], "change": c["change"], "tickets": []})
             cur["change"] = c["change"] or cur["change"]
@@ -425,13 +446,15 @@ def er(tables, relations, entries):
 def verify_links(tk, entry):
     """Queries in queries.md that read this entry's table (and ideally a written column)."""
     out = []
-    tbl = (entry.get("table") or "").lower()
-    short = tbl.split(".")[-1]
+    names = dbrefs.Tables([entry["table"]] + [e["table"] for e in entries(tk, ("core", "supporting"))]
+                          + list(tk.get("tables") or {}))
+    tbl = names.table(entry["table"])
     wcols = [c["column"].lower() for c in entry.get("columns_written") or []]
     for q in sorted(tk.get("queries", {}).values(), key=lambda q: (q.get("date", ""), q.get("time", "")), reverse=True):
+        if not dbrefs.eligible(q) or q.get("sent") is False:
+            continue
         text = (q.get("text") or "").lower()
-        tabs = [x.lower() for x in q.get("tables") or []]
-        if any(x == tbl or x.split(".")[-1] == short for x in tabs) or re.search(r"\b%s\b" % re.escape(short), text):
+        if tbl and any(names.table(x) == tbl for x in q.get("tables") or []):
             score = sum(1 for c in wcols if c in text)
             out.append((score, q))
     out.sort(key=lambda x: -x[0])
@@ -617,7 +640,7 @@ def render_db_map(store):
         if w["writes"]:
             L += ["| Column | Change | Written by | Tickets |", "|---|---|---|---|"]
             for x in sorted(w["writes"].values(), key=lambda x: (x["column"], x["component"])):
-                L.append("| %s | %s | %s | %s |" % (code(x["column"]), cell(x.get("change")) or "—", cell(x["component"]),
+                L.append("| %s | %s | %s | %s |" % (code(x["column"]) if x["column"] else "—", cell(x.get("change")) or "—", cell(x["component"]),
                                                    ", ".join("[%s](../tickets/%s/db-flow.md)" % (t, t) for t in x["tickets"])))
         if w["reads"]:
             L.append("")

@@ -14,9 +14,18 @@ The hooks record five Claude Code events into `<home>\.worklog\raw\<work day>\<s
 | Stop | Claude's last message, up to 12,000 characters, plus any `worklog-requests` / `worklog-dbflow` blocks |
 | SessionEnd | The fact that the session ended |
 
+The [debugging assistant](debugging.md) also listens for PostToolUseFailure. It reads a limited part of the error in memory and adds no raw event for a failed call. Its summary contains redacted excerpts from matching historical tickets and goes into the active Claude Code conversation. The dashboard's local preview stores references and fingerprints only.
+
 All of it passes through redaction (see [Redaction](#redaction)) before it is written.
 
 The hooks never call a model and never touch the network. Only two hooks are waited for: SessionStart (a 10-second budget) and, when you type a `/cg:` command, a UserPromptExpansion hook that stores only that prompt's ID and the session ID in `<home>\.worklog\cache\cg-active\<session>` for the safety guard ([safety.md](safety.md)); it records no prompt text.
+
+[Context budget](dashboard.md#context-budget) keeps local samples under `.worklog/cache/context-budget-v1/`.
+Each sample has a time, a fixed operation name and two token counts (one can be missing). It stores no text,
+arguments, session or ticket IDs, file paths, workspace names or job identifiers. The session hook observes
+retrievals only where full capture is allowed. Background calls use the model ledger independently. Normal
+maintenance removes samples older than the 30-day window. Deleting this cache removes the retrieval history
+and individual samples. The existing model ledger and spending limits remain intact.
 
 ### What is not captured
 
@@ -40,6 +49,12 @@ Everything in the data home stays on your machine except the push allowlist belo
 - the Bruno collection (`bruno\`)
 - `inbox.md` and `_drop\`
 - your developer profile's derived data: the activity ledgers (`data\activity\`), your reflection notes (`data\reflections\`) and the identity suggestions (`.worklog\cache\profile-*`)
+
+The [task inbox](worklog-planning.md#unassigned-work) keeps the title, source, optional requester, notes and minutes
+in `data/work-inbox.json` in your data home. The dashboard masks recognized secrets before saving. Action history
+records only success or failure. The inbox does not feed daily files, ticket exports, sharing, Slack or Jira. Local
+backups can contain the file. A request entered through `/cg:log` also goes through your normal Claude Code
+conversation. Use the dashboard to keep the request out of that conversation.
 
 The same goes for the settings folder `%USERPROFILE%\.chitragupta\`.
 

@@ -7,14 +7,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "session-start"
-            ],
-            "timeout": 10
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook session-start",
+            "timeout": 10,
+            "shell": "bash"
           }
         ]
       }
@@ -25,171 +20,101 @@
         "hooks": [
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "pre-tool"
-            ],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook pre-tool",
             "if": "Bash(git checkout *)",
-            "timeout": 5
+            "timeout": 5,
+            "shell": "bash"
           },
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "pre-tool"
-            ],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook pre-tool",
             "if": "Bash(git switch *)",
-            "timeout": 5
+            "timeout": 5,
+            "shell": "bash"
           },
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "pre-tool"
-            ],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook pre-tool",
             "if": "Bash(git branch *)",
-            "timeout": 5
+            "timeout": 5,
+            "shell": "bash"
           },
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "pre-tool"
-            ],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook pre-tool",
             "if": "Bash(git -C *)",
-            "timeout": 5
+            "timeout": 5,
+            "shell": "bash"
           },
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "pre-tool"
-            ],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook pre-tool",
             "if": "Bash(gh pr create*)",
-            "timeout": 5
+            "timeout": 5,
+            "shell": "bash"
           },
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "pre-tool"
-            ],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook pre-tool",
             "if": "Bash(glab mr create*)",
-            "timeout": 5
+            "timeout": 5,
+            "shell": "bash"
           },
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "pre-tool"
-            ],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook pre-tool",
             "if": "Bash(az repos pr create*)",
-            "timeout": 5
+            "timeout": 5,
+            "shell": "bash"
           },
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "pre-tool"
-            ],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook pre-tool",
             "if": "PowerShell(git checkout *)",
-            "timeout": 5
+            "timeout": 5,
+            "shell": "bash"
           },
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "pre-tool"
-            ],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook pre-tool",
             "if": "PowerShell(git switch *)",
-            "timeout": 5
+            "timeout": 5,
+            "shell": "bash"
           },
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "pre-tool"
-            ],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook pre-tool",
             "if": "PowerShell(git branch *)",
-            "timeout": 5
+            "timeout": 5,
+            "shell": "bash"
           },
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "pre-tool"
-            ],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook pre-tool",
             "if": "PowerShell(git -C *)",
-            "timeout": 5
+            "timeout": 5,
+            "shell": "bash"
           },
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "pre-tool"
-            ],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook pre-tool",
             "if": "PowerShell(gh pr create*)",
-            "timeout": 5
+            "timeout": 5,
+            "shell": "bash"
           },
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "pre-tool"
-            ],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook pre-tool",
             "if": "PowerShell(glab mr create*)",
-            "timeout": 5
+            "timeout": 5,
+            "shell": "bash"
           },
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "pre-tool"
-            ],
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook pre-tool",
             "if": "PowerShell(az repos pr create*)",
-            "timeout": 5
+            "timeout": 5,
+            "shell": "bash"
           }
         ]
       }
@@ -199,14 +124,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "pyw",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "user-prompt"
-            ],
-            "async": true
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook user-prompt",
+            "async": true,
+            "shell": "bash"
           }
         ]
       }
@@ -217,14 +137,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "py",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "cg-expand"
-            ],
-            "timeout": 5
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook cg-expand",
+            "timeout": 5,
+            "shell": "bash"
           }
         ]
       }
@@ -235,14 +150,21 @@
         "hooks": [
           {
             "type": "command",
-            "command": "pyw",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "post-tool"
-            ],
-            "async": true
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook post-tool",
+            "async": true,
+            "shell": "bash"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook tool-failure",
+            "async": true,
+            "shell": "bash"
           }
         ]
       }
@@ -252,14 +174,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "pyw",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "stop"
-            ],
-            "async": true
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook stop",
+            "async": true,
+            "shell": "bash"
           }
         ]
       }
@@ -269,14 +186,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "pyw",
-            "args": [
-              "-3",
-              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
-              "hook",
-              "session-end"
-            ],
-            "async": true
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook\" hook session-end",
+            "async": true,
+            "shell": "bash"
           }
         ]
       }

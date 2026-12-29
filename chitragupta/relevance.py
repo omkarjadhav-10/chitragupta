@@ -265,15 +265,17 @@ def catalog_view(cat, lookup):
                 name = e.get("table") or ""
                 if name and allowed(t, "tables", name):
                     out.setdefault("tables", {}).setdefault(name, {"name": name, "tickets": [t]})
-    good_tables = set(k.casefold() for k in out.get("tables") or {})
-    def good_ref(ref):
-        return any(str(ref).casefold() == t or str(ref).casefold().startswith(t + ".") for t in good_tables)
+    from . import dbrefs
+    # Hidden owners still count towards ambiguity. Filtering must never redirect a bare name.
+    names = dbrefs.Tables([*(cat.get("tables") or {}), *(out.get("tables") or {})])
+    good_tables = {names.table(k) for k in out.get("tables") or {}} - {""}
     out["db_relations"] = {k: r for k, r in (out.get("db_relations") or {}).items()
-                            if good_ref(r.get("from")) and good_ref(r.get("to"))}
+                            if dbrefs.eligible(r) and all(names.end(r.get(side))[0] in good_tables
+                                                         for side in ("from", "to"))}
     writers = {}
     for key, w in (out.get("db_writers") or {}).items():
         table = w.get("table") or key
-        if table.casefold() not in good_tables:
+        if names.table(table) not in good_tables:
             continue
         for section in ("reads", "writes"):
             rows = {}

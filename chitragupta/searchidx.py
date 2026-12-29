@@ -54,8 +54,8 @@ import urllib.parse
 from . import common
 from .safety import paths
 
-SCHEMA = 3  # bump when units or tables change: every index is rebuilt on its next open (2: database units,
-#             3: endpoint traces as API units)
+SCHEMA = 4  # bump when units or tables change: every index is rebuilt on its next open (2: database units,
+#             3: endpoint traces as API units, 4: indexed debugging terms)
 DB_NAME = "search.sqlite"
 TYPES = [("ticket", "Tickets"), ("finding", "Findings"), ("query", "Queries"), ("request", "Requests"),
          ("artifact", "Artifacts"), ("branch", "Branches"), ("pr", "Pull requests"), ("api", "APIs"),
@@ -66,8 +66,7 @@ TYPE_ORDER = [t for t, _ in TYPES]
 LABELS = dict(TYPES)
 MAX_TERMS = 8
 MAX_QUERY = 200
-PER_GROUP = 8
-MAX_MATCHES = 2000
+MAX_PAGE = 200
 SNIPPET = 180
 DAY_TEXT_MAX = 100_000
 BODY_MAX = 20_000
@@ -195,7 +194,8 @@ def ticket_units(key, tk, requests_md=""):
     record = "data/tickets/%s.json" % key
     status = tk.get("status") or ((tk.get("jira") or {}).get("status") or "")
     git = tk.get("git") if isinstance(tk.get("git"), dict) else {}
-    grepos = {n: e for n, e in sorted((git.get("repos") or {}).items()) if isinstance(e, dict)}
+    grepos = {n: e for n, e in sorted((git.get("repos") or {}).items()) if isinstance(e, dict)
+              and not e.get("replaced")}  # delivery.retire
     repos = []
     for r in [_repo_name(r) for r in tk.get("repos") or []] + list(grepos):
         if r and r not in repos:
@@ -237,6 +237,14 @@ def ticket_units(key, tk, requests_md=""):
     return out
 
 
+def _url_path(url):
+    """The path of a saved URL; "" for one that can't be parsed (cut off, or with an unexpanded shell expression)."""
+    try:
+        return urllib.parse.urlsplit(url).path
+    except ValueError:
+        return ""
+
+
 def _request_units(key, tk, requests_md, href, record, rs, last):
     out = []
     rpath = "tickets/%s/requests.md" % key if requests_md else record
@@ -256,7 +264,7 @@ def _request_units(key, tk, requests_md, href, record, rs, last):
         if not isinstance(c, dict):
             continue
         method, url = (c.get("method") or "").upper(), c.get("url") or ""
-        title = c.get("name") or _j(method, urllib.parse.urlsplit(url).path or url)
+        title = c.get("name") or _j(method, _url_path(url) or url)
         out.append(_unit("request", "%s/call-%s" % (key, cid), title,
                          _j(method, url, c.get("purpose"), c.get("expected"), c.get("scenario"), c.get("role"),
                             c.get("outcome"), _flat(c.get("statuses")), c.get("evidence"), key),
@@ -414,7 +422,7 @@ def _read(path, limit=None):
 
 
 def _load(src, files):
-    """(content hash, units) of one source."""
+    """Content hash and a lazy builder for the units and debugging terms of one source."""
     h = hashlib.sha1()
     blobs = []
     for p in files:
@@ -436,19 +444,25 @@ def _units(src, files, blobs):
     if src.startswith("data/tickets/"):
         tk = _json(blobs[0])
         if tk is None:
-            return []
+            return [], ()
         md = blobs[1].decode("utf-8", "replace") if blobs[1] else ""
-        return ticket_units(src[len("data/tickets/"):-5], tk, md)
+        units = ticket_units(src[len("data/tickets/"):-5], tk, md)
+        from . import bugmatch
+        try:
+            terms = bugmatch.index_terms(tk)
+        except (TypeError, ValueError, AttributeError, KeyError):
+            terms = ()  # an unsupported item must not cost the ticket its normal search results
+        return units, terms
     if src == "data/catalog.json":
-        return catalog_units(_json(blobs[0]) or {}, _json(blobs[1]) or {}, [_json(b) for b in blobs[2:]])
+        return catalog_units(_json(blobs[0]) or {}, _json(blobs[1]) or {}, [_json(b) for b in blobs[2:]]), ()
     if src == "data/db":
         from . import dbunits
-        return dbunits.units(_unit)
+        return dbunits.units(_unit), ()
     if src.startswith("daily/"):
         d = src.rsplit("/", 1)[-1][:-3]
         text = blobs[0].decode("utf-8", "replace") if blobs[0] else ""
-        return [_unit("day", d, d, text, "", d, "#/day/" + d, src)]
-    return []
+        return [_unit("day", d, d, text, "", d, "#/day/" + d, src)], ()
+    return [], ()
 
 
 # --------------------------------------------------------------------------- the database
@@ -494,6 +508,10 @@ def _create(con):
                 "ticket TEXT, tickets TEXT, repo TEXT, date TEXT, href TEXT, path TEXT)")
     con.execute("CREATE INDEX units_source ON units(source)")
     con.execute("CREATE INDEX units_ref ON units(type, ref)")
+    # One bounded reverse lookup per diagnostic term, including on SQLite without FTS5.
+    con.execute("CREATE TABLE bug_terms(term TEXT, day TEXT, ticket TEXT, "
+                "PRIMARY KEY(term, day, ticket)) WITHOUT ROWID")
+    con.execute("CREATE INDEX bug_ticket ON bug_terms(ticket)")
     fts = fts5_available()
     if fts:
         con.execute("CREATE VIRTUAL TABLE fts USING fts5(title, body, content = 'units', content_rowid = 'id', "
@@ -519,13 +537,19 @@ def _has_fts(con):
 
 
 def _delete_source(con, src, fts):
+    if src.startswith("data/tickets/"):
+        con.execute("DELETE FROM bug_terms WHERE ticket = ?", (src[len("data/tickets/"):-5],))
     if fts:
         con.execute("INSERT INTO fts(fts, rowid, title, body) SELECT 'delete', id, title, body FROM units WHERE source = ?",
                     (src,))
     con.execute("DELETE FROM units WHERE source = ?", (src,))
 
 
-def _insert(con, src, units, fts):
+def _insert(con, src, units, fts, terms):
+    if terms:
+        ticket = units[0]
+        con.executemany("INSERT INTO bug_terms VALUES (?, ?, ?)",
+                        ((term, ticket["date"], ticket["ticket"]) for term in terms))
     for u in units:
         cur = con.execute("INSERT INTO units(source, %s) VALUES (?%s)" % (", ".join(_COLS), ", ?" * len(_COLS)),
                           [src] + [u[c] for c in _COLS])
@@ -533,13 +557,25 @@ def _insert(con, src, units, fts):
             con.execute("INSERT INTO fts(rowid, title, body) VALUES (?, ?, ?)", (cur.lastrowid, u["title"], u["body"]))
 
 
+def _built(units):
+    """A source's units, each checked to be storable text: a bad record fails here, before anything is written."""
+    out, terms = units()
+    for u in out:
+        for c in _COLS:
+            str(u[c]).encode("utf-8")
+    return out, terms
+
+
 def _sync(con, current=None, full=False):
-    """Bring the index in `con` up to date with the data home. -> {"changed", "removed", "sources", "units", "ms"}."""
+    """Bring the index in `con` up to date with the data home. A source that can't be read into units is left out (no
+    entries, an empty hash: tried again at every update) and named in "failed"; the others are indexed as usual.
+    -> {"changed", "removed", "sources", "units", "ms", "failed": {source: error}}."""
     t0 = time.perf_counter()
     current = sources() if current is None else current
     fts = _has_fts(con)
     known = {p: (s, h) for p, s, h in con.execute("SELECT path, sig, hash FROM sources")}
     changed = removed = 0
+    failed = {}
     with con:
         for src in set(known) - set(current):
             _delete_source(con, src, fts)
@@ -548,16 +584,24 @@ def _sync(con, current=None, full=False):
         for src, files in sorted(current.items()):
             sig = _sig(files)
             old = known.get(src)
-            if old and old[0] == sig and not full:
+            if old and old[0] == sig and old[1] and not full:
                 continue
             digest, units = _load(src, files)
             if old and old[1] == digest and not full:
                 con.execute("UPDATE sources SET sig = ? WHERE path = ?", (sig, src))
                 continue
-            us = units()
+            try:
+                us, terms = _built(units)
+            except sqlite3.Error:  # the database's own trouble, not this record's
+                raise
+            except Exception as e:  # noqa: BLE001 - one bad record never stops the index
+                failed[src] = "%s: %s" % (e.__class__.__name__, str(e)[:160])
+                if old and old[0] == sig and not old[1] and not full:
+                    continue  # still the same bad record
+                us, terms, digest = [], (), ""
             if old:
                 _delete_source(con, src, fts)
-            _insert(con, src, us, fts)
+            _insert(con, src, us, fts, terms)
             con.execute("INSERT OR REPLACE INTO sources(path, sig, hash, units) VALUES (?, ?, ?, ?)",
                         (src, sig, digest, len(us)))
             changed += 1
@@ -567,7 +611,7 @@ def _sync(con, current=None, full=False):
             meta["generation"] = str(int(_meta(con).get("generation") or 0) + 1)
         con.executemany("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", sorted(meta.items()))
     n = con.execute("SELECT COUNT(*) FROM units").fetchone()[0]
-    return {"changed": changed, "removed": removed, "sources": len(current), "units": n, "ms": ms}
+    return {"changed": changed, "removed": removed, "sources": len(current), "units": n, "ms": ms, "failed": failed}
 
 
 def _open_write():
@@ -592,7 +636,7 @@ def _open_write():
 
 def update(full=False):
     """Re-index the sources that changed since the last update (a full rebuild with full=True). Writes only the
-    index file. -> {"changed", "removed", "sources", "units", "ms", "rebuilt"}."""
+    index file. -> {"changed", "removed", "sources", "units", "ms", "failed", "rebuilt"}."""
     t0 = time.perf_counter()
     con = _open_write()
     try:
@@ -763,18 +807,21 @@ def _where(types, ticket, repo, frm, to, outside=()):
     return " AND ".join(conds), args
 
 
-def _match(v, engine, terms, where, args):
-    """[(unit id, type)] best first (at most MAX_MATCHES)."""
+def _match(v, engine, terms, where, args, outside):
+    """Rank lightweight identifiers. Fetch result bodies only after visibility checks and paging."""
     with v.lock:
+        if outside:
+            v.con.create_function("cg_in_scope", 2, _scope_fn(outside), deterministic=True)
         if engine == "fts5":
-            rows = v.con.execute("SELECT u.id, u.type FROM fts JOIN units u ON u.id = fts.rowid WHERE fts MATCH ? AND %s "
-                                 "ORDER BY bm25(fts, ?, 1.0), u.date DESC LIMIT ?" % where,
-                                 [fts_expr(terms)] + args + [TITLE_WEIGHT, MAX_MATCHES]).fetchall()
+            rows = v.con.execute("SELECT u.id, u.type, u.ref FROM fts JOIN units u ON u.id = fts.rowid WHERE fts MATCH ? AND %s "
+                                 "ORDER BY bm25(fts, ?, 1.0), u.date DESC, u.id" % where,
+                                 [fts_expr(terms)] + args + [TITLE_WEIGHT]).fetchall()
             return rows
         if v.toks is None:
             v.toks = [(i, d or "", tokens(t), tokens(b)) for i, d, t, b in
                       v.con.execute("SELECT id, date, title, body FROM units ORDER BY id")]
-        allowed = dict(v.con.execute("SELECT u.id, u.type FROM units u WHERE %s" % where, args).fetchall())
+        allowed = {i: (typ, ref) for i, typ, ref in
+                   v.con.execute("SELECT u.id, u.type, u.ref FROM units u WHERE %s" % where, args)}
     last = len(terms) - 1
     out = []
     for i, date, tt, bt in v.toks:
@@ -792,79 +839,73 @@ def _match(v, engine, terms, where, args):
             out.append((i, score, date))
     out.sort(key=lambda r: r[2], reverse=True)  # ties: newest first (the sort is stable)
     out.sort(key=lambda r: -r[1])
-    return [(i, allowed[i]) for i, _, _ in out[:MAX_MATCHES]]
+    return [(i, *allowed[i]) for i, _, _ in out]
 
 
-def search(q, types=None, ticket=None, repo=None, frm=None, to=None, limit=40, engine=None):
-    """-> {"q", "engine", "took_ms", "total", "groups": [{"type", "label", "count", "results": [...]}]}.
-    Filters: types (list), ticket (key), repo (name), frm / to (YYYY-MM-DD, inclusive; undated units drop out).
-    Groups come in a fixed type order with at most 8 results each; `limit` caps the results over all groups (each
-    group's best match is kept first, then the rest by rank; a group left without results is left out); `count`
-    is the group's number of matches before those caps. A bad date raises ValueError."""
+def search(q, types=None, ticket=None, repo=None, frm=None, to=None, limit=40, engine=None, offset=0, all_facets=False):
+    """A page of visible results. offset is zero-based across groups. total and each group's count are unpaged.
+    all_facets keeps the dashboard's other type choices available with the ticket, repo and date filters applied.
+    The strongest hit of each type comes first, the rest follow by rank. Each page displays in TYPE_ORDER."""
     t0 = time.perf_counter()
     q = (q or "")[:MAX_QUERY]
     terms = parse_query(q)
     wanted = [t for t in TYPE_ORDER if not types or t in types]
-    limit = max(1, min(200, int(limit or 40)))
+    limit = max(1, min(MAX_PAGE, int(limit or 40)))
+    offset = int(offset)
+    if offset < 0:
+        raise ValueError("offset must be non-negative")
     frm, to = _day_arg(frm, "from"), _day_arg(to, "to")
     ticket = (ticket or "").strip().upper()[:20] or None
     repo = (repo or "").strip()[:200] or None
     engine = engine or default_engine()
     if engine == "fts5" and not fts5_available():
         engine = "scan"
-    out = {"q": q, "engine": engine, "took_ms": 0, "total": 0, "groups": []}
+    out = {"q": q, "engine": engine, "took_ms": 0, "total": 0, "groups": [], "facets": [],
+           "offset": offset, "limit": limit, "has_more": False, "next_offset": None}
     if not terms or not wanted:
         out["took_ms"] = int(round((time.perf_counter() - t0) * 1000))
         return out
     try:
-        return _search(out, view(), q, terms, wanted, ticket, repo, frm, to, limit, engine, t0)
+        return _search(out, view(), q, terms, wanted, ticket, repo, frm, to, engine, t0, all_facets)
     except sqlite3.Error:  # the file changed under an open view (a rebuild): reopen once
         reset()
-        return _search(out, view(), q, terms, wanted, ticket, repo, frm, to, limit, engine, t0)
+        return _search(out, view(), q, terms, wanted, ticket, repo, frm, to, engine, t0, all_facets)
 
 
-def _search(out, v, q, terms, wanted, ticket, repo, frm, to, limit, engine, t0):
+def _search(out, v, q, terms, wanted, ticket, repo, frm, to, engine, t0, all_facets):
     if engine == "fts5" and not v.fts:
         out["engine"] = engine = "scan"
     outside = _outside()
-    with v.lock:
-        v.con.create_function("cg_in_scope", 2, _scope_fn(outside), deterministic=True)
-    where, args = _where(wanted, ticket, repo, frm, to, outside)
-    matched = _match(v, engine, terms, where, args)
-    if any(t in DB_TYPES for _, t in matched):  # the access decision on every database result, now
+    where, args = _where(TYPE_ORDER if all_facets else wanted, ticket, repo, frm, to, outside)
+    matched = _match(v, engine, terms, where, args, outside)
+    db = {i: (t, ref) for i, t, ref in matched if t in DB_TYPES}
+    if db:  # Revoked results must contribute neither counts nor gaps in the page.
         from . import dbunits
-        with v.lock:
-            refs = dict(v.con.execute("SELECT id, ref FROM units WHERE type IN (%s) AND id IN (%s)" % (
-                ", ".join("?" * len(DB_TYPES)), ", ".join(str(int(i)) for i, t in matched if t in DB_TYPES)),
-                list(DB_TYPES)).fetchall())
-        ok = dbunits.allowed({i: (t, refs.get(i)) for i, t in matched if t in DB_TYPES})
-        matched = [(i, t) for i, t in matched if t not in DB_TYPES or i in ok]
-    info = dict(matched)
-    ranked = [i for i, _ in matched]
-    m = _KEY.match(q)
-    if m and "ticket" in wanted:  # an exact ticket key: that ticket first
-        with v.lock:
-            exact = [r[0] for r in v.con.execute("SELECT u.id FROM units u WHERE u.type = 'ticket' AND u.ref = ? AND %s"
-                                                 % where, [m.group(1).upper()] + args)]
-        info.update((i, "ticket") for i in exact)
-        ranked = exact + [i for i in ranked if i not in exact]
-    counts, cands = {}, {}
-    for i in ranked:
-        t = info.get(i)
-        if t is None:
-            continue
+        ok = dbunits.allowed(db)
+        matched = [row for row in matched if row[0] not in db or row[0] in ok]
+    exact = _KEY.match(q)
+    if exact:  # Ticket titles always contain the key. Promote only the exact, visible match.
+        key = exact.group(1).upper()
+        matched.sort(key=lambda r: not (r[1] == "ticket" and r[2] == key))
+
+    # Page a single deterministic sequence, independent of the requested page size.
+    counts, first, rest = {}, [], []
+    for i, t, _ in matched:
+        if t in wanted:
+            (rest if t in counts else first).append((i, t))
         counts[t] = counts.get(t, 0) + 1
-        if len(cands.setdefault(t, [])) < PER_GROUP:
-            cands[t].append(i)
-    # the limit: every group's best match first (best first), then the rest in rank order, so many findings
-    # can't crowd out the one matching ticket
-    pos = {i: n for n, i in enumerate(ranked)}
-    chosen = set(sorted((c[0] for c in cands.values()), key=pos.get)[:limit])
-    for i in sorted((i for c in cands.values() for i in c[1:]), key=pos.get)[:max(0, limit - len(chosen))]:
-        chosen.add(i)
+    out["facets"] = [{"type": t, "label": LABELS[t], "count": counts[t]} for t in TYPE_ORDER if t in counts]
+    out["total"] = len(first) + len(rest)
+    start, stop = out["offset"], out["offset"] + out["limit"]
+    if stop < out["total"]:
+        out.update(has_more=True, next_offset=stop)
+    chosen = (first + rest)[start:stop]
+    page = {}
+    for i, t in chosen:
+        page.setdefault(t, []).append(i)
     rows = {}
     if chosen:
-        ids = sorted(chosen)
+        ids = [i for i, _ in chosen]
         with v.lock:
             for r in v.con.execute("SELECT id, %s FROM units WHERE id IN (%s)" % (", ".join(_COLS), ", ".join("?" * len(ids))),
                                    ids):
@@ -873,10 +914,9 @@ def _search(out, v, q, terms, wanted, ticket, repo, frm, to, limit, engine, t0):
     for d in rows.values():  # a shared unit kept for an in-scope ticket is labelled with that ticket, not a hidden one
         if d.get("ticket") in hidden:
             d["ticket"] = next((k for k in str(d.get("tickets") or "").split(",") if k and k not in hidden), "")
-    out["total"] = sum(counts.values())
     out["groups"] = [{"type": t, "label": LABELS[t], "count": counts[t],
-                      "results": [_result(rows[i], terms) for i in cands[t] if i in chosen and i in rows]}
-                     for t in TYPE_ORDER if any(i in chosen for i in cands.get(t) or [])]
+                      "results": [_result(rows[i], terms) for i in page[t] if i in rows]}
+                     for t in TYPE_ORDER if t in page]
     out["took_ms"] = int(round((time.perf_counter() - t0) * 1000))
     return out
 

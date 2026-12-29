@@ -19,6 +19,7 @@ The .bru files on disk are the source of truth for requests.md / replay.sh, so a
 flows into both. A .bru you edit becomes yours (never overwritten); one you delete is tombstoned
 (never recreated); one you add is adopted as pinned.
 """
+import datetime as _dt
 import hashlib
 import json
 import os
@@ -37,6 +38,7 @@ ROLE_ORDER = {"auth": 0, "setup": 1, "trigger": 2, "verify": 3, "cleanup": 4, "e
 MUTATING = ("POST", "PUT", "PATCH", "DELETE")
 AUTH_URL = re.compile(r"(?i)/(?:auth|login|logon|signin|sign-in|token|tokens|oauth2?|sessions?|connect/token)(?:/|$)")
 TOKEN_VAR = re.compile(r"(?i)token|jwt|session|auth|cookie")
+CURATE_TRIES = 3  # failures of a ticket's curation, with the model answering, before the pick without a model
 EXTRA_KINDS = ("repeat", "restore")  # engine-owned files made from the final order (not curated requests)
 # body keys whose hard-coded string values may be real people or institutions (linted in requests.md, never edited)
 LITERAL_KEY = re.compile(r"(?i)(name|code|email|phone|mobile|address|institution|organi[sz]ation|hospital|clinic|"
@@ -379,7 +381,8 @@ def pin_inbox(store, t, text, ts, day):
 # --------------------------------------------------------------------------- curation
 
 def prefilter(calls):
-    """Deterministic noise removal before the curator: OPTIONS/HEAD, health checks, exact duplicates."""
+    """Deterministic noise removal before the curator: OPTIONS/HEAD, URLs that can't be parsed (nothing to replay),
+    health checks, exact duplicates."""
     keep, dropped, seen = [], [], {}
     for c in sorted(calls, key=lambda c: c.get("at") or ""):
         if c.get("pinned"):
@@ -387,6 +390,9 @@ def prefilter(calls):
             continue
         if c["method"] in ("OPTIONS", "HEAD"):
             dropped.append({"call_id": c["id"], "reason": "%s request" % c["method"]})
+            continue
+        if not apicalls.url_readable(c["url"]):
+            dropped.append({"call_id": c["id"], "reason": "the URL can't be read"})
             continue
         if HEALTH_RX.search(re.sub(r"\?.*$", "", c["url"])):
             dropped.append({"call_id": c["id"], "reason": "health / docs check"})
@@ -423,22 +429,40 @@ def curation_input(store, t, calls, idx):
     return redact(json.dumps(data, ensure_ascii=False, indent=1))[:140000]
 
 
-def curation_due(tk, cfg, recent_ticket_ts, force=False):
+def curation_due(tk, cfg, recent_ticket_ts, force=False, state=None):
     rp = tk.get("replay") or {}
     if not rp.get("dirty"):
         return False
     if force:
         return True
     nxt = common.parse_ts(rp.get("curate_next"))
-    if nxt and nxt > common.now():
+    if nxt and nxt > common.now() and not (rp.get("curate_waits") and _answered_since(rp, state)):
         return False
     idle = int((cfg.get("extract_triggers") or {}).get("idle_minutes", 10))
     last = common.parse_ts(recent_ticket_ts)
     return not last or (common.now() - last).total_seconds() >= idle * 60
 
 
-def curate(store, t, cfg, caller=None):
-    """Run the curator for a ticket. Returns cost. Falls back to a deterministic pick when the call fails."""
+def _answered_since(rp, state):
+    """Did the model answer anything (a session, another ticket) since this ticket's last failed curation?"""
+    failed = common.parse_ts(rp.get("curate_failed_at"))
+    oks = [common.parse_ts((state or {}).get(k)) for k in ("extract_ok_at", "curate_ok_at")]
+    return bool(failed and any(at and at >= failed for at in oks))
+
+
+def postpone(rp, waits=False):
+    """Set when the next try of a failed curation may start: after 15 min, doubling, at most 6 h. `waits`: nothing shows
+    that the model could be reached, so the next try also starts once it answers something else (curation_due)."""
+    fails = int(rp.get("curate_fail") or 0) + 1
+    rp.update(curate_fail=fails, curate_waits=waits, curate_failed_at=common.now_iso())
+    rp["curate_next"] = (common.now() + _dt.timedelta(minutes=min(15 * 2 ** min(fails - 1, 10), 360))).isoformat(timespec="seconds")
+
+
+def curate(store, t, cfg, caller=None, state=None):
+    """Run the curator for a ticket. Returns cost. Falls back to a deterministic pick after CURATE_TRIES failures with
+    the model answering: this call (it cost something), or anything else since the last failure. A usage limit or a
+    model that can't be reached (offline, signed out) says nothing about the ticket and only waits. `state`: the
+    agent's, which knows when the model last answered."""
     from . import extract
     tk = store.ticket(t)
     rp = tk.setdefault("replay", {})
@@ -447,19 +471,22 @@ def curate(store, t, cfg, caller=None):
     idx = env_index(cfg)
     cost = 0.0
     res = None
+    state = {} if state is None else state
     if [c for c in keep if not c.get("pinned")] or (keep and not rp.get("scenarios")):
         try:
             res, cost = (caller or extract.call_claude)("curate", curation_input(store, t, keep, idx), cfg)
+            state["curate_ok_at"] = common.now_iso()
         except extract.ExtractError as e:
-            fails = int(rp.get("curate_fail") or 0) + 1
-            rp["curate_fail"] = fails
-            import datetime as _dt
-            rp["curate_next"] = (common.now() + _dt.timedelta(minutes=min(15 * 2 ** (fails - 1), 360))).isoformat(timespec="seconds")
+            cost = e.cost
+            counts = not e.limit and bool(e.cost or _answered_since(rp, state))
+            rp["curate_tries"] = int(rp.get("curate_tries") or 0) + counts
+            postpone(rp, waits=not counts)
             common.log("agent", "curation failed for %s: %s" % (t, e))
-            res = fallback_curation(keep) if fails >= 3 else None
-            if res is None:
+            if rp["curate_tries"] < CURATE_TRIES:
                 store.touch_ticket(t)
                 return cost
+            have = {s.get("call_id") for sc in rp.get("scenarios") or [] for s in sc.get("steps") or []}
+            res = fallback_curation(keep, have)
     else:
         res = fallback_curation(keep)
     by_id = {c["id"]: c for c in calls}
@@ -494,18 +521,18 @@ def curate(store, t, cfg, caller=None):
                                 "role": c.get("role") or ""})
     rp.update({"scenarios": scenarios, "dropped": dropped + (res.get("dropped") or []), "dirty": False,
                "curated_at": common.now_iso(), "curated_calls": len(calls)})
-    rp.pop("curate_fail", None)
-    rp.pop("curate_next", None)
-    rp.pop("dirty_since", None)
+    for k in ("curate_fail", "curate_next", "curate_failed_at", "curate_waits", "curate_tries", "dirty_since"):
+        rp.pop(k, None)
     store.touch_ticket(t)
     return cost
 
 
-def fallback_curation(calls):
-    """No-LLM pick: latest working call per method+path, auth first."""
+def fallback_curation(calls, have=()):
+    """No-LLM pick: latest working call per method+path, auth first. A call that was never run is picked only when it is
+    pinned or already in the replay set (`have`: its call ids)."""
     best = {}
     for c in sorted(calls, key=lambda c: c.get("at") or ""):
-        if c.get("pinned") or c.get("outcome") == "worked":
+        if c.get("pinned") or c["id"] in have or (c.get("outcome") == "worked" and c.get("executed", True)):
             best[apicalls.signature({"method": c["method"], "url": c["url"], "body": c.get("body")})] = c
     picked = sorted(best.values(), key=lambda c: (0 if c.get("token_path") else 1, c.get("at") or ""))
     return {"scenarios": [{"name": "main", "summary": "", "steps": [

@@ -11,19 +11,20 @@ import { healthIssues } from './lib/health.js';
 
 const ProgressPage = lazyPage(() => import('./pages/progress.js'), 'ProgressPage');
 const HistoryPage = lazyPage(() => import('./pages/history.js'), 'HistoryPage');
-const ProfilePage = lazyPage(() => import('./pages/profile.js'), 'ProfilePage');
-const TicketPage = lazyPage(() => import('./pages/tickets.js'), 'TicketPage');
-const TicketsPage = lazyPage(() => import('./pages/ticketlist.js'), 'TicketsPage');
+const ProfilePage = lazyPage(() => import('./pages/profile.js'), 'ProfilePage', ['profile']);
+const TicketPage = lazyPage(() => import('./pages/tickets.js'), 'TicketPage', EXPORT ? [] : ['ticket-sky', 'tickets']);
+const TicketsPage = lazyPage(() => import('./pages/ticketlist.js'), 'TicketsPage', ['ticket-sky', 'tickets']);
 const ReleasesPage = lazyPage(() => import('./pages/releases.js'), 'ReleasesPage');
-const WorklogPage = lazyPage(() => import('./pages/worklog.js'), 'WorklogPage');
+const WorklogPage = lazyPage(() => import('./pages/worklog.js'), 'WorklogPage', ['worklog']);
 const KnowledgePage = lazyPage(() => import('./pages/knowledge.js'), 'KnowledgePage', ['knowledge']);
 const DbPage = lazyPage(() => import('./pages/db.js'), 'DbPage', ['db']);
 const CompanionPage = lazyPage(() => import('./pages/companion.js'), 'CompanionPage', ['companion']);
 const TicketMapPage = lazyPage(() => import('./pages/ticket-map.js'), 'TicketMapPage', ['ticket-map']);
-const GraphPage = lazyPage(() => import('./pages/graph.js'), 'GraphPage', ['graph', 'knowledge']);
+const GraphPage = lazyPage(() => import('./pages/graph.js'), 'GraphPage', ['ticket-sky', 'graph', 'knowledge']);
 const TeamPage = lazyPage(() => import('./pages/team.js'), 'TeamPage');
 const SearchPage = lazyPage(() => import('./pages/search.js'), 'SearchPage');
 const HealthPage = lazyPage(() => import('./pages/health.js'), 'HealthPage');
+const ContextBudgetPage = lazyPage(() => import('./pages/context-budget.js'), 'ContextBudgetPage', ['context-budget']);
 const SetupPage = lazyPage(() => import('./pages/setup.js'), 'SetupPage');
 const SettingsPage = lazyPage(() => import('./pages/settings.js'), 'SettingsPage');
 
@@ -68,7 +69,7 @@ function TopBar({ r, more, problems }) {
   const groups = [
     ['Work', ['companion', 'releases', 'progress', 'history', 'timesheet']],
     ['Explore', ['ticket-map', 'graph', 'knowledge', 'db', 'team']],
-    ['Account', ['profile', 'health', 'setup']],
+    ['Account', ['profile', 'context-budget', 'health', 'setup']],
   ];
   const closeMore = (focusTrigger) => {
     morePagesOpen.set(false);
@@ -116,50 +117,79 @@ const ACTIONS = [
   { id: 'csv', title: 'Download the timesheet as CSV', sub: 'Hours per ticket per week', run: () => { location.href = '/api/timesheet.csv?period=week'; } },
   { id: 'keys', title: 'Show keyboard shortcuts', sub: 'Shortcut ?', run: () => keysOpen.set(true) },
 ];
+const NO_ANSWER = { seq: -1, data: null };
 function Palette() {
   const open = useStore(paletteOpen);
-  const [q, setQ] = useState('');
+  // Invalidate both lookups synchronously on input, including A → B → A before the next paint.
+  const sequence = useRef(0);
+  const [{ q, seq }, setQuery] = useState({ q: '', seq: 0 });
   const [active, setActive] = useState(0);
-  const [tickets, setTickets] = useState([]);
-  const [found, setFound] = useState(null);
+  const [tickets, setTickets] = useState(NO_ANSWER);
+  const [found, setFound] = useState(NO_ANSWER);
   const input = useRef(null);
-  // a layout effect: the reset lands before anything can be typed, even when animation frames are slow (an effect
-  // could run after the first keystrokes and wipe them)
+  const entered = useRef(false);  // Enter was pressed before the ticket lookup answered
+  const changeQuery = value => {
+    entered.current = false;
+    setActive(0);
+    setQuery({ q: value, seq: ++sequence.current });
+  };
   useLayoutEffect(() => {
-    if (!open) return;
-    setQ(''); setActive(0); setFound(null);
-    api('/api/tickets').then((d) => setTickets(d.tickets || []), () => setTickets([]));
-    setTimeout(() => input.current && input.current.focus(), 0);
+    if (open) {
+      changeQuery('');
+      input.current?.focus();
+    }
+    return () => { ++sequence.current; };
   }, [open]);
   useEffect(() => {
-    if (!open || q.trim().length < 2) { setFound(null); return undefined; }
-    const t = setTimeout(() => api('/api/search?limit=8&q=' + encodeURIComponent(q.trim())).then(setFound, () => setFound(null)), 150);
-    return () => clearTimeout(t);
-  }, [q, open]);
+    if (!open || seq !== sequence.current) return;
+    const term = encodeURIComponent(q.trim().slice(0, 200));
+    const accept = (set, data) => { if (seq === sequence.current) set({ seq, data }); };
+    const lookup = setTimeout(() => {
+      api('/api/tickets?view=palette&q=' + term, { fresh: true }).then(
+        d => accept(setTickets, d.tickets), () => accept(setTickets, []));
+    }, term ? 100 : 0);
+    const search = q.trim().length < 2 ? null : setTimeout(() => {
+      api('/api/search?limit=8&q=' + term, { fresh: true }).then(
+        d => accept(setFound, d), () => accept(setFound, null));
+    }, 150);
+    return () => { clearTimeout(lookup); clearTimeout(search); };
+  }, [seq, open]);
+  const looking = tickets.seq !== seq;
+  const hits = found.seq === seq ? found.data : null;
   const items = useMemo(() => {
     const out = [];
     const pages = NAV.concat(NAV_END).filter((n) => !q || matches(q, n.label + ' page go'));
     pages.forEach((n) => out.push({ group: 'Pages', id: 'p-' + n.id, title: 'Go to ' + n.label, sub: 'g then ' + n.key, icon: n.icon, run: () => go('#/' + n.id) }));
-    tickets.filter((t) => !q || matches(q, t.key + ' ' + t.title)).slice(0, q ? 8 : 5)
-      .forEach((t) => out.push({ group: 'Tickets', id: 't-' + t.key, title: t.key, sub: t.title, icon: 'tickets', run: () => go('#/tickets/' + encodeURIComponent(t.key)) }));
+    (looking ? [] : tickets.data).forEach((t) => out.push({ group: 'Tickets', id: 't-' + t.key, title: t.key, sub: t.title, icon: 'tickets', run: () => go('#/tickets/' + encodeURIComponent(t.key)) }));
     ACTIONS.filter((a) => !q || matches(q, a.title + ' ' + a.sub)).forEach((a) => out.push({ group: 'Actions', id: 'a-' + a.id, title: a.title, sub: a.sub, icon: 'keyboard', run: a.run }));
     const seen = {};
     out.forEach((o) => { seen[o.id] = 1; });
-    ((found && found.groups) || []).forEach((g) => g.results.forEach((r) => {
+    ((hits && hits.groups) || []).forEach((g) => g.results.forEach((r) => {
       if (r.type === 'ticket' && seen['t-' + r.ref]) return;
       out.push({ group: 'Found in your worklog', id: 's-' + r.type + '-' + r.ref, title: r.title, sub: g.label + (r.ticket && r.type !== 'ticket' ? ' · ' + r.ticket : ''), icon: 'search', run: () => go(r.href) });
     }));
     if (q.trim()) out.push({ group: 'Search', id: 'search-all', title: 'Search everything for “' + q.trim() + '”', sub: 'Open the Search page', icon: 'search', run: () => go(href('search', '', { q: q.trim() })) });
     return out;
-  }, [q, tickets, found]);
+  }, [q, seq, tickets, hits]);
   const pick = (it) => { paletteOpen.set(false); setTimeout(() => Promise.resolve(it.run()).catch((e) => toast(e.message || String(e), 'bad')), 0); };
   const key = (e) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); setActive((a) => Math.min(items.length - 1, a + 1)); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => Math.max(0, a - 1)); }
     else if (e.key === 'Home' && e.ctrlKey) { e.preventDefault(); setActive(0); }
     else if (e.key === 'End' && e.ctrlKey) { e.preventDefault(); setActive(items.length - 1); }
-    else if (e.key === 'Enter') { e.preventDefault(); if (items[active]) pick(items[active]); }
+    else if (e.key === 'Enter') {
+      e.preventDefault();
+      const it = items[active];
+      // only search results so far: the ticket that was typed may still be on its way, and it comes before them
+      if (it && looking && !active && /^(Search|Found)/.test(it.group)) entered.current = true;
+      else if (it) pick(it);
+    }
   };
+  useEffect(() => {
+    if (!open || looking || seq !== sequence.current || !entered.current) return;
+    entered.current = false;
+    if (items.length) pick(items[Math.min(active, items.length - 1)]);
+  }, [tickets]);
   useEffect(() => { const el = document.getElementById('pal-' + active); if (el) el.scrollIntoView({ block: 'nearest' }); }, [active]);
   let lastGroup = null;
   const act = items[Math.min(active, items.length - 1)];
@@ -168,7 +198,7 @@ function Palette() {
       <div class="pal-input"><${Icon} name="search" size=${18} />
         <input ref=${input} autofocus type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list"
           aria-activedescendant=${act ? 'pal-' + Math.min(active, items.length - 1) : null} aria-label="Go to a page or ticket, run an action, or search"
-          placeholder="Ticket, page, table, API, action…" value=${q} onInput=${(e) => { setQ(e.currentTarget.value); setActive(0); }} onKeyDown=${key} autocomplete="off" spellcheck="false" /></div>
+          placeholder="Ticket, page, table, API, action…" value=${q} onInput=${(e) => changeQuery(e.currentTarget.value)} onKeyDown=${key} autocomplete="off" spellcheck="false" /></div>
       <ul class="pal-list" id="pal-list" role="listbox" aria-label="Results">
         ${items.map((it, i) => {
           const head = it.group !== lastGroup ? html`<li role="presentation" class="pal-group">${it.group}</li>` : null;
@@ -179,7 +209,7 @@ function Palette() {
         ${!items.length ? html`<li role="presentation" class="pal-group">Nothing matches. Try fewer words.</li>` : null}
       </ul>
       <div class="pal-foot"><span><kbd>↑</kbd> <kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span>
-        ${found ? html`<span>Search: ${found.engine === 'fts5' ? 'full-text index' : 'simple scan'}, ${found.took_ms} ms</span>` : null}</div>
+        ${hits ? html`<span>Search: ${hits.engine === 'fts5' ? 'full-text index' : 'simple scan'}, ${hits.took_ms} ms</span>` : null}</div>
     </div></${Dialog}>`;
 }
 
@@ -187,7 +217,7 @@ function Palette() {
 const GLOBAL_KEYS = [
   ['Ctrl K or ⌘ K', 'Open the command palette'], ['/', 'Open the command palette'], ['?', 'Show this list'],
   ['g then t', 'Today'], ['g then k', 'Tickets'], ['g then w', 'Worklog'], ['g then r', 'Releases'], ['g then y', 'History'], ['g then p', 'My progress'], ['g then s', 'Timesheet (Worklog month)'], ['g then n', 'Knowledge'], ['g then b', 'Database'], ['g then c', 'Companion'], ['g then a', 'My ticket map'], ['g then v', 'Evidence graph'], ['g then f', 'Search'], ['g then m', 'Team notes'],
-  ['g then h', 'Health'], ['g then i', 'Profile'], ['g then u', 'Setup'], ['g then e', 'Settings'],
+  ['g then o', 'Context budget'], ['g then h', 'Health'], ['g then i', 'Profile'], ['g then u', 'Setup'], ['g then e', 'Settings'],
   ['j / k', 'Next / previous item in the side list'], ['[', 'Show or hide more pages'], ['Esc', 'Close a dialog'],
 ];
 function KeysDialog() {
@@ -275,6 +305,7 @@ function Page({ r, status }) {
     case 'team': return html`<${TeamPage} route=${r} />`;
     case 'search': return html`<${SearchPage} route=${r} />`;
     case 'health': return html`<${HealthPage} route=${r} status=${status} />`;
+    case 'context-budget': return html`<${ContextBudgetPage} route=${r} />`;
     case 'setup': return html`<${SetupPage} route=${r} />`;
     case 'settings': return html`<${SettingsPage} route=${r} status=${status} />`;
     default: return html`<${Missing} />`;

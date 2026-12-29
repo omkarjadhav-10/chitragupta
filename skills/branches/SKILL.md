@@ -4,21 +4,21 @@ description: A ticket's release plan, branches, parents, PRs, delivery check (di
 disable-model-invocation: true
 argument-hint: "<TICKET-KEY> | <YYYY-MM>"
 allowed-tools:
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli branches *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli branches *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli branches *)
 hooks:
   PreToolUse:
     - matcher: "*"
       hooks:
         - type: command
-          command: py
-          args: ["-3", "${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "safety", "session"]
+          shell: bash
+          command: '"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" safety session'
           timeout: 10
 ---
 
 # /cg:branches <KEY> | <YYYY-MM>
 
-!`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli branches '$0'`
+!`"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli branches '$0'`
 
 If no key was given (or a month), the output is the release overview: report each release group (planned date, then
 per ticket: ready or what is missing, per repo release / QA / UAT state and the next step), then the overdue and

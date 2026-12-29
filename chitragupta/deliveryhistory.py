@@ -333,8 +333,11 @@ def verify(r, pairs):
     """{(revert, target): True | False | None}: is the revert's patch exactly the target's in reverse? Context and line
     numbers don't count (-U0), so nearby later work is fine. A merge is compared with its first parent. None: git could
     not say. One log and one patch-id call per direction for all pairs, kept for the refresh."""
-    memo = r.undo_ids
+    memo, facts = r.undo_ids, None if r.facts is None or r.shallow() else r.facts
     for reverse, shas in ((False, [a for a, _ in pairs]), (True, [b for _, b in pairs])):
+        for s in shas if facts else ():
+            if (s, reverse) not in memo and facts.undo(s, reverse) is not None:
+                memo[(s, reverse)] = facts.undo(s, reverse)
         want = [s for s in dict.fromkeys(shas) if (s, reverse) not in memo]
         if not want:
             continue
@@ -345,6 +348,8 @@ def verify(r, pairs):
         got = {b[1]: b[0] for b in (line.split() for line in ids.splitlines()) if len(b) == 2} if rc2 == 0 else {}
         for s in want:
             memo[(s, reverse)] = got.get(s, "") if rc2 == 0 else None
+            if facts and rc2 == 0:
+                facts.put_undo(s, reverse, memo[(s, reverse)])
     out = {}
     for a, b in pairs:
         x, y = memo[(a, False)], memo[(b, True)]

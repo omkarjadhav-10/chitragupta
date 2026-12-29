@@ -18,10 +18,11 @@ const PAGES = [['today', '#/today'], ['worklog', '#/worklog'], ['worklog-day', '
   ['releases', '#/releases'], ['releases-month', '#/releases?month=' + lastMonth],
   ['ticket-branches', '#/tickets/ABC-1001?tab=branches'], ['ticket-dbflow', '#/tickets/ABC-1001?tab=dbflow'],
   ['ticket-requests', '#/tickets/ABC-1001?tab=requests'], ['ticket-plan', '#/tickets/ABC-1001?tab=plan'], ['ticket-evidence', '#/tickets/ABC-1001?tab=evidence'], ['timesheet', '#/timesheet?day=' + today], ['knowledge', '#/knowledge'],
+  ['knowledge-answer', '#/knowledge?q=order'], ['knowledge-map', '#/knowledge?tab=db'],
   ['ticket-map', '#/ticket-map'], ['connections', '#/knowledge?tab=connections'], ['knowledge-apis', '#/knowledge?tab=apis'], ['search', '#/search?q=order'], ['health', '#/health'], ['setup', '#/setup'],
-  ['settings', '#/settings'], ['db', '#/db'], ['db-table', '#/db/shop.orders'], ['team', '#/team'],
+  ['settings', '#/settings'], ['context-budget', '#/context-budget'], ['db', '#/db'], ['db-table', '#/db/shop.orders'], ['team', '#/team'],
   ['progress', '#/progress'], ['progress-day', '#/progress?date=' + today], ['profile', '#/profile'], ['history', '#/history']]
-  .concat(process.env.CG_UI_GRAPH ? [['graph', '#/graph?ticket=ABC-1001'], ['graph-empty', '#/graph?ticket=ABC-1002']] : []);
+  .concat(process.env.CG_UI_GRAPH ? [['graph-home', '#/graph'], ['graph', '#/graph?ticket=ABC-1001'], ['graph-empty', '#/graph?ticket=ABC-1002']] : []);
 let failed = 0;
 function check(cond, msg) { console.log((cond ? '  ok   ' : '  FAIL ') + msg); if (!cond) failed++; }
 
@@ -43,7 +44,7 @@ async function launch() {
   // first use and repair, each state on its own home and server (first-use.js); CG_UI_FOCUS=firstUse runs only these
   if (!process.env.CG_UI_FOCUS || process.env.CG_UI_FOCUS === 'firstUse') await require('./first-use.js').run(browser, check, AXE, shots);
   if (process.env.CG_UI_FOCUS === 'firstUse') { await browser.close(); console.log(failed ? failed + ' check(s) failed' : 'all checks passed'); process.exit(failed ? 1 : 0); }
-  await require('./regressions.js').run(browser, base, check, process.env.CG_UI_FOCUS);
+  await require('./regressions.js').run(browser, base, check, process.env.CG_UI_FOCUS, shots);
   if (process.env.CG_UI_FOCUS) { await browser.close(); process.exit(failed ? 1 : 0); }
   for (const theme of ['light', 'dark']) {
     for (const width of [1440, 1280, 900]) {
@@ -236,6 +237,17 @@ async function launch() {
     const view = (name) => (u) => u.pathname === '/api/graph' && u.searchParams.get('view') === name;
     await sp.route(view('summary'), (r) => r.fulfill({ json: allVerified }));
     await sp.route(view('trace'), (r) => r.fulfill({ json: traceServed }));
+    // Activate as soon as the card mounts, before a delayed trace reset could close it.
+    await sp.addInitScript(() => {
+      if (!location.hash.startsWith('#/graph?ticket=ABC-1001&req=')) return;
+      const observer = new MutationObserver(() => {
+        const button = document.querySelector('.egx-col .egx-card-btn');
+        if (!button) return;
+        observer.disconnect();
+        button.click();
+      });
+      observer.observe(document, { childList: true, subtree: true });
+    });
     await sp.goto(base + '#/graph?ticket=ABC-1001&req=' + rid);
     const verifiedText = await sp.getByText('Every requirement is verified within its recorded scope').waitFor({ timeout: 10000 }).then(() => true, () => false);
     check(verifiedText, 'graph: the all-verified state has its own text');
@@ -244,7 +256,10 @@ async function launch() {
     check(/inferred · 0\.5/.test(cols) && /declared · implements it/.test(cols) && /observed · implements it/.test(cols), 'graph: every link shows its basis');
     check(await sp.getByText('Inferred: a suggestion, not counted').count() >= 1, 'graph: inferred links are visibly labelled');
     const cardBtn = sp.locator('.egx-col .egx-card-btn').first();
+    await sp.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    check(await cardBtn.getAttribute('aria-expanded') === 'true', 'graph: an immediate activation stays open after the trace renders');
     await cardBtn.focus();
+    await sp.keyboard.press('Escape');
     await sp.keyboard.press('Enter');
     check(await cardBtn.getAttribute('aria-expanded') === 'true' && await sp.locator('.egx-col .egx-detail:not([hidden])').count() === 1, 'graph: Enter opens a card\'s details in place');
     await sp.keyboard.press('Escape');
@@ -517,7 +532,7 @@ async function launch() {
 
   let dayVariant;
   await page.route('**/api/today', (r) => r.fulfill({ json: dayVariant }));
-  const emptyDay = { ...recorded, total_minutes: 0, tickets: [], other: [], lanes: [], worklog_saved: null };
+  const emptyDay = { ...recorded, total_minutes: 0, tickets: [], other: [], unassigned: [], unassigned_minutes: 0, lanes: [], worklog_saved: null };
   dayVariant = { ...emptyDay, day_kind: 'workday', target_minutes: 480, worklog_preview: { kind: 'nudge', entries: [] } };
   await page.goto(base + '#/worklog');
   await page.locator('.day-total').waitFor();

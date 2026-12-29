@@ -6,14 +6,18 @@ import { copyText, toast, toasts, useStore, EXPORT, store } from './core.js';
 
 // ------------------------------------------------------------------ icons (hand-drawn, 24×24, stroke = currentColor)
 const P = {
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 6 8 6 8-6"/>',
+  eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
   filter: '<path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>',
   arrow: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
   today: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+  history: '<path d="M3 5v5h5M3.5 10a9 9 0 1 1 1 7M12 7v5l3 2"/>',
   tickets: '<path d="M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4zM15 8v1m0 3v1m0 3v.2"/>',
   timesheet: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 5v15"/>',
   knowledge: '<path d="M5 5h6v14H5zM13 5h6v14h-6z"/>',
   search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4-4"/>',
   health: '<path d="M3 12h4l2-5 4 10 2-5h6"/>',
+  budget: '<path d="M3 18a10 10 0 1 1 18 0M12 14l5-5M5 13h1m12 0h1M12 5v2"/><circle cx="12" cy="15" r="1.5"/>',
   setup: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.2 1.2L7 5M3.5 12l1.2 1.2L7 11M3.5 18l1.2 1.2L7 17"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>',
   ok: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
@@ -43,6 +47,8 @@ const P = {
   api: '<path d="M8 7 3 12l5 5M16 7l5 5-5 5M13.5 5l-3 14"/>',
   plug: '<path d="M9 3v5M15 3v5M6.5 8h11v3a5.5 5.5 0 0 1-11 0zM12 16.5V21"/>',
   capture: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/>',
+  inbox: '<path d="m3 13 4-8h10l4 8v6H3zM3 13h5l2 3h4l2-3h5"/>',
+  phone: '<path d="M6 3h3l2 5-3 2q2 4 6 6l2-3 5 2v3q0 3-3 3C10 20 4 14 3 6q0-3 3-3z"/>',
   chat: '<path d="M4.5 5.5h15v10h-9l-4.5 3.5v-3.5h-1.5z"/><path d="M8.5 10.5h7"/>',
   dash: '<path d="M7 12h10"/>',
   alert: '<path d="M12 6.5v7M12 17.5v.5"/>',
@@ -214,12 +220,12 @@ export function Menu({ id, label, title, children }) {
 // ------------------------------------------------------------------ sortable table with optional virtual scrolling
 // columns: [{id, label, value(row) for sorting, render(row), num, cls, hideSm}]
 const ROW_H = 44;
-export function DataTable({ columns, rows, rowKey, sort, onSort, caption, empty, virtual, maxHeight, rowClass }) {
+export function DataTable({ columns, rows, rowKey, sort, onSort, serverSort, caption, empty, virtual, maxHeight, rowClass }) {
   const [own, setOwn] = useState(sort || null);
   const s = sort !== undefined && onSort ? sort : own;
   const setS = onSort || setOwn;
   const sorted = useMemo(() => {
-    if (!s) return rows;
+    if (serverSort || !s) return rows;
     const col = columns.find((c) => c.id === s.id);
     if (!col || !col.value) return rows;
     const dir = s.dir === 'desc' ? -1 : 1;
@@ -227,7 +233,7 @@ export function DataTable({ columns, rows, rowKey, sort, onSort, caption, empty,
       const x = col.value(a), y = col.value(b);
       return (x < y ? -1 : x > y ? 1 : 0) * dir;
     });
-  }, [rows, s && s.id, s && s.dir, columns]);
+  }, [rows, s && s.id, s && s.dir, columns, serverSort]);
   const wrap = useRef(null);
   const [scroll, setScroll] = useState(0);
   const [viewH, setViewH] = useState(maxHeight || 640);
@@ -242,10 +248,11 @@ export function DataTable({ columns, rows, rowKey, sort, onSort, caption, empty,
     last = Math.min(sorted.length, first + Math.ceil(viewH / ROW_H) + 20);
   }
   const head = columns.map((c) => {
+    const sortable = serverSort || c.value;
     const on = s && s.id === c.id;
     const aria = on ? (s.dir === 'desc' ? 'descending' : 'ascending') : 'none';
-    return html`<th key=${c.id} scope="col" class=${(c.num ? 'num ' : '') + (c.hideSm ? 'hide-sm ' : '') + (c.cls || '')} aria-sort=${c.value ? aria : null}>
-      ${c.value ? html`<button type="button" class="sort" onClick=${() => setS({ id: c.id, dir: on && s.dir === 'asc' ? 'desc' : 'asc' })}>
+    return html`<th key=${c.id} scope="col" class=${(c.num ? 'num ' : '') + (c.hideSm ? 'hide-sm ' : '') + (c.cls || '')} aria-sort=${sortable ? aria : null}>
+      ${sortable ? html`<button type="button" class="sort" onClick=${() => setS({ id: c.id, dir: on && s.dir === 'asc' ? 'desc' : 'asc' })}>
         ${c.label}<${Icon} name=${on && s.dir === 'desc' ? 'down' : 'up'} size=${14} /></button>` : c.label}</th>`;
   });
   if (!rows.length) return empty || html`<${Empty} title="Nothing to show" />`;

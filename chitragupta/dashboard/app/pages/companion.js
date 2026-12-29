@@ -15,7 +15,7 @@
 // were typed under), so they survive a reload; a revocation or a profile change clears them.
 import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
-import { api, runAction, copyText, useStore, route, setParams, fmtTs, plural } from '../lib/core.js';
+import { api, useApi, runAction, copyText, useStore, route, setParams, fmtTs, plural } from '../lib/core.js';
 import { PageHead, Status, Tabs, TabPanel, Empty, Skeleton } from '../lib/ui.js';
 import { Desk } from '../lib/shell.js';
 
@@ -1285,7 +1285,30 @@ function Closing({ d, c, act, busy, goTab, forms, setForms }) {
   </section>`;
 }
 
-function VerifyTab({ d, ver, act, busy, more, forms, setForms, section, goTab }) {
+function MappingReview({ ticket, workflow, proposal, act, busy }) {
+  const [step, choose] = useState('');
+  const [saved, mark] = useState(false);
+  const path = '/api/graph?' + new URLSearchParams({ view:'suggestions', ticket, workflow, proposal });
+  const res = useApi(path);
+  if (saved) return html`<p role="status">Mapping recorded. The graph will update on its next refresh.</p>`;
+  if (res.loading || res.path !== path) return html`<p>Checking the source and target…</p>`;
+  const item = res.data?.items?.find(i => i.workflow === workflow && i.proposal === proposal);
+  if (res.error || !item || res.data.graph.stale) return html`<p role="alert">This link changed or is no longer available. Review the refreshed graph.</p>`;
+  const confirm = async () => {
+    const result = await act('record_evidence', { mapping: { proposal, step } }, item.revision);
+    if (result) mark(true);
+  };
+  return html`<section class="sec" data-section="mapping"><h3>Confirm evidence mapping</h3>
+    <p>${item.repository} · ${item.label} · ${item.outcome}</p><p>${item.reason}</p>
+    ${item.criterion ? html`<strong>${item.criterion} · ${item.target}</strong>` : html`
+      <select aria-label="Implementation step" value=${step} onChange=${e => choose(e.currentTarget.value)}>
+      <option value="">Choose a step</option>${item.steps.map(s => html`<option value=${s.id}>${s.text}</option>`)}</select>`}
+    <p>Records this source as partial evidence. Verification still depends on the requirement ledger.</p>
+    <button class="btn" disabled=${busy || (!item.criterion && !step)} onClick=${confirm}>Confirm mapping</button>
+  </section>`;
+}
+
+function VerifyTab({ d, ver, act, busy, more, forms, setForms, section, goTab, proposal, workflow }) {
   if (!ver) return html`<${Skeleton} lines=${4} />`;
   const can = ACTIVE.includes(d.stage) || ['paused', 'completed'].includes(d.stage), c = ver.closure, settle = can && d.stage !== 'completed';
   const state = Object.fromEntries(c.criteria.map((x) => [x.id, x])), ob = forms('proof') || {};
@@ -1293,6 +1316,8 @@ function VerifyTab({ d, ver, act, busy, more, forms, setForms, section, goTab })
   const prove = (kind, id) => { setForms('proof')(Object.assign({}, ob, { [kind]: { [id]: true } })); setTimeout(() => land('cmp-ob-' + id), 0); };
   const lacks = settle && (d.context.missing || []).length;
   return html`<div class="cmp-verify">
+    ${section === 'mapping' && proposal && workflow ? html`<${MappingReview} key=${proposal} ticket=${d.ticket}
+      workflow=${workflow} proposal=${proposal} act=${act} busy=${busy} />` : null}
     ${d.stage === 'paused' && !c.closed ? null : html`<${Closing} d=${d} c=${c} act=${act} busy=${busy} goTab=${goTab} forms=${forms} setForms=${setForms} />`}
     ${settle ? html`<section class="sec" aria-labelledby="cmp-cx-h" data-section="context"><h3 id="cmp-cx-h">The state you check</h3>
       <details class="more" open=${lacks > 0 || section === 'context'}><summary data-focus>${lacks ? 'Missing: ' + listOf(d.context.missing) : 'Current context: ' + [short(d.context.head), d.context.config || 'configuration hidden', d.context.environment || 'environment hidden'].join(' · ')}</summary>
@@ -1890,7 +1915,7 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
         ${tab === 'plan' ? html`<${PlanTab} d=${d} jobs=${jobs} rev=${rev} act=${act} busy=${busy} draft=${draft} setDraft=${setDraft} revoke=${revoke} gen=${gen} say=${say}
           goTab=${goTab} form=${forms('plan')} setForm=${setForms('plan')} reqForm=${forms('requirements')} setReqForm=${setForms('requirements')} section=${section} conflict=${conflict} />` : null}
         ${tab === 'review' ? html`<${ReviewTab} rev=${rev} act=${act} busy=${busy} goTab=${goTab} ack=${ack} setAck=${setAck} assess=${forms('assess') || {}} setAssess=${setForms('assess')} jev=${jev} section=${section} gen=${gen} openPart=${openPart} />` : null}
-        ${tab === 'verify' ? html`<${VerifyTab} d=${d} ver=${ver} act=${act} busy=${busy} more=${moreLedger} forms=${forms} setForms=${setForms} section=${section} goTab=${goTab} />` : null}
+        ${tab === 'verify' ? html`<${VerifyTab} workflow=${wid} proposal=${P.proposal} d=${d} ver=${ver} act=${act} busy=${busy} more=${moreLedger} forms=${forms} setForms=${setForms} section=${section} goTab=${goTab} />` : null}
         ${tab === 'handoff' ? html`<${HandoffTab} d=${d} ho=${ho} act=${act} busy=${busy} say=${say} revoke=${revoke} gen=${gen} embedded=${embedded} conflict=${conflict} reload=${() => load(true, false, true)} goTab=${goTab}
           dr=${dr} form=${forms('drafts')} setForm=${setForms('drafts')} dbKey=${dbRef.current.flow || dbRef.current.investigation} />` : null}
         `}
@@ -1941,7 +1966,7 @@ function setTicketParams(patch) {
   setParams(p);
 }
 export function TicketTask({ ticket, params }) {
-  const P = { w: params.w || '', view: params.view || '', section: params.section || '', new_attempt: params.new_attempt || '',
+  const P = { proposal: /^[a-f0-9]{64}$/.test(params.proposal || '') ? params.proposal : '', w: params.w || '', view: params.view || '', section: params.section || '', new_attempt: params.new_attempt || '',
     flow: params.flow || '', investigation: params.investigation || '' };
   return html`<${TaskWorkspace} key=${ticket} P=${P} set=${setTicketParams} embedded=${true} ticketKey=${ticket} />`;
 }

@@ -4,18 +4,18 @@ import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { api, useApi, runAction, fmtMin, fmtDay, fmtTs, addDays, copyText, toast, plural, go, isoDay, href, notYours } from '../lib/core.js';
 import { Icon, Status, CopyButton } from '../lib/ui.js';
-import { Desk, pageKeys } from '../lib/shell.js';
+import { Desk, loadStyle, pageKeys } from '../lib/shell.js';
 import { CodeText, KIND_WORD, actionTarget } from '../lib/action.js';
 
 export const SAVED_WORD = { sent: 'Sent to Slack', nudged: 'Reminder sent', failed: 'Send failed', composed: 'Composed, not sent yet', none: 'Nothing to send' };
 
 // One reading of a day's worklog (/api/today or /api/day/<D>) for every place that shows or copies it: the Worklog's
 // Day view, its c shortcut, Today's Worklog line and c, and the palette's "Copy tonight's Jira message". The saved
-// message wins when it has entries, else the preview; `text` is what Copy Jira entries copies (empty when there is no
+// message wins unless it was padded to a target. Otherwise use the preview. `text` is what Copy Jira entries copies (empty when there is no
 // entry to copy); `saved` is the actual saved delivery state even when its message had no entries (a reminder).
 export function worklogOf(d) {
   const saved = (d && d.worklog_saved) || null, pv = (d && d.worklog_preview) || {};
-  const useSaved = !!(saved && saved.entries && saved.entries.length);
+  const useSaved = !!(saved && !saved.estimated && saved.entries && saved.entries.length);
   const entries = useSaved ? saved.entries : (pv.entries || []);
   const text = entries.length ? (useSaved ? saved.text : pv.text) || '' : '';
   return { useSaved, saved, pv, entries, text, total: entries.reduce((a, e) => a + (e.minutes || 0), 0) };
@@ -139,7 +139,8 @@ function WorklogLine() {
       ${bar(d.total_minutes)}
       <div class="duration-label"><strong>${fmtMin(total)}</strong> ${useSaved ? 'in saved entries' : 'in the Jira draft'}</div>
       ${bar(total)}
-      <p class="muted small">${state}</p>`
+      <p class="muted small">${state}</p>
+      ${d.unassigned_minutes > 0 ? html`<a class="small" href="#/worklog">Review ${fmtMin(d.unassigned_minutes)} of unassigned work</a>` : null}`
       : html`<p class="muted">${res.error
         ? html`Worklog unavailable. <button type="button" class="btn" onClick=${res.reload}>Retry</button>` : 'Reading today’s worklog…'}</p>`}</div>
     ${text ? html`<${CopyButton} text=${text} what="Jira entries" label="Copy Jira entries" kbd="c" />` : null}
@@ -356,12 +357,12 @@ export function Focus({ p }) {
     ${lead}</div>`;
 }
 
-// Expire an old warning even if the background tracker has stopped sending updates.
+// Refresh at the next expiry, even when no new event arrives.
 function useHome(path) {
   const result = useApi(path);
   useEffect(() => {
-    const seconds = result.data?.delivery_expires_in;
-    if (!(seconds > 0)) return;
+    const seconds = Math.min(result.data?.delivery_expires_in ?? Infinity, result.data?.debugging?.expires_in ?? Infinity);
+    if (!Number.isFinite(seconds) || seconds <= 0) return;
     const timer = setTimeout(() => result.reload({ fresh: true }), Math.ceil(seconds * 1000));
     return () => clearTimeout(timer);
   }, [result.data]);
@@ -382,13 +383,74 @@ function OtherActions({ setup }) {
     <a class="more-active" href="#/progress">View progress and sources <${Icon} name="arrow" size=${16} /></a></div>`;
 }
 
+// The hook found these tickets. Opening Today never starts a search or sends a diagnostic.
+function SimilarBugs({ hint }) {
+  // The evidence stays readable if its optional stylesheet fails to load.
+  useEffect(() => { loadStyle('debugging').catch(() => {}); }, []);
+  const [index, setIndex] = useState(0);
+  const [open, setOpen] = useState(true);
+  const n = hint.matches.length, i = Math.min(index, n - 1), row = hint.matches[i];
+  const verification = row.qa ? 'Ticket passed QA' : row.rerun ? 'Test passed on rerun' : 'Verification unknown';
+  return html`<section class="debug-history" aria-labelledby="debug-title">
+    <div class="debug-head">
+      <h2 id="debug-title"><${Icon} name="history" size=${19} />Similar bugs</h2>
+      <span class="small muted">Matched at <time datetime=${hint.at}>${fmtTs(hint.at)}</time></span>
+      <button type="button" class="btn quiet" aria-expanded=${String(open)} aria-controls="debug-detail"
+        onClick=${() => setOpen(!open)}>${open ? 'Hide' : 'Show'}<span class="sr"> similar bugs</span>
+        <${Icon} name=${open ? 'up' : 'down'} size=${16} /></button>
+    </div>
+    <div id="debug-detail" hidden=${!open}>
+      <div class="debug-nav">
+        <a class="tkey" href=${'#/tickets/' + encodeURIComponent(row.key)}>${row.key} <${Icon} name="arrow" size=${16} /></a>
+        ${row.date ? html`<time class="small muted" datetime=${row.date}>${row.date}</time>` : null}
+        ${n > 1 ? html`<div class="debug-pages small">
+          <button type="button" class="btn quiet" aria-label="Previous similar bug" disabled=${!i}
+            onClick=${() => setIndex(i - 1)}><${Icon} name="left" size=${16} /></button>
+          ${i + 1} of ${n}
+          <button type="button" class="btn quiet" aria-label="Next similar bug" disabled=${i === n - 1}
+            onClick=${() => setIndex(i + 1)}><${Icon} name="right" size=${16} /></button>
+        </div>` : null}
+      </div>
+      <div aria-live="polite" aria-atomic="true">
+        <p class="debug-symptom"><span class="sr">${row.key} </span>${row.symptom}</p>
+        <p class="small muted">${row.reason}</p>
+        <dl>
+          <dt>Root cause</dt><dd>${row.cause || 'No root cause recorded.'}
+            ${row.cause ? html` <span class="small muted">(${row.confidence})</span>` : null}</dd>
+          <dt>Applied fix</dt><dd>${row.fix || 'No applied fix recorded.'}
+            ${row.fix ? html` <${Status} kind=${row.qa || row.rerun ? 'ok' : 'off'} quiet>${verification}</${Status}>` : null}</dd>
+        </dl>
+      </div>
+    </div>
+  </section>`;
+}
+
+function InboxPreview({ onChange }) {
+  const [mod, setMod] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    Promise.all([import('../lib/work-inbox.js'), loadStyle('worklog')]).then(
+      ([m]) => { if (active) setMod(m); }, () => { if (active) setMod(false); });
+    return () => { active = false; };
+  }, [attempt]);
+  if (mod === false) return html`<p role="alert">Couldn’t open the task inbox.
+    <button type="button" class="btn" onClick=${() => { setMod(null); setAttempt(attempt + 1); }}>Retry</button></p>`;
+  if (!mod) return html`<p role="status">Loading task inbox…</p>`;
+  return html`<section aria-labelledby="inbox-title">
+    <div class="sec-head"><h2 id="inbox-title">Unassigned work inbox</h2></div>
+    <${mod.TaskInbox} onChange=${onChange} />
+  </section>`;
+}
+
 const VIEWS = [
   ['tickets', 'Active tickets', 'tickets', MyTickets],
+  ['inbox', 'Task inbox', 'inbox', InboxPreview],
   ['worklog', 'Worklog', 'today', WorklogLine],
   ['actions', 'Other actions', 'setup', OtherActions],
 ];
 
-function QuickViews({ setup }) {
+function QuickViews({ setup, inboxOpen, onChange }) {
   const [open, setOpen] = useState('');
   const close = () => {
     setOpen('');
@@ -400,10 +462,11 @@ function QuickViews({ setup }) {
     ${VIEWS.map(([id, name, icon, View]) => [
       html`<button type="button" key=${id} id=${'quick-' + id} aria-expanded=${String(id === open)}
         aria-controls=${'preview-' + id} onClick=${() => setOpen(id === open ? '' : id)}>
-        <${Icon} name=${icon} size=${19} />${name}<${Icon} name=${open === id ? 'up' : 'down'} size=${15} /></button>`,
+        <${Icon} name=${icon} size=${19} />${name}${id === 'inbox' && inboxOpen > 0
+          ? html`<span class="inbox-count">${inboxOpen}<span class="sr"> open</span></span>` : null}<${Icon} name=${open === id ? 'up' : 'down'} size=${15} /></button>`,
       html`<div class="quick-content" key=${'preview-' + id} id=${'preview-' + id} hidden=${id !== open}
         role="region" aria-labelledby=${'quick-' + id}>
-        ${id === open ? html`<${View} setup=${setup} />` : null}
+        ${id === open ? html`<${View} setup=${setup} onChange=${onChange} />` : null}
       </div>`,
     ])}
   </div>`;
@@ -435,6 +498,7 @@ export function TodayPage() {
       <button type="button" class="btn" onClick=${home.reload}>Retry</button></p>` : null}
     ${p ? html`<${Focus} p=${p} />` : html`<${QuietPanel} heading=${home.error ? 'Next step unavailable' : 'Finding your next step…'}>
       ${home.error ? html`<button type="button" class="btn" onClick=${() => home.reload()}>Retry</button>` : null}</${QuietPanel}>`}
-    <${QuickViews} setup=${p && p.status.state === 'setup'} />
+    ${p?.debugging?.matches?.length && !home.error ? html`<${SimilarBugs} key=${p.debugging.at} hint=${p.debugging} />` : null}
+    <${QuickViews} inboxOpen=${p?.inbox_open} onChange=${home.reload} setup=${p && p.status.state === 'setup'} />
   </${Desk}>`;
 }

@@ -5,9 +5,10 @@
   ticket <KEY> [--json] [--brief]        a ticket's files and a short summary; --brief writes its brief now
   trace <KEY>                            the ticket's DB flow and its QA worked example
   hours [--week|--month] [--date D] [--csv]   hours per ticket for a week (by day) or a month (by ISO week)
-  search <query…> [--type T] [--ticket K] [--repo R] [--from D] [--to D] [--limit N] [--json] [--rebuild]
+  search <query…> [--type T] [--ticket K] [--repo R] [--from D] [--to D] [--limit N] [--offset N] [--json] [--rebuild]
                                          the top search results with the file to read for each
   log <directive…>                      append ONE time:/leave:/half-day:/holiday:/workday:/clear:/resend: line to inbox.md
+  log task: [YYYY-MM-DD] call|message <title>   save a local task without logging time
   log --today                            print the current work day (for resolving "Monday", "yesterday")
   worklog show|draft [<day>|--from A --to B] [--json]   the Jira worklog draft of a day (or up to 14 days): one
                                          entry per ticket, each with its hash, and the hash to type to post it;
@@ -37,7 +38,7 @@
   graph status | graph rebuild           what the index holds; replace it from cached records (skipped while a
                                          background run holds the lock)
 
-Everything is read-only except `log` (one line appended to inbox.md), `pause`/`resume`, `search --rebuild`
+Everything is read-only except `log` (one line appended to inbox.md or one local task), `pause`/`resume`, `search --rebuild`
 (rewrites the search index cache, .worklog/cache/search.sqlite), `check` (refreshes Chitragupta's own branch, PR and
 delivery data, like the background tick; it fetches remote-tracking refs only when fetching is on) and the `db`
 commands that keep their result in data/db/: `db ingest`, `db map-confirm` and `db flow` (saves a new flow version
@@ -69,6 +70,7 @@ KEY_RX = re.compile(r"^[A-Za-z][A-Za-z0-9]{1,9}-\d{1,6}$")
 # The /cg: skills inject `cli ticket '$0'`; typed without an argument, Claude Code leaves the placeholder as it is.
 SKILL_PLACEHOLDER = re.compile(r"^\$(?:\d+|ARGUMENTS(?:\[\d+\])?)$")
 GRAMMAR = """Accepted lines (one per call):
+  task: [YYYY-MM-DD] call|message <what needs doing>   (local task, no ticket or time required)
   time: [YYYY-MM-DD] [HH:MM] <2h|1h 30m|45m> <TICKET> <what you did>   (16h at most)
   untime: [YYYY-MM-DD] [HH:MM] [<duration>] <TICKET>   (removes that day's matching time: entries)
   leave: YYYY-MM-DD[..YYYY-MM-DD]
@@ -220,11 +222,11 @@ def day_rows(dd, store=None):
     return rows, other
 
 
-def preview(day, cfg):
+def preview(day, cfg, pv=None):
     """Tonight's message exactly as the 20:00 job would build it now (the sender's own builder), from the cached Jira
     facts and condensed lines: no Jira or model call, nothing saved or sent. -> (text, notes)."""
     from . import jiraworklog
-    pv = jiraworklog.preview(day)
+    pv = pv or jiraworklog.preview(day)
     notes = []
     if pv.get("facts_as_of"):
         notes.append(pv["facts_as_of"] + ".")
@@ -243,6 +245,14 @@ def cmd_today(a):
     st = Store()
     dd = read_day(day)
     rows, other = day_rows(dd, st)
+    pv = None
+    if not rows and not other and not a.no_preview and T.settings(cfg).get("enabled", True):
+        # The first raw events may have arrived before the background day rollup.
+        from .dashboard import api
+        d = api.day(day, cfg)
+        pv = d["worklog_preview"]
+        other = sum(l["minutes"] for l in d["lanes"] if not l["ticket"])
+        rows = [(l["ticket"], l["title"], l["minutes"]) for l in d["lanes"] if l["ticket"]]
     total = sum(m for _, _, m in rows) + other
     wd = T.WEEKDAYS[_dt.date.fromisoformat(day).weekday()]
     out("# %s (%s) - about %s tracked%s" % (day, wd, common.fmt_minutes(total),
@@ -280,7 +290,7 @@ def cmd_today(a):
     out("## Jira worklog preview (sent at %s; nothing is sent now)" % ts.get("send_at", "20:00"))
     out()
     try:
-        text, notes = preview(day, cfg)
+        text, notes = preview(day, cfg, pv)
         out(text)
         if notes:
             out()
@@ -344,7 +354,8 @@ def cmd_ticket(a):
         if sk == "unchanged":
             out("Brief unchanged: nothing new since it was written.")
         elif sk and not res.get("epic"):
-            out("No new brief: %s." % ("today's brief cap or model budget is used up" if sk == "budget" else sk))
+            out("No new brief: %s." % (
+                {"budget": "today's model budget is used up", "daily cap": "today's brief cap is used up"}.get(sk, sk)))
         if res.get("view"):
             out("\n".join(brief.text_lines(res["view"])))
         return 0
@@ -384,7 +395,7 @@ SYM = {"in": "✓", "same": "✓", "squash": "✓", "open": "⏳", "missing": "�
 
 def branches_report(key, tk):
     """Compact chat view of tk['git']: strategy, branches, PRs, delivery per target, alerts."""
-    from . import release, render
+    from . import delivery, release, render
     g = tk.get("git") or {}
     plan = release.brief_lines(tk, key)
     if not g.get("repos"):
@@ -393,7 +404,7 @@ def branches_report(key, tk):
     L = ["# %s — branches & PRs" % key, g.get("summary", ""), ""]
     if plan:
         L += plan + [""]
-    for name, x in sorted(g["repos"].items()):
+    for name, x in sorted(delivery.tracked(g).items()):
         how = ("%s (%s)" % (x["strategy"], x.get("strategy_how"))) if x.get("strategy") else (x.get("note") or "no strategy")
         L.append("## %s · strategy %s · %s" % (name, how, render.PR_SOURCE.get(x.get("pr_source"), "PR info unavailable")))
         for b in x.get("branches") or []:
@@ -768,7 +779,7 @@ def cmd_hours(a):
 def normalize_directive(words):
     line = " ".join(w for w in words if w is not None).strip()
     line = re.sub(r"^\s*[-*]\s*", "", line)
-    m = re.match(r"^(time|untime|leave|half-day|holiday|workday|clear|resend|active)\b\s*:?\s*", line, re.I)
+    m = re.match(r"^(task|time|untime|leave|half-day|holiday|workday|clear|resend|active)\b\s*:?\s*", line, re.I)
     if m:  # "leave 2026-10-20" -> "leave: 2026-10-20"
         line = "%s: %s" % (m.group(1).lower(), line[m.end():].strip())
     return line.strip()
@@ -816,6 +827,23 @@ def cmd_log(a):
                                                   cfg.get("day_starts_at") or "04:00"))
         return 0
     line = normalize_directive(a.directive)
+    if line.startswith("task:"):
+        # A task is saved immediately. Never feed its free text to the background directive parser.
+        from . import workinbox
+        match = re.fullmatch(r"task: (?:(\d{4}-\d{2}-\d{2}) )?(call|message) (.+)", line, re.I)
+        if not match:
+            sys.stderr.write("Not added. Use task: [YYYY-MM-DD] call|message <what needs doing>.\n")
+            return 2
+        try:
+            task = workinbox.capture(match[2].lower(), match[3], match[1] or today)
+        except (ValueError, workinbox.Conflict) as e:
+            sys.stderr.write("Not added. %s\n" % e)
+            return 2
+        except OSError:
+            sys.stderr.write("Could not save the task. Check the local inbox.\n")
+            return 1
+        out("Saved a %s task for %s in Today > Task inbox. No time logged." % (task["source"], task["day"]))
+        return 0
     d, err = validate_directive(line, today, cfg)
     if err:
         sys.stderr.write("Not added: %s.\n%s\n" % (err, GRAMMAR))
@@ -978,7 +1006,7 @@ def cmd_search(a):
             return 0
     if not q:
         out("Nothing to search for. Usage: search <words> [--type ticket,finding,…] [--ticket KEY] [--repo NAME] "
-            "[--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit N] [--rebuild]")
+            "[--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit N] [--offset N] [--rebuild]")
         return 0
     types = [t for t in re.split(r"[,\s]+", a.type or "") if t] or None
     bad = [t for t in types or [] if t not in searchidx.TYPE_ORDER]
@@ -986,7 +1014,7 @@ def cmd_search(a):
         out("Unknown type %s. Types: %s." % (", ".join(bad), ", ".join(searchidx.TYPE_ORDER)))
         return 2
     try:
-        res = searchidx.search(q, types, ticket=a.ticket, repo=a.repo, frm=getattr(a, "from"), to=a.to, limit=a.limit)
+        res = searchidx.search(q, types, ticket=a.ticket, repo=a.repo, frm=getattr(a, "from"), to=a.to, limit=a.limit, offset=a.offset)
     except ValueError as e:
         out(str(e))
         return 2
@@ -998,6 +1026,10 @@ def cmd_search(a):
         return 0
     h = common.home()
     out("%d result(s) for %r (%s, %d ms). Data home: %s" % (res["total"], q, res["engine"], res["took_ms"], h))
+    if res["has_more"]:
+        out("Continue with --offset %d." % res["next_offset"])
+    elif not res["groups"]:
+        out("No more results at this offset.")
     for g in res["groups"]:
         out()
         out("## %s (%d)" % (g["label"], g["count"]))
@@ -1065,6 +1097,7 @@ def parser():
     s.add_argument("--from", dest="from")
     s.add_argument("--to")
     s.add_argument("--limit", type=int, default=20)
+    s.add_argument("--offset", type=int, default=0)
     s.add_argument("--json", action="store_true")
     s.add_argument("--rebuild", action="store_true")
     s.set_defaults(fn=cmd_search)
@@ -1094,8 +1127,9 @@ def parser():
     s.add_argument("--notes", action="store_true", help="list the team notes (read-only)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_share)
-    s = sub.add_parser("profile", help="your developer profile: show, candidates, discover, confirm, check")
-    s.add_argument("action", nargs="?", default="show", choices=("show", "candidates", "discover", "confirm", "check"))
+    s = sub.add_parser("profile", help="your developer profile: show, context, candidates, discover, confirm, check")
+    s.add_argument("action", nargs="?", default="show",
+                   choices=("show", "context", "candidates", "discover", "confirm", "check"))
     s.add_argument("id", nargs="?", default="")
     s.add_argument("--hosts", action="store_true", help="discover: also ask gh / glab / az which account they use")
     s.add_argument("--jira", action="store_true", help="discover: one Jira lookup for your primary email")
@@ -1392,6 +1426,15 @@ def cmd_profile(a):
     from . import profile
     cfg = common.load_config()
     mask = (lambda x: x) if a.reveal else profile.mask
+    if a.action == "context":
+        # Explicit preview from settings, including when automatic session context is off.
+        text = profile.context_text(cfg)
+        if a.json:
+            out(json.dumps({"context": text, "session_context": profile.settings(cfg)["session_context"]},
+                           ensure_ascii=False))
+        else:
+            out(text or "No profile summary yet. Add your role or current focus on the Profile page.")
+        return 0
     if a.action == "confirm":
         if not a.id:
             out("Name the suggestion: profile confirm <id> (ids: profile candidates).")
@@ -1415,14 +1458,16 @@ def cmd_profile(a):
         cfg = common.load_config()
     if a.action == "candidates":
         c = profile.read_candidates(cfg)
+        if not a.reveal:
+            c = profile.masked_candidates(c)
         if a.json:
-            out(json.dumps(c if a.reveal else profile.masked_candidates(c), indent=1, ensure_ascii=False))
+            out(json.dumps(c, indent=1, ensure_ascii=False))
             return 0
         if not c["candidates"]:
             out("No suggestions yet: run profile discover (add --hosts for your Git host accounts).")
         for x in c["candidates"]:
-            what = mask(x["value"]) if x["kind"] == "email" else "%s %s %s" % (
-                x["provider"], x["instance"], x.get("login") or mask(x.get("id") or ""))
+            what = x["value"] if x["kind"] == "email" else "%s %s %s" % (
+                x["provider"], x["instance"], x.get("login") or x.get("id") or "")
             state = "confirmed" if x["confirmed"] else ("bot: can't be confirmed" if x["bot"] else
                                                        "confirm with: profile confirm %s" % x["cid"])
             out("- %s  %s  (from %s) · %s" % (x["cid"], what, x["source"], state))
@@ -1437,9 +1482,17 @@ def cmd_profile(a):
         out("Commit emails: %s" % (", ".join(mask(e) for e in p["aliases"]) or "none confirmed"))
         accts = [a_ for a_ in p["accounts"]] + ([p["jira"]] if p["jira"] and p["jira"].get("legacy") else [])
         for x in accts:
-            out("Account: %s %s %s" % (x["provider"], x["instance"] or "(any instance)", x.get("login") or mask(x["id"])))
-        if p["settings"]["focus"]:
-            out("Focus: %s" % p["settings"]["focus"])
+            login = x.get("login") or ""
+            who = mask(login) if "@" in login else login or mask(x["id"])
+            out("Account: %s %s %s" % (x["provider"], x["instance"] or "(any instance)", who))
+        s = p["settings"]
+        if s["role"]:
+            out("Role: %s" % s["role"])
+        if s["technologies"]:
+            out("Tech stack: %s" % ", ".join(map(str, s["technologies"])))
+        if s["focus"]:
+            out("Focus: %s" % s["focus"])
+        out("Profile at session start: %s (preview with profile context)" % ("on" if s["session_context"] else "off"))
     for k in ("git", "jira"):
         out("%s: %s — %s" % ("Git" if k == "git" else "Jira", st[k]["state"], st[k]["why"]))
     for h in st["hosts"]:
@@ -1462,7 +1515,11 @@ def main(argv):
     if isinstance(getattr(a, "key", None), str) and SKILL_PLACEHOLDER.match(a.key.strip()):
         a.key = ""  # no argument typed: `/cg:branches` is then the release overview, `/cg:ticket` asks for a key
     _check_date(getattr(a, "date", None))
-    return a.fn(a)
+    try:
+        return a.fn(a)
+    except common.Unreadable as e:
+        print("%s; try again in a moment" % e, file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

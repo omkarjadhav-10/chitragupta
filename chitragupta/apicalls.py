@@ -597,6 +597,16 @@ def template_body_text(body, vs, critical=()):
     return s, "text"
 
 
+def url_readable(url):
+    """False for a URL that can't be parsed: cut off, or with an unexpanded shell expression where the host goes. Older
+    Python releases accept any brackets in a host, so what they may hold (an IPv6 address) is checked here."""
+    try:
+        host = urlsplit(url or "").netloc.rpartition("@")[2]
+    except ValueError:
+        return False
+    return not re.search(r"[\[\]]", host) or bool(re.match(r"\[[0-9A-Fa-f:.]+(%[^\[\]]+)?\](:\d*)?$", host))
+
+
 class EnvIndex:
     """Base-URL variables per environment, learned from bruno/environments plus the configured collections."""
 
@@ -625,7 +635,7 @@ class EnvIndex:
                         yield env.upper(), k, v.rstrip("/")
 
     def resolve(self, url):
-        """(templated_url, var or None, env or None)."""
+        """(templated_url, var or None, env or None). A URL that can't be parsed comes back as it is."""
         if not re.match(r"^https?://", url or ""):
             return url, None, None
         cands = []
@@ -646,6 +656,8 @@ class EnvIndex:
             env, var = pick[1], pick[2]
             self._ensure(env, var, pick[3])
             return "{{%s}}%s" % (var, url[best:]), var, env
+        if not url_readable(url):
+            return url, None, None
         parts = urlsplit(url)
         host = parts.netloc
         env = self.env_of_host(host)

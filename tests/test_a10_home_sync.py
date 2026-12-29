@@ -108,7 +108,10 @@ class Home(Isolated, unittest.TestCase):
         a = agent.Agent()
         a.lock = lock
         a.jobs.tick()
-        a.store.save()
+        try:
+            a.store.save()
+        except agent.LockLost:  # another run's data now: nothing is written
+            return a
         if lock is None or lock.held():
             agent.save_state(a)
         return a

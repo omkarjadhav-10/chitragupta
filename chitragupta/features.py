@@ -222,6 +222,8 @@ class Features:
                     known = self.state.setdefault("artifact_sources", {})
                     known[key] = {"ticket": it["ticket"], "seen": common.now_iso()}
                 del q[key]
+            except common.Unreadable as e:
+                common.log("agent", "artifact waits for the next run: %s" % e)
             except Exception:
                 common.log("agent", "artifact failed %s: %s" % (it.get("path"), traceback.format_exc()))
                 del q[key]
@@ -236,9 +238,11 @@ class Features:
                 self._unfiled(it["day"], url, "published link")
             del lq[url]
         self._untracked_scan()
-        self._watched()
+        failed = self._watched()
         self._ticket_folders()
         self._recopy()
+        if failed:
+            raise failed
 
     def _new_artifact_note(self, day, t, rec):
         self.day_note(day, t, "new_artifacts", "%s — %s" % (rec.get("name"), rec.get("storage")))
@@ -296,10 +300,12 @@ class Features:
                 del done[k]
 
     def _watched(self):
+        """Files in _drop/ and the watched folders. -> the first error, once every other file was handled."""
         acfg = self.cfg.get("artifacts") or {}
         roots = [(common.hp("_drop"), True)] + [(d, False) for d in acfg.get("watch_dirs") or []]
         seen = self.state.setdefault("watched_files", {})
         common.ensure_dir(common.hp("_drop"))
+        failed = None
         for root, move in roots:
             if not os.path.isdir(root):
                 continue
@@ -328,13 +334,19 @@ class Features:
                             self._unfiled(day, p, "_drop" if move else "watched folder " + root)
                         seen[key] = sig
                         continue
-                    rec = self.collector.file(t, p, day, "_drop" if move else "watched folder", "", move=move, origin=p)
-                    if rec:
-                        self._new_artifact_note(day, t, rec)
+                    try:
+                        rec = self.collector.file(t, p, day, "_drop" if move else "watched folder", "", move=move, origin=p)
+                        if rec:
+                            self._new_artifact_note(day, t, rec)
+                    except Exception as e:  # noqa: BLE001 - one bad file never stops the others; the next run tries it again
+                        common.log("agent", "artifact %s failed: %s" % (p, traceback.format_exc()))
+                        failed = failed or e
+                        continue
                     seen[key] = sig
         for k in list(seen):
             if not os.path.exists(k):
                 del seen[k]
+        return failed
 
     def _ticket_folders(self):
         """Files you put straight into tickets/<T>/ are indexed where they are."""
@@ -397,14 +409,18 @@ class Features:
         for t in storemod.Store.all_ticket_ids() + list(self.store.tickets):
             tk = self.store.ticket(t)
             rp = tk.get("replay") or {}
-            if requests_on and rp.get("dirty") and replay.curation_due(tk, self.cfg, last_seen.get(t), force or rp.get("force")):
+            force_it = force or rp.get("force")
+            if requests_on and rp.get("dirty") and replay.curation_due(tk, self.cfg, last_seen.get(t), force_it, self.state):
                 try:
-                    cost = replay.curate(self.store, t, self.cfg)
+                    cost = replay.curate(self.store, t, self.cfg, state=self.state)
                     self.a._add_cost(common.workday(common.now(), self.cfg), cost)
                     rp.pop("force", None)
                     todo.add(t)
                 except Exception:
                     common.log("agent", "curation crashed for %s: %s" % (t, traceback.format_exc()))
+                    rp.pop("force", None)
+                    replay.postpone(rp)  # not again on every run
+                    self.store.touch_ticket(t)
         for t in storemod.Store.all_ticket_ids() + list(self.store.tickets):
             tk = self.store.ticket(t)
             if dbflow.consolidation_due(tk, self.cfg, last_seen.get(t), force):

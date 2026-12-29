@@ -31,7 +31,8 @@ HOST_CLI = {"github": "gh", "gitlab": "glab", "azure": "az"}
 DEFAULT_BOTS = [r"\[bot\]", r"^noreply@github\.com$", r"^(?:dependabot|renovate|github-actions)\b", r"(?:^|[._+-])bot@"]
 DEFAULTS = {
     "display_name": "", "email": "", "accounts": [], "repos": [], "jira_projects": [], "focus": "", "role": "",
-    "technologies": [], "timezone": "", "tracking_start": "", "backfill_days": 90, "include_tickets": {},
+    "technologies": [], "working_style": "", "session_context": True,
+    "timezone": "", "tracking_start": "", "backfill_days": 90, "include_tickets": {},
     "bot_patterns": DEFAULT_BOTS, "celebrations": True, "animations": True, "reflection": True,
 }
 PROGRESS_DEFAULTS = {
@@ -117,6 +118,9 @@ def masked_candidates(c):
             x["value"] = mask(x.get("value"))
         if x.get("id"):
             x["id"] = mask(x["id"])
+        for k in ("login", "handle"):
+            if "@" in str(x.get(k) or ""):
+                x[k] = mask(x[k])
         x.pop("node_id", None)
         out.append(x)
     return dict(c, candidates=out)
@@ -612,10 +616,17 @@ def projection(pol, records):
     of yours on it is still shown, labelled "context", when it is the Jira parent (an Epic, say) of one of your visible
     tickets. Context is never counted as your work."""
     out = {k: pol.ticket_scope(k, tk) for k, tk in records.items()}
+    return with_parents(out, {k: (tk.get("jira") or {}).get("parent") for k, tk in records.items()
+                              if out[k]["visible"] and tk and tk.get("jira")})
+
+
+def with_parents(scopes, links):
+    """Add direct context parents to a fresh scope snapshot. A context parent never promotes its own parent."""
+    out = scopes.copy()
     parents = {}
-    for k, tk in records.items():
-        if out[k]["visible"]:
-            p = str(((tk or {}).get("jira") or {}).get("parent") or "").strip().upper()
+    for k, parent in links.items():
+        if scopes[k]["visible"]:
+            p = str(parent or "").strip().upper()
             if p and p != k:
                 parents.setdefault(p, k)
     for p, child in parents.items():
@@ -1036,20 +1047,44 @@ def confirm(cid, cfg=None, source="cli"):
 
 # --------------------------------------------------------------------------- context for Claude
 
-def context_text(cfg):
-    """The profile in at most CONTEXT_MAX characters: who, focus, scope and the ownership rule. No email, no id."""
+def identity_strings(p):
+    """Confirmed addresses, the primary address and long account IDs. Short IDs also occur in ticket keys."""
+    out = set(p["aliases"]) | ({p["email"]} if p["email"] else set())
+    for account in p["accounts"] + ([p["jira"]] if p["jira"] else []):
+        for k in ("id", "node_id"):
+            if len(str(account.get(k) or "")) >= 8:
+                out.add(str(account[k]))
+    return sorted(out, key=len, reverse=True)
+
+
+def context_text(cfg, *, session=True):
+    """The bounded profile line. Working preferences belong only in the session line, never progress reports."""
     p = load(cfg)
     s = p["settings"]
-    if not (p["display_name"] or p["aliases"] or p["accounts"] or p["jira"] or s["focus"]):
+    identifiers = identity_strings(p)
+
+    def masked(text):
+        # Free text can repeat an address or ID. Mask before clipping the individual fields.
+        for value in identifiers:
+            if value.lower() in text.lower():
+                text = re.sub(re.escape(value), lambda m: mask(m.group()), text, flags=re.I)
+        return text
+
+    style = masked(" ".join(s["working_style"].split()))[:160] if session else ""
+    tech = [masked(" ".join(str(t).split()))[:30] for t in s["technologies"] if str(t).strip()]
+    if not (p["display_name"] or p["aliases"] or p["accounts"] or p["jira"] or s["focus"].strip()
+            or s["role"].strip() or tech or style):
         return ""
-    parts =["Developer profile: %s." % (p["display_name"] or "(no name set)")]
-    if s["focus"].strip():
-        parts.append("Focus: %s." % " ".join(s["focus"].split())[:200])
-    if s["role"].strip():
-        parts.append("Role: %s." % s["role"].strip()[:60])
-    tech = [" ".join(str(t).split())[:30] for t in (s.get("technologies") or []) if str(t).strip()]
-    if tech:  # optional planning context (profile.technologies)
-        parts.append("Prefers: %s." % ", ".join(tech[:8]))
+    parts = ["Developer profile: %s." % (p["display_name"] or "(no name set)")]
+
+    def add(label, value):
+        if value:
+            parts.append("%s: %s%s" % (label, value, "" if value.endswith((".", "!", "?")) else "."))
+
+    add("Role", masked(s["role"].strip())[:60])
+    add("Working style", style)
+    add("Focus", masked(" ".join(s["focus"].split()))[:200])
+    add("Prefers", ", ".join(tech[:8]))
     names = [os.path.basename(str(r).rstrip("/\\")) for r in p["repos"]]
     scope = []
     if names:
@@ -1072,7 +1107,7 @@ def context_text(cfg):
     missing = [w for w, ok in (("Jira account", p["jira"]), ("commit email", p["aliases"])) if not ok]
     if missing:
         parts.append("Not confirmed: %s (/cg:setup or the Profile page)." % ", ".join(missing))
-    return common.truncate(" ".join(parts), CONTEXT_MAX)
+    return common.truncate(masked(" ".join(parts)), CONTEXT_MAX)
 
 
 def context_path():
@@ -1282,7 +1317,7 @@ def tick(store, cfg, state, now=None):
             common.log("agent", "profile candidates failed: %s" % e)
         state["profile_candidates_day"] = day
     res = reconcile(store, cfg, state, now=now)
-    text = context_text(cfg)
+    text = context_text(cfg) if settings(cfg)["session_context"] else ""
     p = context_path()
     if text:
         common.write_text(p, text + "\n")

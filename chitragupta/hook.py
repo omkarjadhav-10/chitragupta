@@ -1,11 +1,11 @@
 """Claude Code hook: append one redacted JSON line per event to .worklog/raw/<work-day>/<session_id>.jsonl.
 
-Usage (exec form, from ~/.claude/settings.json, through the launcher):
-    python.exe  run.py hook session-start      (sync; may print SessionStart context)
-    python.exe  run.py hook cg-expand          (sync UserPromptExpansion for /cg: commands; prints nothing)
-    pythonw.exe run.py hook user-prompt|post-tool|stop|session-end   (async)
+Usage through the plugin launcher in hooks/hooks.json:
+    bin/cg-hook hook session-start      (sync; may print SessionStart context)
+    bin/cg-hook hook cg-expand          (sync UserPromptExpansion for /cg: commands; prints nothing)
+    bin/cg-hook hook user-prompt|post-tool|tool-failure|stop|session-end   (async)
 
-Rules: never call claude, never print except SessionStart output, always exit 0.
+Rules: never call claude, only print SessionStart or matching debug context, always exit 0.
 Until setup has run (plugin.is_set_up), SessionStart prints one "not set up" line and every other event exits
 without writing anything. Once set up, SessionStart also starts the detached maintenance process (plugin.py).
 """
@@ -173,6 +173,7 @@ def _session_start_output(cfg, common, ev, inp):
     health = common.read_json(common.wl("health.json"))
     warn = _health_warning(health, common)
     ticket = ev.get("ticket")
+    ctx = ""
     if ticket:
         cpath = common.wl("cache", "context", ticket + ".md")
         ctx = common.read_text(cpath).strip()
@@ -185,7 +186,9 @@ def _session_start_output(cfg, common, ev, inp):
                 pass
             parts.append(ctx)
     try:  # the developer profile line: written by the tick (profile.context_text), only read here
-        prof = common.read_text(common.wl("cache", "profile-context.md")).strip()
+        # Honour an opt-out even before the next tick clears the old cached line.
+        enabled = (cfg.get("profile") or {}).get("session_context", True)
+        prof = common.read_text(common.wl("cache", "profile-context.md")).strip() if enabled else ""
     except Exception:
         prof = ""
     if prof:
@@ -208,6 +211,9 @@ def _session_start_output(cfg, common, ev, inp):
     if len(out) > 1:
         sys.stdout.write(json.dumps({"hookSpecificOutput": out}, ensure_ascii=True))
         sys.stdout.flush()
+        if parts:
+            from . import contextbudget
+            contextbudget.hint(cfg, "session_start", out["additionalContext"], [ticket] if ctx else [])
 
 
 def _health_warning(health, common):
@@ -255,6 +261,18 @@ def main():
             plugin.after_session_start()
 
 
+def _debug(event, inp, payload, cfg, current, repo):
+    """Debugging is optional. Never log diagnostic text or interfere with capture."""
+    try:
+        from . import debugging
+        response = debugging.suggest(event, inp, payload, cfg, current, repo)
+        if response and sys.stdout:
+            sys.stdout.write(json.dumps(response, ensure_ascii=True) + "\n")
+            sys.stdout.flush()
+    except Exception:  # noqa: BLE001 - fail open even if history is damaged
+        pass
+
+
 def _capture(event, common):
     if os.path.exists(common.wl("PAUSED")):
         return
@@ -275,6 +293,12 @@ def _capture(event, common):
     prefixes = cfg.get("ticket_prefixes") or []
     pt = ps = None  # the prompt's ticket; the hook keeps no turn memory (the engine recomputes each turn)
     extra = {}
+
+    if event == "tool-failure":
+        # Never append a raw event for a failed tool. Its input may describe an
+        # edit that didn't happen, and its error may include sensitive output.
+        _debug(event, inp, {}, cfg, common.work_branch_ticket(branch, cfg, repo_root), repo_root)
+        return
 
     payload = {}
     if event == "session-start":
@@ -337,6 +361,13 @@ def _capture(event, common):
 
     if event == "session-start":
         _session_start_output(cfg, common, ev, inp)
+    elif event == "post-tool":
+        command = payload["input"].get("command", "")
+        if tool.startswith("mcp__plugin_cg_chitragupta__") or "cg-hook" in command or "run.py" in command:
+            from . import contextbudget
+            contextbudget.post_tool(cfg, inp)
+    if event == "user-prompt" or (event == "post-tool" and payload["tool"] in ("Bash", "PowerShell")):
+        _debug(event, inp, payload, cfg, ticket, repo_root)
     if common.env("HOOK_TIMING"):
         common.log("hook-timing", "%s %.1fms" % (event, (time.perf_counter() - _T0) * 1000))
 

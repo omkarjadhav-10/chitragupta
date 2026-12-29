@@ -58,6 +58,112 @@ class IdxBase(V2Base):
         return [r for g in self.ix.search(q, limit=200, **kw)["groups"] for r in g["results"]]
 
 
+class TestPaging(IdxBase):
+    def test_all_matches_and_disjoint_pages(self):
+        _w(os.path.join(self.home, "data", "tickets", "ABC-1006.json"), {
+            "id": "ABC-1006", "title": "Batch", "queries": {
+                "q%02d" % i: {"purpose": "Reconciliation batch"} for i in range(25)}})
+        self.ix.update()
+        for engine in self.engines():
+            def page(offset=0, limit=200):
+                return self.ix.search("reconciliation", types=["query"], engine=engine, limit=limit, offset=offset)
+
+            def refs(p):
+                return [r["ref"] for g in p["groups"] for r in g["results"]]
+
+            full = page()
+            self.assertEqual((full["total"], len(refs(full))), (25, 25))
+            self.assertEqual(len(set(refs(full))), 25)
+            pages = [page(i, 8) for i in (0, 8, 16, 24)]
+            self.assertEqual([p["next_offset"] for p in pages], [8, 16, 24, None])
+            self.assertEqual([p["groups"][0]["count"] for p in pages], [25] * 4)
+            self.assertEqual(sum(map(refs, pages), []), refs(full))
+            self.assertEqual(page(25)["groups"], [])
+            self.assertEqual(page(250)["total"], 25)
+            with self.assertRaises(ValueError):
+                page(-1)
+
+    def test_page_past_old_match_ceiling(self):
+        _w(os.path.join(self.home, "data", "tickets", "ABC-1006.json"), {
+            "id": "ABC-1006", "queries": {"q%d" % i: {"purpose": "Reconciliation"} for i in range(2001)}})
+        self.ix.update()
+        for engine in self.engines():
+            last = self.ix.search("reconciliation", engine=engine, offset=2000, limit=250)
+            self.assertEqual((last["total"], last["limit"], last["has_more"]), (2001, 200, False))
+            self.assertEqual(len(last["groups"][0]["results"]), 1)
+
+    def test_mixed_types_keep_counts_across_pages(self):
+        for engine in self.engines():
+            whole = self.ix.search("order", engine=engine, limit=200)
+            ids = lambda p: [(r["type"], r["ref"]) for g in p["groups"] for r in g["results"]]
+            seen = []
+            for n in range(0, whole["total"], 3):
+                part = self.ix.search("order", engine=engine, limit=3, offset=n)
+                self.assertEqual(part["facets"], whole["facets"])
+                seen.extend(ids(part))
+            self.assertCountEqual(seen, ids(whole))
+
+
+class TestBadRecords(IdxBase):
+    """One record that can't be read never takes the index down with it."""
+    BAD = "https://[truncated"  # urlsplit refuses it
+
+    def bad_call(self, name=""):
+        p = os.path.join(self.home, "data", "tickets", "ABC-1005.json")
+        with open(p, encoding="utf-8") as f:
+            tk = json.load(f)
+        tk["api_calls"] = {"c1": {"id": "c1", "method": "GET", "url": self.BAD, "name": name, "purpose": "probe the badge"}}
+        _w(p, tk)
+
+    def test_an_unreadable_url_is_indexed_as_it_is(self):
+        self.bad_call()
+        res = self.ix.update()
+        self.assertEqual(res["failed"], {})
+        for engine in self.engines():
+            hit = self.top("probe badge", engine)
+            self.assertEqual((hit["type"], hit["ref"], hit["title"]), ("request", "ABC-1005/call-c1", "GET " + self.BAD))
+
+    def break_units(self, key="ABC-1005"):
+        from unittest import mock
+        real = self.ix.ticket_units
+        self.broken = True
+
+        def units(k, tk, md=""):
+            if k == key and self.broken:
+                raise ValueError("bad record")
+            return real(k, tk, md)
+        p = mock.patch.object(self.ix, "ticket_units", units)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_bad_source_is_left_out_named_and_tried_again(self):
+        from chitragupta import render
+        self.break_units()
+        src, health = "data/tickets/ABC-1005.json", {"step_errors": {"other": {"error": "x"}}}
+        render.update_search_index(health)
+        self.assertEqual(health["step_errors"]["search"]["error"], "left out %s: ValueError: bad record" % src)
+        self.assertEqual(self.top("gateway sandbox", self.engines()[0])["type"], "integration")  # the rest is there
+        self.assertEqual(self.all_results("flaky cart"), [])
+        self.assertEqual(self.ix.view().kind, "disk")  # and searches read the file, not a copy built each time
+        again = self.ix.update()
+        self.assertEqual((again["changed"], list(again["failed"])), (0, [src]))  # still named, nothing rewritten
+        self.broken = False
+        render.update_search_index(health)  # the same file, readable now (after an update of the plugin)
+        self.assertEqual(health["step_errors"], {"other": {"error": "x"}})
+        self.assertTrue(self.all_results("flaky cart"))
+
+    def test_a_failed_update_shows_in_health(self):
+        from unittest import mock
+        from chitragupta import render
+        health = {}
+        with mock.patch.object(self.ix, "update", side_effect=OSError("disk full")):
+            render.update_search_index(health)
+        self.assertEqual(health["step_errors"]["search"]["error"], "OSError: disk full")
+        self.assertEqual(health["step_errors"]["search"]["label"], "search index")
+        render.update_search_index(health)
+        self.assertEqual(health["step_errors"], {})
+
+
 class TestUnitsAndRanking(IdxBase):
     def test_every_type_is_indexed(self):
         self.ix.update()
@@ -216,6 +322,15 @@ class TestCliSearch(IdxBase):
         with contextlib.redirect_stdout(buf):
             rc = cli.main(["search"] + list(argv))
         return rc, buf.getvalue()
+
+    def test_cli_continues_at_offset(self):
+        self.assertIn("Continue with --offset 1", self.cli("order", "--limit", "1")[1])
+        rc, text = self.cli("order", "--limit", "1", "--offset", "1", "--json")
+        self.assertEqual(rc, 0)
+        data = json.loads(text)
+        self.assertEqual(data["offset"], 1)
+        self.assertEqual(data["groups"], self.ix.search("order", limit=1, offset=1)["groups"])
+        self.assertEqual(self.cli("order", "--offset", "-1")[0], 2)
 
     def test_prints_results_with_files(self):
         rc, out = self.cli("create", "order")

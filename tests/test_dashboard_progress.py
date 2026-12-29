@@ -152,6 +152,23 @@ class ProgressBase(td.Base):
 
 
 class ProfileView(ProgressBase):
+    def test_masked_account_rows_keep_their_order_without_exposing_email_logins(self):
+        from chitragupta.dashboard import api
+        from chitragupta import profile
+        first = {"provider": "github", "instance": "github.com", "id": "70000001", "login": EMAIL}
+        second = dict(first, id="70000002")
+        cfg = {"profile": {"accounts": [second, first]}}
+        masked = api.profile_view(cfg=cfg)
+        self.assertNotIn(EMAIL, self.blob(masked))
+        self.assertNotIn(GH_ID, self.blob(masked))
+        cfg["profile"]["accounts"].reverse()
+        revealed = api.profile_view(cfg=cfg, reveal=True)
+        self.assertEqual(revealed["status"]["signature"], masked["status"]["signature"])
+        self.assertEqual([r["id"] for r in revealed["accounts"]], ["70000001", "70000002"])
+        self.assertEqual(revealed["accounts"][0]["login"], EMAIL)
+        candidates = profile.masked_candidates({"candidates": [dict(first, kind="account", handle=EMAIL)]})
+        self.assertNotIn(EMAIL, self.blob(candidates))
+
     def test_masked_unless_revealed(self):
         from chitragupta.dashboard import api
         d = api.profile_view()
@@ -299,6 +316,53 @@ class ProgressAnswers(ProgressBase):
 
 
 class Preview(ProgressBase):
+    def test_developer_details_preview_matches_saved_context_without_changing_ownership(self):
+        from chitragupta import activity, profile, settings
+        from chitragupta.dashboard import api
+        changes = {"profile.role": "Backend developer", "profile.technologies": ["Python", "SQL"],
+                   "profile.working_style": "Write a failing test first.\nKeep changes small.",
+                   "profile.session_context": False}
+        before = td.snapshot(self.home)
+        with mock.patch.object(activity, "load", side_effect=AssertionError), \
+                mock.patch.object(api, "_listdir", side_effect=AssertionError):
+            result, status = api.profile_preview(json.dumps(changes))
+        self.assertEqual(status, 200)
+        self.assertFalse(result["signature_changes"])
+        self.assertFalse(result["session_context"])
+        self.assertEqual(td.snapshot(self.home), before)
+        text = result["context"]
+        self.assertIn("Role: Backend developer.", text)
+        self.assertIn("Working style: Write a failing test first. Keep changes small.", text)
+        self.assertIn("Prefers: Python, SQL.", text)
+        for secret in (EMAIL, JIRA_ID, GH_ID):
+            self.assertNotIn(secret, text)
+        settings.apply(changes)
+        saved = api.profile_view()
+        self.assertEqual(saved["context"], text)
+        self.assertEqual(saved["status"]["signature"], self.fx["sig"])
+        self.assertEqual(saved["values"]["progress.contribution_minutes"], 30)
+        self.assertNotIn("Working style", profile.context_text(common.load_config(), session=False))
+        for key, value in changes.items():
+            self.assertEqual(saved["values"][key], value)
+
+    def test_small_profiles_and_invalid_preferences(self):
+        from chitragupta import profile
+        from chitragupta.dashboard import api
+        for field, value in (("technologies", ["Python"]), ("role", "Developer"), ("working_style", "Pair on tests")):
+            cfg = {"profile": {field: value}}
+            self.assertTrue(profile.context_text(cfg))
+            self.assertEqual(profile.signature(cfg), profile.signature({}))
+        for style in ("x" * 161, "token ghp_" + "A1b2" * 10):
+            bad, _ = api.profile_preview(json.dumps({"profile.working_style": style, "profile.session_context": "yes"}))
+            self.assertFalse(bad["ok"])
+            self.assertEqual(set(bad["fields"]), {"profile.working_style", "profile.session_context"})
+            self.assertNotIn(style, self.blob(bad))
+        address = "other@acme.test"
+        result, _ = api.profile_preview(json.dumps({"profile.email": address}))
+        self.assertIn(profile.mask(address), result["notes"][0])
+        self.assertNotIn(address, self.blob(result))
+        self.assertFalse(result["signature_changes"])
+
     def test_preview_never_writes_and_reports_removal(self):
         from chitragupta.dashboard import api
         before = td.snapshot(self.home)

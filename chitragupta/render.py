@@ -39,18 +39,29 @@ def daily_rel(day):
 
 
 def extract_notes(path):
-    txt = common.read_text(path)
+    txt = common.read_text(path, strict=True)  # the page is rewritten with these notes: never without them
     i, j = txt.find(NOTES_START), txt.find(NOTES_END)
     if i >= 0 and j > i:
         return txt[i: j + len(NOTES_END)]
     return NOTES_BLOCK
 
 
+def has_notes(path):
+    try:
+        return extract_notes(path) != NOTES_BLOCK
+    except common.Unreadable:
+        return False
+
+
 def write_view(path, body, mode="local", tail=None):
     """Write a rendered view, carrying over the existing my-notes block. Returns True if changed.
     mode: redaction mode (daily files: public). tail: extra section already masked for its own mode (QA values),
     inserted before "## My notes"."""
-    notes = extract_notes(path)
+    try:
+        notes = extract_notes(path)
+    except common.Unreadable as e:  # the page waits for its next change; the other pages and the commit don't
+        common.log("agent", "page not updated: %s" % e)
+        return False
     body = redact(body, mode=mode)
     if tail:
         i = body.rfind("## My notes")
@@ -236,6 +247,7 @@ def alert_line(t, tk):
 
 
 def git_section(tk):
+    from . import delivery
     g = tk.get("git") or {}
     repos = g.get("repos") or {}
     if not repos:
@@ -245,7 +257,7 @@ def git_section(tk):
     if al:
         L += ["", "**Needs attention**"] + ["- ⚠ %s%s%s" % (a["text"], " — " if a.get("commits") else "",
                                                            ", ".join(code(c) for c in a.get("commits", [])[:8])) for a in al]
-    for name, x in sorted(repos.items()):
+    for name, x in sorted(delivery.tracked(g).items()):
         how = ("strategy %s (%s)" % (x["strategy"], x.get("strategy_how"))) if x.get("strategy") else (x.get("note") or "no strategy")
         L += ["", "#### %s — %s · %s" % (name, how, PR_SOURCE.get(x.get("pr_source"), "PR info unavailable"))]
         if x.get("rows"):
@@ -534,7 +546,8 @@ def other_section(dd, g, slot):
 
 
 def fallback_lines(fb):
-    L = ["- _AI summary pending_ (session %s, %s)" % (fb.get("session", "")[:8], fb.get("reason", "extraction not done yet"))]
+    L = ["- _%s_ (session %s, %s)" % ("No AI summary" if fb.get("left_out") else "AI summary pending", fb.get("session", "")[:8],
+                                      fb.get("reason", "extraction not done yet"))]
     if fb.get("files"):
         L.append("  - files edited: " + ", ".join(code(f) for f in fb["files"][:15]))
     if fb.get("commands"):
@@ -1572,10 +1585,9 @@ def render_all(store, cfg, health, days=None, tickets=None, everything=False):
         dfp = os.path.join(h, "tickets", t, "db-flow.md")
         if tk.get("data_flow") or tk.get("endpoint_traces") or os.path.exists(dfp):
             from . import dbflow
-            notes = extract_notes(dfp)
             from . import kbjobs
             tail = redact(kbjobs.dbflow_qa_section(t, cfg), mode="secrets")
-            if write_view(dfp, dbflow.render_ticket(t, tk, NOTES_BLOCK, cfg), tail=tail) or notes != NOTES_BLOCK:
+            if write_view(dfp, dbflow.render_ticket(t, tk, NOTES_BLOCK, cfg), tail=tail) or has_notes(dfp):
                 changed.append(dfp)
         if tk.get("artifacts"):
             from . import artifacts as artmod
@@ -1600,18 +1612,33 @@ def render_all(store, cfg, health, days=None, tickets=None, everything=False):
     if common.write_text(os.path.join(h, "README.md"), PUBLIC_README):
         changed.append("README.md")
     common.write_text(common.wl("README.md"), render_readme(cfg))
-    update_search_index()
+    update_search_index(health)
     return changed
 
 
-def update_search_index():
+def update_search_index(health=None):
     """Bring the search index (.worklog/cache/search.sqlite) up to date with what was just rendered. Fail-open: the
-    index is a rebuildable cache, so an error is logged and the tick carries on."""
+    index is a rebuildable cache, so an error is logged and the tick carries on. A failed update, or a record that had
+    to be left out, stays in health.step_errors["search"] (Health, /cg:doctor, get_alerts) until an update without one."""
+    errs = health.setdefault("step_errors", {}) if isinstance(health, dict) else {}
+    before = (errs.pop("search", None) or {}).get("error")
+
+    def failed(error):
+        errs["search"] = {"at": common.now_iso(), "label": "search index", "error": error[:200]}
+        return errs["search"]["error"] != before
+
     try:
         from . import searchidx
         res = searchidx.update()
         if res["changed"] or res["removed"]:
             common.log("search", "index updated: %(changed)d changed, %(removed)d removed, %(units)d units, %(ms)d ms" % res)
-    except Exception:  # noqa: BLE001
+        if res["failed"]:
+            src, why = sorted(res["failed"].items())[0]
+            more = len(res["failed"]) - 1
+            if failed("left out %s%s: %s" % (src, " and %d more" % more if more else "", why)):
+                for src, why in sorted(res["failed"].items()):
+                    common.log("search", "left out %s: %s" % (src, why))
+    except Exception as e:  # noqa: BLE001
         import traceback
+        failed("%s: %s" % (e.__class__.__name__, e))
         common.log("search", "index update failed: " + traceback.format_exc())

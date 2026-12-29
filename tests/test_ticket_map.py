@@ -132,6 +132,14 @@ class AllTickets(Case):
         with mock.patch.object(common, "now", return_value=NOW):
             return ticket_map(self.cfg)
 
+    def test_map_sizes_use_all_recorded_session_days(self):
+        self.ticket("ABC-1101", timeline={"2026-03-04": {"minutes": 45}, "2026-03-09": {"minutes": "70"},
+                                         "2026-03-10": {"minutes": -4}, "2026-03-11": {"minutes": "bad"}})
+        self.card("ABC-1101", "Done")
+        self.ticket("ABC-1102")
+        self.assertEqual({n["key"]: n["minutes"] for n in self.read()["nodes"]},
+                         {"ABC-1101": 115, "ABC-1102": 0})
+
     def test_every_stage_its_day_and_basis(self):
         # in release, entered on the 6th (the completions job's changelog), assigned to you now
         self.ticket("ABC-1101")

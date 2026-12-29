@@ -14,7 +14,6 @@ import copy
 import datetime as _dt
 import json
 import os
-import re
 import sys
 import time
 import traceback
@@ -39,8 +38,12 @@ from . import supersede  # noqa: E402
 from . import store as storemod  # noqa: E402
 from . import timesheet  # noqa: E402
 from .redact import redact  # noqa: E402
+# Keep the existing imports used by replay, migration and worklog readers.
+from .sessionevents import (BLOCK_GAP_MIN, CONTINUE_S, _before_resume, _more_todos, attribute, blocks_minutes,
+                            dedupe_recovered, fallback_keys, migrate_raw_keys, parse_lines, prompt_facts, raw_day,
+                            raw_files, raw_key, raw_path, read_lines, time_intent, time_only_sids)
 from .store import Store  # noqa: E402
-from .safety import paths  # noqa: E402
+from .safety import commands, paths  # noqa: E402
 from .safety.log import Blocked  # noqa: E402
 
 LOCK_STALE_S = 30 * 60
@@ -48,14 +51,19 @@ TICK_BUDGET_S = 15 * 60  # one tick's model work (extraction, day close, MCP job
 # the rest waits for the next tick
 HARD_LIMIT_S = 20 * 60 - 90  # Task Scheduler and systemd stop a run at 20 minutes: an extraction call starts only when
 # its whole timeout still fits before this (hard_limited)
+PR_READS_S = 5 * 60  # branch tracking asks for no more branches' PRs one by one this long into a run ...
+BRANCH_BUDGET_S = 8 * 60  # ... and starts no more ticket checks after this, so the rest of the run (up to about 10
+# minutes with model work) still fits before the scheduler's stop; the tickets left over come first in the next run
+BRANCH_SAVE_S = 60  # the ticket checks are saved this often, so a run stopped midway loses a minute's work, not all of it
 INBOX_RETRIES = 3  # an inbox line that fails this often is given up (health jira_worklog.invalid_inbox)
 LOCK_RETRY_S = (0.01, 0.02, 0.04, 0.08, 0.1)  # waits while Windows refuses a lock file it is still deleting
 LOCK_WAIT_S = 300  # how long CLI commands that change state wait for a running tick
 LOCK_POLL_S = 10
 LOOP_INTERVAL_S = 300
+EXTRACT_TRIES = 6  # failures of one part of a session before the rest of it goes on (Agent._extraction_failed)
+NOTICE_DAYS = 7  # how long health names a part left out or a damaged file
 SUMMARY_BATCH = 50  # missing planner summaries one run writes
 REFERENCE_S = 2.0  # one run's time for session references it has to read again (SessionReferences)
-BLOCK_GAP_MIN = 20  # the old block model (blocks_minutes), kept for reference
 time_params = timesheet.time_params  # (turn tail, idle) minutes of the time model
 
 
@@ -71,6 +79,7 @@ class Lock:
         self.stale_s = stale_s
         self.path = common.wl("locks", name)
         self.token = None  # ownership is the token in the file, not an open handle
+        self.ended = ""  # when the killed run this one took the lock over from had started
 
     def acquire(self):
         """True when this run holds the lock now, False when another one does; LockUnavailable when it can't be written.
@@ -81,18 +90,23 @@ class Lock:
             common.ensure_dir(os.path.dirname(self.path))
         except OSError as e:
             raise self._unavailable(e) from e
-        refused = None
+        refused, self.ended = None, ""
         for wait in LOCK_RETRY_S + (0,):
             try:
-                token = "%d %s %s" % (os.getpid(), common.now_iso(), os.urandom(4).hex())
+                token = "%d %s %s %s %s" % (os.getpid(), common.now_iso(), os.urandom(4).hex(),
+                                            commands.process_space() or "-", commands.process_start(os.getpid()) or "-")
                 # O_EXCL claims the path. Close immediately so Windows can remove a stale lock.
                 os.close(paths.create_exclusive(self.path, token.encode()))
                 self.token = token
                 return True
             except FileExistsError:
                 age = self._age()
-                if age is None or age <= self.stale_s:
+                if age is None:
                     return False
+                if age <= self.stale_s:
+                    self.ended = self.abandoned()
+                    if not self.ended:
+                        return False
                 try:
                     paths.delete(self.path)
                     refused = None
@@ -114,6 +128,23 @@ class Lock:
         if (age is None or age <= self.stale_s) and self._folder_writable():
             return False  # only this file is refused: another run is deleting or holding it
         raise self._unavailable(refused) from refused
+
+    def abandoned(self):
+        """When the run that left this lock behind had started, or "" while its process runs or that isn't certain. A
+        killed run (the scheduler's time limit, a crash, a restart) releases nothing, and nobody has to wait for it.
+        Certain means: the token names this machine, and no process with that number and start runs here. Another
+        machine's token, an earlier version's or an unreadable one waits for the stale limit."""
+        try:
+            raw = common.read_bytes(self.path)
+            pid, at, _, space, start = raw.decode("ascii").split(" ")
+            if space == "-" or space != commands.process_space():
+                return ""
+            now = commands.process_start(int(pid))
+            if now is None or (now and start != "-" and now != start):
+                return at if common.read_bytes(self.path) == raw else ""  # not one that was taken over meanwhile
+        except (OSError, ValueError, OverflowError):
+            pass
+        return ""
 
     def _age(self):
         """Seconds since the lock file was last touched, or None when there is none (any more)."""
@@ -155,8 +186,7 @@ class Lock:
         if self.token is None:
             return False
         try:
-            with open(self.path, encoding="utf-8", errors="replace") as f:
-                return f.read() == self.token
+            return common.read_bytes(self.path) == self.token.encode()
         except OSError:
             return False
 
@@ -175,8 +205,8 @@ class Lock:
         is stale."""
         try:
             if self.held() and not _delete_soon(self.path, self.held):
-                common.log("agent", "%s could not be removed; it is taken over in %d minutes" % (
-                    os.path.basename(self.path), self.stale_s // 60))
+                common.log("agent", "%s could not be removed; it is taken over once this process has ended, or in %d "
+                           "minutes" % (os.path.basename(self.path), self.stale_s // 60))
         finally:
             self.token = None
 
@@ -206,268 +236,6 @@ def hard_limited():
     """True when the scheduler stops a run at 20 minutes (Windows Task Scheduler, a systemd service); launchd and
     cron runs have no such stop."""
     return os.name == "nt" or bool(os.environ.get("INVOCATION_ID"))
-
-
-# --------------------------------------------------------------------------- raw reading
-
-def read_lines(path, start, end=None):
-    """Complete JSON lines of a raw file between byte offsets, each tagged with its 1-based line number in the file
-    ("_ln", the item "ref" an extraction points at). Returns (events, new_offset)."""
-    try:
-        with open(path, "rb") as f:
-            base = f.read(start).count(b"\n") if start else 0
-            f.seek(start)
-            data = f.read() if end is None else f.read(max(0, end - start))
-    except OSError:
-        return [], start
-    evs, n = parse_lines(data, base)
-    return evs, start + n
-
-
-def parse_lines(data, base=0):
-    """The complete JSON lines of a raw file's bytes, tagged as read_lines does (`base`: lines before them).
-    -> (events, bytes up to the last complete line)."""
-    cut = data.rfind(b"\n")
-    if cut < 0:
-        return [], 0
-    evs = []
-    for n, raw in enumerate(data[: cut + 1].split(b"\n")[:-1], base + 1):
-        if not raw.strip():
-            continue
-        try:
-            ev = json.loads(raw.decode("utf-8", "replace"))
-            if isinstance(ev, dict):
-                ev.setdefault("_ln", n)
-                evs.append(ev)
-        except ValueError:
-            continue
-    return evs, cut + 1
-
-
-def raw_files():
-    root = common.wl("raw")
-    out = []
-    try:
-        days = sorted(os.listdir(root))
-    except OSError:
-        return out
-    for d in days:
-        dp = os.path.join(root, d)
-        if not os.path.isdir(dp):
-            continue
-        for fn in sorted(os.listdir(dp)):
-            if fn.endswith(".jsonl"):
-                out.append((d, fn[:-6], os.path.join(dp, fn)))
-    return out
-
-
-def raw_key(day, sid):
-    """The state key of a raw file (state.sessions.<sid>.files): "<day>/<sid>.jsonl", relative to .worklog/raw, so a
-    copied or moved data home keeps its read and extracted offsets."""
-    return "%s/%s.jsonl" % (day, sid)
-
-
-def raw_path(key):
-    return common.wl("raw", *key.split("/"))
-
-
-def raw_day(key):
-    return key.split("/")[0]
-
-
-_ABS_RAW_KEY = re.compile(r"(?:^|[\\/])\.worklog[\\/]raw[\\/](\d{4}-\d{2}-\d{2})[\\/]([^\\/]+\.jsonl)$", re.I)
-
-
-def migrate_raw_keys(dry_run, notes, backup):
-    """Migration "raw-relative-keys": state.sessions.*.files keys written as absolute raw paths (any root, either
-    separator) become "<day>/<sid>.jsonl"; two keys for the same file merge by their larger offsets."""
-    spath = common.wl("state.json")
-    st = common.read_json(spath, {})
-    n = 0
-    for s in (st.get("sessions") or {}).values() if isinstance(st, dict) else []:
-        files = s.get("files") if isinstance(s, dict) else None
-        if not isinstance(files, dict):
-            continue
-        new = {}
-        for k, f in files.items():
-            m = _ABS_RAW_KEY.search(k)
-            nk = "%s/%s" % (m.group(1), m.group(2)) if m else k
-            n += nk != k
-            if nk in new and isinstance(f, dict):
-                merged = dict(new[nk], **{x: max(int(new[nk].get(x) or 0), int(f.get(x) or 0)) for x in ("read", "extracted")})
-                new[nk] = merged
-            else:
-                new[nk] = f
-        s["files"] = new
-    if not n:
-        notes.append("state keys already relative")
-        return
-    backup([spath])
-    notes.append("%d raw file key(s) made relative to .worklog/raw" % n)
-    if not dry_run:
-        common.write_json(spath, st)
-
-
-def time_only_sids():
-    """Session ids with time-only events (raw/<day>/time/<session>.jsonl)."""
-    root = common.wl("raw")
-    out = set()
-    try:
-        days = os.listdir(root)
-    except OSError:
-        return out
-    for d in days:
-        try:
-            names = os.listdir(os.path.join(root, d, "time"))
-        except OSError:
-            continue
-        out |= {fn[:-6] for fn in names if fn.endswith(".jsonl")}
-    return out
-
-
-CONTINUE_S = 1800  # a follow-up continues the previous turn within 30 minutes of Claude's answer to it
-
-
-def attribute(events, prefixes, cfg=None, seed=()):
-    """One ticket per session turn. Notifications continue the previous turn from any source within 30 minutes;
-    short unnamed typed prompts continue only its own-words chain. Otherwise use prompt -> branch -> general carry.
-    The 30 minutes run from the previous turn's last answer (its last stop event), else from its start, never from a
-    tool event. A /cg: command keeps the previous turn's decision and changes nothing. `seed`: the same sessions'
-    earlier events (the previous work day's tail, prev_day_seed), attributed first as context only, so a turn that
-    runs past day_starts_at and its follow-ups keep their ticket; the general carry does not cross into `events`.
-    Sets _t/_src and returns `events` in original order."""
-    cfg = dict(cfg if cfg is not None else common.load_config(), ticket_prefixes=list(prefixes or []))
-    turn, carry, own, own_branch, previous, memo, bt_memo = {}, {}, {}, {}, {}, {}, {}
-    # For the Jira worklog only (worklogattr): `_own` is the ticket you named in your own words in this turn
-    # (common.worklog_intent: a switch or a plain mention), or the turn's ticket when the 30-minute own-words chain
-    # continues it from the ticket you last named that way ("carry-recent"; never the general carry or the branch);
-    # `_intent` says how ("switch" | "named" | "reference"; a continuation is "named", never a new switch) and `_refs`
-    # lists the tickets a comparison named. A ticket seen on a checkout, in a URL or in pasted text is never `_own`,
-    # and a comparison never is either. `_ctx` is the session's working context (its worktree). `_t` stays.
-    named, explicit, intent = {}, {}, {}
-    cg = set()  # sessions whose current turn is a /cg: command
-    # For sessionproof only: `_turn` says when and in which repository the turn was asked, and which handoff copy its
-    # prompt was; `_lookup` marks a /cg: turn. A background result continues the turn before it. Without a prompt (`asked`
-    # False) the first event stands for the turn's start. Decides no ticket.
-    began = {}
-    norm, ctx = {}, {}  # a folder's comparable form; a session's working context: each worked out once per call
-
-    def same_folder(a, b):
-        for p in (a, b):
-            if p not in norm:
-                norm[p] = common.norm_path(p)
-        return norm[a] == norm[b]
-
-    def decide(sid, pt, ps, selected_carry, recent=False):
-        key = (pt, ps, own_branch.get(sid), own.get(sid), selected_carry, recent)
-        if key not in memo:
-            memo[key] = common.ticket_for_turn(cfg, pt, ps, own_branch.get(sid), None, own.get(sid), selected_carry,
-                                             carry_recent=recent)
-        return memo[key]
-
-    def step(ev):
-        sid = ev.get("session_id")
-        repo = ev.get("repo_root")
-        if repo and sid not in own:
-            own[sid] = repo
-            ctx[sid] = common.norm_path(repo)
-        if ev.get("branch") and (not repo or repo == own[sid] or same_folder(repo, own[sid])):
-            own_branch[sid] = ev["branch"]
-        kind = ev.get("event")
-        prompt = str((ev.get("payload") or {}).get("prompt") or "") if kind == "user-prompt" else ""
-        is_cg = kind == "user-prompt" and bool(ev.get("_cg") or common.is_cg_command(prompt))
-        if kind == "user-prompt" and sid in seeded:  # the first prompt after the work-day boundary
-            seeded.discard(sid)
-            prior = previous.get(sid) or {}
-            now, at = common.parse_ts(ev.get("ts")), prior.get("answered") or prior.get("at")
-            if is_cg and not (now and at and 0 <= (now - at).total_seconds() <= CONTINUE_S):
-                for m in (turn, explicit, intent):  # yesterday's last turn is over: a /cg: lookup keeps nothing of it
-                    m.pop(sid, None)
-        if is_cg:
-            cg.add(sid)  # a lookup in the worklog: the previous turn's decision stands, nothing is selected or carried
-        elif kind == "user-prompt":
-            cg.discard(sid)
-            if ev.get("_time"):  # no text is available for time-only capture
-                pt, ps = (ev.get("ticket"), ev.get("ticket_src") or "prompt") if ev.get("ticket") else (None, None)
-                wi = time_intent(ev)
-            else:
-                bk = (own_branch.get(sid), own.get(sid))
-                if bk not in bt_memo:
-                    bt_memo[bk] = common.work_branch_ticket(bk[0], cfg, bk[1])
-                pt, ps, wi = prompt_facts(ev, prefixes, cfg, branch_ticket=bt_memo[bk])
-            now = common.parse_ts(ev.get("ts"))
-            prior = previous.get(sid) or {}
-            at = prior.get("answered") or prior.get("at")
-            timely = bool(now and at and 0 <= (now - at).total_seconds() <= CONTINUE_S)
-            notification = common.is_task_notification(prompt)
-            short = (not ev.get("_time") and len(prompt.split()) <= 12 and not common.find_tickets(prompt, prefixes))
-            recent = bool(not pt and prior.get("ticket") and timely
-                          and (notification or (short and prior.get("own_words"))))
-            if pt:
-                carry[sid] = pt
-            selected_carry = prior["ticket"] if recent else carry.get(sid)
-            result = decide(sid, pt, ps, selected_carry, recent)
-            turn[sid] = result
-            if wi[0] in ("switch", "named"):
-                named[sid] = (wi[1], wi[0])
-            if wi[0]:
-                explicit[sid], intent[sid] = (wi[1], (wi[0], tuple(wi[2])))
-            elif (result[1] == "carry-recent" and prior.get("own_words")
-                  and result[0] == (named.get(sid) or (None,))[0]):  # the 30-minute chain of your own words
-                explicit[sid], intent[sid] = result[0], ("named", ())
-            else:
-                explicit[sid], intent[sid] = None, (None, ())
-            previous[sid] = {"ticket": result[0], "at": now,
-                             "own_words": result[1] == "prompt" or (recent and bool(prior.get("own_words")))}
-        elif kind == "stop" and sid in previous and sid not in cg:  # Claude's answer: the window runs from here
-            previous[sid]["answered"] = common.parse_ts(ev.get("ts")) or previous[sid].get("answered")
-        asked = kind == "user-prompt" and not is_cg and not common.is_task_notification(prompt)
-        if asked or sid not in began and kind in sessionproof.ACTIVITY:
-            copies = set(sessionproof.COPY.findall(prompt)) if asked else ()
-            began[sid] = {"at": ev.get("ts"), "root": repo, "copy": copies.pop() if len(copies) == 1 else None,
-                          "naive": bool(ev.get("_naive")), "asked": asked}
-        ev["_turn"], ev["_lookup"] = began.get(sid), sid in cg
-        # Tools/stop events keep the decision made at the turn's start, including after the window expires.
-        ev["_t"], ev["_src"] = turn[sid] if sid in turn else decide(sid, None, None, carry.get(sid))
-        if sid in cg:  # nothing in a /cg: turn is your own words about your work
-            ev["_own"], ev["_intent"], ev["_refs"] = None, None, ()
-        else:
-            ev["_own"] = explicit.get(sid)
-            ev["_intent"], ev["_refs"] = intent.get(sid) or (None, ())
-        ev["_ctx"] = ctx.get(sid)
-
-    seeded = set()
-    for ev in sorted(seed or (), key=lambda e: e.get("ts") or ""):
-        step(ev)
-    seeded.update(ev.get("session_id") for ev in seed or ())
-    carry.clear()  # the previous work day's general carry stays there
-    for ev in sorted(events, key=lambda e: e.get("ts") or ""):
-        step(ev)
-    return events
-
-
-def prompt_facts(ev, prefixes, cfg, branch_ticket=None):
-    """(ticket, src, intent) of a full prompt row: common.prompt_ticket and common.worklog_intent of its text. When the
-    capture shortened the text (common.prompt_cut), a hook row's ticket read from the whole prompt (`ticket` /
-    `ticket_src` "prompt" or "jira-title") and its recorded `intent` win, so what you typed after a long paste is never
-    lost; rows cut before `intent` was recorded count that ticket as named. A /cg: command names nothing."""
-    prompt = str((ev.get("payload") or {}).get("prompt") or "")
-    if common.is_cg_command(prompt):
-        return None, None, (None, None, [])
-    pt, ps = common.prompt_ticket(prompt, prefixes, cfg, branch_ticket=branch_ticket)
-    wi = common.worklog_intent(prompt, prefixes, cfg)
-    if ev.get("source") != "hook" or not common.prompt_cut(prompt):
-        return pt, ps, wi
-    t = common.ticket_key(ev.get("ticket"))
-    hooked = bool(t and ev.get("ticket_src") in ("prompt", "jira-title") and not common.is_placeholder(t)
-                  and t.split("-")[0] in {p.upper() for p in prefixes or []} and not common.is_parent_ticket(t, cfg))
-    if hooked:
-        pt, ps = t, ev["ticket_src"]
-    if "intent" in ev:  # recorded from the whole prompt (None: no ticket in your own words)
-        wi = time_intent({"intent": ev["intent"]})
-    elif hooked and ps == "prompt" and not wi[0]:
-        wi = ("named", t, [])
-    return pt, ps, wi
 
 
 SEED_BLOCK = 256 * 1024
@@ -537,74 +305,6 @@ def _seed_of(path):
     return prev_day_seed(day, name[:-6]) if name.endswith(".jsonl") else []
 
 
-def time_intent(row):
-    """common.worklog_intent's (kind, ticket, refs) of a time-only prompt row: the hook records it beside the ticket
-    (`intent`), since no text is kept. Rows from before that carry their ticket's source only: a ticket from your own
-    words counts as a plain mention, any other (pasted, or unknown) as no intent."""
-    it = row.get("intent")
-    if isinstance(it, (list, tuple)) and len(it) >= 2 and it[0] in ("switch", "named", "reference"):
-        refs = [common.ticket_key(x) for x in (it[2] if len(it) > 2 and isinstance(it[2], list) else [])]
-        return it[0], common.ticket_key(it[1]) if it[1] else None, [r for r in refs if r]
-    if row.get("ticket") and row.get("ticket_src") == "prompt":
-        return "named", common.ticket_key(row["ticket"]), []
-    return None, None, []
-
-
-def dedupe_recovered(evs):
-    """Drop transcript-recovered copies of events the hooks also captured (the same session, event, prompt text or
-    tool call, within two minutes), so a recovered transcript never adds a second turn. Hook copies win."""
-    recovered = {e.get("session_id") for e in evs if e.get("source") == "transcript"}
-    if not recovered:  # the usual day: nothing was recovered, nothing to compare
-        return evs
-    hooked = {}
-    for e in evs:
-        if e.get("source") != "transcript" and e.get("session_id") in recovered:
-            hooked.setdefault(_dup_key(e), []).append(common.parse_ts(e.get("ts")))
-    if not hooked:
-        return evs
-    out = []
-    for e in evs:
-        if e.get("source") == "transcript":
-            t = common.parse_ts(e.get("ts"))
-            if t and any(h and abs((h - t).total_seconds()) <= 120 for h in hooked.get(_dup_key(e), ())):
-                continue
-        out.append(e)
-    return out
-
-
-def _dup_key(e):
-    p = e.get("payload") if isinstance(e.get("payload"), dict) else {}
-    what = p.get("prompt") if e.get("event") == "user-prompt" else json.dumps(
-        [p.get("tool"), p.get("input")], sort_keys=True, default=str)
-    return (e.get("session_id"), e.get("event"), str(what or "")[:500])
-
-
-def fallback_keys(dd, sid):
-    """The day's "AI summary pending" keys of one session (see Agent.set_fallback)."""
-    return [k for k in dd.get("fallback") or {} if k == sid or k.startswith(sid + "|")]
-
-
-def _before_resume(e, rs):
-    """An event a day stopped midway already covered (Agent._resume_at): read then, and before the resume point."""
-    at, t = common.parse_ts(rs.get("ts")), common.parse_ts(e.get("ts"))
-    return bool(e.get("_ln") and e["_ln"] <= int(rs.get("ln") or 0) and at and t and t < at)
-
-
-def blocks_minutes(stamps):
-    """Sum of activity blocks (gaps <= 20 min) in minutes; each block gets +1 min."""
-    ts = sorted(set(stamps))
-    if not ts:
-        return 0
-    total, start, prev = 0.0, ts[0], ts[0]
-    for t in ts[1:]:
-        if (t - prev).total_seconds() > BLOCK_GAP_MIN * 60:
-            total += (prev - start).total_seconds() / 60 + 1
-            start = t
-        prev = t
-    total += (prev - start).total_seconds() / 60 + 1
-    return int(round(total))
-
-
 class SessionReferences:
     """Agent.ingest's writer of sessionproof.Index. The rows and the index's own read offsets go to disk together, before
     state.json moves its read offsets on. Whatever fails here is logged and tried again by the next run from the raw
@@ -667,13 +367,19 @@ class SessionReferences:
 # --------------------------------------------------------------------------- agent
 
 class Agent:
+    lock = None  # the agent lock this run holds, checked and refreshed at each step and save (owned)
+
     def __init__(self, force=False):
+        """Raises when config.json, state.json or health.json can't be read: a run that took them for empty would file
+        work by the wrong rules, read everything again and write its own start over them. The next run tries again."""
+        common.clear_marks()
         self.force = force
-        self.cfg = common.load_config()
+        self.cfg = common.load_config(strict=True)
         self.cfg_base = copy.deepcopy(self.cfg)  # what changed since load is all a save writes (see save_config)
-        self.state = common.read_json(common.wl("state.json"))
-        self.health = common.read_json(common.wl("health.json"))
+        self.state = common.read_json(common.wl("state.json"), strict=True)
+        self.health = common.read_json(common.wl("health.json"), strict=True)
         self.store = Store()
+        self.store.guard = self.owned
         self.session_ended = False
         self.day_closed = False
         self.extras = []  # commit-message extras
@@ -681,11 +387,12 @@ class Agent:
         self.git_events = []  # post-tool hook events, for branch tracking (git commands, PR links)
         self.git_force = set()  # tickets whose branch picture must be recomputed (manual inbox decisions)
         self.features = featmod.Features(self)
-        self.deadline = time.monotonic() + TICK_BUDGET_S  # the tick's time budget (time_up)
+        self.started = time.monotonic()
+        self.deadline = self.started + TICK_BUDGET_S  # the tick's time budget (time_up)
         self.hard_deadline = time.monotonic() + HARD_LIMIT_S if hard_limited() else float("inf")  # (no_time_for)
         self.ran_model = False  # this run extracted: a store save that works now clears health.store_failed
+        self.save_error = ""
         self.store_failed = False  # the store could not be saved: state.json keeps the offsets it had (save_state)
-        self.lock = None  # the agent lock this run holds (cmd_tick), refreshed at each checkpoint
         from . import jiraworklog
         from . import kbjobs
         self.jwl = jiraworklog.JiraWorklog(self)
@@ -694,6 +401,14 @@ class Agent:
     @property
     def prefixes(self):
         return self.cfg.get("ticket_prefixes") or []
+
+    def owned(self):
+        """Stop here (LockLost) when another run took the lock over, as after the computer slept: the data is that run's
+        now. Else keep the lock fresh."""
+        if self.lock is not None:
+            if not self.lock.held():
+                raise LockLost("another run took the agent lock over")
+            self.lock.refresh()
 
     def ensure_tslot(self, day, t, repo=None, branch=None):
         storemod.touch_ticket_meta(self.store, t, day, repo, branch)
@@ -720,6 +435,9 @@ class Agent:
                 continue
             if st is None:
                 st = tstate[key] = {"offset": 0, "sid": sid}
+                known = (self.state.get("sessions") or {}).get(sid) or {}
+                if known.get("source") == "transcript":  # recorded from here before, but its read position is gone
+                    st.update(captured=True, after=known.get("last_event"))
             if sid in hook_sids and not st.get("captured"):
                 st["offset"] = size
                 continue
@@ -735,6 +453,10 @@ class Agent:
             cwd = meta.get("cwd") or st.get("cwd")
             st["cwd"] = cwd
             st["offset"] = new_off
+            after = common.parse_ts(st.pop("after", None))
+            if after:
+                # recorded times have whole seconds
+                events = [e for e in events if (common.parse_ts(e.get("ts")) or after).replace(microsecond=0) > after]
             full = timed = 0
             turn, carry, own_repo = (None, None), None, None
             for e in events:
@@ -781,13 +503,13 @@ class Agent:
                     days.append(d)
                     self.state["safety_net_days"] = days[-10:]
         self.state["transcripts_baselined"] = True
-        # forget transcripts not touched in 7 days
+        # forget transcripts not touched in 7 days, but never one recorded from here: it may be resumed later
         cutoff = common.now().timestamp() - 7 * 86400
         live = {common.norm_path(p) for p, _, _ in recent}
         for k in list(tstate):
             if k not in live:
                 try:
-                    if os.path.getmtime(k) < cutoff:
+                    if os.path.getmtime(k) < cutoff and not tstate[k].get("captured"):
                         del tstate[k]
                 except OSError:
                     del tstate[k]
@@ -951,11 +673,13 @@ class Agent:
         return memo[key]
 
     def _apply_carry(self, day):
+        """The TODOs still open when an earlier day closed go on this day's list, beside the ones already there."""
         carry = self.state.get("carry_todos")
         if carry and carry.get("from", "") < day:
             dd = self.store.day(day)
-            if not dd.get("carried_todos"):
-                dd["carried_todos"] = carry.get("todos") or []
+            if dd.get("closed"):
+                return
+            dd["carried_todos"] = _more_todos(dd.get("carried_todos"), carry.get("todos"))
             self.state.pop("carry_todos", None)
 
     def day_events(self, day, files=None, note=None):
@@ -1102,7 +826,8 @@ class Agent:
             self.checkpoint()
             if self.store_failed:  # nothing more until the knowledge base can be saved (save_store)
                 break
-            if ok is False and self.state.get("global_backoff_until"):
+            gb = common.parse_ts(self.state.get("global_backoff_until"))
+            if ok is False and gb and gb > common.now():  # a limit just hit, not one that is long over
                 break
 
     def time_up(self):
@@ -1121,20 +846,28 @@ class Agent:
         until = common.parse_ts((self.health.get("store_failed") or {}).get("next"))
         return bool(until and until > common.now() and not self.force)
 
+    def past(self, seconds):
+        """This run started more than `seconds` ago."""
+        return time.monotonic() - getattr(self, "started", time.monotonic()) >= seconds
+
     def deferred(self, what):
         common.log("agent", "tick time budget used: %s left for the next run" % what)
 
     def save_store(self):
-        """Write the store. -> False (logged) when it can't be written; state.json then keeps the session offsets it
-        has on disk (save_state), so that work is read and extracted again rather than lost."""
+        """Write the store. -> False (logged) when it can't be written, or a record this run needed could not be read;
+        state.json then keeps the session offsets it has on disk (save_state), so that work is read and extracted again
+        rather than lost. Another run's lock raises LockLost, before anything is written."""
         try:
             self.store.save()  # every file changed this run (the dirty sets are kept), so a later save catches up
             self.store_failed = False
             if self.ran_model:
                 self.health.pop("store_failed", None)
             return True
-        except Exception:
+        except LockLost:
+            raise
+        except Exception as e:
             self.store_failed = True
+            self.save_error = "%s: %s" % (e.__class__.__name__, str(e)[:160])
             common.log("agent", "store save failed: " + traceback.format_exc())
             sf = self.health.get("store_failed") if isinstance(self.health.get("store_failed"), dict) else {}
             n = int(sf.get("n") or 0) + (0 if getattr(self, "save_fail_counted", False) else 1)  # once per run
@@ -1147,15 +880,23 @@ class Agent:
     def checkpoint(self):
         """Store first, then state.json and health.json (with the model spend so far). Keeps the agent lock fresh; a
         run whose lock another run took over stops here (LockLost) and writes nothing more."""
-        if self.lock is not None and not self.lock.held():
-            raise LockLost("another run took the agent lock over")
+        self.owned()
+        self.state["unrendered"] = {k: sorted(self.unrendered(k)) for k in ("tickets", "days")}
         if self.save_store():
             try:
                 save_state(self)
+            except LockLost:
+                raise
             except Exception:
                 common.log("agent", "state save failed: " + traceback.format_exc())
-        if self.lock is not None:
-            self.lock.refresh()
+
+    def unrendered(self, kind):
+        """The "tickets" or "days" whose pages are out of date: changed by this run, or saved at a checkpoint of an
+        earlier run that was stopped before it wrote their pages."""
+        now, path = (self.store.dirty_tickets, storemod.ticket_path) if kind == "tickets" else \
+            (self.store.dirty_days, storemod.day_path)
+        kept = self.state.get("unrendered") if isinstance(self.state.get("unrendered"), dict) else {}
+        return set(now) | {x for x in kept.get(kind) or [] if os.path.exists(path(x))}
 
     def extract_session(self, sid, s):
         """Extract a session's unread events, one work day at a time; each day that succeeds is marked extracted at
@@ -1177,6 +918,7 @@ class Agent:
         if not by_day:
             s["pending_chars"] = 0
             return True
+        failed = False
         for i, (day, evs) in enumerate(sorted(by_day.items())):
             if i and self.time_up():
                 self.deferred("extraction of session %s from %s" % (sid[:8], day))
@@ -1200,7 +942,7 @@ class Agent:
             already = storemod.already_recorded(self.store, cands)
             meta = {"session": sid, "day": day, "repo": ctx["repo"], "branch": ctx["branch"],
                     "lines": self.jwl.current_lines(day, cands, common.parse_ts(evs[0].get("ts")))}
-            cost, stopped = 0.0, False
+            cost, stopped, chunks, n = 0.0, False, [], 0
             timeout = int(self.cfg.get("extract_timeout_s") or 600)
             try:
                 chunks = extract.build_digests(all_evs, meta, cands, already)
@@ -1215,6 +957,7 @@ class Agent:
                         chunk = extract.with_already(chunk, storemod.already_recorded(self.store, cands))
                     self.ran_model = True
                     res, c = extract.call_claude("extract", chunk, self.cfg)
+                    self.state["extract_ok_at"] = common.now_iso()  # the model answers (_extraction_failed)
                     cost += c
                     cctx = dict(ctx, default=chunk.default, turns=chunk.turns)  # untagged items: their turn's ticket
                     storemod.merge_extraction(self.store, res, cctx, self.prefixes)
@@ -1237,15 +980,20 @@ class Agent:
                     dd["fallback"].pop(k, None)
                 self._day_extracted(s, keys[day])
                 common.log("agent", "extracted %s day %s cands=%s cost=$%.4f" % (sid[:8], day, cands, cost))
-            except extract.ExtractError as e:
-                self._extraction_failed(sid, s, day, evs, ctx, str(e), e.limit)
-                return False
             except LockLost:
                 raise
             except Exception as e:  # never let one session wedge the agent
-                self._extraction_failed(sid, s, day, evs, ctx, "unexpected: %r" % e, False)
-                common.log("agent", traceback.format_exc())
-                return False
+                if not isinstance(e, extract.ExtractError):
+                    common.log("agent", traceback.format_exc())
+                then = self._extraction_failed(sid, s, day, evs, ctx, e, chunks, n)
+                if then == "later days":
+                    failed = True
+                elif then != "left out":
+                    return False
+                elif self._leave_out(sid, s, day, keys[day], evs, ctx, e, chunks, n):
+                    return None  # the day's next chunks: the next run
+        if failed:
+            return False
         for f in s["files"].values():
             f["extracted"] = f["read"]
             f.pop("resume", None)
@@ -1264,7 +1012,7 @@ class Agent:
     @staticmethod
     def _resume_at(s, keys, evs, chunk):
         """Remember where a day stopped midway: the first turn of the chunk not run (its first event's time), for the
-        lines read so far, so the next run starts there. Without a turn to start from, the whole day runs again."""
+        lines read so far, so the next run starts there. Without a turn to start from, the whole day runs again (-> None)."""
         first = (chunk.turns or [None])[0]
         ln = first[3] if first and len(first) > 3 else None
         at = next((e.get("ts") for e in evs if ln and e.get("_ln") == ln), None)
@@ -1273,8 +1021,16 @@ class Agent:
             for key in keys:
                 f = s["files"][key]
                 f["resume"] = {"from": f["extracted"], "ts": at, "ln": top}
+            return {"ts": at, "ln": top}
 
-    def _extraction_failed(self, sid, s, day, evs, ctx, msg, limit):
+    def _extraction_failed(self, sid, s, day, evs, ctx, err, chunks, n):
+        """Note a failed extraction; the session is tried again after a wait. -> what to do with the rest of it now:
+        "wait"; "later days" once this part failed EXTRACT_TRIES times, which also shows whether the model answers at
+        all; or "left out" when it did answer since this part's first failure, so the part itself is the cause. A usage
+        limit or an unreadable file says nothing about the part and doesn't count; nor does a model that can't be reached
+        (signed out, offline) ever leave anything out."""
+        limit = getattr(err, "limit", False)
+        msg = str(err) if isinstance(err, extract.ExtractError) else "unexpected: %r" % err
         fail = s.setdefault("fail", {"n": 0})
         fail["n"] = fail.get("n", 0) + 1
         delay = min(5 * 2 ** (fail["n"] - 1), 360)
@@ -1284,23 +1040,66 @@ class Agent:
             self.state["global_backoff_until"] = (common.now() + _dt.timedelta(minutes=30)).isoformat(timespec="seconds")
         dd = self.store.day(day)
         dd["stats"]["errors"] = (dd["stats"].get("errors") or 0) + 1
+        cost = getattr(err, "cost", 0)
+        if cost:
+            dd["stats"]["cost_usd"] = round((dd["stats"].get("cost_usd") or 0) + cost, 4)
+            self._add_cost(day, cost)
         self.set_fallback(day, sid, evs, ctx, "extraction failed, retry %s" % common.hhmm(fail["next"]))
         self.health["errors_total"] = int(self.health.get("errors_total") or 0) + 1
         self.health["last_error"] = "%s extract %s: %s" % (common.now_iso(), sid[:8], msg[:200])
         common.log("agent", "extraction failed %s: %s" % (sid[:8], msg))
+        if limit or isinstance(err, OSError):
+            return "wait"
+        part = fail.setdefault("parts", {}).setdefault("%s|%s" % (day, _first_line(chunks, n)),
+                                                       {"n": 0, "since": common.now_iso()})
+        part["n"] += 1
+        if part["n"] < EXTRACT_TRIES:
+            return "wait"
+        answered = common.parse_ts(self.state.get("extract_ok_at"))
+        return "left out" if answered and answered >= common.parse_ts(part["since"]) else "later days"
 
-    def set_fallback(self, day, sid, evs, ctx, reason):
-        """The "AI summary pending" entries of a session: one per turn ticket (key <sid>, or <sid>|<ticket> when the
-        pending events span several tickets), so each ticket shows only its own turns' files, commands and SQL."""
+    def _leave_out(self, sid, s, day, keys, evs, ctx, err, chunks, n):
+        """Go on without a part that can't be extracted. The day's page keeps saying so, with what a pattern search finds
+        in it (files, commands, SQL); health names it; its raw lines are kept as long as any other (raw_retention_days).
+        -> True when later chunks of the day are left to run."""
+        rest = self._resume_at(s, keys, evs, chunks[n + 1]) if n + 1 < len(chunks) else None
+        if not rest:
+            self._day_extracted(s, keys)
+        s.pop("fail", None)
+        dd = self.store.day(day)
+        for k in fallback_keys(dd, sid):
+            dd["fallback"].pop(k)
+        why = " ".join(str(err).split())[:160]
+        gone = [e for e in evs if not rest or _before_resume(e, rest)]
+        reason = "the model call failed %d times, so it was left out" % EXTRACT_TRIES
+        for t, rec in self._fallback_records(sid, gone, ctx, reason, empty=True).items():
+            dd["fallback"]["%s|%s|%s" % (sid, t or "-", _first_line(chunks, n))] = dict(rec, left_out=True)
+            if t:
+                self.ensure_tslot(day, t, ctx.get("repo"), ctx.get("branch"))
+        self.store.touch_day(day)
+        self.health["left_out"] = (self.health.get("left_out") or [])[-19:] + [
+            {"at": common.now_iso(), "day": day, "session": sid[:8], "error": why}]
+        common.log("agent", "extraction of session %s on %s left out after %d tries: %s" % (sid[:8], day, EXTRACT_TRIES, why))
+        return bool(rest)
+
+    @staticmethod
+    def _fallback_records(sid, evs, ctx, reason, empty=False):
+        """{turn ticket: entry} of what a pattern search finds in the events; `empty`: also where it finds nothing."""
         groups = {}
         for e in evs:
             groups.setdefault(e.get("_t"), []).append(e)
         recs = {}
         for t, gevs in groups.items():
             fb = extract.fallback_summary(gevs)
-            if fb["files"] or fb["commands"] or fb["sql"]:
+            if empty or fb["files"] or fb["commands"] or fb["sql"]:
                 recs[t] = dict(fb, session=sid, reason=reason, ticket=t,
                                group=storemod.group_key(ctx.get("repo"), ctx.get("branch")))
+        return recs
+
+    def set_fallback(self, day, sid, evs, ctx, reason):
+        """The "AI summary pending" entries of a session: one per turn ticket (key <sid>, or <sid>|<ticket> when the
+        pending events span several tickets), so each ticket shows only its own turns' files, commands and SQL."""
+        recs = self._fallback_records(sid, evs, ctx, reason)
         new = {(sid if len(recs) == 1 else "%s|%s" % (sid, t or "-")): r for t, r in recs.items()}
         dd = self.store.day(day)
         old = {k: dd["fallback"][k] for k in fallback_keys(dd, sid)}
@@ -1406,6 +1205,8 @@ class Agent:
         # branches, commits and PRs per ticket; after the inbox, so manual links / abandons apply at once
         try:
             self._timed("branches",self.run_branches)
+        except LockLost:  # another run owns the data now: this one ends here
+            raise
         except Exception:
             common.log("agent", "branch tracking failed: " + traceback.format_exc())
 
@@ -1424,6 +1225,8 @@ class Agent:
             try:
                 fn(it)
                 done.append(it)
+            except LockLost:
+                raise
             except Exception:
                 bad = traceback.format_exc()
                 common.log("agent", "%s: one item failed and was skipped: %s" % (label, bad))
@@ -1547,11 +1350,15 @@ class Agent:
         lines = sources.scan_inbox(self.cfg, self.state, only=ours)
         for n in lines:
             self.handle_branch_directive(n) or self.handle_release_directive(n)
+        self.save_cfg()
+        return len(lines)
+
+    def save_cfg(self):
+        """Write a config change of this run (a new repo, a release mapping from inbox.md)."""
         if self.cfg_dirty:
             common.save_config(self.cfg, base=self.cfg_base)
             self.cfg_base = copy.deepcopy(self.cfg)
             self.cfg_dirty = False
-        return len(lines)
 
     def handle_release_directive(self, n):
         from . import release
@@ -1571,7 +1378,7 @@ class Agent:
         since_map = st.setdefault("branch_activity_since", {})
         baseline = st.setdefault("branch_baseline", {})
         tr = gittrack.Tracker(cfg, st, self.store, active_ticket=lambda ts: self.active_ticket_within(ts, 2 * 3600),
-                              health=self.health)
+                              health=self.health, late=lambda: self.past(PR_READS_S), alive=self.owned)
         for ev in self.git_events:
             tr.add_session_event(ev)
         self.git_events = []
@@ -1609,25 +1416,76 @@ class Agent:
             for b, rec in r.data.branches.items():
                 if rec.get("ticket"):
                     linked.setdefault(rec["ticket"], set()).add((name, b))
-        due = set(linked) & (recent | tr.changed_tickets | tr.delivery_due | self.git_force)
+        left = st.get("branches_left") if isinstance(st.get("branches_left"), dict) else {}  # by the last run
+        self.git_force |= set(left.get("force") or [])
+        waiting = {t: i for i, t in enumerate(left.get("tickets") or [])}
+        due = set(linked) & (recent | tr.changed_tickets | tr.delivery_due | self.git_force | set(waiting))
         rel_keys = set()
         if release.enabled(cfg):  # release tracking: resolve each ticket's release branch first, so the check uses it
             rel_keys = release.candidates(self.store, cfg) | due | self.git_force
             due |= release.refresh(self.store, rx, cfg, rel_keys, phase="resolve") & set(linked)
-        for t in sorted(due):
-            tk = self.store.ticket(t)
-            for name, b in sorted(linked[t]):
-                tk["branches"] = storemod._union(tk.get("branches"), [b])
-                tk["repos"] = storemod._union(tk.get("repos"), [name])
-            if delivery.update_ticket(self.store, t, rx, cfg, force=t in self.git_force):
-                supersede.close_todos(tk)  # K3: git-action TODOs the new branch/PR data shows done
-                self.store.touch_ticket(t)
-                today = common.workday(common.now(), cfg)
-                if t in (self.store.day(today).get("tickets") or {}):
-                    self.store.touch_day(today)  # the daily file's "Branches & PRs" line
+        replaced = gittrack.replaced_names(cfg, rx)  # folder names two checkouts share now: old entries, never updated
+        kept = {}
+        for t in storemod.Store.all_ticket_ids() if replaced else []:
+            g = self.store.ticket(t).get("git")
+            names = set((g.get("repos") if isinstance(g, dict) else None) or {})
+            if names & replaced:
+                kept[t] = names & replaced
+                if not names & set(rx) and t in linked:
+                    due.add(t)  # nothing under a current name yet: work it out before the old entry is retired
+        for t in sorted(set(kept) - due):
+            if delivery.retire(self.store, t, kept[t]):
+                self._touch_today(t)
+        # your own decisions first, then what the last run left (in its order), then the rest: every ticket gets its turn
+        todo = sorted(due, key=lambda t: (t not in self.git_force, waiting.get(t, len(waiting)), t))
+        saved = time.monotonic()
+        for i, t in enumerate(todo):
+            if i and self.past(BRANCH_BUDGET_S):
+                self.deferred("the branch checks of %d tickets" % (len(todo) - i))
+                break
+            if time.monotonic() - saved >= BRANCH_SAVE_S:
+                self._branches_left(todo[i:])
+                tr.save_answers(rx)
+                self.save_cfg()  # before the checkpoint marks the inbox line that changed it as read
+                self.checkpoint()
+                saved = time.monotonic()
+            try:
+                self._branch_ticket(t, linked[t], rx, kept.get(t) or ())
+            except Exception:  # one ticket never holds up the ones after it
+                common.log("agent", "branch check of %s failed: %s" % (t, traceback.format_exc()))
+        else:
+            i = len(todo)
+        self._branches_left(todo[i:])
         if rel_keys:
             release.refresh(self.store, rx, cfg, rel_keys, phase="evaluate")
+        tr.save_answers(rx)
         self.git_force = set()
+
+    def _branch_ticket(self, t, mine, rx, replaced):
+        """One ticket's branches, PRs and delivery, from its (repository, branch) pairs `mine`."""
+        tk = self.store.ticket(t)
+        for name, b in sorted(mine):
+            tk["branches"] = storemod._union(tk.get("branches"), [b])
+            tk["repos"] = storemod._union(tk.get("repos"), [name])
+        changed = delivery.update_ticket(self.store, t, rx, self.cfg, force=t in self.git_force)
+        if changed:
+            supersede.close_todos(tk)  # K3: git-action TODOs the new branch/PR data shows done
+            self.store.touch_ticket(t)
+        if delivery.retire(self.store, t, replaced) or changed:
+            self._touch_today(t)
+
+    def _branches_left(self, tickets):
+        """state.json's queue of the tickets whose branch check this run has not done yet: the next run begins there."""
+        if tickets:
+            self.state["branches_left"] = {"tickets": list(tickets), "force": sorted(self.git_force & set(tickets))}
+        else:
+            self.state.pop("branches_left", None)
+
+    def _touch_today(self, ticket):
+        """Render today's file again when the ticket is on it: its "Branches & PRs" line changed."""
+        today = common.workday(common.now(), self.cfg)
+        if ticket in (self.store.day(today).get("tickets") or {}):
+            self.store.touch_day(today)
 
     def _branch_event(self, ts, rec):
         day = common.workday(ts, self.cfg)
@@ -1655,6 +1513,8 @@ class Agent:
                 break
             try:
                 self._close_day(day)
+            except LockLost:
+                raise
             except Exception:
                 failed.append(day)
                 common.log("agent", "closing %s failed: %s" % (day, traceback.format_exc()))
@@ -1677,14 +1537,22 @@ class Agent:
         # so the day's commits are in before it is consolidated
         self.consolidate(day)
         if dd.get("closed"):
-            self.refresh_briefs(sorted(dd.get("tickets") or {}))
+            self.refresh_briefs(dd.get("tickets") or {})
 
     def refresh_briefs(self, keys):
         """Day close: rewrite the brief of each ticket (plus any left pending by the cap) whose inputs changed since its
         brief (brief.source_hash), within brief.daily_cap and budget.model_daily_usd. Never per tick. What was made and
-        what was skipped, and why, goes to health "briefs"; a ticket skipped for the cap waits for the next day close."""
+        what was skipped, and why, goes to health "briefs"; a ticket skipped for the cap waits for the next day close.
+        Tickets without a brief go first, then the ones left pending, then the day's, the oldest brief first: a busy
+        week with more tickets than the cap still reaches every one."""
         from . import brief
-        todo = list(dict.fromkeys(list(keys) + list(self.state.get("brief_pending") or [])))
+
+        def written(t):
+            known = t in self.store.tickets or os.path.exists(storemod.ticket_path(t))
+            b = self.store.ticket(t).get("brief") if known else None
+            return str(b.get("generated_at") or "") if isinstance(b, dict) else ""
+        todo = list(dict.fromkeys(list(self.state.get("brief_pending") or []) + sorted(keys, key=lambda t: (written(t), t))))
+        todo.sort(key=lambda t: written(t) != "")
         made, skipped = [], {}
         for t in todo:
             if common.is_placeholder(t):
@@ -1698,7 +1566,7 @@ class Agent:
                 made.append(t)
             elif res.get("skipped") not in ("unchanged", None) and not res.get("epic"):
                 skipped[t] = res["skipped"]
-        self.state["brief_pending"] = [t for t in todo if skipped.get(t) == "budget"]
+        self.state["brief_pending"] = [t for t in todo if skipped.get(t) in brief.WAITS]
         self.health["briefs"] = {"at": common.now_iso(), "made": made, "skipped": skipped}
         if made:
             self.extras.append("+%d brief%s" % (len(made), "" if len(made) == 1 else "s"))
@@ -1719,7 +1587,7 @@ class Agent:
                 "apis": slot.get("api_keys", []), "files_changed": slot.get("files_changed", [])[:30],
                 "commits": [c["subject"] for c in dd["commits"] if c.get("ticket") == t],
                 "branches": [{"branch": b["branch"], "parent": b.get("parent"), "status": b.get("status")}
-                             for x in ((tk.get("git") or {}).get("repos") or {}).values() for b in x.get("branches", [])],
+                             for x in delivery.tracked(tk.get("git")).values() for b in x.get("branches", [])],
                 "delivery": (tk.get("git") or {}).get("summary"),
                 "delivery_stage": (delivery.stage(tk.get("git") or {}) or {}).get("text"),
                 "previous_tldr": tk.get("tldr"),
@@ -1754,6 +1622,9 @@ class Agent:
                 dd["stats"]["cost_usd"] = round((dd["stats"].get("cost_usd") or 0) + cost, 4)
                 self._add_cost(day, cost)
             except extract.ExtractError as e:
+                if e.cost:
+                    dd["stats"]["cost_usd"] = round((dd["stats"].get("cost_usd") or 0) + e.cost, 4)
+                    self._add_cost(day, e.cost)
                 dd["consolidate_fail"] = fails + 1
                 dd["consolidate_next"] = (common.now() + _dt.timedelta(minutes=min(15 * 2 ** fails, 360))).isoformat(timespec="seconds")
                 dd["stats"]["errors"] = (dd["stats"].get("errors") or 0) + 1
@@ -1803,11 +1674,14 @@ class Agent:
         dd.pop("consolidate_next", None)
         still = [x for x in dd["open_todos"] if not x.get("closed_by")]  # done ones stay in the day, not carried
         if still:
-            self.state["carry_todos"] = {"from": day, "todos": still}
-            today = common.workday(common.now(), self.cfg)
-            if os.path.exists(storemod.day_path(today)):
-                self._apply_carry(today)
-                self.store.touch_day(today)
+            waiting = self.state.get("carry_todos") or {}
+            self.state["carry_todos"] = {"from": max(day, waiting.get("from") or ""),
+                                         "todos": _more_todos(waiting.get("todos"), still)}
+            # the next day still open, not today at once: a day that closes in the same run passes them on
+            nxt = next((d for d in Store.all_days() if d > day and not self.store.day(d).get("closed")), None)
+            if nxt:
+                self._apply_carry(nxt)
+                self.store.touch_day(nxt)
         self.store.touch_day(day)
         self.day_closed = True
         self.extras.append("closed %s" % day)
@@ -1845,6 +1719,17 @@ class Agent:
             if isinstance(e, dict):
                 warnings.append("Worklog recorder status: the %s step failed in the last run (%s); details in agent.log."
                                 % (e.get("label") or name, e.get("error") or "error"))
+        since = (common.now() - _dt.timedelta(days=NOTICE_DAYS)).isoformat(timespec="seconds")
+        out = [x for x in h.get("left_out") or [] if (x.get("at") or "") >= since]
+        if out:
+            warnings.append("Worklog recorder status: %d part(s) of sessions could not be summarised and were left out (%s); "
+                            "their raw events are kept for %d days." % (
+                                len(out), ", ".join("%s session %s" % (x.get("day"), x.get("session")) for x in out[-3:]),
+                                int(self.cfg.get("raw_retention_days") or 30)))
+        damaged = damaged_copies(since)
+        if damaged:
+            warnings.append("Worklog recorder status: %d damaged file(s) had to be started again (%s); copies are in "
+                            ".worklog/backups/damaged." % (len(damaged), ", ".join(damaged[-3:])))
         h["warnings"] = warnings
         today = common.workday(common.now(), self.cfg)
         dd = self.store.day(today) if os.path.exists(storemod.day_path(today)) else None
@@ -1890,6 +1775,8 @@ class Agent:
         jiraworklog.prune_condense_cache(common.workday(common.now(), self.cfg))  # condensed lines keep 14 days
         from . import worklogcache
         worklogcache.prune(before=cutoff)  # a stored timeline never outlives its raw events
+        from . import contextbudget
+        contextbudget.prune(common.workday(common.now(), self.cfg))
         sessionproof.prune(cutoff, self.cfg)  # nor does a session reference
 
     @staticmethod
@@ -1906,6 +1793,7 @@ class Agent:
 
     # ------------------------------------------------------------------ main
     def _timed(self, name, fn, *args, **kwargs):
+        self.owned()  # no step starts on data another run has taken over
         begin = time.monotonic()
         try:
             return fn(*args, **kwargs)
@@ -1963,24 +1851,23 @@ class Agent:
                 self.deferred("MCP jobs")
             else:
                 self._guarded("jobs", "mcp jobs", self.jobs.tick)
-        if self.cfg_dirty:
-            common.save_config(self.cfg, base=self.cfg_base)
-            self.cfg_base = copy.deepcopy(self.cfg)
+        self.save_cfg()
         if not self._timed("save",self.save_store):
-            raise RuntimeError("the knowledge base could not be saved (details in agent.log)")
+            raise RuntimeError("the knowledge base could not be saved (%s)" % self.save_error)
         if not paused:
             # the canonical database-flow records from saved files: no query, no model
             self._guarded("dbingest", "db ingest", lambda: _mod("dbingest").tick(self.cfg, self.state))
             # workflow evidence checkpoints from saved tickets: no model, no git
-            self._guarded("companion", "companion checkpoint", lambda: _mod("companionevidence").tick(self.cfg, set(self.store.dirty_tickets)))
+            self._guarded("companion", "companion checkpoint", lambda: _mod("companionevidence").tick(self.cfg, self.unrendered("tickets")))
             # the planner's stored summaries of tasks saved before an upgrade: about a second for 50, then nothing to do
             self._guarded("planner_summaries", "planner summaries", lambda: _mod("workflowstore").write_summaries(limit=SUMMARY_BATCH))
             # the Evidence Graph index from cached records: no process, network or model
-            self._guarded("evidence_graph", "evidence graph", lambda: _graph_tick(self.cfg, set(self.store.dirty_tickets)))
+            self._guarded("evidence_graph", "evidence graph", lambda: _graph_tick(self.cfg, self.unrendered("tickets")))
         self._timed("health",self.update_health)
         from . import kb5
-        changed = self._timed("render",render.render_all,self.store,self.cfg,h, days=self.store.dirty_days, tickets=self.store.dirty_tickets,
+        changed = self._timed("render",render.render_all,self.store,self.cfg,h, days=self.unrendered("days"), tickets=self.unrendered("tickets"),
                                     everything=kb5.take_rerender())  # once after a data migration
+        self.state.pop("unrendered", None)
         day = common.workday(common.now(), self.cfg)
         msg = gitsync.commit_message(day, self.store.delta, " ".join(self.extras + [self.features.commit_extras()]).strip())
         committed = self._timed("commit",gitsync.commit,self.cfg,msg,h)
@@ -2002,6 +1889,23 @@ class Agent:
         return changed
 
 
+def _first_line(chunks, n):
+    """The raw line chunk `n` starts at, 0 when it names none (or the day could not be cut into chunks)."""
+    first = ((chunks[n].turns if n < len(chunks) else None) or [None])[0]
+    return first[3] if first and len(first) > 3 and first[3] else 0
+
+
+def damaged_copies(since):
+    """Names of the damaged files copied since then (safety.paths.before_replace)."""
+    root = common.wl("backups", "damaged")
+    out = []
+    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        at = common.parse_ts("%s-%s-%sT%s:%s:%s" % (name[:4], name[4:6], name[6:8], name[9:11], name[11:13], name[13:15]))
+        if at and at >= common.parse_ts(since):
+            out.append(name[16:])
+    return out
+
+
 def _mod(name):
     """A tick step's module, imported inside its guard so an import failure is recorded like any other step failure."""
     import importlib
@@ -2019,7 +1923,7 @@ def _graph_tick(cfg, touched):
 
 
 SCAN_STATE = ("inbox_hashes", "inbox_retries", "commits_seen", "last_commit_scan", "bruno_mtimes", "bruno_baselined",
-              "sql_hashes")
+              "sql_hashes", "sql_mtimes", "sql_baselined")
 
 
 def save_state(agent):
@@ -2032,7 +1936,7 @@ def save_state(agent):
         raise LockLost("another run took the agent lock over")
     state = agent.state
     if getattr(agent, "store_failed", False):
-        disk = common.read_json(common.wl("state.json")) or {}
+        disk = common.read_json(common.wl("state.json"), strict=True)
         state = dict(state, sessions=disk.get("sessions") if isinstance(disk.get("sessions"), dict) else {})
         for k in SCAN_STATE:  # what the source scans read: their store changes weren't saved either
             if k in disk:
@@ -2059,6 +1963,9 @@ def cmd_tick(force=False):
         common.log("agent", "tick not run: %s" % e)
         print("tick not run: %s" % e, file=sys.stderr)
         return 1
+    if lock.ended:
+        common.log("agent", "the run of %s ended without finishing (stopped or crashed); this run took its lock over"
+                   % lock.ended)
     agent = None
     outcome = "error"
     try:
@@ -2078,7 +1985,10 @@ def cmd_tick(force=False):
         if agent:
             agent.health["last_error"] = common.now_iso() + " tick: " + traceback.format_exc().splitlines()[-1][:200]
             if hasattr(agent, "save_store") and not lock_lost:
-                agent.save_store()  # what the run did before the failure is kept, before state.json moves past it
+                try:
+                    agent.save_store()  # what the run did before the failure is kept, before state.json moves past it
+                except LockLost:
+                    common.log("agent", "not saved: another run took the agent lock over")
         return 1
     finally:
         if agent:
@@ -2103,9 +2013,12 @@ def cmd_branch_check(key=None, wait_s=None):
     agent = None
     try:
         agent = Agent(force=True)
+        agent.lock = lock
+        unsaved = {"skipped": "the knowledge base could not be saved; try again in a few minutes (details in agent.log)"}
         applied = agent.apply_git_directives()  # a link / abandon / release-map / uat: line counts in this check
         if applied:
-            agent.store.save()
+            if not agent.save_store():
+                return unsaved
             save_state(agent)  # the inbox lines read are recorded with the data they changed
         cfg = agent.cfg
         forced = set(agent.git_force)
@@ -2133,12 +2046,20 @@ def cmd_branch_check(key=None, wait_s=None):
         if release.enabled(cfg):
             release.refresh(agent.store, rx, cfg, tickets, phase="evaluate")
         agent.store.branches_dirty = True
-        agent.store.save()
+        tr.save_answers(rx)
+        if not agent.save_store():
+            return unsaved
         render.render_all(agent.store, cfg, agent.health, days=set(), tickets=set(t for t in tickets if t in agent.store.tickets))
         errors = {n: (r.data.meta.get("fetch_error") or r.data.meta.get("pr_error")) for n, r in rx.items()
                   if r.data.meta.get("fetch_error") or r.data.meta.get("pr_error")}
         fetched = sorted(n for n, r in rx.items() if (r.data.meta.get("fetched_at") or "") >= started)
         return {"tickets": tickets, "repos": sorted(rx), "fetched": fetched, "errors": errors, "applied": applied}
+    except LockLost as e:
+        agent = None  # another run owns the data now
+        return {"skipped": "%s; try again in a few minutes" % e}
+    except common.Unreadable as e:
+        agent = None  # nothing of this check is recorded, so inbox.md's lines are offered again
+        return {"skipped": "%s; try again in a few minutes" % e}
     finally:
         if agent:
             try:
@@ -2157,14 +2078,21 @@ def cmd_backfill(llm=True, sids=None):
     agent = None
     try:
         agent = Agent(force=True)
+        agent.lock = lock
         cost = agent.features.backfill(sids=set(sids) if sids else None, llm=llm)
         agent.features.process_artifacts()
         agent.features.curate_and_generate(force=True)
-        agent.store.save()
+        if not agent.save_store():
+            print("the knowledge base could not be saved (%s); run it again" % agent.save_error)
+            return 1
         render.render_all(agent.store, agent.cfg, agent.health, days=Store.all_days(), tickets=Store.all_ticket_ids(), everything=True)
         agent._add_cost(common.workday(common.now(), agent.cfg), cost)
         print("backfill cost $%.2f" % cost)
         return 0
+    except LockLost as e:
+        agent = None  # another run owns the data now
+        print("stopped: %s" % e)
+        return 1
     finally:
         if agent:
             save_state(agent)
@@ -2314,7 +2242,7 @@ def cmd_loop(max_ticks=None, interval=None, sleep=time.sleep):
 def main(argv):
     try:
         return _main(argv)
-    except LockUnavailable as e:  # every command that takes a lock: a plain reason instead of a traceback
+    except (LockUnavailable, LockLost, common.Unreadable) as e:  # a plain reason instead of a traceback
         common.log("agent", "%s not run: %s" % (argv[0] if argv else "tick", e))
         print("not run: %s" % e, file=sys.stderr)
         return 1

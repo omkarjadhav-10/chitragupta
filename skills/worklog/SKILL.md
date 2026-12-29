@@ -4,10 +4,10 @@ description: Review a day's Jira worklog draft (one entry per ticket, with its h
 disable-model-invocation: true
 argument-hint: "[YYYY-MM-DD | --from YYYY-MM-DD --to YYYY-MM-DD | edit <day> <KEY|KEY#2> ...]"
 allowed-tools:
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli log --today)
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog show *)
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog draft *)
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog edit *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli log --today)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli worklog show *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli worklog draft *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli worklog edit *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog show *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog draft *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog edit *)
@@ -16,8 +16,8 @@ hooks:
     - matcher: "*"
       hooks:
         - type: command
-          command: py
-          args: ["-3", "${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "safety", "session"]
+          shell: bash
+          command: '"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" safety session'
           timeout: 10
 ---
 
@@ -25,17 +25,17 @@ hooks:
 
 Arguments: `$ARGUMENTS`
 
-Today's work day: !`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli log --today`
+Today's work day: !`"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli log --today`
 
 Resolve relative days ("yesterday", "Monday") against the work day above, then run ONE of:
 
 | They want | Command |
 |---|---|
-| today's draft (no arguments) | `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog show today` |
-| one day's draft | `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog show 2026-12-01` |
-| several days (at most 14) | `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog show --from 2026-12-01 --to 2026-12-05` |
-| rebuild a day's draft from the worklog (keeps their edits and drops; the old draft is kept beside it) | `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog draft 2026-12-01` |
-| change an entry | `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli worklog edit 2026-12-01 ABC-1001 --time "1h 30m"` (also `--start 10:30`, `--comment "Reviewed the fix and wrote the RCA."`, `--drop` to leave the entry out, or `--restore` alone to undo their drop and edits of it; a follow-up entry is named `ABC-1001#2`) |
+| today's draft (no arguments) | `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli worklog show today` |
+| one day's draft | `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli worklog show 2026-12-01` |
+| several days (at most 14) | `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli worklog show --from 2026-12-01 --to 2026-12-05` |
+| rebuild a day's draft from the worklog (keeps their edits and drops; the old draft is kept beside it) | `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli worklog draft 2026-12-01` |
+| change an entry | `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli worklog edit 2026-12-01 ABC-1001 --time "1h 30m"` (also `--start 10:30`, `--comment "Reviewed the fix and wrote the RCA."`, `--drop` to leave the entry out, or `--restore` alone to undo their drop and edits of it; a follow-up entry is named `ABC-1001#2`) |
 
 Put `--time` and `--comment` values in double quotes; leave out `$`, backticks and double-quote characters inside them.
 

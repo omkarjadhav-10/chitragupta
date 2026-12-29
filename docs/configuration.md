@@ -111,6 +111,8 @@ Your developer profile: who you are and which identities and scope are yours. Ev
 | `profile.focus` | string | `""` | Current projects or responsibilities (at most 400 characters), given to Claude as planning context. |
 | `profile.role` | string | `""` | Optional planning context. |
 | `profile.technologies` | list of strings | `[]` | Optional planning context: up to eight appear as *Prefers: …* in the profile line Claude sees at session start. |
+| `profile.working_style` | string | `""` | Optional guidance for Claude Code on planning, testing or reviewing changes. Up to 160 characters. Omitted from progress reports. |
+| `profile.session_context` | bool | `true` | Include the cached profile summary in new Claude Code sessions. Turning it off skips that summary immediately. Ticket recall and activity tracking are independent. |
 | `profile.timezone` | string | `""` | Empty: this machine's zone. Or a UTC offset such as `+05:30`, or a zone name this machine has data for (Windows needs the `tzdata` package for names). Progress days and reminders follow it, with `day_starts_at`. |
 | `profile.tracking_start` | `YYYY-MM-DD` | `""` | History before this day isn't collected. Empty: the day Chitragupta first ran. |
 | `profile.backfill_days` | int | `90` | At most this many days of commits and PRs are imported (1 to 365). |
@@ -216,22 +218,22 @@ Files you produce (Write/Edit output, untracked repo files, published links, pla
 
 ## `jira_worklog`
 
-These settings control the 20:00 message: your day laid out as Jira worklog entries that add up to your target hours.
+The 20:00 message uses measured ticket time and manual entries. Your daily target stays separate.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `jira_worklog.enabled` | bool | `true` | Compose the evening worklog at all. |
 | `jira_worklog.send_at` | `"HH:MM"` | `"20:00"` | First tick at or after this time composes (and, with Slack, sends) the day. |
-| `jira_worklog.day_start` | `"HH:MM"` | `"10:30"` | Time of the first entry. |
-| `jira_worklog.hours_per_day` | number | `8` | Target hours for a full day (half days are half this). A fraction counts exactly: `7.5` is 7h 30m in the message, 3h 45m on a half day, the leave entry and the dashboard's day targets. |
-| `jira_worklog.lunch.minutes` | int | `60` | Length of the lunch gap. |
-| `jira_worklog.lunch.preferred` | `"HH:MM"` | `"14:00"` | Preferred lunch start. |
-| `jira_worklog.lunch.window` | `["HH:MM","HH:MM"]` | `["12:30","15:00"]` | Lunch must start inside this window. |
-| `jira_worklog.step_minutes` | int | `30` | Entries are rounded to this unit. The largest entry evens the day out to the target, never below one unit. |
-| `jira_worklog.max_entries` | int | `6` | Small entries are merged until no more than this many remain. |
-| `jira_worklog.stretch_note_below_minutes` | int | `360` | Below this much real tracked time, the message adds a note that the entries were stretched to the target. |
+| `jira_worklog.day_start` | `"HH:MM"` | `"10:30"` | Fallback display time for an entry without a known start. |
+| `jira_worklog.hours_per_day` | number | `8` | Full-day target and configured leave duration. A setting of `7.5` gives a 7h 30m target or 3h 45m on a half day. It never changes measured ticket durations. |
+| `jira_worklog.lunch.minutes` | int | `60` | Lunch gap for legacy estimates. Measured entries keep their starts. |
+| `jira_worklog.lunch.preferred` | `"HH:MM"` | `"14:00"` | Preferred lunch start for legacy estimates. |
+| `jira_worklog.lunch.window` | `["HH:MM","HH:MM"]` | `["12:30","15:00"]` | Allowed lunch starts for legacy estimates. |
+| `jira_worklog.step_minutes` | int | `30` | Legacy estimate rounding. Worklog drafts keep whole minutes per ticket. |
+| `jira_worklog.max_entries` | int | `6` | Legacy estimate limit. Worklog drafts keep each ticket separate. |
+| `jira_worklog.stretch_note_below_minutes` | int | `360` | Legacy estimate setting. The evening worklog no longer stretches entries to a target. |
 | `jira_worklog.workdays` | list | `["Mon","Tue","Wed","Thu","Fri"]` | Normal working days. |
-| `jira_worklog.unassigned_time` | string | `"distribute"` | Time with no ticket: `"distribute"` spreads it across the day's tickets; a ticket key such as `"ABC-1000"` books it there. |
+| `jira_worklog.unassigned_time` | string | `"distribute"` | Legacy estimate setting. With any value, unassigned activity stays in the [Worklog inbox](worklog-planning.md#unassigned-work) until attributed. |
 | `jira_worklog.leave_ticket` | string or null | `null` | On a leave day, book the full day here (`null` means nothing is sent for leave). |
 | `jira_worklog.turn_tail_minutes` | int | `5` | Time counted after the last event of a turn (reading the answer, thinking). A turn runs from your prompt to the last event before your next prompt in that session. |
 | `jira_worklog.idle_minutes` | int | `15` | A gap longer than this inside a turn is idle and not counted. When unset, `block_gap_minutes` is used if you set it. |
@@ -240,7 +242,7 @@ These settings control the 20:00 message: your day laid out as Jira worklog entr
 | `jira_worklog.late_days` | int | `3` | Unsent days up to this many days back are still sent late, with an age header. Only these days (and today) take a `resend:`, and only their changes send a "Corrected update". |
 | `jira_worklog.correction_debounce_minutes` | int | `15` | Wait this long after a change to an already-sent day before sending one "Corrected update". |
 | `jira_worklog.example_ticket` | string | `"ABC-1234"` | Ticket key in the "nothing tracked today" nudge. A value you set is a placeholder: it never gets time (see `placeholder_tickets`). |
-| `jira_worklog.attribution.enabled` | bool | `true` | [Jira-aware attribution](worklog-planning.md#jira-aware-attribution): decide which ticket's worklog gets each measured minute from your assigned tickets' status and your authored PRs. With the Jira MCP on, the Jira entries carry measured time only (`hours_per_day`, `step_minutes`, `max_entries`, `unassigned_time` and the stretch note no longer shape them). Until a Jira account is confirmed in your profile (or while no development status is configured) it is *blocked*: every measured minute stays pending with that reason and nothing is drafted, never the earlier per-turn estimate. `false` (or the Jira MCP off) keeps the earlier behaviour, and the `/cg:worklog` draft then says its entries are estimates. |
+| `jira_worklog.attribution.enabled` | bool | `true` | [Jira-aware attribution](worklog-planning.md#jira-aware-attribution) uses ticket status, ownership and PRs to allocate measured minutes. With Jira enabled and prerequisites missing, time stays pending. With this switch or Jira off, the observed ticket is an estimate. Durations always come from recorded activity and manual entries. |
 | `jira_worklog.attribution.dev_statuses` | list | `["In Development"]` | Your team's In Development status names or ids (case-insensitive names; never a status category). |
 | `jira_worklog.attribution.completed_statuses` | list | `["Development Completed"]` | Your team's Development Completed status names or ids. Time on these needs your own PR for the ticket opened that day. |
 | `jira_worklog.attribution.pr_policy` | `"authored_same_workday"` \| `"completed_only"` | written by setup | Which automatic Jira time needs your own PR for that ticket, opened the same work day. `authored_same_workday` (strict): time In Development and Development Completed. `completed_only`: only Development Completed. Setup writes the strict value into a new profile; an existing profile gets `completed_only` once, from a backed-up upgrade step, and keeps it until you change it with `setup pr-policy <value>` or on the settings page. Before that step a missing value reads as `completed_only`. Any other value, or a value removed after it, blocks automatic time and says so. A change asks for a new review of open drafts; posted entries stay. See [The pull request rule](worklog-planning.md#the-pull-request-rule). |
@@ -251,7 +253,7 @@ These settings control the 20:00 message: your day laid out as Jira worklog entr
 
 ### The message and its preview
 
-One builder makes the 20:00 message: blocks of activity (plus your Jira comments of the day), the allocation to your target, time already logged in Jira subtracted, condensed descriptions, the closing note, the delivery check and, for a changed day, the "Corrected update" header. The sender and every preview (`/cg:today`, `agent worklog-show`) call it, so a preview made from the same inputs is the message, character for character.
+One builder makes the 20:00 message: blocks of activity (plus your Jira comments of the day), recorded time per ticket, time already logged on that ticket subtracted, condensed descriptions, the closing note, the delivery check and, for a changed day, the "Corrected update" header. The sender and every preview (`/cg:today`, `agent worklog-show`) call it, so a preview made from the same inputs is the message, character for character.
 
 - **How time is counted.** The day's ticket minutes, the hub timeline and the evening worklog use one model: each turn counts from your prompt to its last event plus `turn_tail_minutes`, split at gaps over `idle_minutes`; session start and end are not activity. Turns from all sessions are combined, so time counts once: when sessions on different tickets overlap, those minutes are split evenly between them. Commits, Bruno runs and your Jira comments add the `point_minutes` before them (overlap counted once). Bruno file change times count only for today.
 - **Jira data.** At 20:00 the sender reads Jira once (one read-only job). If the Jira server is still connecting (`pending`) when that job starts, the message is sent without the Jira data. The facts alone are then read again on later ticks that evening: up to three attempts in all, at least 10 minutes apart. A hard failure, such as signed out, an error or no budget left, is not retried. When the Slack send fails, the next tries (up to 4 attempts, `why: retry` in the day's history) reuse that Jira data if it was fetched within the last 30 minutes, instead of reading Jira again. A preview uses the latest copy of that data (`data\jira\_evening\<day>.json`) and says "Jira data as of HH:MM". It never calls Jira by itself; *Refresh from Jira* (`agent worklog-show --jira`) runs the one read job within `mcp.daily_call_budget`, keeping the 20:00 calls in reserve.

@@ -33,7 +33,9 @@ investigation yields nothing (no title, count or snippet) on the very next searc
 - **Ranking:** SQLite FTS5 with BM25, a match in the title counting ten times one in the body; ties go to the newest. A query that is exactly a ticket key puts that ticket first. Without FTS5 in your Python's SQLite (or with `CHITRAGUPTA_SEARCH_ENGINE=scan`) a plain scan scores the same way (title hits ×10 plus body hits); tests check both give the same top result.
 - **Filters:** type (one or more), ticket (also catalog entries that list it), repo, and a date range (inclusive; results without a date drop out when you give one).
 - **Personal scope:** a result tied only to tickets outside your personal scope never comes back ([progress.md](progress.md#the-personal-projection)). A catalog entry several tickets share (a table, an API) stays findable through any of them that is in scope, and is labelled with that ticket. Applied at query time, so a profile change needs no rebuild.
-- **Results:** grouped by type in the order above, at most 8 per type; each with a snippet around the first match, its ticket, repo and date, the dashboard link and the file to read.
+- Each **page** includes up to `limit` matches across all types (maximum 200). The best hit of each type comes first, then the remaining hits in rank order. Results appear grouped by type with snippets, links and paths. A single type can fill the page.
+- The dashboard starts with eight matches. **Show more** requests up to twelve more at a time. Quick find accepts only the latest ticket and worklog searches, even if you type the same query again.
+- To continue `/api/search?q=order&limit=8&offset=0`, keep the same query and filters and use `next_offset` as the next zero-based `offset`. Stop when `has_more` is false. The response includes the complete visible `total` and per-type counts in `facets`. With `facets=1` the counts include other types even when filtering by type. Access and scope checks run before counting or paging.
 
 `/cg:search` (in Claude Code) or the engine directly:
 
@@ -42,11 +44,11 @@ py -3 <plugin>/hooks/run.py cli search order total --type finding,query --ticket
 py -3 <plugin>/hooks/run.py cli search --rebuild
 ```
 
-`--json` prints the same result as `/api/search`; `--limit N` (default 20) caps the results.
+`--json` prints the same response as `/api/search`. Use `--limit N` (default 20) and `--offset N` (default 0) to select a page. The MCP search tool also accepts `offset`. Its `page` option continues a long text response within the same set of matches.
 
 ## Keeping it current
 
-- **After every render** (the background tick, `/cg:check`, backfills) the index is updated: sources whose size or modification time changed are re-read, and only those whose content hash changed are re-indexed; removed ones are dropped. A source is a ticket's JSON with its `requests.md`, the catalog with the QA schema cards and link map, or one daily file. A failed update is logged to `.worklog\logs\search.log` and never stops the tick.
+- **After every render** (the background tick, `/cg:check`, backfills) the index is updated: sources whose size or modification time changed are re-read, and only those whose content hash changed are re-indexed; removed ones are dropped. A source is a ticket's JSON with its `requests.md`, the catalog with the QA schema cards and link map, or one daily file. A record that can't be read into entries is left out and tried again at the next update; every other record is indexed. A failed update, or a record left out, is logged to `.worklog\logs\search.log`, never stops the tick, and shows as the *search index* step on the Health page, in `/cg:doctor` and in `get_alerts` until an update works without it.
 - **Readers never write.** The dashboard, `/cg:search` and the MCP server read the file directly while it matches the data home. When it is missing or a tick hasn't caught up, they copy it into memory and apply the same update there.
 - **Rebuild:** `/cg:search --rebuild` starts over. A new version that changes the index's layout rebuilds it on the next update, and so does a damaged file.
 

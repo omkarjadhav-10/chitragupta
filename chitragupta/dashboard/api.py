@@ -18,6 +18,7 @@ from .. import common
 from .. import configstore
 from .. import store
 from .. import supersede
+from .. import debugging, workinbox
 
 TICKET_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d{1,6}$")
 FINDING_KINDS = ["root_cause", "finding", "how_it_works", "fix", "decision", "risk", "config", "repro_test", "reference",
@@ -119,15 +120,29 @@ def ticket_paths(key):
 
 
 def _ticket_minutes(tk):
-    return int(sum(int((v or {}).get("minutes") or 0) for v in (tk.get("timeline") or {}).values()))
+    """Sum tracked sessions once, even when Jira also has worklogs for those days."""
+    total = 0
+    for row in (tk.get("timeline") or {}).values():
+        if isinstance(row, dict):
+            try:
+                total += max(0, int(row.get("minutes") or 0))
+            except (ValueError, TypeError, OverflowError):
+                continue
+    return total
 
 
-def _counts(tk):
+def list_counts(tk):
     items = (tk.get("items") or {}).values()
     return {
         "findings": sum(1 for i in items if i.get("kind") not in ("todo", "question") and supersede.is_current(i)),
-        "queries": sum(1 for q in (tk.get("queries") or {}).values() if isinstance(q, dict) and q.get("sent") is not False),
         "requests": len(((tk.get("replay") or {}).get("final")) or []),
+    }
+
+
+def _counts(tk):
+    return {
+        **list_counts(tk),
+        "queries": sum(1 for q in (tk.get("queries") or {}).values() if isinstance(q, dict) and q.get("sent") is not False),
         "artifacts": len(tk.get("artifacts") or {}),
         "dbflow": len(tk.get("data_flow") or {}),
         "traces": _trace_count(tk),  # source-cited endpoint → handler → table bindings (also part of the DB flow)
@@ -144,13 +159,19 @@ def _trace_count(tk):
         return 0
 
 
-def ticket_summary(key, tk):
+def ticket_fields(key, tk):
     return {
         "key": key, "title": store.display_title(tk), "title_hint": tk.get("title_hint") or "",
         "status": store.status_of(tk) or tk.get("status") or "", "jira_status": store.jira_status(tk),
         "status_inferred": tk.get("status_inferred") or "",
         "first": tk.get("first") or "", "last": tk.get("last") or "", "minutes": _ticket_minutes(tk),
         "tldr": tk.get("tldr") or "", "repos": [os.path.basename(str(r).rstrip("/\\")) for r in tk.get("repos") or []],
+    }
+
+
+def ticket_summary(key, tk):
+    return {
+        **ticket_fields(key, tk),
         "counts": _counts(tk), "branches": _linked_branches(tk)[:5], "alerts": _alerts(tk),
         "reminders": _reminders(tk), "release": _release_line(tk),
     }
@@ -270,27 +291,34 @@ def tickets(q=None, cfg=None):
     parents kept as context; a record of somebody else's work never is, whatever the caller asks. Each carries
     `ownership` (assigned / included / reassigned / other / unassigned / outside / unknown) and `scope`."""
     from .. import profile
+    from .ticketmap import stage_of
     cfg = cfg if cfg is not None else common.load_config()
+    done = set(profile.progress_settings(cfg)["done_statuses"])
     pol = profile.Policy(cfg)
-    idx = scope_index(cfg)
+    records = _ticket_records()
+    idx = scope_index(cfg, records)
     out, hidden = [], 0
-    for key, tk in _ticket_records().items():
+    for key, tk in records.items():
         s = idx.get(key) or {}
         if not s.get("visible"):
             hidden += 1
             continue
-        out.append(dict(ticket_summary(key, tk), ownership=pol.ticket_ownership(key, tk),
+        summary = ticket_summary(key, tk)
+        out.append(dict(summary, status_stage=stage_of(summary["status"], done), ownership=pol.ticket_ownership(key, tk),
                         scope={k: s.get(k) for k in ("basis", "reason", "current")}))
     if q:
         ql = q.strip().lower()
         out = [t for t in out if ql in ("%s %s %s %s" % (t["key"], t["title"], t["title_hint"], t["tldr"])).lower()]
     out.sort(key=lambda t: (t["last"], t["key"]), reverse=True)
-    try:  # the Tickets page offers the monthly release overview only while release tracking is on
+    return {"tickets": out, "count": len(out), "q": q or "", "outside": hidden, "releases": releases_enabled(cfg)}
+
+
+def releases_enabled(cfg):
+    try:
         from .. import release
-        releases = bool(release.enabled(cfg))
+        return bool(release.enabled(cfg))
     except Exception:  # noqa: BLE001 - a broken release setting never blanks the ticket list
-        releases = False
-    return {"tickets": out, "count": len(out), "q": q or "", "outside": hidden, "releases": releases}
+        return False
 
 
 def _items(tk):
@@ -443,9 +471,9 @@ def _git(tk):
     g = tk.get("git")
     if not isinstance(g, dict) or not g:
         return {}
-    from .. import gitview
+    from .. import delivery, gitview
     repos = {}
-    for name, e in sorted((g.get("repos") or {}).items()):
+    for name, e in sorted(delivery.tracked(g).items()):
         if not isinstance(e, dict):
             continue
         x = dict(e)
@@ -465,8 +493,8 @@ def _git(tk):
 
 def _linked_branches(tk):
     """The branches branch tracking linked to the ticket; before it has run, the names seen in sessions."""
-    repos = ((tk.get("git") or {}).get("repos")) or {}
-    names = [b["branch"] for x in repos.values() for b in x.get("branches") or [] if b.get("branch")]
+    from .. import delivery
+    names = [b["branch"] for x in delivery.tracked(tk.get("git")).values() for b in x.get("branches") or [] if b.get("branch")]
     return names or [b for b in tk.get("branches") or [] if b and not b.startswith("refs/")]
 
 
@@ -487,6 +515,9 @@ def ticket(key, *, include_sections=()):
             return outside_view(key, s)
     tk = tk or {}
     out = ticket_summary(key, tk)
+    from .. import profile
+    from .ticketmap import stage_of
+    out["status_stage"] = stage_of(out["status"], set(profile.progress_settings(common.load_config())["done_statuses"]))
     if tk:
         out["scope"] = {k: scope_of(key).get(k) for k in ("basis", "reason", "current")}
     from .. import relevance
@@ -525,7 +556,7 @@ def ticket(key, *, include_sections=()):
         out["queries"] = [queries[q["id"]] for q in relevance.listed_queries(tk)]
     out["core_ranked"] = {kind: relevance.ranked(tk, kind) for kind in ("queries", "tables", "apis")}
     out["record_counts"] = {kind: len(tk.get(kind) or {}) for kind in ("items", "queries", "tables", "apis", "files")}
-    out["record_counts"]["branches"] = sum(len(x.get("branches") or []) for x in ((tk.get("git") or {}).get("repos") or {}).values())
+    out["record_counts"]["branches"] = sum(len(x.get("branches") or []) for x in delivery.tracked(tk.get("git")).values())
     if out["brief"].get("epic"):  # an Epic's knowledge is its children's: the tabs say so instead of showing it
         from ..render import EPIC_NOTE
         out.update(epic=True, epic_note=EPIC_NOTE, tldr="", problem="", queries=[], files=[], core={"tables": [], "apis": []},
@@ -615,6 +646,7 @@ def saved_worklog(day):
     from .. import jiraworklog
     first, today = jiraworklog.late_window()
     return {"status": sh.get("status"), "sent_at": sh.get("sent_at"), "attempts": sh.get("attempts"),
+            "estimated": jiraworklog.padded_sheet(sh),
             "resend_ok": first <= day <= today, "resend_from": first,
             "last_error": sh.get("last_error"), "version": v.get("v"), "text": v.get("text") or "",
             "target": sh.get("target"), "entries": [_entry(e) for e in sh.get("entries") or []],
@@ -698,7 +730,7 @@ def today(cfg=None, now=None, preview=True):
 
 # Today's first screen needs the tracked total and the worklog's state, never the day's activity: the summary keeps
 # the same numbers (same builder, same scope) and leaves out the lanes, commits, branch events, alerts and ticket rows.
-SUMMARY_KEYS = ("day", "updated_at", "closed", "total_minutes", "worklog_saved", "worklog_preview", "target_minutes",
+SUMMARY_KEYS = ("day", "updated_at", "closed", "total_minutes", "unassigned_minutes", "worklog_saved", "worklog_preview", "target_minutes",
                 "day_kind", "jira_on", "sessions", "commits")
 
 
@@ -741,8 +773,24 @@ def _day_view(day, cfg, preview=True):
         out["worklog_preview"] = pv
     out["lanes"] = _lanes(blocks)
     out["last_activity"] = _last_activity(blocks)
-    target = (saved or {}).get("target")
-    out["target_minutes"] = target if target is not None else pv.get("target")
+    # The inbox is a subset of captured activity, never another item to add to the total.
+    # An allocated interval may have had no observed ticket. The resolver already accounted for it.
+    inbox = [r for r in other if r["minutes"] > 0]
+    raw = sum(r["minutes"] for r in inbox)
+    att = pv.get("attribution") or {}
+    if att.get("on") and att.get("intervals"):
+        inbox = [{"group": h["reason"], "minutes": h["minutes"], "hint": h.get("hint")}
+                 for h in att.get("held") or [] if not h.get("ticket") and h.get("minutes")]
+    elif "unassigned" in pv and pv["unassigned"] != raw:
+        # Manual windows can cover part of a group. Never guess which group owns the remainder.
+        minutes = pv["unassigned"]
+        inbox = [{"group": "Activity without a ticket", "minutes": minutes}] if minutes else []
+    out["unassigned"] = inbox
+    out["unassigned_minutes"] = sum(r["minutes"] for r in inbox)
+    if not out["total_minutes"] and not rows and not raw:
+        # Raw events can arrive before the first day rollup. Do not double count when it arrives.
+        out["total_minutes"] = sum(l["minutes"] for l in out["lanes"]) + sum(
+            h.get("minutes", 0) for h in att.get("held") or [])
     kind = pv.get("day_kind")
     if not kind:
         try:
@@ -750,6 +798,7 @@ def _day_view(day, cfg, preview=True):
         except (TypeError, ValueError, AttributeError):
             kind = None
     out["day_kind"] = kind
+    out["target_minutes"] = T.daily_target(kind, T.settings(cfg))
     out["branch_events"], out["alerts"] = _day_git(day, dd, [r["key"] for r in rows])
     return out
 
@@ -762,11 +811,12 @@ def _day_git(day, dd, keys):
         if isinstance(a, dict):
             events.append({"time": str(a.get("ts") or "")[11:16], "repo": a.get("repo_name") or "", "kind": "branch",
                            "ticket": a.get("ticket") or "", "text": a.get("text") or ""})
+    from .. import delivery
     alerts = []
     for k in keys:
         tk = read_json_cached(common.hp("data", "tickets", k + ".json")) or {}
         g = tk.get("git") if isinstance(tk.get("git"), dict) else {}
-        for name, e in (g.get("repos") or {}).items():
+        for name, e in delivery.tracked(g).items():
             for p in (e or {}).get("prs") or []:
                 for field, verb in (("created_at", "opened"), ("merged_at", "merged")):
                     ts = str(p.get(field) or "")
@@ -916,8 +966,7 @@ def calendar(frm=None, to=None, cfg=None):
         raise ValueError("from is after to")
     start = max(start, end - _dt.timedelta(days=CALENDAR_MAX_DAYS - 1))
     ts = T.settings(cfg)
-    full = T.day_minutes(ts)  # the same target as the evening message (7.5 hours -> 450 minutes)
-    hours = full / 60.0
+    hours = T.day_minutes(ts) / 60.0
     cal = read_json_cached(common.hp("data", "calendar.json")) or {}
     days = []
     d = start
@@ -940,7 +989,7 @@ def calendar(frm=None, to=None, cfg=None):
                 break
         if kind == "workday" and iso in (cal.get("workday") or {}) and T.WEEKDAYS[d.weekday()] not in ts["workdays"]:
             kind = "extra_workday"
-        target = {"workday": full, "extra_workday": full, "half_day": full // 2}.get(kind, 0)
+        target = T.daily_target(kind, ts)
         days.append({"date": iso, "minutes": sum(per.values()) + other, "tickets": {k: v for k, v in per.items() if v},
                      "kind": kind, "note": note, "target": target})
         d += _dt.timedelta(days=1)
@@ -966,88 +1015,51 @@ def _strs(xs, n=FIELDS_MAX):
     return [_cut(x, 120) for x in (xs if isinstance(xs, list) else [])[:n] if x not in (None, "")]
 
 
-def _schema_columns():
-    """{lowercase "schema.table" and bare "table": [column names]} from data/db-schema/<connection>/*.json."""
-    root = common.hp("data", "db-schema")
-    full, bare = {}, {}
-    for conn in _listdir(root):
-        cdir = os.path.join(root, conn)
-        if conn.startswith("_") or not os.path.isdir(cdir):
+def _sampled_links(res, lm, names):
+    """Only one unambiguous sample of the same column pair can back a catalog relation."""
+    from .. import dbmodel, dbrefs
+    out = {}
+    count = 0
+    for ln in res.get("links") or []:
+        pair = names.pair(ln)
+        if not pair:
             continue
-        for fn in _listdir(cdir):
-            if not fn.endswith(".json") or fn.startswith("_"):
-                continue
-            rec = read_json_cached(os.path.join(cdir, fn))
-            if not isinstance(rec, dict):
-                continue
-            name = str(rec.get("table") or fn[:-5]).lower()
-            cols = [c.get("name") for c in rec.get("describe") or [] if isinstance(c, dict) and c.get("name")]
-            if not cols:
-                continue
-            full.setdefault(name, cols)
-            bare.setdefault(name.rsplit(".", 1)[-1], []).append(cols)
-    return full, {k: v[0] for k, v in bare.items() if len(v) == 1}  # a bare name only when it is unambiguous
-
-
-def _sampled_links(lm):
-    """Link-map links whose QA sample matched (>= 80 % of sampled values found), as (from parts, to parts, sample).
-    A sample supports only the sampled relationship: observed, never verified."""
-    from .. import dbmodel
-    out = []
-    for ln in ((lm or {}).get("result") or {}).get("links") or []:
-        try:
-            s, m = int(ln.get("sampled") or 0), int(ln.get("matched") or 0)
-        except (TypeError, ValueError, AttributeError):
-            continue
-        if ln.get("checked", True) and s and m / s >= dbmodel.SAMPLE_STRONG:
+        s, m = dbrefs.sample_counts(ln)
+        sample = None
+        if s and m / s >= dbmodel.SAMPLE_STRONG:
+            count += 1
             sample = {"sampled": s, "matched": m, "ratio": round(m / s, 2), "basis": "observed_sample",
                       "basis_label": dbmodel.BASIS_LABEL["observed_sample"],
-                      "label": dbmodel.sample_label(s, m, (lm or {}).get("env") or "qa", (lm or {}).get("fetched_at"))}
-            out.append((str(ln.get("from") or "").lower().split("."), str(ln.get("to") or "").lower().split("."), sample))
-    return out
+                      "label": dbmodel.sample_label(s, m, lm.get("env") or "qa", lm.get("fetched_at"))}
+        out[pair] = None if pair in out else sample
+    return out, count
 
 
-def _ends_with(parts, ref):
-    return 0 < len(ref) <= len(parts) and parts[-len(ref):] == ref
-
-
-def _link_matches(a, b, links):
-    """The sample of the link a catalog relation a -> b ("table.column", "schema.table.column" or plain tables) names
-    when each side is a suffix of the link's side (with or without the column), in either direction; else None."""
-    a, b = a.lower().split("."), b.lower().split(".")
-    for lf, lt, sample in links:
-        for x, y in ((lf, lt), (lt, lf)):
-            if (_ends_with(x, a) or _ends_with(x[:-1], a)) and (_ends_with(y, b) or _ends_with(y[:-1], b)):
-                return sample
-    return None
-
-
-def knowledge():
+def knowledge(sources=None):
     """The knowledge base the tick builds from sessions: tables (with columns from the QA schema cards), relations
     (sample_matched: the QA link map's sample matched; observed in a sample, not a verified constraint), the code that
     writes each table, APIs and integrations."""
-    from .. import relevance
-    cat = relevance.catalog_view(read_json_cached(common.hp("data", "catalog.json")) or {},
-        lambda t: read_json_cached(common.hp("data", "tickets", t + ".json")))
-    lm = read_json_cached(common.hp("data", "db-schema", "_linkmap.json")) or {}
-    full, bare = _schema_columns()
+    from .. import dbrefs
+    from . import dbmap
+    cat, lm, res, cards, names = sources or dbmap.sources()
     tables = []
     for key, t in sorted((cat.get("tables") or {}).items()):
         if not isinstance(t, dict):
             continue
         name = t.get("name") or key
-        cols = full.get(name.lower()) or bare.get(name.lower().rsplit(".", 1)[-1]) or []
+        card = cards.get(names.table(name))
+        cols = [c.get("name") for c in card[1].get("describe") or [] if isinstance(c, dict)] if card else []
         tables.append({"name": name, "db": t.get("db") or "", "purpose": _cut(t.get("purpose")),
                        "key_columns": _strs(t.get("key_columns")), "columns": _strs(cols, 400),
                        "relations": _strs(t.get("relations"), 60), "tickets": _strs(t.get("tickets")),
                        "last_seen": t.get("last_seen") or ""})
-    links = _sampled_links(lm)
+    links, matched = _sampled_links(res, lm, names)
     relations = []
     for r in (cat.get("db_relations") or {}).values():
-        if not isinstance(r, dict):
+        if not dbrefs.eligible(r):
             continue
         a, b = str(r.get("from") or ""), str(r.get("to") or "")
-        sample = _link_matches(a, b, links) if a and b else None
+        sample = links.get(names.pair(r))
         relations.append({"from": a, "to": b, "kind": r.get("kind") or "", "evidence": _cut(r.get("evidence"), EVIDENCE_MAX),
                           "tickets": _strs(r.get("tickets")), "sample_matched": bool(sample), "sample": sample})
     relations.sort(key=lambda r: (r["from"], r["to"]))
@@ -1078,14 +1090,13 @@ def knowledge():
             integrations.append({"system": i.get("system") or k, "artifact": _cut(i.get("artifact"), 300),
                                  "notes": _cut(i.get("notes")), "tickets": _strs(i.get("tickets")),
                                  "last_seen": i.get("last_seen") or ""})
-    res = lm.get("result") if isinstance(lm, dict) else None
     linkmap = None
-    if isinstance(res, dict):
+    if isinstance(lm.get("result"), dict):
         hier = [h for h in res.get("hierarchy") or [] if isinstance(h, dict)]
         linkmap = {"env": lm.get("env") or "", "fetched_at": lm.get("fetched_at") or "",
                    "schemas": len({(h.get("database"), h.get("schema")) for h in hier}),
                    "tables": sum(len(h.get("tables") or []) for h in hier),
-                   "links": len(res.get("links") or []), "sample_matched": len(links)}
+                   "links": len(res.get("links") or []), "sample_matched": matched}
     result = {"tables": tables, "relations": relations, "writers": writers, "apis": apis, "integrations": integrations,
               "linkmap": linkmap}
     from .. import endpoint_traces
@@ -1464,6 +1475,10 @@ def _watch_paths(cfg):
     day = _today(cfg)
     yield common.wl("health.json")
     yield common.hp("data", "calendar.json")
+    yield workinbox.path()
+    yield debugging.latest_path()
+    from .. import contextbudget
+    yield contextbudget.path(day)
     yield common.hp("data", "catalog.json")
     yield common.hp("data", "db-schema", "_linkmap.json")
     yield common.hp("daily", day[:4], day[5:7], day + ".md")
@@ -1546,6 +1561,7 @@ def team_note(target, rel):
 # --------------------------------------------------------------------------- developer profile and progress
 
 PROFILE_VALUES = ("profile.display_name", "profile.focus", "profile.role", "profile.technologies", "profile.timezone",
+                  "profile.working_style", "profile.session_context", "progress.contribution_minutes",
                   "profile.tracking_start", "profile.backfill_days", "profile.include_tickets", "profile.bot_patterns",
                   "profile.celebrations", "profile.animations", "profile.reflection", "profile.repos",
                   "profile.jira_projects", "progress.exclude_globs", "progress.done_statuses", "jira_worklog.workdays")
@@ -1553,16 +1569,8 @@ PREVIEW_MAX = 8192
 
 
 def _ident_needles(cfg):
-    """Strings that identify you and never appear in a progress answer: confirmed emails, the primary email and long
-    account ids (short ids are left alone: "1001" also appears in ABC-1001)."""
     from .. import profile
-    p = profile.load(cfg)
-    out = set(p["aliases"]) | ({p["email"]} if p["email"] else set())
-    for a in p["accounts"] + ([p["jira"]] if p["jira"] else []):
-        for k in ("id", "node_id"):
-            if len(str(a.get(k) or "")) >= 8:
-                out.add(str(a[k]))
-    return sorted(out, key=len, reverse=True)
+    return profile.identity_strings(profile.load(cfg))
 
 
 def _scrub(obj, needles):
@@ -1583,8 +1591,10 @@ def _scrub(obj, needles):
 
 
 def _account_row(a, show):
+    login = a.get("login") or ""
     return {"provider": a.get("provider"), "instance": a.get("instance") or "", "id": show(a.get("id") or ""),
-            "login": a.get("login") or "", "source": a.get("source") or "", "confirmed_at": a.get("confirmed_at") or "",
+            "login": show(login) if "@" in login else login,
+            "source": a.get("source") or "", "confirmed_at": a.get("confirmed_at") or "",
             "legacy": bool(a.get("legacy"))}
 
 
@@ -1629,13 +1639,15 @@ def profile_view(reveal=False, cfg=None):
         last["prs"] = max(last["prs"], pr.get("fetched_at") or "")
     state = read_json_cached(common.wl("state.json"))
     rec = state.get("profile_reconciled") if isinstance(state.get("profile_reconciled"), dict) else None
-    accounts = [_account_row(a, show) for a in p["accounts"]]
+    # Masked and revealed rows must correspond even if the settings file was reordered between reads.
+    accounts = [_account_row(a, show) for a in sorted(p["accounts"], key=profile.account_key)]
     if p["jira"] and p["jira"].get("legacy"):
         accounts.append(_account_row(p["jira"], show))
     extra = {}
     if reveal:  # what the page edits from: the setting exactly as stored (an edit never drops a field it didn't show)
         extra["accounts_raw"] = [a for a in p["settings"]["accounts"] if isinstance(a, dict)]
     return dict(extra, revealed=bool(reveal), display_name=p["display_name"], email=show(p["email"]),
+                context=profile.context_text(cfg),
                 aliases=[show(e) for e in p["aliases"]], accounts=accounts, status=st, candidates=cands, values=values,
                 watched_repos=watched, ticket_prefixes=list(cfg.get("ticket_prefixes") or []), collected=collected,
                 last=dict(last, commit_scan=state.get("last_commit_scan") or "", candidates=cands.get("at") or ""),
@@ -1666,6 +1678,21 @@ def profile_preview(raw, cfg=None):
     new = json.loads(json.dumps(cfg))
     for k, v in clean.items():
         configstore.set_key(new, k, v)
+    # Personal details don't change ownership. Reviewing them shouldn't scan every ledger and ticket.
+    context = _scrub(profile.context_text(new), _ident_needles(cfg))
+    enabled = profile.settings(new)["session_context"]
+    if clean.keys() <= {"profile.display_name", "profile.role", "profile.focus", "profile.technologies",
+                       "profile.working_style", "profile.session_context", "profile.email"}:
+        notes = []
+        if "profile.email" in clean:
+            address = profile.mask(profile.norm_email(clean["profile.email"]))
+            notes.append(("Jira account lookups will use %s." % address if address else
+                          "The primary email for Jira account lookups will be cleared.") +
+                         " Your confirmed commit emails stay the same.")
+        return {"ok": True, "keys": sorted(clean), "signature_changes": False,
+                "context": context, "session_context": enabled,
+                **{k: {"added": [], "removed": []} for k in ("aliases", "accounts", "repos")},
+                "tickets": {"entering": [], "leaving": []}, "leaving": {"commits": 0, "prs": 0}, "notes": notes}, 200
     old_p, new_p = profile.load(cfg), profile.load(new)
     old_pol, new_pol = profile.Policy(cfg, old_p), profile.Policy(new, new_p)
     m = profile.mask
@@ -1742,6 +1769,7 @@ def profile_preview(raw, cfg=None):
         notes.append("Your progress numbers are rebuilt from the evidence for the new profile; until then they show as "
                      "updating, never as the old numbers.")
     return {"ok": True, "keys": sorted(clean), "signature_changes": sig_change,
+            "context": context, "session_context": enabled,
             "aliases": {"added": [m(e) for e in a_add], "removed": [m(e) for e in a_del]},
             "accounts": {"added": acc_add, "removed": acc_del},
             "repos": {"added": repos_in, "removed": repos_out},
@@ -1796,6 +1824,17 @@ def home(view="", cfg=None, now=None):
     title = next((t["title"] for t in ctx.tickets() if t["key"] == key), "") if key else ""
     out = {"day": _today(cfg, now), "status": status, "title": title,
            "next_actions": {**na, "actions": actions}, "tickets": alerts, "away": away}
+    if not view:
+        try:
+            hint = debugging.latest(cfg, now)
+            if hint:
+                out["debugging"] = hint
+        except (OSError, TypeError, ValueError, AttributeError, KeyError, RecursionError):
+            pass  # optional derived data must never prevent Today from opening
+        # Only a count on first paint. The panel reads task text on demand.
+        inbox = read_json_cached(workinbox.path())
+        if isinstance(inbox, dict) and isinstance(inbox.get("items"), list):
+            out["inbox_open"] = sum(isinstance(t, dict) and not t.get("done_at") for t in inbox["items"])
     expiries = [a["expires_in"] for t in ctx.tickets() for a in t["alerts"] if "expires_in" in a]
     if expiries:
         out["delivery_expires_in"] = min(expiries)

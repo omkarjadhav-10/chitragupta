@@ -70,6 +70,8 @@ The tests are standard-library `unittest`. Each test runs in its own temp `CHITR
 
 CI (`.github/workflows/test.yml`) runs on Windows and Ubuntu with Python 3.10, 3.11 and 3.12. It runs the version check, the secret scan (`--secrets-only`, since the deny-list is local) and the unit suite.
 
+The dashboard job installs the locked Playwright client and matching Chromium Headless Shell on Ubuntu. It runs `scripts/ui/run.py` and `scripts/ui/companion.py` against isolated fixtures. A macOS job checks the launcher and the command skills with Python 3.12. The Windows and Ubuntu unit suites include the same launcher tests.
+
 ### UI checks
 
 Browser checks for the dashboard, on the same synthetic home the unit tests use (never a real one):
@@ -102,6 +104,37 @@ iterating, `CG_UI_DB_QUICK=light:1440` runs one theme and width, `CG_UI_DB_WALKS
 `CG_UI_DB_VERBOSE=1` adds page text to failures.
 
 The page is plain ES modules with no build step: `chitragupta/dashboard/app/` (`main.js`, `lib/`, `pages/`, `app.css`) and the vendored Preact in `third_party/preact/`. Components use a small tagged-template helper (`lib/html.js`) instead of JSX.
+
+Set `CG_UI_FOCUS=profile` for the profile walkthrough. It checks masking, tag editing, working preferences,
+review and copy, a settings save and undo, drafts, repository filtering and all four profile sections on
+320–1440 px screens. Use `--shots notes/local-tests/profile-ui` for the synthetic profile screenshots.
+
+### Debugging lookup benchmark
+
+Run `python scripts/benchmark_debugging.py` for 1,000 and 10,000 synthetic tickets. It reports the initial search index build time separately, then times diagnostic parsing, a fresh read-only SQLite connection, candidate selection, personal scope checks, ranking and redaction. Each case checks the answer and reports the first lookup, median and p95 over 100 subsequent runs. Process startup, hook capture and browser rendering are outside the measurement.
+
+The hook probes up to 15 terms with 48 indexed entries per term and reads at most 12 ticket records, 2 MiB per record and 4 MiB total. It returns up to three matches. `tests.test_debugging` checks the query plan and forbids full ticket or scope scans on this path. Ordinary search keeps its own result counts and pagination. Only changed ticket sources refresh their debugging terms.
+
+### Ticket response benchmark
+
+Run `python scripts/benchmark_dashboard.py` from the repository root. It creates disposable homes with 1,000 and 10,000 synthetic tickets and a confirmed profile. It measures requests over loopback through receipt of the complete uncompressed JSON body. Each request is checked for HTTP 200 and the expected ticket count outside the timed interval. The full list is the unpaged endpoint in the same build.
+
+The first sample for each request includes opening a connection. Requests run in the order below on one server per data size, so later requests can reuse earlier reads. The median and 95th percentile use 20 more requests on that connection. Adjust with `--runs N`. These timings exclude rendering and vary with filesystem and CPU load.
+
+| Tickets | Request | First (ms) | Median (ms) | p95 (ms) | Bytes |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1,000 | Quick find | 35.49 | 3.61 | 4.79 | 228 |
+| 1,000 | Key search | 5.20 | 4.07 | 4.60 | 56 |
+| 1,000 | First page | 62.03 | 13.29 | 16.39 | 59,144 |
+| 1,000 | Filtered | 12.49 | 12.47 | 14.65 | 58,685 |
+| 1,000 | Full list | 58.65 | 25.38 | 40.00 | 935,871 |
+| 10,000 | Quick find | 249.29 | 37.15 | 42.14 | 233 |
+| 10,000 | Key search | 50.70 | 44.62 | 64.08 | 56 |
+| 10,000 | First page | 500.63 | 113.59 | 235.66 | 59,271 |
+| 10,000 | Filtered | 218.58 | 105.04 | 189.71 | 58,799 |
+| 10,000 | Full list | 1444.54 | 1100.56 | 1355.45 | 9,370,274 |
+
+Example run on Linux with Python 3.12.16. Quick find returns five recent keys and titles. Key search looks up `ABC-1999`. The first page contains 50 rows. The filtered request selects page two for completed tickets in `shop-api`, sorted by time. Page sizes bound response bodies, but each request still checks file metadata across the home and a table request filters and sorts in memory.
 
 ### End-to-end (opt-in, real model calls)
 
@@ -141,7 +174,7 @@ coordinator directly with a stand-in host for focus moves and late replies. `tes
 covers the selection-scoped next action, the suggestion, the paged `attention` read, the browser guard
 (`safety/browser.py`) and `companion_open_workspace` with the dashboard lifecycle and the launcher stubbed. The
 browser check (`python scripts/ui/companion.py notes/local-tests/companion-redesign`) also lands every `view` and
-`section` deep link and pages a 50-alert Updates fixture. The ticket's embedded Plan & verify tab, the three ticket tabs, the earlier `?tab=` addresses, the Actions menu, the list's Back behaviour and Today's task rows are walked by the `workspace` and `todayTask` cases of `scripts/ui/regressions.js` (`CG_UI_FOCUS=workspace python scripts/ui/run.py --no-db` runs one case alone). Search's browse links and Back, Ctrl+K and Cmd+K, the Settings sections and the repairs beside failing connections, bookmarks and every <kbd>g</kbd> shortcut, cold first-view request counts, 320 / 390 / 768 / 1440 px and 200% zoom, and reduced motion are walked by the `discovery` case. The Worklog's Day, Week and Month views are walked by the `worklogViews` case: the entry columns, copies that match the selected date (button, <kbd>c</kbd> and the palette), tracked time against the draft and *Compare activity and entries*, stale Jira, a failed send, a missing timeline, a day with zero entries, the switcher's position, the week's and month's own CSV, the review marks, History's links, the lazy per-ticket fold and 320 / 390 / 768 / 1440 px widths.
+`section` deep link and pages a 50-alert Updates fixture. The ticket's embedded Plan & verify tab, the three ticket tabs, the earlier `?tab=` addresses, the Actions menu, the list's Back behaviour and Today's task rows are walked by the `workspace` and `todayTask` cases of `scripts/ui/regressions.js` (`CG_UI_FOCUS=workspace python scripts/ui/run.py --no-db` runs one case alone). Search's browse links and Back, Ctrl+K and Cmd+K, the Settings sections and the repairs beside failing connections, bookmarks and every <kbd>g</kbd> shortcut, cold first-view request counts, 320 / 390 / 768 / 1440 px and 200% zoom, and reduced motion are walked by the `discovery` case. The `quickFind` case delivers the ticket lookups by hand: a late answer for the empty box, Enter before the answer, and typing on after it. The Worklog's Day, Week and Month views are walked by the `worklogViews` case: the entry columns, copies that match the selected date (button, <kbd>c</kbd> and the palette), tracked time against the draft and *Compare activity and entries*, stale Jira, a failed send, a missing timeline, a day with zero entries, the switcher's position, the week's and month's own CSV, the review marks, History's links, the lazy per-ticket fold and 320 / 390 / 768 / 1440 px widths.
 
 ### Evidence Graph
 
@@ -153,6 +186,17 @@ the guards; set `CG_SCALE_REPORT=1` to print the timings, peak memory and file s
 [evidence-graph.md](evidence-graph.md#performance-measured). It takes a few minutes. `python scripts/ui/run.py`
 builds the graph of the synthetic tickets (`scripts/ui/graphhome.py`) and walks the `#/graph` page with the other
 browser checks.
+
+Set `CG_UI_FOCUS=graphReview` for recent-ticket search, focus return, a synthetic two-repository trace,
+ledger links and a failing mapped check at 320–1440 px in both themes. Pass `--shots notes/local-tests/graph-review`
+to capture desktop and phone examples. The separate `graphVisibility` case covers selection, the long ticket
+picker and Knowledge connections. The [implementation plan](evidence-graph-plan.md) describes each phase.
+
+Use `CG_UI_FOCUS=graphPhases` for search, deep links, diagrams, review, impact and revocation.
+Run `python scripts/ui/graph_flow.py` separately for a built two-repository graph and a single confirmed
+Companion mapping in an isolated temporary home. Set `CG_GRAPH_SHOTS` to an absolute output directory
+to save the relationship screenshot. Run `python -m unittest tests.test_graph_explorer` for reader parity,
+visibility, history, candidate validation and traversal tests.
 
 ## Scans
 

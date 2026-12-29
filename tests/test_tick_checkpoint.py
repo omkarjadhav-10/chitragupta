@@ -36,6 +36,7 @@ class TickCase(Isolated, unittest.TestCase):
         self.answer = lambda kind, n: ({"items": [dict(ITEM, title="%s (%s)" % (ITEM["title"], n))]}
                                        if kind.startswith("extract") else {}, 0.01)
         self._call = extract.call_claude
+        self.addCleanup(setattr, extract, "call_claude", self._call)  # after every patch a subclass puts over it
 
         def fake(kind, text, cfg, timeout=None, **kw):
             self.calls.append(kind)
@@ -47,10 +48,6 @@ class TickCase(Isolated, unittest.TestCase):
                                                                              return_value=False)):
             p.start()
             self.addCleanup(p.stop)
-
-    def tearDown(self):
-        from chitragupta import extract
-        extract.call_claude = self._call
 
     def session(self, sid, ticket="ABC-1001", minutes_ago=30):
         from chitragupta import common
@@ -95,6 +92,21 @@ class StoreBeforeState(TickCase):
         self.assertEqual(self.calls, ["extract"])  # not extracted twice
         self.assertEqual(len(self.items()), 1)
 
+    def test_a_stopped_run_still_owes_the_pages_of_what_it_saved(self):
+        from chitragupta import agent
+        self.assertEqual(agent.cmd_tick(), 0)  # a home's first run writes every page
+        a = agent.Agent()
+        a.store.ticket("ABC-1001")["title"] = "Null coupon"
+        a.store.touch_ticket("ABC-1001")
+        a.checkpoint()
+        page = os.path.join(self.home, "tickets", "ABC-1001", "README.md")
+        self.assertFalse(os.path.exists(page))  # stopped here: saved, but its page is not written
+        b = agent.Agent()
+        b.checkpoint()  # the next run is stopped early, too
+        self.assertEqual(agent.cmd_tick(), 0)
+        self.assertTrue(os.path.exists(page))
+        self.assertNotIn("unrendered", self.state())
+
     def test_a_store_that_cannot_be_saved_keeps_the_old_offsets(self):
         from chitragupta import agent, common, store
         # Exercise the pre-send extraction path on every runner, including before the evening send time.
@@ -136,13 +148,26 @@ class StoreBeforeState(TickCase):
 
     def test_a_store_that_keeps_failing_does_not_extract_every_tick(self):
         """tick#1: one ticket file that can't be written: the model is not called again on every tick."""
-        from chitragupta import agent, store
+        from chitragupta import agent, common, store
         self.session("s1")
-        os.makedirs(store.ticket_path("ABC-1001"))  # os.replace onto a folder fails every time
-        rcs = [agent.cmd_tick() for _ in range(4)]
+        real = common.write_json
+
+        def refused(path, *a, **k):
+            if path == store.ticket_path("ABC-1001"):
+                raise OSError("disk full")
+            return real(path, *a, **k)
+        with mock.patch.object(common, "write_json", refused):
+            rcs = [agent.cmd_tick() for _ in range(4)]
         self.assertEqual(rcs[0], 1)
         self.assertEqual(self.calls, ["extract"])
-        from chitragupta import common
+        self.assertEqual(common.read_json(common.wl("health.json"))["store_failed"]["n"], 4)
+
+    def test_a_ticket_that_cannot_be_read_costs_no_model_call(self):
+        from chitragupta import agent, common, store
+        self.session("s1")
+        os.makedirs(store.ticket_path("ABC-1001"))  # a folder in its place: there, but not readable as a file
+        self.assertEqual([agent.cmd_tick() for _ in range(4)], [1] * 4)
+        self.assertEqual(self.calls, [])
         self.assertEqual(common.read_json(common.wl("health.json"))["store_failed"]["n"], 4)
 
     def test_a_failed_store_save_reads_the_inbox_again(self):

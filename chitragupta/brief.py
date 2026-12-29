@@ -109,8 +109,9 @@ def _sha7(sha):
 
 
 def _prs(tk):
+    from . import delivery
     seen, out = set(), []
-    for x in ((tk.get("git") or {}).get("repos") or {}).values():
+    for x in delivery.tracked(tk.get("git")).values():
         for p in x.get("prs") or []:
             if p.get("number") is not None and p["number"] not in seen:
                 seen.add(p["number"])
@@ -120,11 +121,11 @@ def _prs(tk):
 
 def _commits(tk):
     """One row per delivery patch group; old SHA citations remain valid aliases. No stash snapshots."""
-    from . import sources
+    from . import delivery, sources
     raw = {str(c["sha"])[:7]: c for c in (tk.get("commits") or {}).values()
            if isinstance(c, dict) and c.get("sha") and not sources.stash_commit(c.get("ref"), c.get("subject"))}
     out, covered = [], set()
-    for name, repo in ((tk.get("git") or {}).get("repos") or {}).items():
+    for name, repo in delivery.tracked(tk.get("git")).items():
         for row in repo.get("rows") or []:
             shas = list(dict.fromkeys(_sha7(s) for s in list(row.get("shas") or []) + list(row.get("loose") or []) if s))
             if not shas or sources.stash_commit("", row.get("subject")):
@@ -570,6 +571,9 @@ def apply_overrides(sec, tk):
 
 # --------------------------------------------------------------------------- generate
 
+WAITS = ("budget", "daily cap")  # why a brief that is due waits for another day
+
+
 def generate(key, store=None, cfg=None, health=None, force=False):
     """Write tk["brief"] for one ticket when its inputs changed (or `force`), within brief.daily_cap and
     budget.model_daily_usd. -> {"ok": bool, "skipped"?: why, "dropped"?: n}. The caller saves the store."""
@@ -593,7 +597,7 @@ def generate(key, store=None, cfg=None, health=None, force=False):
     if not current_items(tk) and not tk.get("commits") and not tk.get("tests") and not card.get("found"):
         return {"ok": False, "skipped": "nothing recorded yet"}
     if modelbudget.over_budget(health, cfg, "brief"):
-        return {"ok": False, "skipped": "budget"}
+        return {"ok": False, "skipped": WAITS[0] if modelbudget.summary(health, cfg)["over"] else WAITS[1]}
     try:
         out, cost = extract.call_claude("brief", build_input(key, tk, cfg, card), cfg)
     except extract.ExtractError as e:
@@ -630,6 +634,7 @@ def refresh(key, wait_s=None, force=False):
     a = None
     try:
         a = agentmod.Agent()
+        a.lock = lock
         res = generate(key, store=a.store, cfg=a.cfg, health=a.health, force=force)
         if res.get("skipped") == "no such ticket":
             return res
@@ -638,6 +643,9 @@ def refresh(key, wait_s=None, force=False):
             render.render_all(a.store, a.cfg, a.health, tickets={key})
         res["view"] = view(a.store.ticket(key), key, a.cfg)
         return res
+    except agentmod.LockLost:
+        a = None  # another run owns the data now
+        return {"ok": False, "skipped": "another run took over; try again in a minute"}
     finally:
         if a:
             try:

@@ -560,6 +560,26 @@ def _bounded(history):
     return dropped
 
 
+def _indexed_coverage(coverage, history, generation):
+    """Rebuildable hint for the attention queue, derived only from retained, continuous transitions."""
+    rows, seen = [], set()
+    previous = (history.get("head") or {}).get("seq")
+    for entry in reversed(history.get("journal") or []):
+        change = entry.get("delta") or {}
+        if (entry.get("seq") != previous or entry.get("profile_generation") != generation
+                or entry.get("baseline") or change.get("more") or change.get("coarse")):
+            break
+        for s in change.get("status") or []:
+            key = (s.get("requirement"), s.get("workflow"))
+            if not key[1] or s.get("dimension") != "verification" or key in seen:
+                continue
+            seen.add(key)
+            if s.get("to") == graphmodel.ORDER["verification"][-1] and len(rows) < 50:
+                rows.append([*key, entry.get("at")])
+        previous = entry.get("prev")
+    return dict(coverage or {}, verified_at=rows) if rows else coverage
+
+
 def _index(con, key, graph, seq, sig, profile_generation, at, coverage=None, note=None):
     """Publish 2: one transaction that makes the index hold these rows for journal sequence `seq`."""
     with con:
@@ -599,6 +619,7 @@ def publish(con, key, graph, history, sig, profile_generation, at, requirements_
     dropped = _bounded(new)
     common.write_json(path, new)                                                              # publish 1
     note = "history of %s exceeded its size bound; %d oldest entries dropped" % (key, dropped) if dropped else None
+    coverage = _indexed_coverage(coverage, new, profile_generation)
     res = _index(con, key, graph, seq, sig, profile_generation, at, coverage, note)           # publish 2
     return {"seq": seq, "content": content, "history": new, "changed": res["changed"], "dropped": dropped}
 
@@ -655,7 +676,7 @@ def recover(con, key, rebuild):
         g = built["graph"]
         if graphmodel.content(g.get("nodes") or [], g.get("edges") or [], g.get("statuses") or []) == head["content"]:
             _index(con, key, g, head["seq"], built["sig"], built["profile_generation"], built["at"],
-                   built.get("coverage"))
+                   _indexed_coverage(built.get("coverage"), history, built["profile_generation"]))
             return {"action": "index", "reason": "file ahead of the index", "seq": head["seq"]}
         return {"action": "publish", "reason": "file ahead of the index; inputs moved on",
                 "seq": full(against, built)["seq"]}
@@ -827,7 +848,7 @@ def _one(con, cfg, key, profile_generation, dirty, old_sig):
     if row and head and built["content"] == head["content"] and not (built.get("change") or {}).get("changed"):
         with con:
             con.execute("UPDATE sources SET sig = ?, coverage = ? WHERE ticket = ?",
-                        (sig, _dump(built.get("coverage") or {}), key))
+                        (sig, _dump(_indexed_coverage(built.get("coverage"), history, profile_generation) or {}), key))
         return "unchanged"
     args = _built(built, sig, profile_generation, inputs["at"])
     publish(con, key, args["graph"], dict(history, requirements=built["requirements"]), sig, profile_generation,

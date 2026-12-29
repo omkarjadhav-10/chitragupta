@@ -13,6 +13,7 @@ Today refreshes automatically when the background tracker saves changes. A confi
 Open a preview when you need it. Only one opens at a time. Select it again or press **Escape** inside the preview to close it.
 
 - **Active tickets** shows the unfinished tickets assigned to the account signed in through your Jira connection, as Jira gave them at the last check. The background sync checks every three hours. Opening, reloading or leaving the panel open never asks Jira and costs nothing. See [When Active tickets is checked](#when-active-tickets-is-checked).
+- **Task inbox** shows open requests from calls and messages across all days. Choose **Call** or **Message**, type a title and press **Enter**. [See the inbox](images/dashboard-work-inbox.png) or [learn how to edit and finish a task](worklog-planning.md#unassigned-work).
 - **Worklog** compares tracked time with your draft or saved Jira entries. The longer bar marks the larger total. Choose a date to review a recent worklog. The highlighted date opens the live view.
 - **Other actions** shows additional steps and delivery alerts. **View progress and sources** opens the activity breakdown.
 
@@ -44,6 +45,8 @@ A ticket you have not worked on yet has an **Add to planner** button after a suc
 
 [See the ticket list on a phone](images/dashboard-tickets-phone.png)
 
+[See the page controls](images/dashboard-ticket-pages.png). **Previous** and **Next** move through 50 tickets at a time. Search, sorting and filters cover all tickets in your scope and return you to the first page. Use **Back** after opening a ticket to return to the same page and row. **Quick find** (Ctrl+K) can jump to a ticket on any page.
+
 Search by ticket key, title or summary. Open **Filters** to narrow the list by ownership, task stage, last activity, status, repository or delivery alerts. Closing the controls keeps your selections. **Clear filters** resets them.
 
 Each row includes the ticket's checkpoint and next action. On a phone these stack under the ticket title. Select **Why?** to see the reason for a recommendation. On desktop, **Extra columns** shows time, Jira status, repositories, findings, requests and a sortable ticket key. **Ticket map** opens the connections between tickets.
@@ -74,12 +77,14 @@ Choose a requirement in **Evidence graph** to see its trace. **What changed** lo
 
 ## Manage the workspace
 
-**Profile** separates Identity, Scope and Preferences. You can switch sections without losing your drafts. Review the effect of changes before saving. In **Settings**, pick a section and then a topic. **All settings** remains available for a complete view.
+**Profile** opens on **Identity**. Edit your [developer details](progress.md#personalize-claude-code) and preview the summary for Claude Code. **Scope** controls which work counts, **Preferences** sets your workweek and progress options, and **Tracking** shows when each source was last read. Switching sections keeps your drafts. Review changes before saving.
+
+In **Settings**, pick a section and then a topic. **All settings** remains available for a complete view.
 
 **Setup** shows what you can do now: one next step, your saved ticket and any repair. The full checks run when you open them ([Your first task](first-task.md)). **Health** shows current problems with links to repairs. Open **All components and diagnostics** for detailed checks. The empty **Team notes** page links to sharing settings.
 
 ## Move between pages
 
-**More** groups pages under Work, Explore and Account. **Pages** contains every destination on smaller screens. Use **Quick find** with Ctrl+K or Command+K to jump to a page, ticket or action. Press **?** for all keyboard shortcuts.
+**More** groups pages under Work, Explore and Account. **Pages** contains every destination on smaller screens. Use **Quick find** with Ctrl+K or Command+K to jump to a page, ticket or action. You can type a ticket key and press Enter at once: it waits for the ticket and opens Search if none matches. Press **?** for all keyboard shortcuts.
 
 The dashboard starts in Dusk unless you have a saved preference. Switch between dark, light and system colors from the top bar. Density and motion controls are in **Settings → Appearance**.

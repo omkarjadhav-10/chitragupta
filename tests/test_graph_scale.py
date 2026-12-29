@@ -22,6 +22,7 @@ from contextlib import ExitStack
 from unittest import mock
 
 from chitragupta import common, extract, gitcmd, graphmodel as gm, graphstore as gs, graphviews as gv, hosts, store, testruns
+from chitragupta import graphexplorer as explorer
 from tests import graphfixture as fx
 from tests.support import write_config
 
@@ -220,6 +221,20 @@ class FixtureA(ScaleBase):
         self.assertEqual(one["built"], [k])
 
         keys = [key(i) for i in range(TICKETS)]
+        from chitragupta.dashboard import api
+        with self.no_side_effects(), mock.patch.object(gs, "load_history", side_effect=AssertionError), \
+                mock.patch.object(api, "scope_index", wraps=api.scope_index) as scopes, \
+                mock.patch.object(explorer, "_batch", wraps=explorer._batch) as batches:
+            t0 = time.perf_counter()
+            queue = explorer.read({"view": "overview"})
+            report("fixture A: first queue page %.1f ms" % ms(time.perf_counter() - t0))
+            self.guarded(queue, "items")
+            self.assertEqual((queue["total"], queue["unavailable"], batches.call_count), (TICKETS, 0, 2))
+            self.assertLessEqual(scopes.call_count, 2)
+            self.assertTrue(queue["next_cursor"])
+            page = explorer.read({"view": "overview", "cursor": queue["next_cursor"]})
+            self.guarded(page, "items")
+            self.assertFalse({i["ticket"] for i in queue["items"]} & {i["ticket"] for i in page["items"]})
         timings = self.views(keys, lambda n: "R%d" % (1 + n % CRITERIA))
         report("fixture A: %s nodes by type %s" % (sum(counts.values()), json.dumps(counts, sort_keys=True)))
         report("fixture A: full rebuild %.0f ms (%d tickets); no-change sync %.1f ms; one-ticket sync %.1f ms"
@@ -353,6 +368,19 @@ class FixtureB(ScaleBase):
                 times.append(ms(time.perf_counter() - t0))
                 self.guarded(out, "items")
         self.assertGreaterEqual(out["totals"]["commits"], BIG_COMMITS)
+        with self.no_side_effects():
+            request = dict(args, view="subgraph")
+            graph = explorer.read(request)
+            self.guarded(graph, "items")
+            self.assertLessEqual(graph["total"], 500)
+            self.assertIn(revision, graph["pending"])
+            direct = explorer.read(dict(request, node=revision))
+            self.guarded(direct, "items")
+            self.assertGreaterEqual(direct["total"], BIG_COMMITS)
+            following = explorer.read(dict(request, node=revision, cursor=direct["next_cursor"]))
+            self.assertEqual(following["offset"], len(direct["items"]))
+            self.assertFalse({i["edge"]["id"] for i in direct["items"]} &
+                             {i["edge"]["id"] for i in following["items"]})
         p50, p95 = pcts(times)
         report("fixture B (no CI): trace of a requirement linked to %d commits p50 %.1f ms, p95 %.1f ms over %d calls; %s"
                % (out["totals"]["commits"], p50, p95, CALLS, self.work(**args)))

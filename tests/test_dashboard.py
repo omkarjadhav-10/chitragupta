@@ -165,7 +165,10 @@ def build_home(home, now=None):
             {"n": 2, "name": "Create order", "method": "POST", "url": "{{shopBaseUrl}}/orders", "expected": "201", "owner": "user"},
         ], "dropped": [{"call_id": "x", "reason": "duplicate"}]},
         "api_calls": {"c1": {"method": "POST", "url": "https://api.acme.test/orders"}},
-        "data_flow": {"f1": {"table": "shop.orders", "operation": "insert"}},
+        "data_flow": {"f1": {"table": "shop.orders", "operation": "insert", "component": "OrderService.create",
+                             "trigger": "POST /orders", "step": 1, "scenario": "Create order"}},
+        "table_relations": {"r1": {"from": "shop.order_items.order_id", "to": "shop.orders.id",
+                                   "kind": "join", "evidence": "OrderService.java:92"}},
         "artifacts": {"a1": {"name": "order-trace.md", "kind": "analysis", "purpose": "Trace of the order insert",
                              "date": yday, "last": day, "stored_name": yday + "_order-trace.md", "versions": [1, 2]}},
         "files": {"src/OrderService.java": {"path": "src/OrderService.java", "role": "service", "changed": True, "last": day}},
@@ -268,6 +271,8 @@ class TestApi(Base):
         d = api.tickets()
         self.assertEqual(d["count"], 3)
         self.assertEqual(d["tickets"][-1]["key"], "ABC-1003")
+        self.assertEqual(next(t["status_stage"] for t in d["tickets"] if t["key"] == TICKET), "in_progress")
+        self.assertEqual(api.ticket(TICKET)["status_stage"], "in_progress")
         self.assertEqual([t["key"] for t in api.tickets("discount")["tickets"]], [TICKET])
         self.assertEqual([t["key"] for t in api.tickets("checkout")["tickets"]], ["ABC-1002"])
         self.assertEqual(api.tickets("nothing-like-this")["count"], 0)
@@ -534,6 +539,19 @@ class TestHttp(Base):
         self.assertGreater(len(body), 100000)
         self.assertTrue(r.getheader("Content-Type").startswith("text/javascript"))
 
+    def test_context_budget(self):
+        from chitragupta import contextbudget
+        contextbudget.hint(common.load_config(), "session_start", "synthetic", [])
+        before = snapshot(self.home)
+        for suffix, days in [("", 7), ("?days=1", 1), ("?days=30", 30)]:
+            r, body = self.get("/api/context-budget" + suffix)
+            self.assertEqual((r.status, r.getheader("Cache-Control")), (200, "no-store"))
+            self.assertEqual(json.loads(body)["days"], days)
+            self.assertEqual(json.loads(body)["retrieval"]["tokens"], 3)
+        for bad in ("", "-1", "60", "7&days=1", "../"):
+            self.assertEqual(self.get("/api/context-budget?days=" + bad)[0].status, 400)
+        self.assertEqual(snapshot(self.home), before)
+
     def test_api_routes(self):
         r, body = self.get("/api/today")
         self.assertEqual(r.status, 200)
@@ -589,7 +607,9 @@ class TestHttp(Base):
         before = snapshot(self.home)
         for p in ("/", "/api/today", "/api/today?view=summary", "/api/tickets", "/api/tickets/ABC-1001", "/api/tickets/ABC-1002", "/api/timesheet",
                   "/api/timesheet?period=month", "/api/timesheet.csv", "/api/status", "/api/changes", "/api/health",
+                  "/api/context-budget",
                   "/api/day/" + self.days["yday"], "/api/calendar", "/api/knowledge", "/api/search?q=order",
+                  "/api/knowledge/ask", "/api/knowledge/ask?q=order",
                   "/api/graph?view=summary&ticket=ABC-1001", "/api/graph?view=changes&ticket=ABC-1001"):
             self.assertEqual(self.get(p)[0].status, 200, p)
         self.assertEqual(snapshot(self.home), before, "the dashboard wrote into the data home")

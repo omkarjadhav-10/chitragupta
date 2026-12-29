@@ -380,7 +380,7 @@ class WhenToRegenerate(BriefBase, unittest.TestCase):
         self.assertTrue(self.gen()[0]["ok"])
         res, _ = self.gen("ABC-1002")
         self.assertFalse(res["ok"])
-        self.assertEqual(res["skipped"], "budget")
+        self.assertEqual(res["skipped"], "daily cap")
         self.assertEqual(len(self.calls), 1)
         self.assertNotIn("brief", self.saved("ABC-1002"))
 

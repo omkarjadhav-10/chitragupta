@@ -362,7 +362,10 @@ class CompactRun(unittest.TestCase):
             dims["verification"] = {"state": state, "reason": "an applicable mapped check failed"}
             return {"rows": [], "revision": {"id": "rev"}, "combined": dims}
         v, out = view(["passed", "failed"])
-        self.assertTrue(graphviews._compact(req("Failed"), v, out, False)["run"].startswith("failed"))
+        compact = graphviews._compact(req("Failed"), v, out, False)
+        self.assertTrue(compact["run"].startswith("failed"))
+        self.assertEqual(compact["gap"], "an applicable mapped check failed")
+        self.assertIsNone(graphviews._compact(req(graphviews._BEST["verification"]), v, out, False)["gap"])
         v, out = view(["passed"])
         self.assertTrue(graphviews._compact(req("Failed"), v, out, False)["run"].startswith("Other recorded result"))
         self.assertTrue(graphviews._compact(req(graphviews._BEST["verification"]), v, out, False)["run"]

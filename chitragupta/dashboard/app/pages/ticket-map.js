@@ -1,10 +1,13 @@
 // A map of every ticket in your worklog, whatever its Jira status. Selection and the stage filter are in the URL so a
 // debugging trail can be revisited.
-import { useEffect, useMemo, useRef, useState } from '/vendor/hooks.module.js';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
-import { copyText, href, setParams, toast, useApi } from '../lib/core.js';
-import { Desk, pageKeys } from '../lib/shell.js';
-import { Load, PageHead } from '../lib/ui.js';
+import { copyText, fmtMin, href, setParams, toast, useApi } from '../lib/core.js';
+import { pageKeys } from '../lib/shell.js';
+import { Icon, Load } from '../lib/ui.js';
+import { arrange, drawSky, orbit } from '../lib/singularity.js';
+
+const tracked = n => n.minutes > 0 ? fmtMin(n.minutes) + ' tracked' : 'No tracked time';
 
 // The API's stages, in order: [id, chip label, header phrase, marker (shown beside the key, not colour alone), meaning].
 const STAGES = [
@@ -15,7 +18,7 @@ const STAGES = [
   ['unknown', 'Unknown', 'status unknown', '?', 'no Jira status read'],
 ];
 const STAGE = Object.fromEntries(STAGES.map(([id, label, phrase, mark, meaning]) => [id, { id, label, phrase, mark, meaning }]));
-const stageOf = n => STAGE[n.stage] ? n.stage : 'unknown';
+const stageOf = n => Object.hasOwn(STAGE, n.stage) ? n.stage : 'unknown';
 const mapLink = (key, peer, stage) => href('ticket-map', '', { ticket: key, peer, stage });
 const labels = { root_cause: 'Recorded cause', fix: 'Recorded fix', repro_test: 'Reproduction / test note' };
 const origins = { 'Jira card': 'from the Jira card', 'evening history': 'from evening Jira history', worklog: 'from your worklog' };
@@ -54,90 +57,139 @@ function Legend() {
     <i aria-hidden="true"></i><span aria-hidden="true" class="map-mark">${mark}</span> <strong>${label}</strong> <span class="muted">${meaning}</span></li>`)}</ul>`;
 }
 
-function neighbourhoods(nodes, edges) {
-  const adjacent = new Map(nodes.map(n => [n.key, []]));
-  for (const e of edges) {
-    adjacent.get(e.a).push(e.b);
-    adjacent.get(e.b).push(e.a);
-  }
-  const groups = [], seen = new Set();
-  for (const { key } of nodes) {
-    if (seen.has(key)) continue;
-    const group = [key];
-    seen.add(key);
-    for (let i = 0; i < group.length; i++) {
-      for (const next of adjacent.get(group[i])) {
-        if (!seen.has(next)) { seen.add(next); group.push(next); }
-      }
-    }
-    group.sort((a, b) => adjacent.get(b).length - adjacent.get(a).length || a.localeCompare(b));
-    groups.push(group);
-  }
-  return groups.sort((a, b) => b.length - a.length);
-}
-
-// Pack each connected component together. Slots reserve label space even for a graph with only isolates.
-function arrange(groups, width) {
-  const points = new Map();
-  let left = 0, top = 0, rowHeight = 0;
-  groups.forEach((group, groupIndex) => {
-    const orbit = group.length >= 3 && group.length <= 8 && width >= 435;
-    const cols = Math.min(Math.max(1, Math.floor(width / 158)), Math.ceil(Math.sqrt(group.length)));
-    const blockWidth = orbit ? Math.min(width, group.length === 3 ? 435 : 520) : cols * 158;
-    const blockHeight = orbit ? 340 : Math.ceil(group.length / cols) * 111 + 22;
-    if (left && left + blockWidth > width) { left = 0; top += rowHeight; rowHeight = 0; }
-    group.forEach((key, i) => {
-      const col = i % cols, row = Math.floor(i / cols);
-      let x = left + col * 158 + 79 + (row % 2 ? 7 : -7);
-      let y = top + row * 111 + 48 + ((col + groupIndex) % 2 ? 20 : 0);
-      if (orbit) {
-        // A triangle needs three distinct positions on its perimeter so no edge hides under another.
-        const onRing = group.length === 3 || i > 0;
-        const angle = group.length === 3 ? Math.PI * 2 * i / 3 - .4 : Math.PI * 2 * (i - 1) / (group.length - 1) - .55;
-        x = left + blockWidth / 2 + (onRing ? Math.cos(angle) * (blockWidth / 2 - 80) : 0);
-        y = top + blockHeight / 2 - 12 + (onRing ? Math.sin(angle) * 115 : 0);
-      } else if (group.length === 2 && cols === 2) {
-        y += i * 32;
-      }
-      points.set(key, { x, y });
-    });
-    left += blockWidth;
-    rowHeight = Math.max(rowHeight, blockHeight);
-  });
-  return { points, height: Math.max(210, top + rowHeight) };
-}
-
-function Investigation({ selected, peer, edge, incident, stage }) {
+function Investigation({ selected, peer, edge, incident, stage, close }) {
   const tickets = peer ? [selected, peer] : [selected];
   function copy() {
     const rows = ['Investigation brief', ...tickets.flatMap(n => [
-      n.key + ' · ' + (n.title || 'Ticket') + ' · ' + statusLine(n) + ' · ' + when(n) + ' (' + origin(n) + '; ' + why(n) + ')',
+      n.key + ' · ' + (n.title || 'Ticket') + ' · ' + statusLine(n) + ' · ' + tracked(n) + ' · ' + when(n) + ' (' + origin(n) + '; ' + why(n) + ')',
       n.summary, ...Object.entries(n.notes || {}).map(([kind, text]) => labels[kind] + ': ' + text),
     ].filter(Boolean))];
     if (edge) rows.push('Connection evidence', ...edge.reasons.map(r => r.kind + ': ' + r.text));
     copyText(rows.join('\n')).then(() => toast('Investigation brief copied', 'ok'), () => toast('Could not copy the brief', 'bad'));
   }
+  const next = incident[0];
+  const other = next && (next.a === selected.key ? next.b : next.a);
   return html`<section class="ticket-inspector" aria-label="Ticket evidence">
+    <button class="map-close" type="button" aria-label="Close details" onClick=${close}><${Icon} name="close" /></button>
+    <div class="map-evidence">
     ${edge ? html`<h2>Why these tickets connect</h2><ul>${edge.reasons.map(r => html`<li><strong>${r.kind}</strong> · ${r.text}</li>`)}</ul>` : null}
     <div class="ticket-comparison">${tickets.map(n => html`<article key=${n.key}>
-      <a href=${href('tickets', n.key)}>${n.key}</a><h2>${n.title || 'Ticket details'}</h2>
+      <div class="map-id"><a href=${href('tickets', n.key)}>${n.key}</a> · ${tracked(n)}</div><h2>${n.title || 'Ticket details'}</h2>
       <p class=${'map-status stage-' + stageOf(n)}><span aria-hidden="true" class="map-mark">${STAGE[stageOf(n)].mark}</span> ${statusLine(n)}</p>
-      <p class="muted small">${when(n).replace(/^./, c => c.toUpperCase())} · ${origin(n)} · ${why(n)}</p>${n.summary ? html`<p>${n.summary}</p>` : null}
+      <details class="map-notes"><summary>Work and evidence</summary><p>${when(n).replace(/^./, c => c.toUpperCase())} · ${origin(n)} · ${why(n)}</p>${n.summary ? html`<p>${n.summary}</p>` : null}
       ${Object.entries(n.notes || {}).map(([kind, text]) => html`<p><strong>${labels[kind]}</strong> · ${text}</p>`)}
-      <a href=${href('graph', '', { ticket: n.key })}>Trace requirement evidence</a>
+      <a href=${href('graph', '', { ticket: n.key })}>Trace requirement evidence</a></details>
     </article>`)}</div>
-    ${!edge && incident.length ? html`<div class="ticket-neighbours">${incident.map(e => {
+    ${!edge && incident.length ? html`<details class="ticket-neighbours">
+      <summary>${incident.length} connection${incident.length === 1 ? '' : 's'}</summary>${incident.map(e => {
       const other = e.a === selected.key ? e.b : e.a;
       return html`<a href=${mapLink(selected.key, other, stage)}>Compare ${other} · ${e.reasons[0].kind}</a>`;
-    })}</div>` : null}
+    })}</details>` : null}
     ${!incident.length ? html`<p class="muted">No recorded connection to another ticket on the map.</p>` : null}
-    <button type="button" class="btn" onClick=${copy}>Copy investigation brief</button>
+    </div>
+    <div class="map-actions">
+      <button type="button" title="Copy investigation brief" aria-label="Copy investigation brief" onClick=${copy}><${Icon} name="copy" size=${15} />Copy brief</button>
+      ${peer ? html`<a href=${mapLink(selected.key, '', stage)}>Back to ${selected.key}</a>`
+        : other ? html`<a href=${mapLink(other, '', stage)}>Follow ${other} →</a>` : null}
+    </div>
   </section>`;
+}
+
+// Keep the camera transform outside the component render cycle. Wheel and pinch
+// both preserve the world point under the cursor or midpoint of the fingers.
+function useCamera(viewport, world, selection, stage, spread) {
+  const [percent, setPercent] = useState(100);
+  const view = useRef({ x: 0, y: 0, z: 1 }), overview = useRef(null);
+  const gestures = useRef({ pointers: new Map() }).current;
+  function apply(x, y, z) {
+    const el = viewport.current;
+    if (!el) return;
+    const limit = (offset, size) => Math.max(-size * z / 2, Math.min(size * z / 2, offset));
+    x = limit(x, el.clientWidth);
+    y = limit(y, el.clientHeight);
+    view.current = { x, y, z };
+    world.current.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + z + ')';
+    setPercent(Math.round(z * 100));
+  }
+  function zoom(factor, anchor, dx = 0, dy = 0) {
+    const { x, y, z } = view.current, next = Math.max(.5, Math.min(6, z * factor));
+    const rect = viewport.current.getBoundingClientRect();
+    const ax = anchor ? anchor.x - rect.left - rect.width / 2 : 0;
+    const ay = anchor ? anchor.y - rect.top - rect.height / 2 : 0;
+    apply(x + (ax - x) * (1 - next / z) + dx, y + (ay - y) * (1 - next / z) + dy, next);
+  }
+  const reset = () => apply(0, 0, 1);
+  useLayoutEffect(() => {
+    overview.current = null;
+    reset();
+  }, [stage, spread]);
+  useLayoutEffect(() => {
+    if (selection) {
+      if (!overview.current) overview.current = view.current;
+      reset();
+    } else if (overview.current) {
+      const { x, y, z } = overview.current;
+      overview.current = null;
+      apply(x, y, z);
+    }
+  }, [selection]);
+  useEffect(() => {
+    const el = viewport.current;
+    const wheel = e => {
+      e.preventDefault();
+      const delta = e.deltaY * (e.deltaMode ? 16 : 1) * (e.ctrlKey ? .009 : .0018);
+      zoom(Math.exp(-Math.max(-.46, Math.min(.46, delta))), { x: e.clientX, y: e.clientY });
+    };
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => el.removeEventListener('wheel', wheel);
+  }, []);
+
+  const fingers = gestures.pointers;
+  function pose() {
+    const [a, b] = fingers.values();
+    return b ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, span: Math.hypot(a.x - b.x, a.y - b.y) } : a;
+  }
+  function down(e) {
+    if (e.button !== 0) return;
+    gestures.dragged = fingers.size > 0;
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    e.target.setPointerCapture(e.pointerId);
+  }
+  function move(e) {
+    if (!fingers.has(e.pointerId)) return;
+    const before = pose();
+    if (!gestures.dragged && Math.hypot(e.clientX - before.x, e.clientY - before.y) < 4) return;
+    gestures.dragged = true;
+    viewport.current.classList.add('panning');
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const after = pose();
+    zoom(before.span > 1 ? after.span / before.span : 1, before, after.x - before.x, after.y - before.y);
+  }
+  function up(e) {
+    fingers.delete(e.pointerId);
+    if (!fingers.size) viewport.current.classList.remove('panning');
+  }
+  function preventDragClick(e) {
+    if (gestures.dragged && e.detail) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+  function reveal(p) {
+    const { x, y, z } = view.current, el = viewport.current;
+    const dx = (el.clientWidth / 2 - p.x) * z, dy = (el.clientHeight / 2 - p.y) * z;
+    if (Math.abs(x - dx) > el.clientWidth / 2 - 14 || Math.abs(y - dy) > el.clientHeight / 2 - 14) apply(dx, dy, z);
+  }
+  function fit() {
+    overview.current = null;
+    reset();
+  }
+  return { percent, fit, zoom, reveal, down, move, up, preventDragClick };
 }
 
 function Network({ data, params }) {
   const all = data.nodes;
-  const stage = STAGE[params.stage] ? params.stage : '';
+  const stage = Object.hasOwn(STAGE, params.stage) ? params.stage : '';
   const counts = useMemo(() => {
     const c = Object.fromEntries(STAGES.map(([id]) => [id, 0]));
     for (const n of all) c[stageOf(n)]++;
@@ -148,11 +200,7 @@ function Network({ data, params }) {
     const shown = new Set(nodes.map(n => n.key));
     return data.edges.filter(e => shown.has(e.a) && shown.has(e.b));
   }, [data.edges, nodes]);
-  const viewport = useRef(null);
-  const [width, setWidth] = useState(640), [zoom, setZoom] = useState(1), [query, setQuery] = useState('');
-  const groups = useMemo(() => neighbourhoods(nodes, edges), [nodes, edges]);
-  const worldWidth = Math.max(220, Math.floor(width / zoom));
-  const { points, height } = useMemo(() => arrange(groups, worldWidth), [groups, worldWidth]);
+  const [query, setQuery] = useState('');
   const byKey = useMemo(() => new Map(nodes.map(n => [n.key, n])), [nodes]);
   const selected = byKey.get(params.ticket);
   const incident = selected ? edges.filter(e => e.a === selected.key || e.b === selected.key) : [];
@@ -163,74 +211,194 @@ function Network({ data, params }) {
     .some(text => (text || '').toLowerCase().includes(needle))) : [], [nodes, needle]);
   const neighbours = new Set(incident.flatMap(e => [e.a, e.b]));
   const matching = new Set(matches.map(n => n.key));
+  const viewport = useRef(null), world = useRef(null), canvas = useRef(null);
+  const [spread, setSpread] = useState(false);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const { w, h } = size;
+  const [fullscreen, setFullscreen] = useState(false);
+  const [symbols, setSymbols] = useState(false);
+  const guide = useRef(null);
+  const camera = useCamera(viewport, world, selected?.key, stage, spread);
+  const peak = useMemo(() => all.reduce((m, n) => Math.max(m, n.minutes || 0), 1), [all]);
+  const layout = useMemo(() => w && h ? arrange(nodes, edges, peak, w, h, spread) : new Map(), [nodes, edges, peak, w, h, spread]);
+  const others = [...neighbours].filter(k => k !== selected?.key);
+  const points = selected && layout.size ? orbit(layout, selected.key, others, w, h) : layout;
+  const waiting = data.counts?.waiting_for_reread || 0;
+  const dates = useMemo(() => all.map(n => n.day).filter(Boolean).sort(), [all]);
+
+  function close() { setParams({ ticket: '', peer: '' }); }
+  function fit() {
+    setQuery('');
+    camera.fit();
+    if (selected) close();
+  }
+  function pick(key) {
+    if (!key) return;
+    setQuery('');
+    location.hash = mapLink(key, '', stage);
+  }
+  function background(e) {
+    if (!e.target.closest('.map-dot, .map-wire') && selected) close();
+    setQuery('');
+  }
+  async function full() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch { toast('Full screen is unavailable in this window', 'bad'); }
+  }
   useEffect(() => {
+    const sync = () => setFullscreen(!!document.fullscreenElement);
+    function outside(e) {
+      if (!guide.current.contains(e.target)) guide.current.open = false;
+    }
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('fullscreenchange', sync);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('fullscreenchange', sync);
+      if (document.fullscreenElement === document.documentElement) document.exitFullscreen().catch(() => {});
+    };
+  }, []);
+  useLayoutEffect(() => {
     const el = viewport.current;
-    if (!el) return;
-    const observer = new ResizeObserver(() => setWidth(el.clientWidth));
+    const observer = new ResizeObserver(() => {
+      const w = el.clientWidth, h = el.clientHeight;
+      setSize(prev => prev.w === w && prev.h === h ? prev : { w, h });
+    });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [!!nodes.length]);
+  }, []);
   useEffect(() => {
-    const point = points.get(params.peer) || points.get(params.ticket);
-    const el = viewport.current;
-    if (el && point) {
-      el.scrollTop = point.y * zoom - el.clientHeight / 2;
-      el.scrollLeft = point.x * zoom - el.clientWidth / 2;
+    if (w && h) drawSky(canvas.current, w, h, spread);
+  }, [w, h, spread]);
+  // The first Escape after selecting a star must see the visible inspector.
+  useLayoutEffect(() => {
+    function key(e) {
+      if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || document.querySelector('dialog[open]')) return;
+      if (e.key === 'Escape') {
+        if (guide.current.open) guide.current.open = false;
+        else if (query) setQuery('');
+        else if (selected) close();
+        else return;
+      } else if (e.target.closest('input, select, textarea, [contenteditable]')) return;
+      else if (e.key === '+' || e.key === '=') camera.zoom(1.25);
+      else if (e.key === '-') camera.zoom(.8);
+      else if (e.key === '0') fit();
+      else if (e.target.closest('.ticket-viewport') && e.key.startsWith('Arrow')) {
+        const shift = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] }[e.key];
+        if (shift) camera.zoom(1, null, ...shift);
+      } else return;
+      e.preventDefault();
     }
-  }, [points, params.ticket, params.peer, zoom]);
-  if (!all.length) return html`<${Empty} data=${data} />`;
-  const dates = all.map(n => n.day).filter(Boolean).sort();
-  const span = !dates.length ? '' : dates[0] === dates[dates.length - 1] ? dates[0] : dates[0] + ' – ' + dates[dates.length - 1];
-  const summary = [all.length + ' ticket' + (all.length === 1 ? '' : 's'),
-    ...STAGES.filter(([id]) => counts[id]).map(([id, , phrase]) => counts[id] + ' ' + phrase), span].filter(Boolean).join(' · ');
-  const waiting = (data.counts || {}).waiting_for_reread || 0;
-  return html`<p class="muted small">${summary}</p>
-    ${data.hint ? html`<p class="muted small">${data.hint} <a href="#/profile">Open profile</a></p>` : null}
-    ${waiting ? html`<p class="muted small">${waiting} Jira card${waiting === 1 ? '' : 's'} wait to be read again (a few each day, within the Jira budget); their ownership labels or days may change.</p>` : null}
+    document.addEventListener('keydown', key);
+    return () => document.removeEventListener('keydown', key);
+  });
+
+  return html`<header class="map-header">
+    <a href="#/tickets" class="map-home" aria-label="Back to Tickets" title="Back to Tickets"><img src="/app/icon.svg" width="28" height="28" alt="" /></a>
+    <h1 id="page-title" tabindex="-1">Singularity<span class="sr"> · My ticket map</span></h1>
+    <span class="map-count">${nodes.length} ticket${nodes.length === 1 ? '' : 's'}</span>
     <div class="map-tools">
-      <div class="seg map-stages" role="group" aria-label="Show stage">${[['', 'All', all.length], ...STAGES.map(([id, label]) => [id, label, counts[id]])].map(([id, label, n]) => html`<button key=${id || 'all'} type="button"
-        aria-pressed=${stage === id ? 'true' : 'false'} onClick=${() => setParams({ stage: id })}>${label} <span class="muted">${n}</span></button>`)}</div>
+      <button type="button" class="map-spread" aria-pressed=${String(spread)} title=${spread ? 'Gravity well' : 'Spread stars'}
+        aria-label=${spread ? 'Gravity well' : 'Spread stars'} onClick=${() => { fit(); setSpread(!spread); }}>
+        <${Icon} name=${spread ? 'capture' : 'sun'} size=${17} /><span>${spread ? 'Gravity well' : 'Spread stars'}</span></button>
+      <div class="map-search">
+        <${Icon} name="search" />
+        <input aria-label="Find a ticket" type="search" placeholder="Find a ticket" autocomplete="off" value=${query}
+          onInput=${e => { setQuery(e.currentTarget.value); if (selected) close(); }}
+          onKeyDown=${e => { if (e.key === 'Enter' && matches.length) pick(matches[0].key); }} />
+        ${needle ? html`<div class="map-results">
+          <span role="status">${matches.length} match${matches.length === 1 ? '' : 'es'}</span>
+          ${matches.length ? html`<select aria-label="Go to matching ticket" value="" onChange=${e => pick(e.currentTarget.value)}>
+            <option value="">Choose a ticket</option>${matches.map(n => html`<option value=${n.key}>${n.key} · ${n.title}</option>`)}
+          </select>` : null}</div>` : null}
+      </div>
+      ${document.fullscreenEnabled ? html`<button type="button" aria-label=${fullscreen ? 'Exit full screen' : 'Full screen'}
+        title=${fullscreen ? 'Exit full screen' : 'Full screen'} onClick=${full}>
+        <svg class="ic" width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d=${fullscreen ? 'M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5' : 'M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5'} /></svg></button>` : null}
     </div>
-    <details class="more map-key"><summary>Stages and connections</summary>
-      <${Legend} /><p class="small">Solid lines are Jira links. Dashed lines share technical evidence.</p></details>
-    <div class="map-tools"><label>Find a ticket <input type="search" placeholder="Key, status, symptom or fix" value=${query}
-      onInput=${e => setQuery(e.currentTarget.value)} /></label>
-      <button class="btn" aria-label="Zoom out" disabled=${zoom <= .8} onClick=${() => setZoom(z => Math.max(.8, z - .25))}>−</button>
-      <button class="btn" aria-label="Zoom in" disabled=${zoom >= 2} onClick=${() => setZoom(z => Math.min(2, z + .25))}>+</button>
-      ${selected ? html`<a href=${href('ticket-map', '', { stage })}>Show whole map</a>` : null}</div>
-    ${needle ? html`<label>${matches.length} matches <select aria-label="Go to matching ticket" value="" onChange=${e => { if (e.currentTarget.value) location.hash = mapLink(e.currentTarget.value, '', stage); }}>
-      <option value="">Choose a ticket</option>${matches.map(n => html`<option value=${n.key}>${n.key} · ${n.title}</option>`)}
-    </select></label>` : null}
-    ${!nodes.length ? html`<p class="muted">No ticket on your map is ${STAGE[stage].phrase}. <a href=${href('ticket-map', '', {})}>Show all</a></p>` : html`
-    <div class="ticket-viewport" ref=${viewport} role="region" aria-label="Ticket network" tabindex="0">
-      <div class="ticket-space" style=${{ width: worldWidth * zoom, height: height * zoom }}>
-        <div class="ticket-world" style=${{ width: worldWidth, height, transform: 'scale(' + zoom + ')' }}>
-          <svg aria-hidden="true" class="ticket-wires" width=${worldWidth} height=${height}>${edges.map(e => {
+  </header>
+  <div class=${'map-body' + (selected ? ' inspecting' : '')}>
+    <div class="ticket-viewport" ref=${viewport} role="region" aria-label="Ticket network" tabindex="0"
+      onPointerDown=${camera.down} onPointerMove=${camera.move} onPointerUp=${camera.up} onPointerCancel=${camera.up}
+      onLostPointerCapture=${camera.up} onClickCapture=${camera.preventDragClick} onClick=${background}
+      onDragStart=${e => e.preventDefault()}>
+      <div class="ticket-world" ref=${world}>
+        <canvas ref=${canvas} aria-hidden="true"></canvas>
+        ${points.size ? html`<svg aria-hidden="true" class="ticket-wires" width=${w} height=${h}>
+          ${edges.map(e => {
             const a = points.get(e.a), b = points.get(e.b);
             const direct = e.reasons.some(r => r.kind === 'Jira link');
-            return html`<g class=${'map-wire' + (direct ? '' : ' inferred') + (e === edge ? ' active' : '')}
-              onClick=${() => { location.hash = mapLink(e.a, e.b, stage); }}>
-              <line x1=${a.x} y1=${a.y} x2=${b.x} y2=${b.y} />
-              <line class="map-hit" x1=${a.x} y1=${a.y} x2=${b.x} y2=${b.y} />
+            const related = selected && (peer ? e === edge : e.a === selected.key || e.b === selected.key);
+            const bend = spread ? .035 : related ? .1 : .21;
+            const cx = (a.x + b.x) * .5 * (1 - bend) + w * .5 * bend;
+            const cy = (a.y + b.y) * .5 * (1 - bend) + h * .5 * bend;
+            const d = 'M' + a.x + ' ' + a.y + ' Q' + cx + ' ' + cy + ' ' + b.x + ' ' + b.y;
+            return html`<g key=${e.a + ':' + e.b} class=${'map-wire' + (direct ? '' : ' inferred') +
+              (related ? ' active stage-' + stageOf(selected) : selected || needle ? ' faint' : '')}
+              onClick=${() => { location.hash = mapLink(selected && selected.key === e.b ? e.b : e.a, selected && selected.key === e.b ? e.a : e.b, stage); }}>
+              <path d=${d} /><path class="map-hit" d=${d} />${related ? html`<path class="map-flow" d=${d} />` : null}
             </g>`;
-          })}</svg>
-          ${nodes.map(n => {
-            const p = points.get(n.key), s = STAGE[stageOf(n)];
-            return html`<a key=${n.key} href=${mapLink(n.key, '', stage)} class=${'map-dot stage-' + s.id + (n === selected || n === peer ? ' chosen' : '') + ((needle && !matching.has(n.key)) || (selected && n !== selected && !neighbours.has(n.key)) ? ' subdued' : '')}
-              style=${{ left: p.x, top: p.y }} aria-label=${n.key + ' ' + n.title + ' · ' + statusLine(n)}
-              aria-current=${n === selected ? 'true' : null} title=${(n.title || n.key) + ' · ' + statusLine(n)}><i></i><span><b aria-hidden="true" class="map-mark">${s.mark}</b> ${n.key}<small>${n.title}</small></span></a>`;
           })}
-        </div>
+        </svg>` : null}
+        ${points.size ? nodes.map(n => {
+          const p = points.get(n.key), s = STAGE[stageOf(n)];
+          const muted = selected ? n !== selected && !neighbours.has(n.key) : needle && !matching.has(n.key);
+          return html`<a key=${n.key} href=${mapLink(n.key, '', stage)} draggable="false"
+            class=${'map-dot stage-' + s.id + (n === selected || n === peer ? ' chosen' : '') + (muted ? ' subdued' : '') +
+              (needle && matching.has(n.key) ? ' found' : '')}
+            style=${{ left: p.x, top: p.y, '--star': (p.r * 2) + 'px' }}
+            aria-label=${n.key + ' ' + n.title + ' · ' + statusLine(n) + ' · ' + tracked(n)}
+            aria-current=${n === selected ? 'true' : null} onFocus=${e => { if (e.currentTarget.matches(':focus-visible')) camera.reveal(p); }}>
+            <i></i>${symbols ? html`<b aria-hidden="true">${s.mark}</b>` : null}</a>`;
+        }) : null}
       </div>
-    </div>`}
-    <p class="muted small">Choose a ticket to see its work or a line to compare tickets.</p>
-    ${selected ? html`<${Investigation} selected=${selected} peer=${peer} edge=${peer ? edge : null} incident=${incident} stage=${stage} />` : null}`;
+      ${!nodes.length ? html`<div class="map-empty">${!all.length ? html`<${Empty} data=${data} />`
+        : html`<p>No tickets in this stage. <a href="#/ticket-map">Show all</a></p>`}</div>` : null}
+    </div>
+    ${selected ? html`<${Investigation} key=${selected.key + ':' + (peer?.key || '')} selected=${selected} peer=${peer}
+        edge=${peer ? edge : null} incident=${incident} stage=${stage} close=${close} />` : null}
+  </div>
+  <footer class="map-footer">
+    <div class="map-stages" role="group" aria-label="Show stage">
+      ${[['', 'All', all.length], ...STAGES.map(([id, label]) => [id, label, counts[id]])].map(([id, label, n]) => html`<button key=${id || 'all'}
+        type="button" class=${id ? 'stage-' + id : ''} aria-pressed=${String(stage === id)}
+        onClick=${() => { setQuery(''); setParams({ stage: id, ticket: '', peer: '' }); }}>
+        ${id ? html`<i aria-hidden="true"></i>` : null}${label} <span>${n}</span></button>`)}
+    </div>
+    <div class="map-controls">
+      <details class="map-key" ref=${guide}>
+        <summary aria-label="Stages and connections" title="Stages and connections"><${Icon} name="info" /><span>Time spent</span></summary>
+        <section>
+          <h2>Reading the map</h2>
+          <p>Larger stars mean more tracked session time. Small stars also include tickets without recorded time. Select a star to see its connections.</p>
+          <${Legend} />
+          <label><input type="checkbox" checked=${symbols} onChange=${e => setSymbols(e.currentTarget.checked)} /> Show status symbols</label>
+          <p>Solid lines show Jira links. Dashed lines show a shared endpoint or table. Select a line to compare.</p>
+          <p>Drag to pan. Zoom with the wheel, pinch or + and −. Press 0 to fit all and Esc to close a selection.</p>
+          ${dates.length ? html`<p>${dates[0]} – ${dates[dates.length - 1]}</p>` : null}
+          ${data.hint ? html`<p>${data.hint} <a href="#/profile">Open profile</a></p>` : null}
+          ${waiting ? html`<p>${waiting} Jira card${waiting === 1 ? '' : 's'} waiting for a refresh. Ownership labels or dates may change.</p>` : null}
+        </section>
+      </details>
+      <div class="map-zoom" role="group" aria-label="Map view">
+        <button type="button" aria-label="Zoom out" disabled=${camera.percent <= 50} onClick=${() => camera.zoom(.8)}><${Icon} name="dash" /></button>
+        <span>${camera.percent}%</span>
+        <button type="button" aria-label="Zoom in" disabled=${camera.percent >= 600} onClick=${() => camera.zoom(1.25)}><${Icon} name="plus" /></button>
+        <button type="button" aria-label="Fit all tickets" title="Fit all tickets" onClick=${fit}><${Icon} name="capture" /></button>
+      </div>
+    </div>
+  </footer>`;
 }
 
 export function TicketMapPage({ route }) {
   const res = useApi('/api/ticket-map');
-  useEffect(() => { document.title = 'My ticket map · Chitragupta'; pageKeys.set({}); }, []);
-  return html`<${Desk}><${PageHead} title="My ticket map" /><${Load} res=${res.error ? { ...res, data: null } : res}>
-    ${data => html`<${Network} data=${data} params=${route.params} />`}
-  </${Load}></${Desk}>`;
+  useEffect(() => { document.title = 'Singularity · My ticket map · Chitragupta'; pageKeys.set({}); }, []);
+  return html`<main id="main" tabindex="-1" class="ticket-map">
+    <${Load} res=${res.error ? { ...res, data: null } : res}>
+      ${data => html`<${Network} data=${data} params=${route.params} />`}
+    </${Load}>
+  </main>`;
 }

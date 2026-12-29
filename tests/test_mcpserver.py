@@ -127,7 +127,7 @@ class TestProtocol(McpBase):
         graph = next(t for t in tools if t["name"] == "get_graph")
         self.assertTrue({"workflow", "cursor", "basis", "history", "privacy"} <=
                         set(graph["inputSchema"]["properties"]))
-        # 3,975 characters with graph continuation and privacy advertised.
+        # Keep the compact schema within the tool discovery budget.
         self.assertLess(len(json.dumps(tools, separators=(",", ":"))), 4100)
 
     def test_tool_argument_errors_are_results(self):
@@ -156,6 +156,10 @@ class TestProtocol(McpBase):
 
 class TestTools(McpBase):
     def test_search(self):
+        knowledge = self.text("search", q="how does order service work?", type="knowledge")
+        self.assertIn("OrderService.create", knowledge)
+        self.assertIn("shop.orders", knowledge)
+        self.assertIn(TICKET, knowledge)
         t = self.text("search", q="discount")
         self.assertIn("Discount applied twice", t)
         self.assertIn(os.path.join(self.home, "tickets", TICKET, "README.md"), t)
@@ -173,17 +177,17 @@ class TestTools(McpBase):
         from chitragupta import searchidx
         seen = {}
 
-        def search(q, types=None, ticket=None, repo=None, frm=None, to=None, limit=40):
-            seen.update(q=q, types=types, ticket=ticket, repo=repo, frm=frm, to=to, limit=limit)
+        def search(q, types=None, ticket=None, repo=None, frm=None, to=None, limit=40, offset=0):
+            seen.update(q=q, types=types, ticket=ticket, repo=repo, frm=frm, to=to, limit=limit, offset=offset)
             return {"q": q, "engine": "fts5", "took_ms": 1, "total": 1, "groups": [{"type": "query", "label": "Queries", "count": 1,
                     "results": [{"type": "query", "ref": "ABC-1001/q1", "title": "Find the order", "ticket": TICKET,
                                  "repo": "shop-api", "date": "2026-10-15", "href": "", "path": "tickets/ABC-1001/queries.md",
                                  "snippet": "SELECT …", "hits": []}]}]}
         with mock.patch.object(searchidx, "search", search):
-            t = self.text("search", q="order", type="query", ticket="abc-1001", repo="shop-api", **{"from": "2026-10-01",
+            t = self.text("search", q="order", type="query", ticket="abc-1001", repo="shop-api", offset=8, **{"from": "2026-10-01",
                                                                                                   "to": "2026-10-16"})
         self.assertEqual(seen, {"q": "order", "types": ["query"], "ticket": "ABC-1001", "repo": "shop-api",
-                                "frm": "2026-10-01", "to": "2026-10-16", "limit": 40})
+                                "frm": "2026-10-01", "to": "2026-10-16", "limit": 40, "offset": 8})
         self.assertIn(os.path.join(self.home, "tickets", "ABC-1001", "queries.md"), t)
         self.assertIn("shop-api", t)
 

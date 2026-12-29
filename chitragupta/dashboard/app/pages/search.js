@@ -30,7 +30,8 @@ function Filters({ p }) {
 // none needs its name known first. Plain links (no request): the first view of Search stays one page load.
 const BROWSE = [
   { id: 'knowledge', title: 'Knowledge', icon: 'knowledge', links: [
-    ['#/knowledge', 'Tables and links', 'The DB map of every table your investigations touched'],
+    ['#/knowledge', 'Ask about your work', 'How services work and which tables they use across your tickets'],
+    ['#/knowledge?tab=db', 'Tables and links', 'The DB map of every table your investigations touched'],
     ['#/knowledge?tab=apis', 'APIs', 'Endpoints seen in your requests and code'],
     ['#/knowledge?tab=integrations', 'Integrations', 'Systems your tickets talked to'],
     ['#/knowledge?tab=connections', 'Connections', 'One-hop links between endpoints, handlers and tables']] },
@@ -71,43 +72,66 @@ export function SearchPage({ route }) {
   const p = route.params;
   const fq = FILTERS.filter((k) => p[k]).map((k) => '&' + k + '=' + encodeURIComponent(k === 'ticket' ? p[k].toUpperCase() : p[k])).join('');
   const [text, setText] = useState(q);
-  const [st, setSt] = useState({ data: null, error: null, loading: false });
+  const query = q.trim().length < 2 ? '' : '/api/search?q=' + encodeURIComponent(q.trim()) + fq
+    + (type ? '&type=' + encodeURIComponent(type) + '&facets=1' : '');
+  const requested = Number(p.show);
+  const limit = Number.isSafeInteger(requested) && requested > 8 ? requested : 8;
+  const [st, setSt] = useState({});
   const list = useRef(null);
+  const focusNext = useRef(null);
+  const d = query && st.query === query ? st.data : null;
   useEffect(() => { document.title = (q ? q + ' · ' : '') + 'Search · Chitragupta'; pageKeys.set({}); }, [q]);
   useEffect(() => { setText(q); }, [q]);
   useEffect(() => {
-    if (q.trim().length < 2) { setSt({ data: null, error: null, loading: false }); return undefined; }
+    if (!query) { setSt({}); return; }
     let live = true;
-    setSt((s) => ({ ...s, loading: true }));
-    api('/api/search?limit=200&q=' + encodeURIComponent(q.trim()) + fq).then((data) => live && setSt({ data, error: null, loading: false }),
-      (error) => live && setSt({ data: null, error, loading: false }));
+    // Append only the missing rows. A bookmarked or restored list can span several server pages.
+    async function load() {
+      // A larger restored page is grouped by type. Its first eight rows may differ from the first page.
+      let rows = d && d.rows.length < limit ? d.rows : [];
+      if (!rows.length) setSt({ query });
+      let data;
+      do {
+        const size = Math.min(200, limit - rows.length);
+        data = await api(query + '&limit=' + size + '&offset=' + rows.length);
+        if (!live) return;
+        const more = data.groups.flatMap(g => g.results);
+        if (!more.length) break;
+        rows = rows.concat(more);
+      } while (data.has_more && rows.length < limit);
+      setSt({ query, data: { ...data, rows } });
+    }
+    load().catch(error => { if (live) setSt({ query, error }); });
     return () => { live = false; };
-  }, [q, fq]);
+  }, [query, limit]);
   useEffect(() => {
     const t = setTimeout(() => { if (text !== q) setParams({ q: text, show: '' }); }, 220);
     return () => clearTimeout(t);
   }, [text]);
-  const d = st.data;
-  const matches = d ? d.groups.filter(g => !type || g.type === type) : [];
-  const total = matches.reduce((n, g) => n + g.results.length, 0);
-  // A small first page, keeping result order, categories and the current limit on Back.
-  const limit = Math.max(8, Math.min(total, Math.floor(Number(p.show)) || 8));
-  let left = limit;
-  const groups = matches.map(g => {
-    const results = g.results.slice(0, left);
-    left -= results.length;
-    return { ...g, results };
-  }).filter(g => g.results.length);
-  useEffect(() => {  // Back from a result: focus that result again, after the page heading took focus
-    if (!d || !lastOpened || lastOpened.q !== q) return undefined;
-    const want = lastOpened.href;
-    lastOpened = null;
+  const total = d?.total || 0, shown = d?.rows.length || 0;
+  const facets = d?.facets || [];
+  const byType = new Map();
+  (d?.rows || []).forEach((row, i) => {
+    if (!byType.has(row.type)) byType.set(row.type, []);
+    byType.get(row.type).push({ ...row, index: i });
+  });
+  const groups = facets.filter(g => byType.has(g.type)).map(g => ({ ...g, results: byType.get(g.type) }));
+  const loading = shown < Math.min(limit, total);
+  useEffect(() => {
+    if (!d || loading) return;
+    const next = focusNext.current;
+    focusNext.current = null;
+    if (next?.query === query) list.current?.querySelector('[data-hit="' + next.index + '"]')?.focus();
+    // Several results can share one ticket URL. Restore the exact row on Back.
+    if (lastOpened?.query !== query) return;
+    const want = lastOpened.id;
     const t = setTimeout(() => {
-      const a = Array.from(list.current ? list.current.querySelectorAll('.results a') : []).find((x) => x.getAttribute('href') === want);
+      const a = Array.from(list.current?.querySelectorAll('.results a') || []).find(x => x.dataset.result === want);
+      lastOpened = null;
       if (a) { a.focus({ preventScroll: true }); a.scrollIntoView({ block: 'center' }); }
     }, 120);
     return () => clearTimeout(t);
-  }, [d]);
+  }, [d, loading]);
   const move = (e) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     const links = Array.from(list.current ? list.current.querySelectorAll('.results a') : []);
@@ -118,8 +142,8 @@ export function SearchPage({ route }) {
     if (i < 0) document.getElementById('search-q').focus(); else links[i].focus();
   };
   const rail = d ? html`<div class="facet-t">Show</div><ul class="rlist">
-      <li><a href="#" aria-current=${!type ? 'true' : null} onClick=${(e) => { e.preventDefault(); setParams({ type: '', show: '' }); }}><span class="sw"></span><span class="k" style="font-weight:500">Everything</span><span class="m">${d.total}</span></a></li>
-      ${d.groups.map((g) => html`<li key=${g.type}><a href="#" aria-current=${type === g.type ? 'true' : null} onClick=${(e) => { e.preventDefault(); setParams({ type: type === g.type ? '' : g.type, show: '' }); }}>
+      <li><a href="#" aria-current=${!type ? 'true' : null} onClick=${(e) => { e.preventDefault(); setParams({ type: '', show: '' }); }}><span class="sw"></span><span class="k" style="font-weight:500">Everything</span><span class="m">${facets.reduce((n, g) => n + g.count, 0)}</span></a></li>
+      ${facets.map((g) => html`<li key=${g.type}><a href="#" aria-current=${type === g.type ? 'true' : null} onClick=${(e) => { e.preventDefault(); setParams({ type: type === g.type ? '' : g.type, show: '' }); }}>
         <span class="sw"></span><span class="k" style="font-weight:500"><${Icon} name=${TYPE_ICON[g.type] || 'info'} size=${15} />${g.label}</span><span class="m">${g.count}</span></a></li>`)}</ul>
     <p class="muted small" style="margin-top:16px">${d.engine === 'fts5' ? 'Full-text index' : 'Simple scan (this Python has no full-text search)'} · ${d.took_ms} ms</p>` : null;
   return html`<${Desk} rail=${rail} railLabel="Result types">
@@ -132,23 +156,23 @@ export function SearchPage({ route }) {
     <${Filters} p=${p} />
     <p class="sr" aria-live="polite">${d ? plural(d.total, 'result') + (type ? ', showing ' + type : '') : ''}</p>
     ${q.trim().length < 2 ? html`<p class="muted search-hint">${q.trim() ? 'Type at least two letters. ' : ''}Try a ticket, endpoint, table or keyword.</p><${Browse} />`
-      : st.error ? html`<${ErrorBox} error=${st.error} />`
+      : st.query === query && st.error ? html`<${ErrorBox} error=${st.error} />`
         : !d ? html`<${Skeleton} lines=${6} />`
           : !groups.length ? html`<${Empty} title=${'Nothing found for “' + q + '”'} icon="search">Check the spelling, use fewer words, or search for the start of a word.</${Empty}>`
             : groups.map((g) => html`<section class="sec" key=${g.type} aria-labelledby=${'sg-' + g.type}>
               <div class="sec-head"><h2 id=${'sg-' + g.type}><${Icon} name=${TYPE_ICON[g.type] || 'info'} size=${18} /> ${g.label}</h2><span class="tabcount">${g.count}</span></div>
-              <ul class="results">${g.results.map((r, i) => html`<li key=${i}><a href=${r.href} onClick=${() => { lastOpened = { q, href: r.href }; }}>
+              <ul class="results">${g.results.map(r => html`<li key=${r.index}><a href=${r.href} data-hit=${r.index}
+                data-result=${r.type + '/' + r.ref} onClick=${e => { lastOpened = { query, id: e.currentTarget.dataset.result }; }}>
                 <span class="rt">${r.title}${r.ticket && r.type !== 'ticket' ? html`<${Chip}>${r.ticket}</${Chip}>` : null}${r.repo ? html`<${Chip} icon="branch">${r.repo}</${Chip}>` : null}</span>
                 ${r.snippet ? html`<span class="rs" style="display:block"><${Highlight} text=${r.snippet} hits=${r.hits} /></span>` : null}
                 ${r.date ? html`<span class="rm">${fmtDay(String(r.date).slice(0, 10), true)}</span>` : null}</a></li>`)}</ul></section>`)}
     ${q.trim().length >= 2 && total > 8 ? html`<div class="results-more">
-      <span role="status" class="muted small">Showing ${Math.min(limit, total)} of ${total}</span>
-      ${limit < total ? html`<button class="btn" type="button" onClick=${() => {
-        setParams({ show: limit + 12 });
-        requestAnimationFrame(() => document.querySelectorAll('.results li a')[limit]?.focus());
-      }}>
-        Show ${Math.min(12, total - limit)} more</button>` : null}
-      ${limit > 8 ? html`<button type="button" class="btn quiet" onClick=${() => { setParams({ show: '' }); document.getElementById('search-q').focus(); }}>Show fewer</button>` : null}
+      <span role="status" class="muted small">Showing ${shown} of ${total}</span>
+      ${shown < total ? html`<button class="btn" type="button" disabled=${loading} onClick=${() => {
+        focusNext.current = { query, index: shown };
+        setParams({ show: shown + 12 });
+      }}>${loading ? 'Loading…' : 'Show ' + Math.min(12, total - shown) + ' more'}</button>` : null}
+      ${limit > 8 ? html`<button type="button" class="btn quiet" onClick=${() => { focusNext.current = null; setParams({ show: '' }); document.getElementById('search-q').focus(); }}>Show fewer</button>` : null}
     </div>` : null}
     </div>
   </${Desk}>`;

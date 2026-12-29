@@ -13,7 +13,7 @@ from .. import common
 from . import log, selftest
 
 MIN_CLAUDE = (2, 1, 295)
-SESSION_HOOK = re.compile(r'args:\s*\[[^\]]*"safety",\s*"session"\]')
+SESSION_HOOK = re.compile(r"""(?m)^ +shell: bash\n +command: '"\$\{CLAUDE_PLUGIN_ROOT\}/bin/cg-hook" safety session' *$""")
 
 
 def skills_dir():

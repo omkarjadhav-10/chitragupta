@@ -769,6 +769,9 @@ def _freshness(view, cfg, now):
         errors.append("last fetch failed: " + ferr[:160])
     if meta.get("pr_error"):
         errors.append("PR source failed: " + str(meta["pr_error"])[:160])
+    elif meta.get("pr_waiting"):
+        n = len(meta["pr_waiting"])
+        errors.append("older PRs of %d branch%s not read yet" % (n, "" if n == 1 else "es"))
     old = bool(fetched) and (now - fetched).total_seconds() > stale_h * 3600
     stale = failed or not fetched or old
     src = meta.get("pr_source")

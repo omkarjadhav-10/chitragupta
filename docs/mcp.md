@@ -14,6 +14,7 @@ The tools are named `mcp__plugin_cg_chitragupta__<tool>` in Claude Code.
 | Tool | Arguments | Returns |
 |---|---|---|
 | `search` | `q`, `type?` (ticket, finding, query, artifact, api, table, integration, day, request, branch, pr, dblink), `ticket?`, `repo?`, `from?`, `to?`, `limit?` | Matches grouped by type: title, ticket, date, snippet, and the file to open |
+| `search` | `type="knowledge"`, `q`, `page?` only | [Ask across your tickets](dashboard.md#ask-about-your-work). Service questions include scenario steps, table operations, column pairs and their supporting tickets. MCP reads saved records only. Use the dashboard for worktree fingerprint checks. |
 | `get_ticket` | `key`, `section?` | Only tickets inside your personal scope ([progress.md](progress.md#the-personal-projection)): a ticket with none of your own work on it answers that it is outside your scope, and why, without its content (the same for `get_branch_status`). Summary: title and status line, then **the brief first** (root cause with its confidence, fixes made from git and PRs, possible cons, each with its first evidence ids; until a ticket has a brief, its current root cause), then TL;DR, problem, counts, branches and alerts. With `section`, one part in full: `brief` (every section of the brief, each claim with its evidence ids, then what each id is: the item, query, commit or PR), `findings`, `requests`, `queries`, `dbflow`, `branches`, `artifacts`, `timeline` or `notes` (your My notes block) |
 | `get_day` | `date` (`YYYY-MM-DD`, `today`, `yesterday`, `-N`) | Time per ticket, other work, commits, and the evening Jira worklog as sent (or a preview when it isn't sent yet) |
 | `get_timesheet` | `period` (`week`, `month`, `day`), `from?`, `to?` | Hours per ticket per period, totals, and leave or holidays in the range. Without `from`, the current week, month or day |
@@ -108,7 +109,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | python hooks/run.py mcp
   14 names (~560 characters with their `mcp__plugin_cg_chitragupta__` prefix) plus 255 characters of instructions.
   That is about **200 tokens** per session. A tool's schema loads only when Claude looks it up.
 - **When tools load upfront** (tool search off, or a `claude -p` run without the tool-search tool), the full
-  `tools/list` result is 3,975 characters of compact JSON with graph pagination and privacy fields advertised
+  `tools/list` result is 4,078 characters of compact JSON with graph pagination, privacy fields and knowledge search advertised
   (a test keeps it under 4,100), about **1,000 tokens**. One `get_graph` tool retains the three logical views.
 - **Answers** are capped at 8,000 characters (about 2,000 tokens) per call, well under Claude Code's 10,000-token
   warning for MCP output.

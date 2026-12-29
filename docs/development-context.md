@@ -25,7 +25,7 @@ Database investigation ([database.md](database.md)) is one evidence-graph backen
 
 The Companion ([companion.md](companion.md)) turns a ticket into a recoverable task under `data/workflows/`: requirement baselines, immutable plan versions, an explicit STATE-01 stage machine, hash-checked checkpoints published atomically with expected revisions, evidence drawn from canonical ticket records (ingest watermark apart from the acknowledged cursor), and one bounded projection service shared by the dashboard, `cli companion`, `/cg:plan`, `/cg:resume` and an optional native mod (`companion/`: one pane with Task, Tasks, Updates and More over the read-only `companion_read`, plus one explicit-press navigation action, `companion_open_workspace`, that opens an exact loopback dashboard page through `safety/browser.py`). Execution is never Chitragupta's: an approval prepares text the developer pastes into an ordinary Claude turn. Paid planning calls are explicit, reserved against the daily cap and off until a per-call ceiling is set; optional Gemini Decision 1 jobs refresh Jira and classify plan coverage or completion evidence through a fixed Google endpoint, live Jev evaluation remains blocked, and native panes are verified only with Claude Code's offline mod test kit.
 
-The [personal ticket map](dashboard.md#my-ticket-map) projects every visible worklog ticket, whatever its Jira status, with its stage (`ticketmap.stage_of`), dated day and ownership basis, and their connections, directly from scoped records, with no additional index.
+The [personal ticket map](dashboard.md#my-ticket-map) projects every visible worklog ticket, whatever its Jira status, with its stage (`ticketmap.stage_of`), session minutes (`api._ticket_minutes`), dated day, ownership basis and connections directly from scoped records. Singularity (`pages/ticket-map.js` and `lib/singularity.js`) draws the sky locally, sizes stars by tracked minutes and keeps the selected ticket, comparison and stage in the route.
 
 Branch delivery checks read branch tips after the scheduled fetch. The tracker rechecks unresolved gaps on a new fetch even if the tips did not change. Today expires unverified gaps and uses the progress freshness window. A shared QA squash can prove delivery without granting PR ownership. Unresolved alerts that depend on a target branch keep the linked repository eligible for checks after the activity window closes. Activity-derived time is approximate. A versioned stable runtime survives plugin path changes. Runtime code uses Python's standard library; the dashboard uses JavaScript modules and vendored Preact without a frontend build step.
 
@@ -37,7 +37,38 @@ The Horizon dashboard opens on one suggestion from `/api/home`. It uses the same
 
 The dashboard uses a locally illustrated focus panel. It retains top navigation with three destinations (Today, Tickets, Worklog; Search and Settings on the right, every other page under More), Today as one Continue action from the ranked next actions (`pages/today.js` over `lib/focus.js`), a Worklog page whose Day view holds the worklog ledger and the Day Line and whose Week and Month views reuse the Timesheet parts (`pages/worklog.js`, `pages/timesheet.js`; `#/day/<date>` and `#/timesheet` redirect there in `lib/core.js`), one ticket workspace with three tabs (Overview, Plan & verify, Evidence; `pages/tickets.js`, the list in `pages/ticketlist.js`) where Plan & verify embeds the Companion's `TaskWorkspace` (`pages/companion.js`, loaded with the tab; the `#/companion` routes use the same component) and every earlier `?tab=` address maps to its tab and fold, evidence in ticket margins, and locally bundled Source Serif 4 / IBM Plex Sans fonts. Search offers browse links (Knowledge, Database investigations, Team notes) before a query, and Settings is grouped into identity and scope, connections and capture (a repair beside each failing connection, through the existing allowlisted actions only), worklog delivery, appearance and other settings (`pages/settings.js`, `?group=` in the address). Dusk is the default theme; explicit browser preferences remain respected. Standalone ticket exports embed both fonts and their license notices. Browser checks select each theme explicitly and cover both at 1440, 1280 and 900 pixels.
 
+The Tickets list and workspace share a route-loaded stylesheet (`tickets.css`). Tickets and Evidence graph share the route-loaded Singularity palette and masthead in `ticket-sky.css` and a static crop of the sky (`lib/ticket-sky.js`, omitted from exports). The dashboard classifies the status already in the summary with `ticketmap.stage_of` and the configured done statuses, without loading the map or fetching Jira cards. The ticket routes in `dashboard/ticketlist.py` share a per-home and per-profile cache. Each request scans file metadata and re-reads changed records. Quick find needs the scope, parent, title and last activity. The table adds row fields on demand, checks workflow visibility, sorts by first day and numeric issue number, and reads Jira details for the returned page only. The unpaged API keeps its activity ordering. Recent work uses the existing timeline.
+
+The Evidence graph uses the Tickets sky and starts with a local activity search. The dashboard-only projections in `graphexplorer.py` reuse graph readers and expose gap reasons, direct citations, cross-page search, bounded multi-parent paths, review, history, reverse impact and suggestions. The overview batches index reads. Database context uses `dbflows.Visible`. The page and `graph-tools.js` make local reads only. Confirming a link in the Companion invokes the existing revision-guarded evidence action and revalidates the proposed mapping against current records. See [Evidence Graph](evidence-graph.md).
+
 Session recall includes a bounded summary of visible endpoint traces. Focused ticket tabs use summary counts while their detail is pending. Offline exports request the detail sections up front, and share previews request the selected sections before redaction. Gemini completion reviews read descriptions directly from the corresponding criterion’s pinned observations.
+
+The [unassigned work inbox](worklog-planning.md#unassigned-work) combines a local task list with the existing
+view of measured activity. `workinbox.py` serves both the dashboard and `cli log task:`. It creates its independent
+versioned file on the first save, leaving existing records untouched. The dashboard uses `lib/work-inbox.js` for
+all dates on Today and one day on Worklog. Only measured activity and explicit worklog adjustments enter the
+existing time calculations. Tests live in `tests/test_workinbox.py` and the `workInbox` browser case.
+
+Knowledge opens on [Ask](dashboard.md#ask-about-your-work). The dashboard and MCP `search(type="knowledge")`
+share `dashboard/answers.py` over personal ticket records. Only the dashboard rechecks fingerprinted worktree
+citations through `endpoint_traces.worktree_checker`. Run `tests.test_knowledge_answers`, `tests.test_endpoint_traces`
+and the `askKnowledge` browser case for this feature.
+
+[Smart debugging](debugging.md) uses the search cache's indexed `bug_terms` table. `bugmatch.py` extracts symptoms and ranks live evidence. `debugging.py` reads a bounded shortlist for asynchronous tool failures, shell outcomes and pasted diagnostics. It returns redacted history in the session and publishes only references for Today. The dashboard checks visibility and evidence again. Tests live in `tests/test_debugging.py` and the `debugging` browser case.
+
+[Context budget](dashboard.md#context-budget) uses `contextbudget.py` for one guarded append per operation.
+The existing hooks observe the text that reaches a session. The read-only MCP server has no new side effects.
+`dashboard/context.py` reads the model ledger and a bounded set of daily sample files. It caches counters and
+the 20 latest rows per day, parses appended records incrementally and rebuilds after file replacement or
+truncation. A missing cache cannot change model totals. Damaged samples or a day over the 2 MiB read limit
+produce a partial-data warning. Tests live in `tests/test_context_budget.py` and the `contextBudget` browser case.
+
+### Backend module boundaries
+
+`agent.py` owns the tick and checkpoints. `sessionevents.py` reads and attributes raw events.
+`jirapost.py` manages drafts, review and posting. `worklogresponses.py` validates read coverage, duplicates and receipts.
+`mcpjobs.py` runs jobs using the server names and tool allowlists in `mcpconfig.py`.
+The original modules still expose the helper functions used by existing readers.
 
 ## Development Priorities
 
@@ -62,7 +93,12 @@ Unreleased: release tracking (`release.py`) resolves each ticket's Jira release 
 
 Unreleased: the developer profile (`profile.py`) is the single answer to "whose work is this". `Policy` decides ownership from confirmed identities only (commit author emails, provider accounts scoped to their instance, the Jira assignee compared with the confirmed account), and the commit scan, branch tracking, release scope, Jira facts, alerts, MCP tools, dashboard and progress all ask it. Suggestions (git config, host CLI self-accounts, a Jira lookup) carry their provenance and never activate on their own. A profile change reconciles records under a signature, backed up and archived rather than deleted. `activity.py` keeps per-repository ledgers of authored commits (numstat, patch-id equivalence, reachability) and author-filtered PRs. `progress.py` derives day metrics with known / zero / partial / stale / unknown, records, milestones, weekly wins and next steps, deterministically and without a model.
 
-Unreleased (review fixes): one personal projection (`profile.projection`, served by `dashboard.api.scope_index`) decides which ticket records any reader may return: current, your own history, a parent as context, or outside (never listed, returned by key, searched, exported or shared). Several accounts per provider instance; Jira assignee answers are bound to the confirmed account set (`Policy.jira_binding`), so an old account's answer is unknown. The Jira scope search is narrowed to confirmed accounts and projects, paged, rechecked row by row and merged without false absence (`release.merge_scope`). UAT deployment and acceptance are bound to the revision in UAT (`release.uat_revision` / `uat_evidence`). Development versus integration intent decides base and PR-target flags (`release.branch_intent`). Activity ledgers are keyed per location and progress deduplicates by canonical repository identity; git author filters are literal (`--fixed-strings`). Source status travels into records, milestones, next steps and weekly wins, and identity is reported apart from connection (`profile.connections`). The dashboard is action-first: Today and My progress open with the source line, the next action and five metric drilldowns (`lib/focus.js`); History holds wins, calendar and records; Releases and the release plan are compact with evidence on request; Profile has three groups with page-level drafts.
+The dashboard's [developer profile](progress.md#personalize-claude-code) loads its own stylesheet and keeps drafts by
+section. The dashboard, read-only preview and background cache share `profile.context_text`. The optional working style
+only appears in the session version. The session hook checks `profile.session_context` before reading the cache so
+an opt-out takes effect immediately. Neither preference changes the ownership signature.
+
+Unreleased (review fixes): one personal projection (`profile.projection`, served by `dashboard.api.scope_index`) decides which ticket records any reader may return: current, your own history, a parent as context, or outside (never listed, returned by key, searched, exported or shared). Several accounts per provider instance; Jira assignee answers are bound to the confirmed account set (`Policy.jira_binding`), so an old account's answer is unknown. The Jira scope search is narrowed to confirmed accounts and projects, paged, rechecked row by row and merged without false absence (`release.merge_scope`). UAT deployment and acceptance are bound to the revision in UAT (`release.uat_revision` / `uat_evidence`). Development versus integration intent decides base and PR-target flags (`release.branch_intent`). Activity ledgers are keyed per location and progress deduplicates by canonical repository identity; git author filters are literal (`--fixed-strings`). Source status travels into records, milestones, next steps and weekly wins, and identity is reported apart from connection (`profile.connections`). The dashboard is action-first: Today and My progress open with the source line, the next action and five metric drilldowns (`lib/focus.js`); History holds wins, calendar and records; Releases and the release plan are compact with evidence on request; Profile keeps drafts across its four sections.
 
 Version 0.5.0 introduced ticket briefs backed by current evidence. Version 0.5.1 leads with six cited questions and a next action, with capped core records and full retained evidence on demand. History compaction is additive and backed up; attribution follows the previous turn for narrow continuations. Background work batches repository PR reads, rotates fetches and path budgets, and records monotonic step timings.
 
@@ -202,15 +238,38 @@ or chunks when `time_up()` (`TICK_BUDGET_S`), and before any chunk whose `extrac
 `SCAN_STATE` while `store_failed`; `health.store_failed` (`n`, `next`) holds model work back (`model_on_hold`) until a
 run that extracted saves the store. `run_sources` applies each item through `_each`; inbox lines are read with
 `scan_inbox(defer=True)` and counted by `mark_inbox_read` only once applied (`inbox_retries`, `INBOX_RETRIES`).
+Reads never turn a held file into an empty one: `common.read_json` / `read_text` mark a file they could not read
+(`UNREAD`) or parse (`DAMAGED`) for this thread, `safety.paths.before_replace` refuses to replace the first and copies
+the second, and `strict=True` raises `common.Unreadable`. Use `strict` wherever the result is changed and written back,
+or where "nothing there" would be acted on (records, state, the posted ledger, sheets, notes). `Store.save` writes every
+record it can and raises at the end, also when a read failed earlier (`Store.unreadable`), so `save_store` keeps the
+offsets. `run_branches` works through a queue (`git_force`, then `state.branches_left` in its order, then the rest),
+checkpoints every `BRANCH_SAVE_S`, stops at `BRANCH_BUDGET_S` after at least one ticket and leaves the rest in
+`branches_left`; it saves a pending config change first, because the checkpoint marks the inbox line behind it as read.
+A `Tracker` gets `late` (no more by-name PR reads after `PR_READS_S`) and `alive` (`owned`, before each repository). Its
+`facts` (`gitfacts.Facts`) answer `Repo.is_ancestor`, `containing` and `deliveryhistory.verify` across clones and runs:
+put only answers about full commit ids in it, never one about a branch name, from a failed call or a shallow clone.
+Each checkpoint notes the tickets and days whose pages are still to be written (`state.unrendered`); use
+`Agent.unrendered(kind)`, not the store's dirty sets, for work that follows a save.
+`Agent.owned` (each step, `checkpoint`, `Store.guard`) raises `LockLost`; every command that builds an `Agent`
+under a `Lock` sets `agent.lock`. `_extraction_failed` counts tries per chunk (`fail.parts`), and `_leave_out` needs
+`state.extract_ok_at` later than the chunk's first failure. Request curation counts a failure towards
+its pick without the model only the same way (`replay.curate`; `state.curate_ok_at` is its own proof).
 `Lock.acquire` closes the file immediately after exclusive creation so Windows can reclaim a stale lock.
+Its token is `<pid> <time> <random> <process space> <process start>`. `Lock.abandoned` counts a lock as left behind only when
+`safety.commands.process_space` matches and `process_start(pid)` finds no such process, or a later one with the same
+number; an older three-part token and anything uncertain wait for `LOCK_STALE_S`. `runtime._publish` asks it too.
+So hold a `Lock` only in the process that took it: never pass one on to a child that outlives it.
 `Lock.release` and `Lock.refresh` touch only their own token. `agent.attribute` drops a seeded (previous-day) turn
 at a first `/cg:` prompt more than `CONTINUE_S` after it. `common.not_prefix(p, branch=True)` accepts `PROJECT_LIKE`. `timesheet.parse_directive` reports impossible dates, clock times and
 durations (`MAX_MINUTES`) as `{"kind": "invalid", "reason"}`. The CLI and the inbox scan use `sources._time_change`
 and the calendar's `untime_matches` predicate so a matching removal lets the same time entry be added again.
-`day_minutes` supplies the target for the message, half day, leave entry and dashboard.
-Legacy `compose` takes time already in Jira off `time:`
-entries too (`_less_already`: the ticket's tracked minutes first) and evens the day out on its largest entry only
-when that entry stays at least one step (else the closing note says the entries miss the target). `interval_blocks`
+`timesheet.compose` uses measured entries in every attribution mode. `daily_target` is the calendar reference.
+Only `timesheet.estimate` uses the legacy target-based layout. The inbox counts ticketless time after manual
+windows, with retained day totals as a fallback. `jiraworklog.padded_sheet` keeps old padded messages out of new drafts.
+`searchidx.search` pages visible identifiers before loading result bodies, with full counts and a zero-based offset.
+The command palette invalidates both requests on input and close, including repeated queries.
+`interval_blocks`
 gives each block its `shares` of the union (held and pending rows included), and `_window_cuts` cuts a block by
 exactly its share of a `time:` window. `JiraWorklog.changed` marks a changed day for a
 correction or a first message; `tick` guards each day (`_compose_failed`), retries a stuck `composed` day after
@@ -218,7 +277,7 @@ correction or a first message; `tick` guards each day (`_compose_failed`), retri
 sent day once a later read settles its `pending_minutes`. An early `resend:` for today leaves the day's status as it
 was; it saves that status in the sheet's optional `early_resend` until Slack answers, so a run stopped mid-send still
 owes the evening message (`due_days` gives it as `first`, `_stuck` skips it). `request_resend` returns a `warning`
-(`resend_warning`) for the window's oldest day within `RESEND_EDGE_S` of `day_starts_at`. Tests: `tests/test_tick_checkpoint.py`, `tests/test_worklog_directives.py`, `tests/test_evening_send.py`.
+(`resend_warning`) for the window's oldest day within `RESEND_EDGE_S` of `day_starts_at`. Tests: `tests/test_tick_checkpoint.py`, `tests/test_branch_step.py`, `tests/test_worklog_directives.py`, `tests/test_evening_send.py`.
 
 The `/cg:trace` command applies the same ticket visibility check as `/cg:ticket` and `/cg:branches` before reading saved database evidence.
 

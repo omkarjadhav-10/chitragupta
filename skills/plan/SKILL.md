@@ -4,15 +4,15 @@ description: Show the Companion's Daily Planner — your tickets grouped by task
 disable-model-invocation: true
 argument-hint: "[ticket]"
 allowed-tools:
-  - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli companion *)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli companion *)
   - PowerShell(py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli companion *)
 hooks:
   PreToolUse:
     - matcher: "*"
       hooks:
         - type: command
-          command: py
-          args: ["-3", "${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "safety", "session"]
+          shell: bash
+          command: '"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" safety session'
           timeout: 10
 ---
 
@@ -20,7 +20,7 @@ hooks:
 
 The user typed: `$ARGUMENTS`
 
-Run exactly one of these with `py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli companion …` and answer from its
+Run exactly one of these with `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" cli companion …` and answer from its
 output. Both read cached records: no model call, no Jira, Git or database call, nothing written.
 
 | They asked for | Run |

@@ -1,15 +1,9 @@
-// Profile: whose work Chitragupta tracks, in three groups. Identity: your name and primary email, the confirmed commit
-// emails and provider accounts (several per host are fine), each provider's identity and connection state, and the
-// suggestions found in git config and signed-in tools beside them (nothing is yours until you confirm it). Scope: the
-// repositories, Jira projects and collaborative tickets. Preferences and tracking: planning context, time zone and
-// history, what the progress page shows, and how current collection is. Every change shows its effect first
-// (/api/profile/preview, nothing written) and is then saved through the Settings write path (PATCH /api/settings).
-// Unsaved edits are drafts kept by the page itself (and for this tab in sessionStorage): showing emails and ids, a
-// live refresh, a discovery or another section's save never resets them; only saving or discarding a group does.
+// Session drafts are local to this tab. Review a single form through the profile preview before a settings write.
+// The masked profile drives the page. Unmasked records are fetched only to reveal or change an identity.
 import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { api, useApi, write, runAction, toast, fmtTs, fmtDay, plural } from '../lib/core.js';
-import { Icon, Status, Empty, Load, PageHead, Dialog, Scroll, TicketLink } from '../lib/ui.js';
+import { Icon, Status, Empty, Load, CopyButton, Dialog, TicketLink } from '../lib/ui.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
 const PROVIDERS = [['jira', 'Jira'], ['github', 'GitHub'], ['gitlab', 'GitLab'], ['azure', 'Azure DevOps'], ['bitbucket', 'Bitbucket']];
@@ -24,15 +18,18 @@ const LABEL = {
   'git_author_emails': 'Confirmed commit emails', 'profile.accounts': 'Confirmed accounts', 'profile.display_name': 'Display name',
   'profile.email': 'Primary work email', 'profile.repos': 'Repositories in scope', 'profile.jira_projects': 'Jira projects',
   'profile.focus': 'Current focus', 'profile.role': 'Role', 'profile.technologies': 'Technologies', 'profile.timezone': 'Time zone',
-  'jira_worklog.workdays': 'Working days', 'profile.tracking_start': 'Tracking starts', 'profile.backfill_days': 'Import history (days)',
+  'profile.working_style': 'Working style', 'profile.session_context': 'Include profile at session start',
+  'progress.contribution_minutes': 'Ticket map threshold', 'jira_worklog.workdays': 'Working days', 'profile.tracking_start': 'Tracking starts', 'profile.backfill_days': 'Import history (days)',
   'profile.include_tickets': 'Collaborative tickets', 'profile.celebrations': 'Milestone messages', 'profile.animations': 'Animations',
   'profile.reflection': 'Daily reflection', 'progress.exclude_globs': 'Left out of line counts', 'progress.done_statuses': 'Statuses that mean done',
 };
 // the drafts each group owns: saving or discarding a group clears exactly these
+const ABOUT = ['name', 'role', 'focus', 'tech', 'newTech', 'style', 'session'];
 const GROUP_KEYS = {
-  identity: ['name', 'email', 'addEmail', 'acct'],
+  identity: [...ABOUT, 'email', 'addEmail', 'acct'],
   scope: ['only', 'sel', 'proj', 'collabKey', 'collabWhy'],
-  prefs: ['focus', 'role', 'tech', 'tz', 'days', 'start', 'back', 'c', 'a', 'r', 'g', 's'],
+  tracking: [],
+  prefs: ['minutes', 'tz', 'days', 'start', 'back', 'c', 'a', 'r', 'g', 's'],
 };
 const DRAFT_KEY = 'cg-profile-draft';
 
@@ -40,9 +37,9 @@ function words(s) { return String(s || '').split(',').map((x) => x.trim()).filte
 function lines(s) { return String(s || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean); }
 function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
 // The unmasked profile, fetched only to build a change (the page itself shows masked values unless you ask).
-function real() { return api('/api/profile?reveal=1'); }
+function real() { return api('/api/profile?reveal=1', { fresh: true }); }
 // the same identity profile.account_key uses: several accounts may share an instance, the same one twice may not
-function akey(a) { return [a.provider, (a.instance || '').toLowerCase(), a.id || 'login:' + String(a.login || '').toLowerCase()].join('|'); }
+function akey(a) { return [a.provider, (a.instance || '').toLowerCase().replace(/\/+$/, ''), (a.id || '').trim() || 'login:' + (a.login || '').trim().toLowerCase()].join('|'); }
 
 function readDraft() {
   try { const v = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || '{}'); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; }
@@ -56,19 +53,25 @@ function Badge({ map, s }) {
   return html`<${Status} kind=${x[0]} quiet>${x[1]}</${Status}>`;
 }
 
+function sourceDetail(s) {
+  const read = s.connection?.why || '';
+  return s.why.toLowerCase().includes(read.toLowerCase().replace(/\.$/, '')) ? s.why : s.why + ' ' + read;
+}
+
 function Group({ id, title, sub, dirty, children, onDiscard }) {
-  return html`<section class="pfgroup" aria-labelledby=${'pf-' + id} id=${'pfs-' + id}>
-    <div class="pfgroup-head"><h2 id=${'pf-' + id} tabindex="-1">${title}</h2>
+  return html`<section class=${'pfgroup pf-' + id} aria-labelledby=${'pf-' + id} id=${'pfs-' + id}>
+    <div class="pfgroup-head"><h2 class=${id === 'identity' ? 'sr' : ''} id=${'pf-' + id} tabindex="-1">${title}</h2>
       ${dirty ? html`<span class="pfdirty" role="status"><${Icon} name="wait" size=${14} />Unsaved changes
         <button type="button" class="btn quiet small" onClick=${onDiscard}>Discard</button></span>` : null}</div>
     ${sub ? html`<p class="sub">${sub}</p>` : null}${children}</section>`;
 }
 
-function Sub({ id, title, sub, children }) {
-  if (id !== 'you') return html`<details class="reveal pf-part" id=${'pfs-' + id}>
-    <summary>${title}</summary><div class="reveal-body">
-      ${sub ? html`<p class="muted small">${sub}</p>` : null}${children}</div></details>`;
-  return html`<section class="pfsub" id=${'pfs-' + id} aria-labelledby=${'pfh-' + id}><h3 id=${'pfh-' + id}>${title}</h3>${sub ? html`<p class="muted small">${sub}</p>` : null}${children}</section>`;
+function Sub({ id, title, sub, hint, icon, children }) {
+  if (!icon) return html`<section class="pf-section" id=${'pfs-' + id}>
+    <h3>${title}</h3>${sub ? html`<p class="muted small">${sub}</p>` : null}${children}</section>`;
+  return html`<details class="reveal pf-part" id=${'pfs-' + id}>
+    <summary><${Icon} name=${icon} size=${18} /><span>${title}${hint ? html`<small>${hint}</small>` : null}</span></summary>
+    <div class="reveal-body">${sub ? html`<p class="muted small">${sub}</p>` : null}${children}</div></details>`;
 }
 
 function Row({ id, label, help, err, children }) {
@@ -96,6 +99,17 @@ function Effect({ p }) {
     ${!out.length && !p.notes.length ? html`<li>Nothing that counts as yours changes.</li>` : null}</ul>`;
 }
 
+// Show the exact values for preferences and project keys. Identity additions/removals are masked by Effect.
+function ChangeList({ changes }) {
+  const rows = Object.entries(changes).filter(([key]) => !['profile.accounts', 'git_author_emails', 'profile.email',
+    'profile.include_tickets', 'profile.repos'].includes(key));
+  const format = x => typeof x === 'boolean' ? (x ? 'On' : 'Off')
+    : (Array.isArray(x) ? x.join(', ') : String(x).trim()) || 'Default';
+  if (!rows.length) return null;
+  return html`<dl class="pf-changes">${rows.map(([key, x]) => html`<div key=${key}>
+    <dt>${LABEL[key] || key}</dt><dd>${format(x)}</dd></div>`)}</dl>`;
+}
+
 function Review({ pending, onClose, onSaved, setErrs }) {
   const [prev, setPrev] = useState(null);
   const [err, setErr] = useState('');
@@ -103,12 +117,19 @@ function Review({ pending, onClose, onSaved, setErrs }) {
   useEffect(() => {
     setPrev(null); setErr('');
     if (!pending) return;
-    api('/api/profile/preview?changes=' + encodeURIComponent(JSON.stringify(pending.changes))).then(setPrev, (e) => setErr(e.message));
+    let active = true;
+    api('/api/profile/preview?changes=' + encodeURIComponent(JSON.stringify(pending.changes)), { fresh: true })
+      .then((p) => {
+        if (!active) return;
+        setPrev(p);
+        if (p.fields) setErrs(p.fields);
+      }, (e) => { if (active) setErr(e.message); });
+    return () => { active = false; };
   }, [pending]);
   const save = () => {
     setBusy(true);
     write('PATCH', '/api/settings', { changes: pending.changes }).then((r) => {
-      toast('Saved: ' + pending.title.toLowerCase(), 'ok');
+      toast('Profile changes saved', 'ok');
       setErrs({});
       onSaved(pending, r);
     }, (e) => {
@@ -119,42 +140,152 @@ function Review({ pending, onClose, onSaved, setErrs }) {
   const fields = prev && prev.ok === false ? prev.fields || {} : null;
   return html`<${Dialog} open=${!!pending} title=${pending ? pending.title : ''} onClose=${onClose}>
     ${pending ? html`<div class="pfreview">
-      <p class="small muted">${Object.keys(pending.changes).map((k) => LABEL[k] || k).join(', ')}</p>
       ${err ? html`<p class="field-err" role="alert"><${Icon} name="bad" size=${14} />${err}</p>`
         : !prev ? html`<p class="muted" aria-live="polite">Working out what this changes…</p>`
           : fields ? html`<div role="alert"><p><strong>Not saved: some values aren't allowed.</strong> Your edits are kept; fix them and review again.</p>
             <ul class="pfeffect">${Object.keys(fields).map((k) => html`<li key=${k}>${LABEL[k] || k}: ${fields[k]}</li>`)}</ul></div>`
-            : html`<h3 class="small">What this changes</h3><${Effect} p=${prev} />`}
-      <div class="btnline"><button type="button" class="btn primary" disabled=${busy || !prev || !!fields || !!err} onClick=${save}>${busy ? 'Saving…' : 'Save these changes'}</button>
+            : html`<h3 class="small">What this changes</h3><${ChangeList} changes=${pending.changes} /><${Effect} p=${prev} />
+              ${pending.keys.some(k => ABOUT.includes(k)) || prev.signature_changes ? html`<${Context} text=${prev.context} enabled=${prev.session_context} draft />` : null}`}
+      <div class="btnline"><button type="button" class="btn primary" disabled=${busy || !prev?.ok || !!err} onClick=${save}>${busy ? 'Saving…' : 'Save these changes'}</button>
         <button type="button" class="btn" onClick=${onClose}>Back to editing</button></div></div>` : null}
   </${Dialog}>`;
 }
 
 // ------------------------------------------------------------------ identity
-function IdentityGroup({ d, show, v, put, propose, errs, dirty, discard, onFound }) {
-  const st = d.status;
-  const name = v('name', d.values['profile.display_name'] || ''), email = v('email', ''), add = v('addEmail', '');
-  const f = v('acct', { provider: 'github', instance: '', id: '', login: '' });
+function ProfileHeader({ d }) {
+  const sv = d.values, name = d.display_name;
+  const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => Array.from(w)[0]).join('').toUpperCase();
+  const tech = sv['profile.technologies'];
+  const days = sv['jira_worklog.workdays'];
+  const week = same(days, DAYS.slice(0, 5)) ? 'Mon – Fri' : same(days, DAYS) ? 'Every day' : days.join(', ');
+  return html`<header class="pf-banner">
+    <div class="pf-avatar" aria-hidden="true">${initials || html`<${Icon} name="api" size=${38} />`}</div>
+    <div class="pf-summary">
+      <div class="pf-overline">Developer profile</div>
+      <h1 id="page-title" tabindex="-1">${name || 'Your profile'}</h1>
+      <div class="pf-meta">
+        ${sv['profile.role'] ? html`<strong>${sv['profile.role']}</strong>` : null}
+        <span><${Icon} name="wait" size=${15} />${d.status.timezone.state === 'ok' && sv['profile.timezone'] || 'Local time'}</span>
+        <span><${Icon} name="timesheet" size=${15} />${week}</span>
+      </div>
+      ${tech.length ? html`<div class="pf-stack">${tech.slice(0, 6).map((t, i) => html`<span key=${i}>${t}</span>`)}
+        ${tech.length > 6 ? html`<span>+${tech.length - 6}</span>` : null}</div>` : null}
+    </div>
+  </header>`;
+}
+
+function Context({ text, enabled, draft }) {
+  return html`<div class="pf-context">
+    <div class="pf-heading"><h3><${Icon} name="chat" />${draft ? 'Session preview' : 'Saved session context'}</h3>
+      ${text ? html`<${CopyButton} text=${text} label="Copy" what="session context" />` : null}</div>
+    ${text ? html`<p class="pf-line">${text}</p>` : null}
+    <p class="muted small">${!enabled ? 'Automatic sharing with Claude Code is off. You can still copy this summary.'
+      : !text ? 'Add a role, focus or technology to give Claude Code context for new sessions.'
+        : 'The next background run prepares this summary for new Claude Code sessions.'}</p>
+  </div>`;
+}
+
+// Include unfinished text when reviewing, even when the developer skipped Enter. Old drafts used a comma list.
+function technologies(tags, input) {
+  const out = [...tags];
+  for (const t of input.split(/[,\n]/).map(x => x.trim()).filter(Boolean)) {
+    if (!out.some(v => v.toLowerCase() === t.toLowerCase())) out.push(t);
+  }
+  return out;
+}
+
+function StackEditor({ tags, input, put, error }) {
+  const field = useRef(null);
+  const commit = () => {
+    if (!input.trim()) return;
+    put('tech', technologies(tags, input));
+    put('newTech', '');
+    field.current.focus();
+  };
+  return html`<div class="pf-field">
+    <label for="pf-tech">Tech stack</label>
+    <div class="pf-tags">
+      ${tags.map((t, i) => html`<button type="button" key=${i} aria-label=${'Remove ' + t} onClick=${() => {
+        put('tech', tags.filter((_, n) => n !== i)); field.current.focus();
+      }}>${t}<${Icon} name="close" size=${14} /></button>`)}
+      <input id="pf-tech" ref=${field} type="text" placeholder=${tags.length ? 'Add a technology' : 'Python, TypeScript, PostgreSQL'}
+        aria-describedby="pf-tech-help" autocomplete="off" spellcheck="false" value=${input}
+        onInput=${e => put('newTech', e.currentTarget.value)}
+        onKeyDown=${e => {
+          if (!e.isComposing && (e.key === 'Enter' || e.key === ',')) { e.preventDefault(); commit(); }
+        }} />
+      <button type="button" class="btn quiet icon" disabled=${!input.trim()} aria-label="Add technology" onClick=${commit}><${Icon} name="plus" /></button>
+    </div>
+    <div class="muted small" id="pf-tech-help">Press Enter or use commas. The summary includes up to eight.</div>
+    <${Err} e=${error} />
+  </div>`;
+}
+
+function About({ d, v, put, propose, errs }) {
+  const sv = d.values;
+  const { name, role, focus, style, tech, newTech: input, session } = v;
+  const tags = Array.isArray(tech) ? tech : words(tech);
+  const values = { 'profile.display_name': name.trim(), 'profile.role': role.trim(), 'profile.focus': focus,
+    'profile.working_style': style, 'profile.technologies': technologies(tags, input), 'profile.session_context': session };
+  const changes = Object.fromEntries(Object.entries(values).filter(([k, x]) => !same(x, sv[k])));
   const submit = (e) => {
     e.preventDefault();
-    const ch = {};
-    if (name.trim() !== (d.values['profile.display_name'] || '')) ch['profile.display_name'] = name.trim();
-    if (email.trim()) ch['profile.email'] = email.trim();
-    if (!Object.keys(ch).length) { toast('Nothing changed in your name or primary email.', 'info'); return; }
-    propose('Update your name and primary email', ch, ['name', 'email']);
+    if (Object.keys(changes).length) propose('Review developer profile', changes, ABOUT);
   };
-  const removeAlias = (i) => propose('Remove a commit email', real().then((r) => ({ git_author_emails: r.aliases.filter((_, j) => j !== i) })), []);
+  return html`<form class="pf-card pf-about" onSubmit=${submit}>
+    <h2>About you</h2>
+    <div class="pf-pair">
+      <${Row} id="pf-name" label="Display name" err=${errs['profile.display_name']}>
+        <input id="pf-name" type="text" maxlength="80" placeholder="Your name" value=${name} onInput=${e => put('name', e.currentTarget.value)} /></${Row}>
+      <${Row} id="pf-role" label="Role" err=${errs['profile.role']}>
+        <input id="pf-role" type="text" maxlength="80" placeholder="Backend developer" value=${role} onInput=${e => put('role', e.currentTarget.value)} /></${Row}>
+    </div>
+    <${StackEditor} tags=${tags} input=${input} put=${put} error=${errs['profile.technologies']} />
+    <div class="pf-field">
+      <label for="pf-focus">Current focus <small>${focus.length} / 400</small></label>
+      <textarea id="pf-focus" maxlength="400" rows="2" aria-describedby="pf-focus-help" placeholder="What are you building or learning right now?" value=${focus} onInput=${e => put('focus', e.currentTarget.value)}></textarea>
+      <span class="muted small" id="pf-focus-help">Focus and tech stack help prioritize topics in <a href="#/knowledge">Knowledge</a>.</span>
+      <${Err} e=${errs['profile.focus']} />
+    </div>
+    <div class="pf-field">
+      <label for="pf-style">Working style <small>${style.length} / 160</small></label>
+      <textarea id="pf-style" maxlength="160" rows="2" placeholder="Start with a failing test. Explain trade-offs before refactoring." value=${style} onInput=${e => put('style', e.currentTarget.value)}></textarea>
+      <div class="pf-examples">${[['Test first', 'Start with a failing test.'], ['Small changes', 'Keep changes small and focused.'],
+        ['Trade-offs', 'Explain trade-offs before refactoring.']].map(([label, line]) => {
+        const next = [style.trim(), line].filter(Boolean).join(' ');
+        return html`<button type="button" class="btn quiet" key=${label} title=${line}
+          disabled=${style.includes(line) || next.length > 160} onClick=${() => put('style', next)}>
+          <${Icon} name=${style.includes(line) ? 'check' : 'plus'} size=${14} />${label}</button>`;
+      })}</div>
+      <${Err} e=${errs['profile.working_style']} />
+    </div>
+    <label class="check"><input type="checkbox" checked=${session} onChange=${e => put('session', e.currentTarget.checked)} />Include my profile when Claude Code starts a session</label>
+    <div class="btnline"><button type="submit" class="btn primary" disabled=${!Object.keys(changes).length}>Review changes <${Icon} name="arrow" size=${16} /></button></div>
+  </form>`;
+}
+
+function IdentityGroup({ d, show, v, put, propose, errs, dirty, discard, onFound, reveal, toggle }) {
+  const st = d.status;
+  const { email, addEmail: add, acct: f } = v;
+  const submit = (e) => {
+    e.preventDefault();
+    if (email.trim()) propose('Change primary email', { 'profile.email': email.trim() }, ['email']);
+  };
+  const current = () => real().then(r => {
+    if (r.status.signature !== st.signature) throw new Error('Your identities changed. Refresh and try again.');
+    return r;
+  });
+  const removeAlias = (i) => propose('Remove a commit email', current().then((r) => ({ git_author_emails: r.aliases.filter((_, j) => j !== i) })), []);
   const addAlias = (e) => {
     e.preventDefault();
     const x = add.trim();
     if (!EMAIL.test(x)) { toast('Use an email address such as developer@acme.test.', 'bad'); return; }
     propose('Add a commit email', real().then((r) => ({ git_author_emails: r.aliases.concat([x]) })), ['addEmail']);
   };
-  const removeAcct = (a) => propose('Remove an account', real().then((r) => {
-    const raw = (r.accounts_raw || []);
-    // the row shown (its id may be masked) -> the same row unmasked -> exactly that account; others on the host stay
-    const m = r.accounts.find((x) => x.provider === a.provider && x.instance === a.instance && (x.login || '') === (a.login || '')
-      && x.source === a.source && x.confirmed_at === a.confirmed_at);
+  const removeAcct = (a) => propose('Remove an account', current().then((r) => {
+    const raw = r.accounts_raw || [];
+    // Match the exact row even when several accounts on this host have no login and identical masked IDs.
+    const m = r.accounts[show.accounts.indexOf(a)];
     const target = m ? raw.find((x) => akey(x) === akey(m)) : null;
     if (!target) throw new Error('That account changed; reload the page.');
     return { 'profile.accounts': raw.filter((x) => akey(x) !== akey(target)) };
@@ -170,49 +301,73 @@ function IdentityGroup({ d, show, v, put, propose, errs, dirty, discard, onFound
   const rows = [{ key: 'git', name: 'Git commits', s: st.git, who: plural(st.git.aliases || 0, 'confirmed email'), list: [] },
     { key: 'jira', name: 'Jira', s: st.jira, list: accts('jira') }]
     .concat((st.hosts || []).map((h) => ({ key: h.provider + h.instance, name: (PNAME[h.provider] || h.provider) + ' · ' + h.instance, s: h, list: accts(h.provider, h.instance) })));
-  return html`<${Group} id="identity" title="Identity" sub="Only confirmed identities count towards your work." dirty=${dirty} onDiscard=${discard}>
-    <${Sub} id="you" title="You" sub="Your display name appears in summaries.">
-      <form onSubmit=${submit}>
-        <${Row} id="pf-name" label="Display name" err=${errs['profile.display_name']}>
-          <input id="pf-name" type="text" maxlength="80" value=${name} onInput=${(e) => put('name', e.currentTarget.value)} /></${Row}>
-        <${Row} id="pf-email" label="Primary work email" err=${errs['profile.email']}
-          help=${'Now: ' + (show.email || 'not set') + '. The Jira lookup uses it. It is not proof that a commit is yours: commit emails are confirmed below.'}>
-          <input id="pf-email" type="email" autocomplete="off" spellcheck="false" placeholder=${d.email ? 'Type a new address to change it' : 'developer@acme.test'}
-            value=${email} onInput=${(e) => put('email', e.currentTarget.value)} />
-          ${d.email ? html`<button type="button" class="btn quiet" onClick=${() => propose('Remove the primary email', { 'profile.email': '' }, [])}>Remove the primary email</button>` : null}</${Row}>
-        <div class="btnline"><button type="submit" class="btn">Review name and email</button></div></form></${Sub}>
-    <${Sub} id="emails" title="Confirmed commit emails" sub="A commit is yours only when its author email is exactly one of these">
-      ${show.aliases.length ? html`<ul class="other-list pflist">${show.aliases.map((e, i) => html`<li key=${i}><span class="mono wrap">${e}</span>
-        <button type="button" class="btn quiet" onClick=${() => removeAlias(i)} aria-label=${'Remove commit email ' + e}>Remove</button></li>`)}</ul>`
-        : html`<p class="note">No commit email is confirmed, so no commit is counted as yours. Confirm a suggestion below or add one.</p>`}
-      <${Err} e=${errs.git_author_emails} />
-      <form class="btnline pfadd" onSubmit=${addAlias}><label class="sr" for="pf-add-email">Add a commit email</label>
-        <input id="pf-add-email" type="email" autocomplete="off" spellcheck="false" placeholder="Add an email you commit with" value=${add} onInput=${(e) => put('addEmail', e.currentTarget.value)} />
-        <button type="submit" class="btn">Review adding it</button></form>
-      <p class="muted small">Look-alike addresses never match: no dot or plus stripping, no matching by name or domain. A bot or service address can't be added.</p></${Sub}>
-    <${Sub} id="accounts" title="Accounts and connections" sub="Identity says what is confirmed; connection says whether the last read worked. One provider's gap never blocks another">
-      <ul class="acctlist">${rows.map((r) => { const c = r.s.connection || {}; return html`<li key=${r.key}>
-        <div class="acct-h"><strong>${r.name}</strong><span class="acct-b"><${Badge} map=${IDENT} s=${r.s.state} /><${Badge} map=${CONN} s=${c.state} /></span></div>
-        ${r.who ? html`<p class="small">${r.who}</p>` : r.list.length ? html`<ul class="acct-ids">${r.list.map((a, i) => html`<li key=${i}><span class="mono wrap">${a.login || a.id}</span>
-            <span class="muted small">${a.legacy ? 'from the older mcp.jira.account_id setting' : a.source || ''}</span>
-            ${a.legacy ? null : html`<button type="button" class="btn quiet" onClick=${() => removeAcct(a)} aria-label=${'Remove the ' + r.name + ' account ' + (a.login || a.id)}>Remove</button>`}</li>`)}</ul>`
-          : html`<p class="small muted">None confirmed.</p>`}
-        <p class="small muted">${r.s.why}${c.why && r.s.why.indexOf(c.why.replace(/\.$/, '')) < 0 ? ' ' + c.why : ''}</p></li>`; })}</ul>
-      <${Err} e=${errs['profile.accounts']} />
-      <details class="more" open=${!!(f.instance || f.id || f.login)}><summary>Add an account by hand</summary>
-        <form class="pfacct" onSubmit=${addAcct}>
-          <label class="field">Provider<select value=${f.provider} onChange=${(e) => put('acct', Object.assign({}, f, { provider: e.currentTarget.value }))}>
-            ${PROVIDERS.map((p) => html`<option key=${p[0]} value=${p[0]}>${p[1]}</option>`)}</select></label>
-          <label class="field">Instance<input type="text" spellcheck="false" placeholder="github.com or acme.atlassian.net" value=${f.instance} onInput=${(e) => put('acct', Object.assign({}, f, { instance: e.currentTarget.value }))} /></label>
-          <label class="field">Account id (preferred)<input type="text" spellcheck="false" value=${f.id} onInput=${(e) => put('acct', Object.assign({}, f, { id: e.currentTarget.value }))} /></label>
-          <label class="field">Login or sign-in name<input type="text" spellcheck="false" value=${f.login} onInput=${(e) => put('acct', Object.assign({}, f, { login: e.currentTarget.value }))} /></label>
-          <div class="btnline"><button type="submit" class="btn">Review adding the account</button></div></form>
-        <p class="muted small">It is added next to any account you already have on that instance. Stable ids beat logins. Tokens and passwords never go here: sign-ins stay with each tool.</p></details></${Sub}>
-    <${Suggestions} d=${d} show=${show} propose=${propose} onFound=${onFound} />
+  // Keep manually added accounts manageable even if no watched repository uses that host.
+  for (const a of show.accounts) {
+    if (!rows.some(r => r.list.includes(a))) {
+      rows.push({ key: a.provider + a.instance, name: (PNAME[a.provider] || a.provider) + ' · ' + a.instance,
+        list: accts(a.provider, a.instance), s: { state: 'ok', why: 'No repository in scope uses this host.' } });
+    }
+  }
+  const suggestions = (show.candidates?.candidates || []).filter(x => !x.confirmed && !x.bot);
+  return html`<${Group} id="identity" title="Identity" dirty=${dirty} onDiscard=${discard}>
+    <div class="pf-grid">
+      <${About} d=${d} v=${v} put=${put} propose=${propose} errs=${errs} />
+      <div class="pf-side">
+        <section class="pf-card pf-connections">
+          <div class="pf-heading"><h2>Work identity</h2>
+            <button type="button" class="btn quiet" aria-pressed=${reveal ? 'true' : 'false'} onClick=${toggle}
+              aria-label=${reveal ? 'Hide emails and ids' : 'Show emails and ids'}>
+              <${Icon} name=${reveal ? 'off' : 'eye'} size=${16} />${reveal ? 'Hide' : 'Reveal'}</button>
+          </div>
+          <${Sub} id="primary" icon="mail" title="Primary email" hint=${show.email || 'Add your work email'} sub="Used for Jira lookups. Confirm commit emails separately.">
+            <form onSubmit=${submit}>
+              <label class="sr" for="pf-email">Primary work email</label>
+              <input id="pf-email" type="email" autocomplete="off" required spellcheck="false" placeholder=${d.email ? 'New work email' : 'developer@acme.test'}
+                value=${email} onInput=${e => put('email', e.currentTarget.value)} />
+              <${Err} e=${errs['profile.email']} />
+              <div class="btnline"><button type="submit" class="btn">Review email</button>
+              ${d.email ? html`<button type="button" class="btn quiet" onClick=${() => propose('Remove the primary email', { 'profile.email': '' }, [])}>Remove</button>` : null}</div>
+            </form>
+          </${Sub}>
+          <${Sub} id="emails" icon="branch" title="Commit emails" hint=${show.aliases.length ? show.aliases.length + ' confirmed' : 'Confirm an author email'}
+            sub="Only commits authored with one of these exact addresses count.">
+            ${show.aliases.length ? html`<ul class="other-list pflist">${show.aliases.map((e, i) => html`<li key=${i}><span class="mono wrap">${e}</span>
+              <button type="button" class="btn quiet" onClick=${() => removeAlias(i)} aria-label=${'Remove commit email ' + e}>Remove</button></li>`)}</ul>`
+              : html`<p class="note">No commit email is confirmed, so no commit is counted as yours. Confirm a suggestion below or add one.</p>`}
+            <${Err} e=${errs.git_author_emails} />
+            <form class="btnline pfadd" onSubmit=${addAlias}><label class="sr" for="pf-add-email">Add a commit email</label>
+              <input id="pf-add-email" type="email" autocomplete="off" spellcheck="false" placeholder="Add an email you commit with" value=${add} onInput=${(e) => put('addEmail', e.currentTarget.value)} />
+              <button type="submit" class="btn">Review adding it</button></form>
+            <p class="muted small">Dots and plus tags matter. Bot and service addresses are excluded.</p></${Sub}>
+          <${Sub} id="accounts" icon="plug" title="Provider accounts"
+            hint=${show.accounts.length ? show.accounts.length + ' confirmed' : 'Add Jira or a Git host'}
+            sub="Identity tells you whose work counts. The last read shows whether collection worked.">
+            <ul class="acctlist">${rows.map((r) => { const c = r.s.connection || {}; return html`<li key=${r.key}>
+              <div class="acct-h"><strong>${r.name}</strong><span class="acct-b"><${Badge} map=${IDENT} s=${r.s.state} /><${Badge} map=${CONN} s=${c.state} /></span></div>
+              ${r.who ? html`<p class="small">${r.who}</p>` : r.list.length ? html`<ul class="acct-ids">${r.list.map((a, i) => html`<li key=${i}><span class="mono wrap">${[a.login, a.id].filter(Boolean).join(' · ')}</span>${a.provider === 'jira' && a.instance ? html`<span class="small wrap">${a.instance}</span>` : null}
+                  <span class="muted small">${a.legacy ? 'from the older mcp.jira.account_id setting' : a.source || ''}</span>
+                  ${a.legacy ? null : html`<button type="button" class="btn quiet" onClick=${() => removeAcct(a)} aria-label=${'Remove the ' + r.name + ' account ' + (a.login || a.id)}>Remove</button>`}</li>`)}</ul>`
+                : html`<p class="small muted">None confirmed.</p>`}
+              <p class="small muted">${sourceDetail(r.s)}</p></li>`; })}</ul>
+            <${Err} e=${errs['profile.accounts']} />
+            <details class="more" open=${!!(f.instance || f.id || f.login)}><summary>Add an account by hand</summary>
+              <form class="pfacct" onSubmit=${addAcct}>
+                <label class="field">Provider<select value=${f.provider} onChange=${(e) => put('acct', Object.assign({}, f, { provider: e.currentTarget.value }))}>
+                  ${PROVIDERS.map((p) => html`<option key=${p[0]} value=${p[0]}>${p[1]}</option>`)}</select></label>
+                <label class="field">Instance<input type="text" spellcheck="false" placeholder="github.com or acme.atlassian.net" value=${f.instance} onInput=${(e) => put('acct', Object.assign({}, f, { instance: e.currentTarget.value }))} /></label>
+                <label class="field">Account id (preferred)<input type="text" spellcheck="false" value=${f.id} onInput=${(e) => put('acct', Object.assign({}, f, { id: e.currentTarget.value }))} /></label>
+                <label class="field">Login or sign-in name<input type="text" spellcheck="false" value=${f.login} onInput=${(e) => put('acct', Object.assign({}, f, { login: e.currentTarget.value }))} /></label>
+                <div class="btnline"><button type="submit" class="btn">Review adding the account</button></div></form>
+              <p class="muted small">You can add multiple accounts on one instance. Use a stable ID when available. Keep tokens and passwords out of your profile.</p></details></${Sub}>
+          <${Suggestions} count=${suggestions.length} show=${show} propose=${propose} onFound=${onFound} />
+        </section>
+        <${Context} text=${d.context} enabled=${d.values['profile.session_context']} />
+      </div>
+    </div>
   </${Group}>`;
 }
 
-function Suggestions({ d, show, propose, onFound }) {
+function Suggestions({ count, show, propose, onFound }) {
   const c = show.candidates || { candidates: [], errors: {} };
   const [busy, setBusy] = useState('');
   const find = (what, body) => {
@@ -232,12 +387,12 @@ function Suggestions({ d, show, propose, onFound }) {
     return { 'profile.accounts': (r.accounts_raw || []).filter((a) => akey(a) !== akey(n)).concat([n]) };
   }), []);
   const errs = Object.keys(c.errors || {});
-  return html`<${Sub} id="suggestions" title="Suggestions" sub="Found in your git config and your signed-in tools, with where each came from; nothing is yours until you confirm it">
+  return html`<${Sub} id="suggestions" icon="search" title="Identity suggestions" hint=${count ? count + ' to review' : 'Check Git and Jira'} sub="Only confirm identities that belong to you.">
     <div class="btnline">
       <button type="button" class="btn" disabled=${!!busy} onClick=${() => find('git', {})}><${Icon} name="reset" size=${15} />${busy === 'git' ? 'Looking…' : 'Check git config again'}</button>
       <button type="button" class="btn" disabled=${!!busy} onClick=${() => find('hosts', { hosts: true })}><${Icon} name="search" size=${15} />${busy === 'hosts' ? 'Asking the Git host tools…' : 'Find my Git host accounts'}</button>
       <button type="button" class="btn" disabled=${!!busy} onClick=${() => find('jira', { jira: true })}><${Icon} name="search" size=${15} />${busy === 'jira' ? 'Asking Jira…' : 'Look up my Jira account'}</button></div>
-    <p class="muted small">Git host accounts: one read of the account gh, glab or az is signed in as. Jira: one read-only lookup for your primary email, within the daily MCP budget.${c.at ? ' Last looked: ' + fmtTs(c.at) + '.' : ''}</p>
+    <p class="muted small">Git hosts use the signed-in CLI account. Jira looks up your primary email within the daily MCP budget.${c.at ? ' Last looked: ' + fmtTs(c.at) + '.' : ''}</p>
     ${c.candidates.length ? html`<ul class="acctlist cands">${c.candidates.map((x) => html`<li key=${x.cid}>
         <div class="acct-h"><span>${x.kind === 'email' ? html`<span class="mono wrap">${x.value}</span>` : html`${PNAME[x.provider] || x.provider} · ${x.instance} · <span class="mono wrap">${x.login || x.id}</span>${x.handle ? html` <span class="muted small">(${x.handle})</span>` : null}`}</span>
           <span>${x.confirmed ? html`<${Status} kind="ok" quiet>Confirmed</${Status}>` : x.bot ? html`<${Status} kind="off" quiet>Bot or service identity: can't be yours</${Status}>`
@@ -248,21 +403,25 @@ function Suggestions({ d, show, propose, onFound }) {
 }
 
 // ------------------------------------------------------------------ scope
-function ScopeGroup({ d, v, put, propose, errs, dirty, discard }) {
+function ScopeGroup({ d, v, saved, put, propose, errs, dirty, discard }) {
   const sv = d.values;
-  const only = v('only', (sv['profile.repos'] || []).length > 0);
-  const sel = v('sel', d.watched_repos.filter((r) => r.selected).map((r) => r.path));
-  const proj = v('proj', (sv['profile.jira_projects'] || []).join(', '));
+  const { only, sel, proj, collabKey: ck, collabWhy: cw } = v;
+  const [filter, setFilter] = useState('');
+  const matches = d.watched_repos.filter(r => r.path.toLowerCase().includes(filter.trim().toLowerCase()));
+  const toggleMatches = (checked) => {
+    const paths = new Set(matches.map(r => r.path));
+    put('sel', checked ? [...new Set([...sel, ...paths])] : sel.filter(p => !paths.has(p)));
+  };
   const cur = sv['profile.include_tickets'] || {};
-  const ck = v('collabKey', ''), cw = v('collabWhy', '');
   const submit = (e) => {
     e.preventDefault();
     const ch = {};
     const repos = only ? sel : [];
-    if (!same(repos, sv['profile.repos'] || [])) ch['profile.repos'] = repos;
+    // A Jira-only edit must preserve the saved path spelling and any temporarily unwatched repositories.
+    if (only !== d.status.scope.selected || (only && !same([...sel].sort(), [...saved.sel].sort()))) ch['profile.repos'] = repos;
     const p = words(proj).map((x) => x.toUpperCase());
     if (!same(p, sv['profile.jira_projects'] || [])) ch['profile.jira_projects'] = p;
-    if (only && !repos.length) { toast('Pick at least one repository, or track every watched one.', 'bad'); return; }
+    if (only && !repos.length && 'profile.repos' in ch) { toast('Pick at least one repository, or track every watched one.', 'bad'); return; }
     if (!Object.keys(ch).length) { toast('Nothing changed in your repositories or projects.', 'info'); return; }
     propose('Change your repositories and projects', ch, ['only', 'sel', 'proj']);
   };
@@ -270,46 +429,53 @@ function ScopeGroup({ d, v, put, propose, errs, dirty, discard }) {
     e.preventDefault();
     const k = ck.trim().toUpperCase();
     if (!TICKET.test(k) || !cw.trim()) { toast('Give a ticket key such as ABC-1001 and why it counts as yours.', 'bad'); return; }
-    propose('Include a collaborative ticket', { 'profile.include_tickets': Object.assign({}, cur, { [k]: cw.trim() }) }, ['collabKey', 'collabWhy']);
+    propose(cur[k] ? 'Change the reason for ' + k : 'Include a collaborative ticket', { 'profile.include_tickets': Object.assign({}, cur, { [k]: cw.trim() }) }, ['collabKey', 'collabWhy']);
   };
   const stop = (k) => { const n = Object.assign({}, cur); delete n[k]; propose('Stop including ' + k, { 'profile.include_tickets': n }, []); };
   const keys = Object.keys(cur).sort();
-  return html`<${Group} id="scope" title="Scope" sub="The repositories, Jira projects and collaborative tickets whose work is yours to track" dirty=${dirty} onDiscard=${discard}>
+  return html`<${Group} id="scope" title="Work scope" sub="Choose which repositories and projects contribute to your worklog." dirty=${dirty} onDiscard=${discard}>
     <form onSubmit=${submit}>
       <fieldset class="pfscope"><legend>Repositories</legend>
         <label class="check"><input type="radio" name="pf-scope" checked=${!only} onChange=${() => put('only', false)} />Every watched repository (${d.watched_repos.length})</label>
         <label class="check"><input type="radio" name="pf-scope" checked=${only} onChange=${() => put('only', true)} />Only the ones I pick</label>
-        ${only ? html`<div class="pfrepos">${d.watched_repos.map((r) => html`<label class="check" key=${r.path}><input type="checkbox" checked=${sel.indexOf(r.path) >= 0}
-          onChange=${(e) => put('sel', e.currentTarget.checked ? sel.concat([r.path]) : sel.filter((x) => x !== r.path))} /><span>${r.name} <span class="muted small mono wrap">${r.path}</span></span></label>`)}</div>` : null}
+        ${!d.watched_repos.length ? html`<p class="note">No watched repositories yet. Add one through <code>/cg:setup</code>.</p>` : null}
+        ${only && d.status.scope.missing.length ? html`<p class="note">No longer watched: ${d.status.scope.missing.join(', ')}. Changing your repository selection drops these paths.</p>` : null}
+        ${only && d.watched_repos.length ? html`<div class="pf-filter">
+          <input type="search" aria-label="Filter repositories" placeholder="Filter by name or path" value=${filter} onInput=${e => setFilter(e.currentTarget.value)} />
+          <span class="small muted" role="status">${matches.length} shown · ${sel.length} selected</span>
+          <button type="button" class="btn quiet" disabled=${!matches.length} onClick=${() => toggleMatches(true)}>Select shown</button>
+          <button type="button" class="btn quiet" disabled=${!matches.length} onClick=${() => toggleMatches(false)}>Clear shown</button>
+        </div>
+        <div class="pfrepos">${matches.map(r => html`<label class="check" key=${r.path}><input type="checkbox" checked=${sel.includes(r.path)}
+          onChange=${e => put('sel', e.currentTarget.checked ? sel.concat([r.path]) : sel.filter(x => x !== r.path))} /><span>${r.name} <span class="muted small mono wrap">${r.path}</span></span></label>`)}
+          ${!matches.length ? html`<p class="muted small">No repositories match this filter.</p>` : null}
+        </div>` : null}
         <${Err} e=${errs['profile.repos']} /></fieldset>
-      <${Row} id="pf-proj" label="Jira projects" help=${'Comma-separated keys. Empty: your ticket prefixes (' + (d.ticket_prefixes.join(', ') || 'none') + '). Tickets of other projects are never searched or kept as yours.'} err=${errs['profile.jira_projects']}>
+      <${Row} id="pf-proj" label="Jira projects" help=${'Enter comma-separated keys or leave blank to use your ticket prefixes (' + (d.ticket_prefixes.join(', ') || 'none') + ').'} err=${errs['profile.jira_projects']}>
         <input id="pf-proj" type="text" spellcheck="false" value=${proj} onInput=${(e) => put('proj', e.currentTarget.value)} /></${Row}>
-      <div class="btnline"><button type="submit" class="btn">Review repositories and projects</button></div></form>
-    <${Sub} id="collab" title="Collaborative tickets" sub="Tickets assigned to someone else that you count as yours; only your own activity on them counts">
+      <div class="btnline"><button type="submit" class="btn primary">Review repositories and projects</button></div></form>
+    <${Sub} id="collab" title="Collaborative tickets" sub="Include a ticket assigned to someone else and explain your part. Only your own activity counts.">
       ${keys.length ? html`<ul class="other-list pflist">${keys.map((k) => html`<li key=${k}><span><${TicketLink} k=${k} /> <span class="muted small">${cur[k]}</span></span>
+        <button type="button" class="btn quiet" aria-label=${'Edit reason for ' + k} onClick=${() => {
+          put('collabKey', k); put('collabWhy', cur[k]); document.getElementById('pf-reason').focus();
+        }}>Edit reason</button>
         <button type="button" class="btn quiet" onClick=${() => stop(k)} aria-label=${'Stop including ' + k}>Remove</button></li>`)}</ul>` : html`<p class="muted small">None. Tickets assigned to someone else are not yours just because they are on the same board.</p>`}
       <${Err} e=${errs['profile.include_tickets']} />
       <form class="pfacct" onSubmit=${include}>
         <label class="field">Ticket<input type="text" spellcheck="false" placeholder="ABC-1001" value=${ck} onInput=${(e) => put('collabKey', e.currentTarget.value)} /></label>
-        <label class="field">Why it counts as yours<input type="text" maxlength="120" value=${cw} onInput=${(e) => put('collabWhy', e.currentTarget.value)} /></label>
-        <div class="btnline"><button type="submit" class="btn">Review including it</button></div></form></${Sub}>
+        <label class="field">Why it counts as yours<input id="pf-reason" type="text" maxlength="120" value=${cw} onInput=${(e) => put('collabWhy', e.currentTarget.value)} /></label>
+        <div class="btnline"><button type="submit" class="btn">${cur[ck.trim().toUpperCase()] ? 'Review reason' : 'Review including it'}</button></div></form></${Sub}>
   </${Group}>`;
 }
 
 // ------------------------------------------------------------------ preferences and tracking
-function PrefsGroup({ d, v, put, propose, errs, dirty, discard }) {
+function PrefsGroup({ d, v, draft, put, propose, errs, dirty, discard }) {
   const sv = d.values;
-  const focus = v('focus', sv['profile.focus'] || ''), role = v('role', sv['profile.role'] || ''), tech = v('tech', (sv['profile.technologies'] || []).join(', '));
-  const tz = v('tz', sv['profile.timezone'] || ''), days = v('days', sv['jira_worklog.workdays'] || []);
-  const start = v('start', sv['profile.tracking_start'] || ''), back = v('back', String(sv['profile.backfill_days'] || 90));
-  const c = v('c', sv['profile.celebrations']), a = v('a', sv['profile.animations']), r = v('r', sv['profile.reflection']);
-  const g = v('g', (sv['progress.exclude_globs'] || []).join('\n')), s = v('s', (sv['progress.done_statuses'] || []).join(', '));
+  const { minutes, tz, days, start, back, c, a, r, g, s } = v;
   const submit = (e) => {
     e.preventDefault();
     const ch = {};
-    if (focus !== (sv['profile.focus'] || '')) ch['profile.focus'] = focus;
-    if (role.trim() !== (sv['profile.role'] || '')) ch['profile.role'] = role.trim();
-    if (!same(words(tech), sv['profile.technologies'] || [])) ch['profile.technologies'] = words(tech);
+    if (Number(minutes) !== sv['progress.contribution_minutes']) ch['progress.contribution_minutes'] = Number(minutes);
     if (tz.trim() !== (sv['profile.timezone'] || '')) ch['profile.timezone'] = tz.trim();
     if (!same(days, sv['jira_worklog.workdays'] || [])) ch['jira_worklog.workdays'] = days;
     if (start !== (sv['profile.tracking_start'] || '')) ch['profile.tracking_start'] = start;
@@ -322,44 +488,46 @@ function PrefsGroup({ d, v, put, propose, errs, dirty, discard }) {
     if (!Object.keys(ch).length) { toast('Nothing changed in your preferences.', 'info'); return; }
     propose('Change preferences and tracking', ch, GROUP_KEYS.prefs);
   };
-  return html`<${Group} id="prefs" title="Preferences and tracking" sub="Planning context, days and history, and what the progress page shows; tracking keeps running whatever you choose" dirty=${dirty} onDiscard=${discard}>
+  return html`<${Group} id="prefs" title="Preferences" sub="Set your workweek, history window and progress display." dirty=${dirty} onDiscard=${discard}>
     <form onSubmit=${submit}>
-      <${Sub} id="context" title="Planning context" sub="Given to Claude in a short profile line; never evidence of what is yours">
-        <${Row} id="pf-focus" label="Current focus" help="Projects, responsibilities or what you are driving now (400 characters)." err=${errs['profile.focus']}>
-          <textarea id="pf-focus" rows="3" maxlength="400" value=${focus} onInput=${(e) => put('focus', e.currentTarget.value)}></textarea></${Row}>
-        <${Row} id="pf-role" label="Role" help="Optional." err=${errs['profile.role']}>
-          <input id="pf-role" type="text" maxlength="80" value=${role} onInput=${(e) => put('role', e.currentTarget.value)} /></${Row}>
-        <${Row} id="pf-tech" label="Preferred technologies" help="Optional, comma-separated." err=${errs['profile.technologies']}>
-          <input id="pf-tech" type="text" value=${tech} onInput=${(e) => put('tech', e.currentTarget.value)} /></${Row}></${Sub}>
-      <${Sub} id="time" title="Time zone, working week and history" sub="Days, months, overdue releases, reminders and records all follow these">
-        <${Row} id="pf-tz" label="Time zone" help="Empty: this machine's zone. Or an offset such as +05:30, or a zone name this machine has data for." err=${errs['profile.timezone']}>
+      <${Sub} id="time" title="Schedule and history">
+        <${Row} id="pf-tz" label="Time zone" help="Leave blank to follow this device. You can also use a zone name or UTC offset such as +05:30." err=${errs['profile.timezone']}>
           <input id="pf-tz" type="text" spellcheck="false" placeholder="this machine's zone" value=${tz} onInput=${(e) => put('tz', e.currentTarget.value)} /></${Row}>
-        <div class="setrow"><div class="setlab"><span id="pf-days-l">Working days</span><p class="muted small">Next steps stay quiet on other days; nothing counts a streak.</p></div>
+        <div class="setrow"><div class="setlab"><span id="pf-days-l">Working days</span><p class="muted small">Next steps stay quiet on days off.</p></div>
           <div class="setctl"><fieldset class="daypick" aria-labelledby="pf-days-l"><legend class="sr">Working days</legend>${DAYS.map((x) => html`<label key=${x} class="check">
             <input type="checkbox" checked=${days.indexOf(x) >= 0} onChange=${(e) => put('days', DAYS.filter((y) => (y === x ? e.currentTarget.checked : days.indexOf(y) >= 0)))} />${x}</label>`)}</fieldset>
+            <div class="btnline"><button class="btn quiet" type="button" onClick=${() => put('days', DAYS.slice(0, 5))}>Mon – Fri</button>
+              <button class="btn quiet" type="button" onClick=${() => put('days', DAYS)}>Every day</button></div>
             <${Err} e=${errs['jira_worklog.workdays']} /></div></div>
         <${Row} id="pf-start" label="Tracking starts" help="History before this day isn't collected. Empty: the day Chitragupta first ran." err=${errs['profile.tracking_start']}>
           <input id="pf-start" type="date" value=${start} onInput=${(e) => put('start', e.currentTarget.value)} /></${Row}>
         <${Row} id="pf-back" label="Import history (days)" help="At most this many days back, whatever the start (1 to 365)." err=${errs['profile.backfill_days']}>
-          <input id="pf-back" type="number" min="1" max="365" value=${back} onInput=${(e) => put('back', e.currentTarget.value)} /></${Row}></${Sub}>
+          <input id="pf-back" required type="number" min="1" max="365" value=${back} onInput=${(e) => put('back', e.currentTarget.value)} /></${Row}></${Sub}>
       <${Sub} id="display" title="On the progress pages">
         <fieldset class="pfchecks"><legend class="sr">On the progress pages</legend>
           <label class="check"><input type="checkbox" checked=${c} onChange=${(e) => put('c', e.currentTarget.checked)} />Milestone messages (short, factual)</label>
           <label class="check"><input type="checkbox" checked=${a} onChange=${(e) => put('a', e.currentTarget.checked)} />Animations (reduced motion is always respected)</label>
           <label class="check"><input type="checkbox" checked=${r} onChange=${(e) => put('r', e.currentTarget.checked)} />Daily reflection box</label></fieldset>
-        <details class="more" open=${dirty && ('g' in (d._draft || {}) || 's' in (d._draft || {}))}><summary>Line-count exclusions and done statuses</summary>
+        <${Row} id="pf-minutes" label="Ticket map threshold (minutes)" help="For completed tickets you were never assigned, this much session time counts as your work. Your commits or Jira worklogs also qualify." err=${errs['progress.contribution_minutes']}>
+          <input id="pf-minutes" type="number" required min="1" max="480" value=${minutes} onInput=${e => put('minutes', e.currentTarget.value)} /></${Row}>
+        <details class="more" open=${('g' in draft || 's' in draft)}><summary>Line-count exclusions and done statuses</summary>
           <${Row} id="pf-globs" label="Left out of line counts" help="Glob patterns, one per line: lockfiles, vendored, generated and build output. Shown separately, never hidden." err=${errs['progress.exclude_globs']}>
             <textarea id="pf-globs" rows="5" spellcheck="false" value=${g} onInput=${(e) => put('g', e.currentTarget.value)}></textarea></${Row}>
           <${Row} id="pf-done" label="Jira statuses that mean done" help="Comma-separated, any case. A move into one counts as completing the ticket that day." err=${errs['progress.done_statuses']}>
             <input id="pf-done" type="text" value=${s} onInput=${(e) => put('s', e.currentTarget.value)} /></${Row}></details></${Sub}>
-      <div class="btnline"><button type="submit" class="btn">Review preferences</button></div></form>
-    <${Tracking} d=${d} />
+      <div class="btnline"><button type="submit" class="btn primary">Review preferences</button></div></form>
   </${Group}>`;
 }
 
 function Tracking({ d }) {
   const st = d.status;
-  return html`<details class="more pftracking"><summary>Tracking: what is collected and how current it is</summary>
+  return html`<${Group} id="tracking" title="Tracking" sub="Last collection for your saved profile.">
+    <div class="pf-heading"><h3>Activity sources</h3><a href="#/health">Open Health</a></div>
+    <ul class="acctlist">${[st.git, st.jira, ...st.hosts].map((s, i) => html`<li key=${i}>
+      <div class="acct-h"><strong>${i === 0 ? 'Git commits' : i === 1 ? 'Jira' : s.instance}</strong>
+      <span class="acct-b"><${Badge} map=${IDENT} s=${s.state} /><${Badge} map=${CONN} s=${s.connection.state} /></span></div>
+    <p class="small muted">${sourceDetail(s)}</p></li>`)}</ul>
+    <h3>History and coverage</h3>
     <dl class="kv">
       <dt>History</dt><dd>${st.coverage.label}</dd>
       <dt>Time zone</dt><dd>${st.timezone.state === 'ok' ? st.timezone.why : html`<${Status} kind="warn" quiet>${st.timezone.why}</${Status}>`}</dd>
@@ -370,27 +538,44 @@ function Tracking({ d }) {
     ${d.collected.length ? html`<ul class="acctlist">${d.collected.map((r) => html`<li key=${r.repo}><div class="acct-h"><strong>${r.repo}</strong><span class="small">${r.state}${r.since ? ', since ' + fmtDay(r.since, true) : ''}</span></div>
       <p class="small">Commits: ${r.commits || '—'}${r.commits_why ? html` <span class="muted">· ${r.commits_why}</span>` : null}</p>
       <p class="small">Pull requests: ${r.prs || '—'}${r.prs_why ? html` <span class="muted">· ${r.prs_why}</span>` : null}</p></li>`)}</ul>` : null}
-    <ul class="small pfrules">
+    <details class="more"><summary>How work is attributed</summary><ul class="small pfrules">
       <li>A commit: its author email is exactly one of your confirmed emails (never the committer, never a name or domain). Merge commits are left out.</li>
       <li>A pull request: one of your confirmed accounts on that Git host opened it. Reviewing or merging someone else's PR doesn't make it yours.</li>
       <li>A ticket: Jira assigns it to one of your confirmed Jira accounts (in your Jira projects), or you included it with a reason. A reassigned ticket stops being yours; your earlier work on it is kept. A ticket with none of your work on it isn't shown, searched or exported as yours.</li>
-      <li>Bot and service identities are never yours. With nothing confirmed for a provider, nothing from it counts: never everyone's work.</li></ul></details>`;
+      <li>Bot and service identities are never yours. With nothing confirmed for a provider, nothing from it counts: never everyone's work.</li></ul></details></${Group}>`;
 }
 
 // ------------------------------------------------------------------ the page
+// Use the same saved values for rendering and for dropping edits that have been reverted.
+function formValues(d) {
+  const sv = d.values;
+  return {
+    name: sv['profile.display_name'], role: sv['profile.role'], tech: sv['profile.technologies'],
+    focus: sv['profile.focus'], style: sv['profile.working_style'], session: sv['profile.session_context'],
+    newTech: '', addEmail: '', email: '', acct: { provider: 'github', instance: '', id: '', login: '' },
+    only: d.status.scope.selected, sel: d.watched_repos.filter(r => r.selected).map(r => r.path),
+    collabKey: '', collabWhy: '', proj: sv['profile.jira_projects'].join(', '),
+    days: sv['jira_worklog.workdays'], tz: sv['profile.timezone'], start: sv['profile.tracking_start'],
+    back: String(sv['profile.backfill_days']), minutes: String(sv['progress.contribution_minutes']),
+    c: sv['profile.celebrations'], a: sv['profile.animations'], r: sv['profile.reflection'],
+    g: sv['progress.exclude_globs'].join('\n'), s: sv['progress.done_statuses'].join(', '),
+  };
+}
+
 function groupDirty(draft, g) { return GROUP_KEYS[g].some((k) => k in draft); }
 
 export function ProfilePage({ route }) {
   // the page's data is always the masked profile: showing emails and ids reads a second copy and never reloads this one
   const res = useApi('/api/profile');
-  const section = ['scope', 'prefs'].includes(route.params.section) ? route.params.section : 'identity';
+  const section = ['scope', 'prefs', 'tracking'].includes(route.params.section) ? route.params.section : 'identity';
   const [reveal, setReveal] = useState(false);
-  useEffect(() => { setReveal(false); }, [section]);
   const shown = useApi(reveal && section === 'identity' ? '/api/profile?reveal=1' : null);
+  useEffect(() => { if (reveal && shown.error) { toast(shown.error.message, 'bad'); setReveal(false); } }, [shown.error]);
   const [draft, setDraftState] = useState(readDraft);
-  const restored = useRef(Object.keys(readDraft()).length > 0);
+  const restored = useRef(Object.keys(draft).length > 0);
   const [pending, setPending] = useState(null);
   const [errs, setErrs] = useState({});
+  useEffect(() => { setReveal(false); setPending(null); }, [section]);
   useEffect(() => { document.title = 'Profile · Chitragupta'; pageKeys.set({}); }, []);
   useEffect(() => { if (restored.current) { toast('Your unsaved profile edits are back.', 'info'); restored.current = false; } }, []);
   useEffect(() => keepDraft(draft), [draft]);
@@ -411,32 +596,43 @@ export function ProfilePage({ route }) {
       for (let parent = field.closest('details'); parent; parent = parent.parentElement?.closest('details')) parent.open = true;
     }
   }, [errs, section]);
-  const put = (k, val) => setDraftState((d) => Object.assign({}, d, { [k]: val }));
-  const v = (k, saved) => (k in draft ? draft[k] : saved);
-  const clear = (keys) => setDraftState((d) => { const n = Object.assign({}, d); keys.forEach((k) => { delete n[k]; }); return n; });
+  const saved = res.data ? formValues(res.data) : {};
+  const put = (k, val) => {
+    setErrs({});
+    setDraftState(d => {
+      const next = { ...d, [k]: val };
+      if (same(val, saved[k])) delete next[k];
+      if (k === 'only' && !val && !saved.only) delete next.sel;
+      return next;
+    });
+  };
+  const clear = keys => setDraftState(d => {
+    const next = { ...d };
+    keys.forEach(k => { delete next[k]; });
+    return next;
+  });
   // a change: its title, the settings it sets (or a promise of them, when it needs the unmasked values) and the drafts
   // it settles once saved
   const propose = (title, changes, keys) => Promise.resolve(changes).then((c) => { setPending({ title, changes: c, keys: keys || [] }); },
     (e) => { toast(e.message || String(e), 'bad'); });
-  const d = res.data;
-  const view = (dd) => {
-    const s = reveal && shown.data ? shown.data : dd;
-    return { email: s.email, aliases: s.aliases, accounts: s.accounts, candidates: s.candidates };
-  };
+  const view = dd => reveal && shown.data?.status.signature === dd.status.signature ? shown.data : dd;
+  const refresh = () => { res.reload({ fresh: true }); if (reveal) shown.reload({ fresh: true }); };
+  const form = { saved, v: { ...saved, ...draft }, put, propose, errs, dirty: groupDirty(draft, section), discard: () => { clear(GROUP_KEYS[section]); setErrs({}); } };
   return html`<${Desk} className="profile-desk">
-    <${PageHead} title="Profile" sub=${d && d.display_name}>
-      ${section === 'identity' ? html`<button type="button" class="btn" aria-pressed=${reveal ? 'true' : 'false'} onClick=${() => setReveal(!reveal)}>
-        <${Icon} name=${reveal ? 'off' : 'search'} size=${15} />${reveal ? 'Hide emails and ids' : 'Show emails and ids'}</button>` : null}</${PageHead}>
     <${Load} res=${res} lines=${10}>${(dd) => html`
+      <${ProfileHeader} d=${dd} />
       <nav class="view-links" aria-label="Profile sections">
-        ${[['identity', 'Identity'], ['scope', 'Scope'], ['prefs', 'Preferences']].map(([id, label]) =>
+        ${[['identity', 'Identity', 'profile'], ['scope', 'Scope', 'branch'], ['prefs', 'Preferences', 'settings'], ['tracking', 'Tracking', 'health']].map(([id, label, icon]) =>
           html`<a key=${id} href=${'#/profile?section=' + id} aria-current=${section === id ? 'page' : null}>
-            ${label}${groupDirty(draft, id) ? ' • Unsaved' : ''}</a>`)}
+            <${Icon} name=${icon} size=${17} />${label}${groupDirty(draft, id) ? html`<span class="pf-dot" title="Unsaved changes"><span class="sr">Unsaved</span></span>` : null}</a>`)}
+        <a class="pf-progress" href="#/progress">My progress <${Icon} name="arrow" size=${16} /></a>
       </nav>
-      ${section === 'identity' ? html`<${IdentityGroup} d=${dd} show=${view(dd)} v=${v} put=${put} propose=${propose} errs=${errs} dirty=${groupDirty(draft, 'identity')} discard=${() => clear(GROUP_KEYS.identity)} onFound=${() => { res.reload(); if (reveal) shown.reload(); }} />` : null}
-      ${section === 'scope' ? html`<${ScopeGroup} d=${dd} v=${v} put=${put} propose=${propose} errs=${errs} dirty=${groupDirty(draft, 'scope')} discard=${() => clear(GROUP_KEYS.scope)} />` : null}
-      ${section === 'prefs' ? html`<${PrefsGroup} d=${Object.assign({ _draft: draft }, dd)} v=${v} put=${put} propose=${propose} errs=${errs} dirty=${groupDirty(draft, 'prefs')} discard=${() => clear(GROUP_KEYS.prefs)} />` : null}`}</${Load}>
+      ${section === 'identity' ? html`<${IdentityGroup} d=${dd} show=${view(dd)} ...${form}
+        onFound=${refresh} reveal=${reveal} toggle=${() => setReveal(!reveal)} />` : null}
+      ${section === 'scope' ? html`<${ScopeGroup} d=${dd} ...${form} />` : null}
+      ${section === 'prefs' ? html`<${PrefsGroup} d=${dd} draft=${draft} ...${form} />` : null}
+      ${section === 'tracking' ? html`<${Tracking} d=${dd} />` : null}`}</${Load}>
     <${Review} pending=${pending} onClose=${() => setPending(null)} setErrs=${setErrs}
-      onSaved=${(p) => { clear(p.keys || []); setPending(null); res.reload(); if (reveal) shown.reload(); }} />
+      onSaved=${p => { clear(p.keys); setPending(null); refresh(); }} />
   </${Desk}>`;
 }

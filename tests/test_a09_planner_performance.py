@@ -484,7 +484,7 @@ class Access(A09Base):
         self.assertEqual(self.both(), want)
 
     def test_rows_and_scope_are_the_dashboards(self):
-        self.put("ABC-1001", last="2026-11-07", ownership={"state": "other", "account": "dev-a", "history": [
+        self.put("ABC-1001", last="2026-11-07", status="Accepted", ownership={"state": "other", "account": "dev-a", "history": [
             {"state": "you", "account": "dev-a", "at": "2026-11-01"}]})
         self.config(include_tickets={"ABC-1002": "Other task"})
         cfg = common.load_config()
@@ -494,6 +494,10 @@ class Access(A09Base):
         self.assertEqual(len(want), 2)
         self.assertEqual([dict(r, ownership={"state": r["ownership"]["state"]}, scope={"basis": r["scope"]["basis"]})
                           for r in want], data.rows())
+        self.assertEqual(next(r["status_stage"] for r in want if r["key"] == "ABC-1001"), "in_progress")
+
+        cfg["progress"] = dict(cfg.get("progress") or {}, done_statuses=["Accepted"])
+        self.assertEqual(next(r["status_stage"] for r in views._Read(cfg).rows() if r["key"] == "ABC-1001"), "done")
 
 
 class ImportedTicket(A09Base):

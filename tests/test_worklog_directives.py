@@ -97,11 +97,11 @@ class DayTarget(unittest.TestCase):
     def test_full_and_half_day_targets(self):
         r = T.compose(D, D, [blk("ABC-1001", at(D, 10, 0), 200), blk("ABC-1002", at(D, 13, 0), 100)], [], {},
                       self.ts())
-        self.assertEqual((r["target"], sum(e["minutes"] for e in r["entries"])), (450, 450))
-        self.assertIn("7h 30m", r["note"])
+        self.assertEqual((r["target"], sum(e["minutes"] for e in r["entries"])), (450, 300))
+        self.assertIn("5h", r["note"])
         r = T.compose(D, D, [blk("ABC-1001", at(D, 10, 0), 120), blk("ABC-1002", at(D, 13, 0), 60)], [],
                       {"half_day": {D: True}}, self.ts())
-        self.assertEqual((r["target"], sum(e["minutes"] for e in r["entries"])), (225, 225))
+        self.assertEqual((r["target"], sum(e["minutes"] for e in r["entries"])), (225, 180))
 
     def test_leave_entry(self):
         cal = {"leave": {D: True}}
@@ -113,7 +113,7 @@ class DayTarget(unittest.TestCase):
     def test_a_45m_line_on_a_whole_step_day_is_evened_out(self):
         """maths#3: the target is whole steps but the time: line isn't; the largest entry takes the difference."""
         man = [{"ticket": "ABC-9", "minutes": 45, "text": "Planning call.", "start": None}]
-        r = T.compose(D, D, [blk("ABC-1001", at(D, 9, 0), 200, ["Updated the cache."]),
+        r = T.estimate(D, D, [blk("ABC-1001", at(D, 9, 0), 200, ["Updated the cache."]),
                              blk("ABC-1002", at(D, 13, 0), 100, ["Checked the export."])],
                       man, {"half_day": {D: True}}, TS)
         self.assertEqual(sum(e["minutes"] for e in r["entries"]), 240)
@@ -125,7 +125,7 @@ class DayTarget(unittest.TestCase):
         blocks kept at one step each: nothing can even it out, so no entry becomes a sliver and the note says so."""
         man = [{"ticket": "ABC-9", "minutes": 60, "text": "Planning call.", "start": None},
                {"ticket": "ABC-9", "minutes": 60, "text": "Design review.", "start": None}]
-        r = T.compose(D, D, [blk("ABC-1001", at(D, 9, 0), 10, ["Updated the cache."]),
+        r = T.estimate(D, D, [blk("ABC-1001", at(D, 9, 0), 10, ["Updated the cache."]),
                              blk("ABC-1002", at(D, 10, 0), 10, ["Checked the export."])],
                       man, {"half_day": {D: True}}, TS, already=[("ABC-1001", 100)])
         self.assertTrue(all(e["minutes"] >= 30 for e in r["entries"]), r["entries"])
@@ -149,20 +149,20 @@ class LegacyAlreadyInJira(unittest.TestCase):
 
     def test_a_meeting_in_jira_in_full_is_not_listed_again(self):
         r = T.compose(D, D, self.blocks(), self.meeting(), {}, TS, already=[("ABC-9", 60)])
-        self.assertEqual(self.entries(r), [("ABC-1", 420, False)])
+        self.assertEqual(self.entries(r), [("ABC-1", 360, False)])
         self.assertIn("Already in Jira: ABC-9 1h.", r["note"])
 
     def test_a_meeting_partly_in_jira_is_shortened(self):
         r = T.compose(D, D, self.blocks(), self.meeting(), {}, TS, already=[("ABC-9", 20)])
-        self.assertEqual(self.entries(r), [("ABC-1", 420, False), ("ABC-9", 40, True)])
+        self.assertEqual(self.entries(r), [("ABC-1", 360, False), ("ABC-9", 40, True)])
 
     def test_jira_time_counts_against_tracked_minutes_first(self):
         r = T.compose(D, D, self.blocks(), self.meeting("ABC-1", "16:00"), {}, TS, already=[("ABC-1", 60)])
-        self.assertEqual(self.entries(r), [("ABC-1", 60, True), ("ABC-1", 360, False)])
+        self.assertEqual(self.entries(r), [("ABC-1", 60, True), ("ABC-1", 300, False)])
 
     def test_without_time_in_jira_the_line_stays_as_written(self):
         r = T.compose(D, D, self.blocks(), self.meeting(), {}, TS)
-        self.assertEqual(self.entries(r), [("ABC-1", 420, False), ("ABC-9", 60, True)])
+        self.assertEqual(self.entries(r), [("ABC-1", 360, False), ("ABC-9", 60, True)])
 
 
 class WindowShares(unittest.TestCase):
@@ -395,10 +395,10 @@ class TimeLinesThroughTheDraft(Pipeline):
         fj = self.fake_jira(remote={PDD: [{"id": "40009", "started": iso(PD, 15, 0), "time_spent": "1h",
                                            "author": {"account_id": ME}}]})
         d = self.draft()
-        self.assertEqual(self.draft_minutes(d), {PA: 420})
+        self.assertEqual(self.draft_minutes(d), {PA: 360})
         r = self.post(d["hash"])
         self.assertTrue(r["ok"], r)
-        self.assertEqual([(p["issue_key"], p["time_spent"]) for p in fj.posts], [(PA, "7h")])
+        self.assertEqual([(p["issue_key"], p["time_spent"]) for p in fj.posts], [(PA, "6h")])
 
 
 if __name__ == "__main__":

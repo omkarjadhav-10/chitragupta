@@ -35,11 +35,31 @@ The status says *current* when the job is exactly what setup would write now (fo
 
 Every background run appends one line to `.worklog\logs\ticks.jsonl`: `{"at", "outcome", "ms", "steps"}` (`steps`: milliseconds per tick step, which the slow-run warning reads), where `outcome` is `ok`, `error`, `skipped-busy` (another run held the agent lock), `lock-unavailable` (the lock file can't be written: see below) or `skipped-upgrade` (an upgrade was in progress). A skipped run can't write `health.json` (the run holding the lock owns it), so this file is where skips show; the run that holds the lock keeps it to the last 50 lines.
 
-A step that fails inside a run that still finishes (pending summaries, a commit, Bruno, SQL or inbox item, profile, activity, artifacts, curate, pathcheck, day close, the Jira worklog, the MCP jobs, the database ingest, the Companion checkpoint, the planner summaries, the Evidence Graph, including tickets the graph could not index) is logged to `agent.log` and kept in `health.json` `step_errors` until that step next succeeds. It shows as a warning on the Health page, in `get_alerts` and at session start, and in `/cg:doctor`'s *recent errors* row, which also lists each MCP job's last failure and a Slack send that keeps failing.
+A step that fails inside a run that still finishes (pending summaries, a commit, Bruno, SQL or inbox item, profile, activity, artifacts, curate, pathcheck, day close, the Jira worklog, the MCP jobs, the database ingest, the Companion checkpoint, the planner summaries, the Evidence Graph, including tickets the graph could not index, the search index, including records it had to leave out) is logged to `agent.log` and kept in `health.json` `step_errors` until that step next succeeds. It shows as a warning on the Health page, in `get_alerts` and at session start, and in `/cg:doctor`'s *recent errors* row, which also lists each MCP job's last failure and a Slack send that keeps failing.
 
 When Claude Code hooks recorded events in the last hour but no background run has succeeded for over 30 minutes, SessionStart, `/cg:doctor` (the *last tick* row), the Health page and the MCP server's `get_alerts` show one warning line, with how the runs since the last good one ended (for example `skipped-busy x6`). A new install gets 30 minutes before it counts.
 
 **The lock.** One run at a time writes the data home. A run that finds `.worklog/locks/agent.lock` held leaves at once; commands you type wait for it. Windows can refuse the file for a moment while another run is still deleting it: that is tried again for a quarter of a second, then counts as busy. When the file or its folder can't be written at all (permissions, a full disk, an old lock that can't be removed), nobody is busy and waiting doesn't help: commands stop at once with "the lock file agent.lock can't be written", and the background run records `lock-unavailable`, which the stale-run warning lists. Hooks take no lock and keep capturing.
+
+A run that is stopped from outside can't remove its lock: Windows and systemd end a run after 20 minutes, also when the computer slept through part of them. The lock names the run's process, when that process started and the computer it runs on, so the next run (or the command you typed) sees that the process is gone, takes the lock over at once and notes it in `.worklog/logs/agent.log`. It goes on from what the stopped run had saved. When that can't be told for certain, the lock is taken over 30 minutes after its last use: a lock from another computer or from WSL on the same data home, or one written by an earlier version. Installing a runtime waits for a running run, not for the lock of a stopped one.
+
+A run that goes quiet for a long time, as when the computer sleeps, can lose the lock to the next one. It then stops at its next step and saves nothing more: the data is the other run's.
+
+### Files that can't be read
+
+On Windows another program (a virus scanner, a backup, a sync client) can hold a file for a moment. Chitragupta waits up to 0.8 seconds for it. A file that still can't be read is never taken for an empty one and never replaced:
+
+| What can't be read | What happens |
+|---|---|
+| `config.json`, `state.json` or `health.json` | The background run ends at once and changes nothing. The next one tries again. |
+| A ticket, a day or a catalog in `data/` | The other records are saved. What the run read from the raw events is read again by the next run, and Health shows that the knowledge base could not be saved. |
+| A page with your notes | The page keeps its content until its next change. |
+| A file in `_drop/`, a watched folder, an SQL or Bruno file | It is offered again by the next run; the other files are handled. |
+| The list of posted worklogs, a day's worklog sheet, your calendar | The command or action stops with that reason. Nothing is posted or sent. |
+
+A file that can be read but is **damaged** (not valid JSON) is copied to `.worklog/backups/damaged/<time>-<name>` before a new one replaces it, and Health names it for 7 days. Two are never started again: a damaged `config.json` stops the background run, and a damaged list of posted worklogs (`data/jira/worklog-posted.json`) stops posting, until you repair it or move it away.
+
+Text files don't have to be UTF-8. UTF-16 files with a byte order mark are read as such, and a line that isn't UTF-8 is read in the system's older code page. Pages Chitragupta writes are always UTF-8.
 
 ## When Jira is read for the worklog
 
@@ -78,7 +98,12 @@ Only its own job, enforced by the command and path guards ([safety.md](safety.md
 
 The data home is `~/Chitragupta` and the runtime `~/.chitragupta`, as on Windows. The background job uses the Python 3 that ran setup.
 
-## Limits
+## Check the plugin hooks
 
-- **Hooks still start with `py -3`.** The plugin's hooks and `/cg:` commands use the Windows Python launcher. The `bin/cg-hook` launcher (python3, then python; `py -3` on Windows) is in the plugin, but switching `hooks.json` and the skills to it waits for a check in a live Claude Code session on each OS, because the `/cg:` safety guard runs as a hook: one that doesn't start there would leave the guard off without a sign (it fails open when its launcher can't start). Until then the scheduler backends are ready on macOS and Linux, but the hooks there won't start.
-- macOS and Linux are covered by tests with a fake `launchctl` / `systemctl` / `crontab`; they have not been run on a real Mac or Linux machine yet.
+Claude Code starts the quoted `bin/cg-hook` in the plugin directory for capture and the `/cg:` session guard. It uses `python3` then `python` on macOS and Linux. On Windows the shell is Git Bash and the launcher prefers `py -3` (`pyw -3` for Stop and SessionEnd, which need no output). PowerShell tool commands can still call the Windows launcher directly.
+
+1. From a development checkout, run `python3 -m unittest tests.test_hook_launcher tests.test_cli.SkillFilesTest` (use `py -3` on Windows). This checks the registered commands and exercises capture, redaction and guard decisions with synthetic input.
+2. After setup, start a fresh Claude Code session. Run `/cg:doctor` and check the hook and safety status. Run `/cg:today` and check that a normal session on a ticket branch is recorded after the next tick.
+3. If events are missing, check the Python version and PATH in the shell used by Claude Code, and the executable bit on `bin/cg-hook`. Capture fails open so that a missing interpreter does not interrupt normal work. The session guard cannot enforce a decision if it never starts.
+
+The launcher tests run shell commands directly. They do not exercise Claude Code itself or install a real launchd, systemd or cron job.
