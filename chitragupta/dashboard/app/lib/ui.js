@@ -6,6 +6,8 @@ import { copyText, toast, toasts, useStore, EXPORT, store } from './core.js';
 
 // ------------------------------------------------------------------ icons (hand-drawn, 24×24, stroke = currentColor)
 const P = {
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 6 8 6 8-6"/>',
+  eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
   filter: '<path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>',
   arrow: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
   today: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',

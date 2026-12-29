@@ -11,7 +11,7 @@ import { healthIssues } from './lib/health.js';
 
 const ProgressPage = lazyPage(() => import('./pages/progress.js'), 'ProgressPage');
 const HistoryPage = lazyPage(() => import('./pages/history.js'), 'HistoryPage');
-const ProfilePage = lazyPage(() => import('./pages/profile.js'), 'ProfilePage');
+const ProfilePage = lazyPage(() => import('./pages/profile.js'), 'ProfilePage', ['profile']);
 const TicketPage = lazyPage(() => import('./pages/tickets.js'), 'TicketPage', EXPORT ? [] : ['ticket-sky', 'tickets']);
 const TicketsPage = lazyPage(() => import('./pages/ticketlist.js'), 'TicketsPage', ['ticket-sky', 'tickets']);
 const ReleasesPage = lazyPage(() => import('./pages/releases.js'), 'ReleasesPage');

@@ -1127,8 +1127,9 @@ def parser():
     s.add_argument("--notes", action="store_true", help="list the team notes (read-only)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_share)
-    s = sub.add_parser("profile", help="your developer profile: show, candidates, discover, confirm, check")
-    s.add_argument("action", nargs="?", default="show", choices=("show", "candidates", "discover", "confirm", "check"))
+    s = sub.add_parser("profile", help="your developer profile: show, context, candidates, discover, confirm, check")
+    s.add_argument("action", nargs="?", default="show",
+                   choices=("show", "context", "candidates", "discover", "confirm", "check"))
     s.add_argument("id", nargs="?", default="")
     s.add_argument("--hosts", action="store_true", help="discover: also ask gh / glab / az which account they use")
     s.add_argument("--jira", action="store_true", help="discover: one Jira lookup for your primary email")
@@ -1425,6 +1426,15 @@ def cmd_profile(a):
     from . import profile
     cfg = common.load_config()
     mask = (lambda x: x) if a.reveal else profile.mask
+    if a.action == "context":
+        # Explicit preview from settings, including when automatic session context is off.
+        text = profile.context_text(cfg)
+        if a.json:
+            out(json.dumps({"context": text, "session_context": profile.settings(cfg)["session_context"]},
+                           ensure_ascii=False))
+        else:
+            out(text or "No profile summary yet. Add your role or current focus on the Profile page.")
+        return 0
     if a.action == "confirm":
         if not a.id:
             out("Name the suggestion: profile confirm <id> (ids: profile candidates).")
@@ -1448,14 +1458,16 @@ def cmd_profile(a):
         cfg = common.load_config()
     if a.action == "candidates":
         c = profile.read_candidates(cfg)
+        if not a.reveal:
+            c = profile.masked_candidates(c)
         if a.json:
-            out(json.dumps(c if a.reveal else profile.masked_candidates(c), indent=1, ensure_ascii=False))
+            out(json.dumps(c, indent=1, ensure_ascii=False))
             return 0
         if not c["candidates"]:
             out("No suggestions yet: run profile discover (add --hosts for your Git host accounts).")
         for x in c["candidates"]:
-            what = mask(x["value"]) if x["kind"] == "email" else "%s %s %s" % (
-                x["provider"], x["instance"], x.get("login") or mask(x.get("id") or ""))
+            what = x["value"] if x["kind"] == "email" else "%s %s %s" % (
+                x["provider"], x["instance"], x.get("login") or x.get("id") or "")
             state = "confirmed" if x["confirmed"] else ("bot: can't be confirmed" if x["bot"] else
                                                        "confirm with: profile confirm %s" % x["cid"])
             out("- %s  %s  (from %s) · %s" % (x["cid"], what, x["source"], state))
@@ -1470,9 +1482,17 @@ def cmd_profile(a):
         out("Commit emails: %s" % (", ".join(mask(e) for e in p["aliases"]) or "none confirmed"))
         accts = [a_ for a_ in p["accounts"]] + ([p["jira"]] if p["jira"] and p["jira"].get("legacy") else [])
         for x in accts:
-            out("Account: %s %s %s" % (x["provider"], x["instance"] or "(any instance)", x.get("login") or mask(x["id"])))
-        if p["settings"]["focus"]:
-            out("Focus: %s" % p["settings"]["focus"])
+            login = x.get("login") or ""
+            who = mask(login) if "@" in login else login or mask(x["id"])
+            out("Account: %s %s %s" % (x["provider"], x["instance"] or "(any instance)", who))
+        s = p["settings"]
+        if s["role"]:
+            out("Role: %s" % s["role"])
+        if s["technologies"]:
+            out("Tech stack: %s" % ", ".join(map(str, s["technologies"])))
+        if s["focus"]:
+            out("Focus: %s" % s["focus"])
+        out("Profile at session start: %s (preview with profile context)" % ("on" if s["session_context"] else "off"))
     for k in ("git", "jira"):
         out("%s: %s — %s" % ("Git" if k == "git" else "Jira", st[k]["state"], st[k]["why"]))
     for h in st["hosts"]:

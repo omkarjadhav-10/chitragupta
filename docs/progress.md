@@ -17,6 +17,8 @@ Open the dashboard's **Profile** page (`g i`), or run `/cg:setup`, which now has
 | Repositories in scope | `profile.repos` | A subset of `watched_repos`; empty means every watched repo. |
 | Jira projects in scope | `profile.jira_projects` | Empty means `ticket_prefixes`. |
 | Focus, role, technologies | `profile.focus`, `profile.role`, `profile.technologies` | Planning context for Claude. Never ownership evidence. |
+| Working style | `profile.working_style` | A short preference for how Claude Code should work with you. |
+| Include profile at session start | `profile.session_context` | Whether to include your profile summary in a new Claude Code session. |
 | Time zone | `profile.timezone` | Day boundaries and reminders. |
 | Working week | `jira_worklog.workdays` and `data/calendar.json` | Days off: no suggestions, never a streak. |
 | History range | `profile.tracking_start`, `profile.backfill_days` | How far back commits and PRs are imported. |
@@ -39,6 +41,31 @@ An example, all synthetic:
   "include_tickets": {"ABC-1003": "pairing on the API contract"}
 }
 ```
+
+### Personalize Claude Code
+
+See the synthetic examples on [desktop](images/dashboard-profile.png) and [phone](images/dashboard-profile-phone.png).
+
+Open **Profile → Identity**. Fill in any details that would help a new session start well.
+For example, try *Backend developer*, add *Python* and *PostgreSQL* with Enter, and describe your current focus.
+The tech stack and focus also help order equally frequent topics in Knowledge. In **Working style**, write your
+preferences or choose examples like **Test first** and **Small changes**. Each example adds text you can edit.
+Leave credentials and sensitive details out of free text.
+
+Choose **Review changes** to preview the proposed summary, then **Save these changes**. **Copy** also works
+before saving. The summary is limited to 600 characters. It includes up to 60 characters of your role,
+160 of working style, 200 of focus and the first eight technologies, each up to 30 characters, followed by
+scope and ownership details as space allows. The background run prepares the saved summary for new sessions.
+The working style stays out of progress reports. None of these preferences establishes authorship.
+
+To keep the summary for manual use, clear **Include my profile when Claude Code starts a session** and save.
+The next session skips the profile line even if a previous copy is still cached. The next background run
+clears that copy. Ticket context, worklog capture and ownership rules continue to work.
+
+In **Scope**, use **Only the ones I pick** to filter by name or path. **Select shown** and **Clear shown**
+leave hidden selections alone. **Edit reason** updates your explanation on a collaborative ticket.
+**Preferences** includes workweek shortcuts and the session time threshold for My ticket map.
+Open **Tracking** to see the last collection, your history window and which providers need attention.
 
 ### Suggestions and confirmation
 
@@ -178,11 +205,11 @@ There is no "most worked day". Tracked time comes from Claude Code activity and 
 
 ## Where to see it
 
-- Dashboard: **Today** (`g t`) opens with the source line, the next action, the day's numbers (each opens what it counts, the counted events, what was left out and the sources) and your active tickets; **My progress** (`g p`) shows any day in full with milestones and the reflection; **History** (`g y`) holds weekly wins, the calendar and records; **Profile** (`g i`) has three groups: Identity (with the suggestions beside your confirmed identities), Scope, and Preferences and tracking. See [dashboard.md](dashboard.md).
+- Open **Profile** (`g i`) for Identity, Scope, Preferences and Tracking. **Today** (`g t`) shows the next action and your active tickets. **My progress** (`g p`) shows any day in full with milestones and the reflection. **History** (`g y`) holds weekly wins, the calendar and records. See [dashboard.md](dashboard.md).
 - `/cg:progress [today|week|month|records|wins]` and `/cg:progress reflect "…"`.
-- CLI: `progress …`, `profile show|candidates|discover|confirm|check`. Emails and ids are masked unless `--reveal`.
+- Run `cli profile context` to print the saved summary for copying. Add `--json` to see whether automatic session context is enabled. Other CLI views include `progress …` and `profile show|candidates|discover|confirm|check`. Emails and IDs are masked by default.
 - MCP: `get_progress(period, date?, include_ids?)`. `list_tickets(mine=true)` lists only your current tickets. `get_alerts` is scoped to your tickets. See [mcp.md](mcp.md).
-- Session start adds one compact line (at most 600 characters): your name, focus, scope, the ownership rule and what isn't confirmed. It never contains an email, an id or your activity history.
+- When enabled, session start adds the [compact profile summary](#personalize-claude-code). Activity history stays out of this line.
 
 ## Privacy
 

@@ -1534,6 +1534,7 @@ def team_note(target, rel):
 # --------------------------------------------------------------------------- developer profile and progress
 
 PROFILE_VALUES = ("profile.display_name", "profile.focus", "profile.role", "profile.technologies", "profile.timezone",
+                  "profile.working_style", "profile.session_context", "progress.contribution_minutes",
                   "profile.tracking_start", "profile.backfill_days", "profile.include_tickets", "profile.bot_patterns",
                   "profile.celebrations", "profile.animations", "profile.reflection", "profile.repos",
                   "profile.jira_projects", "progress.exclude_globs", "progress.done_statuses", "jira_worklog.workdays")
@@ -1541,16 +1542,8 @@ PREVIEW_MAX = 8192
 
 
 def _ident_needles(cfg):
-    """Strings that identify you and never appear in a progress answer: confirmed emails, the primary email and long
-    account ids (short ids are left alone: "1001" also appears in ABC-1001)."""
     from .. import profile
-    p = profile.load(cfg)
-    out = set(p["aliases"]) | ({p["email"]} if p["email"] else set())
-    for a in p["accounts"] + ([p["jira"]] if p["jira"] else []):
-        for k in ("id", "node_id"):
-            if len(str(a.get(k) or "")) >= 8:
-                out.add(str(a[k]))
-    return sorted(out, key=len, reverse=True)
+    return profile.identity_strings(profile.load(cfg))
 
 
 def _scrub(obj, needles):
@@ -1571,8 +1564,10 @@ def _scrub(obj, needles):
 
 
 def _account_row(a, show):
+    login = a.get("login") or ""
     return {"provider": a.get("provider"), "instance": a.get("instance") or "", "id": show(a.get("id") or ""),
-            "login": a.get("login") or "", "source": a.get("source") or "", "confirmed_at": a.get("confirmed_at") or "",
+            "login": show(login) if "@" in login else login,
+            "source": a.get("source") or "", "confirmed_at": a.get("confirmed_at") or "",
             "legacy": bool(a.get("legacy"))}
 
 
@@ -1617,13 +1612,15 @@ def profile_view(reveal=False, cfg=None):
         last["prs"] = max(last["prs"], pr.get("fetched_at") or "")
     state = read_json_cached(common.wl("state.json"))
     rec = state.get("profile_reconciled") if isinstance(state.get("profile_reconciled"), dict) else None
-    accounts = [_account_row(a, show) for a in p["accounts"]]
+    # Masked and revealed rows must correspond even if the settings file was reordered between reads.
+    accounts = [_account_row(a, show) for a in sorted(p["accounts"], key=profile.account_key)]
     if p["jira"] and p["jira"].get("legacy"):
         accounts.append(_account_row(p["jira"], show))
     extra = {}
     if reveal:  # what the page edits from: the setting exactly as stored (an edit never drops a field it didn't show)
         extra["accounts_raw"] = [a for a in p["settings"]["accounts"] if isinstance(a, dict)]
     return dict(extra, revealed=bool(reveal), display_name=p["display_name"], email=show(p["email"]),
+                context=profile.context_text(cfg),
                 aliases=[show(e) for e in p["aliases"]], accounts=accounts, status=st, candidates=cands, values=values,
                 watched_repos=watched, ticket_prefixes=list(cfg.get("ticket_prefixes") or []), collected=collected,
                 last=dict(last, commit_scan=state.get("last_commit_scan") or "", candidates=cands.get("at") or ""),
@@ -1654,6 +1651,21 @@ def profile_preview(raw, cfg=None):
     new = json.loads(json.dumps(cfg))
     for k, v in clean.items():
         configstore.set_key(new, k, v)
+    # Personal details don't change ownership. Reviewing them shouldn't scan every ledger and ticket.
+    context = _scrub(profile.context_text(new), _ident_needles(cfg))
+    enabled = profile.settings(new)["session_context"]
+    if clean.keys() <= {"profile.display_name", "profile.role", "profile.focus", "profile.technologies",
+                       "profile.working_style", "profile.session_context", "profile.email"}:
+        notes = []
+        if "profile.email" in clean:
+            address = profile.mask(profile.norm_email(clean["profile.email"]))
+            notes.append(("Jira account lookups will use %s." % address if address else
+                          "The primary email for Jira account lookups will be cleared.") +
+                         " Your confirmed commit emails stay the same.")
+        return {"ok": True, "keys": sorted(clean), "signature_changes": False,
+                "context": context, "session_context": enabled,
+                **{k: {"added": [], "removed": []} for k in ("aliases", "accounts", "repos")},
+                "tickets": {"entering": [], "leaving": []}, "leaving": {"commits": 0, "prs": 0}, "notes": notes}, 200
     old_p, new_p = profile.load(cfg), profile.load(new)
     old_pol, new_pol = profile.Policy(cfg, old_p), profile.Policy(new, new_p)
     m = profile.mask
@@ -1730,6 +1742,7 @@ def profile_preview(raw, cfg=None):
         notes.append("Your progress numbers are rebuilt from the evidence for the new profile; until then they show as "
                      "updating, never as the old numbers.")
     return {"ok": True, "keys": sorted(clean), "signature_changes": sig_change,
+            "context": context, "session_context": enabled,
             "aliases": {"added": [m(e) for e in a_add], "removed": [m(e) for e in a_del]},
             "accounts": {"added": acc_add, "removed": acc_del},
             "repos": {"added": repos_in, "removed": repos_out},

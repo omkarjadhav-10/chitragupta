@@ -376,12 +376,15 @@ function IdentitySummary({ g }) {
   return html`<p>Review changes to your identity and tracking on the <a href="#/profile">Profile page</a>.</p>
     <dl class="kv identity-kv">
       <dt>Display name</dt><dd>${v['profile.display_name'] || '(not set)'}</dd>
+      ${v['profile.role'] ? html`<dt>Role</dt><dd>${v['profile.role']}</dd>` : null}
+      ${n(v['profile.technologies']) ? html`<dt>Tech stack</dt><dd>${v['profile.technologies'].join(', ')}</dd>` : null}
+      <dt>Profile at session start</dt><dd>${v['profile.session_context'] ? 'On' : 'Off'}</dd>
       <dt>Commit emails</dt><dd>${n(v.git_author_emails) ? plural(n(v.git_author_emails), 'confirmed email') : 'None confirmed yet'}</dd>
       <dt>Accounts</dt><dd>${n(v['profile.accounts']) ? plural(n(v['profile.accounts']), 'confirmed account') : 'None confirmed yet'}</dd>
-      <dt>Repositories</dt><dd>${n(v['profile.repos']) ? plural(n(v['profile.repos']), 'repository', 'repositories') + ' in scope' : 'None in scope yet'}</dd>
-      <dt>Jira projects</dt><dd>${n(v['profile.jira_projects']) ? v['profile.jira_projects'].join(', ') : 'Any'}</dd>
+      <dt>Repositories</dt><dd>${n(v['profile.repos']) ? plural(n(v['profile.repos']), 'selected repository', 'selected repositories') : 'All watched repositories'}</dd>
+      <dt>Jira projects</dt><dd>${n(v['profile.jira_projects']) ? v['profile.jira_projects'].join(', ') : 'Use ticket prefixes'}</dd>
       <dt>Time zone</dt><dd>${v['profile.timezone'] || "This machine's zone"}</dd></dl>
-    <p class="small identity-links"><a href="#/profile?section=identity">Edit identity</a> · <a href="#/profile?section=scope">Edit scope</a> · <a href="#/setup">Setup checklist</a></p>`;
+    <p class="small identity-links"><a href="#/profile?section=identity">Edit identity</a> · <a href="#/profile?section=scope">Edit scope</a> · <a href="#/profile?section=prefs">Preferences</a> · <a href="#/profile?section=tracking">Tracking</a> · <a href="#/setup">Setup checklist</a></p>`;
 }
 
 export function SettingsPage({ route, status: st }) {
