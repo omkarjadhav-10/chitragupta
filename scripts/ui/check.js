@@ -236,6 +236,17 @@ async function launch() {
     const view = (name) => (u) => u.pathname === '/api/graph' && u.searchParams.get('view') === name;
     await sp.route(view('summary'), (r) => r.fulfill({ json: allVerified }));
     await sp.route(view('trace'), (r) => r.fulfill({ json: traceServed }));
+    // Activate as soon as the card mounts, before a delayed trace reset could close it.
+    await sp.addInitScript(() => {
+      if (!location.hash.startsWith('#/graph?ticket=ABC-1001&req=')) return;
+      const observer = new MutationObserver(() => {
+        const button = document.querySelector('.egx-col .egx-card-btn');
+        if (!button) return;
+        observer.disconnect();
+        button.click();
+      });
+      observer.observe(document, { childList: true, subtree: true });
+    });
     await sp.goto(base + '#/graph?ticket=ABC-1001&req=' + rid);
     const verifiedText = await sp.getByText('Every requirement is verified within its recorded scope').waitFor({ timeout: 10000 }).then(() => true, () => false);
     check(verifiedText, 'graph: the all-verified state has its own text');
@@ -244,7 +255,10 @@ async function launch() {
     check(/inferred · 0\.5/.test(cols) && /declared · implements it/.test(cols) && /observed · implements it/.test(cols), 'graph: every link shows its basis');
     check(await sp.getByText('Inferred: a suggestion, not counted').count() >= 1, 'graph: inferred links are visibly labelled');
     const cardBtn = sp.locator('.egx-col .egx-card-btn').first();
+    await sp.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    check(await cardBtn.getAttribute('aria-expanded') === 'true', 'graph: an immediate activation stays open after the trace renders');
     await cardBtn.focus();
+    await sp.keyboard.press('Escape');
     await sp.keyboard.press('Enter');
     check(await cardBtn.getAttribute('aria-expanded') === 'true' && await sp.locator('.egx-col .egx-detail:not([hidden])').count() === 1, 'graph: Enter opens a card\'s details in place');
     await sp.keyboard.press('Escape');

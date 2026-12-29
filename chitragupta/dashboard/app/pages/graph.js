@@ -286,7 +286,8 @@ function Trace({ ticket, req, rows, f, setF, onResolved, publication }) {
   useEffect(() => {
     if (canonical && canonical !== req) onResolved(prev => prev?.req === req && prev.id === canonical ? prev : { req, id: canonical });
   }, [req, canonical]);
-  useEffect(() => { setMore({ items: [], next: null, busy: false }); setOpen(''); }, [path, env && env.snapshot_id]);
+  // Reset before the new cards are interactive so the first activation survives.
+  useLayoutEffect(() => { setMore({ items: [], next: null, busy: false }); setOpen(''); }, [path, env && env.snapshot_id]);
   const close = (e) => {   // Escape closes the open card and returns focus to it
     if (e.key !== 'Escape' || !open) return;
     const btn = document.getElementById(open)?.previousElementSibling;
