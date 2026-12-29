@@ -21,8 +21,17 @@ The compatibility boundary lives in `dashboard/server.py`. Additional dashboard 
 ### Validation on synthetic data
 
 - The dashboard walkthrough passed in light and Dusk. It exercises navigation, keyboard focus, narrow layouts, accessibility checks, history across profile changes, and the review clipboard. The separate Companion walkthrough confirmed one saved revision following an explicit confirmation and zero writes before it.
-- The scale suite exercised a 200-ticket index, 1,500 commits linked to one requirement, a 200-entry journal and CI at its capture limits. The queue read the tickets in two batches. On the same Windows host, its first page took 6.3 seconds with per-ticket scope lookups and 321 ms with shared authorization for one request. These are individual observations under varying load. Warm queue p95 remains unmeasured.
-- Open release checks include manual assistive technology testing, reviewer task timings and a controlled performance comparison. The first workload run recorded p95 of 96 ms for summary, 102 ms for trace and 227 ms for changes on fixture A while the browser checks were running. The older 50 ms target remains open.
+- The scale suite exercised a 200-ticket index, 1,500 commits linked to one requirement, a 200-entry journal and CI at its capture limits. The queue read tickets in two batches. Sharing scope and redaction decisions within a request brought the first page from an initial 6.3 seconds to 104–105 ms on the same Windows host. Load varied between runs.
+- A follow-up comparison reused one 200-ticket fixture on that host. Separate processes ran main, the explorer twice, then main again. Each recorded the first request separately and measured 25 warm reads per operation. Warm p95 for the queue was 96 ms, relationships 55–56 ms and PR review 54–57 ms. The older 50 ms target remains open on both versions.
+- Keyboard, virtual screen reader and automated accessibility checks covered the summary, task scope, diagram, link list, review preview and narrow forced-colors view. A desktop screen reader session and independent reviewer task timings remain open.
+
+| Existing read | Main warm p95, two runs (ms) | Explorer warm p95, two runs (ms) |
+| --- | --- | --- |
+| Summary | 56.7, 56.6 | 53.4, 56.2 |
+| Trace | 92.9, 61.5 | 60.4, 60.5 |
+| Changes | 55.2, 59.4 | 63.0, 58.9 |
+
+### Phase overview
 
 | Order | Developer outcome | Backend work | Frontend work | Release gate |
 | --- | --- | --- | --- | --- |
