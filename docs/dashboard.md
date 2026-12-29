@@ -107,8 +107,8 @@ number of tokens left in a conversation and what Claude would otherwise have rea
 - Ticket overviews, cached ticket context and similar bugs use the corresponding full ticket README files.
   Daily summaries use the daily Markdown file. Search uses recognized ticket files linked in the answer.
   The hook checks file sizes only and counts a repeated citation once per reply.
-- **Compared** shows how many calls had a comparison. Missing files, multi-page MCP answers, specific ticket
-  sections and tools without a corresponding document still contribute to **Returned**. Their savings show a dash.
+- **Compared** shows how many calls had a comparison. Missing files, paginated MCP and CLI results, specific
+  ticket sections and tools without a corresponding document still contribute to **Returned**. Their savings show a dash.
   Comparisons use at most 24 files per answer and skip empty files and files over 64 MiB.
 - **Recent operations** shows up to 20 individual measurements. A call can appear here before the next ledger
   save. Opening the page makes no model calls and never adds to the counters.

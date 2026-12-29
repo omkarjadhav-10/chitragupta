@@ -102,6 +102,18 @@ class Retrieval(support.Isolated, unittest.TestCase):
         self.assertEqual(r["tokens"], before["tokens"] + 30)
         self.assertEqual([row["operation"] for row in r["operations"]][0], "session_start")
 
+    def test_search_offsets_do_not_claim_the_same_full_file_on_each_page(self):
+        text = "# Search\n  " + self.readme
+        post("search", text + "\n\nMore matches with offset=1.")
+        post("search", text, offset=1)
+        cmd = '"%s" cli search order' % os.path.join(support.ROOT, "bin", "cg-hook")
+        for suffix, notice in (("", "\nContinue with --offset 1."), (" --offset=1", ""), (" --offset 1", "")):
+            budget.post_tool({}, {"tool_name": "Bash", "tool_input": {"command": cmd + suffix},
+                                  "tool_response": {"stdout": "# Search" + notice + "\n  file: " + self.readme}})
+        r = context.report({})["retrieval"]
+        self.assertEqual((r["calls"], r["compared"], r["saved"]), (5, 0, None))
+        self.assertGreater(r["tokens"], 0)
+
     def test_cache_failure_does_not_break_capture(self):
         common.write_text(budget.folder(), "not a directory")
         common.write_text(common.wl("cache", "context", KEY + ".md"), "still returned")
@@ -112,6 +124,16 @@ class Retrieval(support.Isolated, unittest.TestCase):
 
 
 class Report(test_dashboard.Base):
+    def test_existing_ledger_visible_before_the_first_sample(self):
+        health = {}
+        modelbudget.record(health, self.days["day"], "brief", 70, 10, 0)
+        common.write_json(common.wl("health.json"), health)
+        with mock.patch.object(context, "_Day", side_effect=AssertionError("no samples yet")):
+            result = context.report({}, 30)
+        self.assertFalse(result["partial"])
+        self.assertEqual(result["models"]["tokens"], 80)
+        self.assertIsNone(result["retrieval"]["saved"])
+
     def test_real_mcp_result_counted_from_post_tool_only(self):
         common.write_text(common.hp("tickets", KEY, "README.md"), "body" * 1000)
         before = test_dashboard.snapshot(self.home)
@@ -190,6 +212,23 @@ class Report(test_dashboard.Base):
             result = context.report({})
             self.assertEqual(result["retrieval"]["calls"], 2)
             self.assertTrue(result["partial"])
+
+    def test_in_flight_append_waits_for_a_complete_record(self):
+        path = budget.path(self.days["day"])
+        line = json.dumps([common.now_iso(), "get_day", 10, 30])
+        common.append_line(path, line)
+        self.assertEqual(context.report({})["retrieval"]["calls"], 1)
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write(line[:17])
+            stream.flush()
+            reading = context.report({})
+            self.assertFalse(reading["partial"])
+            self.assertEqual(reading["retrieval"]["calls"], 1)
+            stream.write(line[17:] + "\n")
+        complete = context.report({})
+        self.assertFalse(complete["partial"])
+        self.assertEqual(complete["retrieval"]["calls"], 2)
+        self.assertEqual(complete["retrieval"]["saved"], 40)
 
     def test_cached_read_damaged_data_and_bounded_recent_operations(self):
         for i in range(25):

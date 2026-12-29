@@ -138,6 +138,10 @@ def _sources(op, args, text):
     # even its first page. All pages still count toward returned context.
     if args.get("page") not in (None, "", 1, "1") or "… more: page=" in text:
         return []
+    if op == "search" and (args.get("offset") not in (None, "", 0, "0") or "\nMore matches with offset=" in text):
+        return []
+    if op == "cli_search" and (args.get("offset") not in (None, "0") or "\nContinue with --offset " in text):
+        return []
     if op == "get_ticket" and not args.get("section"):
         key = str(args.get("key") or "").strip().upper()
         return [_ticket(key)] if text.startswith("# " + key + " —") else []
@@ -165,6 +169,13 @@ def post_tool(cfg, inp):
                     return
                 response = response.get("stdout")
             op = "cli_" + argv[1]
+            if op == "cli_search":
+                args = {}
+                for i, arg in enumerate(argv[2:], 2):
+                    if arg == "--offset" and i + 1 < len(argv):
+                        args["offset"] = argv[i + 1]
+                    elif arg.startswith("--offset="):
+                        args["offset"] = arg.split("=", 1)[1]
         else:
             server, op = mcp.split_tool(tool)
             if server != mcp.OWN_MCP_SERVER or mcp.own_mcp_reason(op, inp.get("mcp_server")):

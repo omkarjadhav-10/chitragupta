@@ -76,6 +76,12 @@ class _Day:
             else:
                 rows, jobs = defaultdict(Counter), defaultdict(Counter)
                 recent, partial = deque(maxlen=RECENT), size > MAX_DAY_BYTES
+            # A concurrent append can put the file boundary inside a record.
+            # Commit only newline-terminated samples. Keep the raw tail so the
+            # next append re-reads this unfinished line instead of skipping it.
+            self.tail = data[-96:]
+            if data and not data.endswith(b"\n"):
+                data = data[:data.rfind(b"\n") + 1]
             for line in data.splitlines():
                 try:
                     result = _sample(line)
@@ -91,7 +97,6 @@ class _Day:
                 elif result["operation"] in contextbudget.MCP_JOBS:
                     jobs[result["operation"]].update(calls=1, tokens=result["tokens"],
                                                      input=result["input"], output=result["output"])
-            self.tail = data[-96:]
             self.signature = current
             self.snapshot = rows, jobs, list(recent), partial
             return self.snapshot
@@ -148,23 +153,33 @@ def report(cfg, days=7):
     partial = not isinstance(usage, dict)
     if partial:
         usage = {}
+    # An installation with no samples needs one directory check, even for
+    # 30 days. Distinguish that case from a broken or redirected cache.
+    try:
+        have_samples = stat.S_ISDIR(os.stat(contextbudget.folder(), follow_symlinks=False).st_mode)
+        partial |= not have_samples
+    except FileNotFoundError:
+        have_samples = False
+    except OSError:
+        have_samples = False
+        partial = True
     models, recall = defaultdict(Counter), defaultdict(Counter)
     recent = []
     for offset in range(days):
         day = (today - dt.timedelta(days=offset)).isoformat()
-        path = contextbudget.path(day)
         jobs = {}
-        try:
-            rows, jobs, last, damaged = _Day(path).read()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            partial = True
-        else:
-            partial |= damaged
-            for op, row in rows.items():
-                recall[op].update(row)
-            recent.extend(last[:RECENT - len(recent)])
+        if have_samples:
+            try:
+                rows, jobs, last, damaged = _Day(contextbudget.path(day)).read()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                partial = True
+            else:
+                partial |= damaged
+                for op, row in rows.items():
+                    recall[op].update(row)
+                recent.extend(last[:RECENT - len(recent)])
         if not _models(models, usage.get(day, {}), jobs):
             partial = True
     return {"from": day, "to": today.isoformat(), "days": days, "partial": partial,
