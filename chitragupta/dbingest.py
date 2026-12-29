@@ -43,6 +43,7 @@ import re
 from . import common
 from . import dbaccess
 from . import dbmodel
+from . import dbrefs
 from . import dbstore
 
 MAX_CARDS = 200
@@ -537,6 +538,7 @@ class TicketIngest:
         raw = [e for e in (tk.get("data_flow") or {}).values() if isinstance(e, dict)]
         self.raw = raw
         self.known_tables = {str(e.get("table") or "").strip().lower() for e in raw if e.get("table")}
+        self.relation_tables = dbrefs.Tables(e.get("table") for e in raw if dbrefs.eligible(e))
         self.known_events = {str(e.get("event") or "") for e in raw if e.get("event")}
         self.comp_repo = {}  # component -> the repo its own entries cite (a proposal reuses it)
 
@@ -766,7 +768,11 @@ class TicketIngest:
 
     def relation(self, r):
         run = self.run
-        a, b = str(r.get("from") or ""), str(r.get("to") or "")
+        if not dbrefs.eligible(r):
+            return
+        a, b = (self.relation_tables.column(r.get(side)) for side in ("from", "to"))
+        if not a or not b:
+            return
         sa, sb = self.ref(a, None), self.ref(b, None)
         evs = []
         if r.get("evidence"):  # a legacy relation: its note stays a session record, inferred (DB-24)
@@ -803,11 +809,8 @@ def ingest_linkmap(run, lm):
         if not isinstance(ln, dict):
             continue
         conn = ln.get("connection")
-        try:
-            s, m = int(ln.get("sampled") or 0), int(ln.get("matched") or 0)
-        except (TypeError, ValueError):
-            continue
-        if not s or conn not in run.ctx.connections or ln.get("checked") is False:
+        s, m = dbrefs.sample_counts(ln)
+        if not s or conn not in run.ctx.connections:
             continue
         ends = []
         for side in ("from", "to"):
@@ -1004,6 +1007,8 @@ def run(cfg=None, force=False, max_cards=MAX_CARDS, max_tickets=MAX_TICKETS, onl
             continue
         payload = {"data_flow": tk.get("data_flow") or {}, "table_relations": tk.get("table_relations") or {},
                    "view": (tk.get("dbflow_view") or {}).get("data_flow") or []}
+        if payload["table_relations"]:
+            payload["relation_resolution"] = 2  # revisit legacy short column references on the next bounded pass
         fp = due("ticket:" + key, payload)
         if fp is None:
             continue

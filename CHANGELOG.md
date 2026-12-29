@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- Knowledge now traces column pairs from recorded relationships and simple joins in sent SQL.
+  The DB map keeps separate joins between the same tables, avoids ambiguous schema matches and
+  shows table-level writes even when column details are missing.
 - [Ask about your work](docs/dashboard.md#ask-about-your-work) in Knowledge or use MCP `search(type="knowledge")`.
   Combine findings and table operations across your profile's tickets, follow the citations and check whether
   fingerprinted local source files have changed in the dashboard.

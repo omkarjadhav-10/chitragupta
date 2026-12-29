@@ -231,6 +231,18 @@ class Tickets(Case):
         self.assertEqual(obs["provenance"]["label"], "19 of 20 sampled values matched, QA, 2026-11-05")
         self.assertNotIn("verified", json.dumps(obs))
 
+    def test_short_relation_uses_only_unique_ticket_owner(self):
+        from chitragupta import dbingest
+        run = dbingest.Run(self.cfg())
+        relation = {"from": "order_events.order_id", "to": "orders.id", "kind": "join"}
+        rows = {str(i): row for i, row in enumerate(FLOW)}
+        rows["extra"] = dict(component="Other", table="archive.orders")
+        dbingest.TicketIngest(run, "ABC-1001", {"data_flow": rows}).relation(relation)
+        self.assertFalse(run.out["edges"])
+        del rows["extra"]
+        dbingest.TicketIngest(run, "ABC-1001", {"data_flow": rows}).relation(relation)
+        self.assertEqual([e["basis"] for e in run.out["edges"].values()], ["inferred"])
+
     def test_a_proposal_cannot_invent(self):
         view = [dict(FLOW[1]),  # the same write: kept as a model proposal, at most inferred
                 {"component": "orders.cancel", "operation": "delete", "table": "shop.ghosts", "evidence": ["x.py:1"]},

@@ -167,6 +167,8 @@ def build_home(home, now=None):
         "api_calls": {"c1": {"method": "POST", "url": "https://api.acme.test/orders"}},
         "data_flow": {"f1": {"table": "shop.orders", "operation": "insert", "component": "OrderService.create",
                              "trigger": "POST /orders", "step": 1, "scenario": "Create order"}},
+        "table_relations": {"r1": {"from": "shop.order_items.order_id", "to": "shop.orders.id",
+                                   "kind": "join", "evidence": "OrderService.java:92"}},
         "artifacts": {"a1": {"name": "order-trace.md", "kind": "analysis", "purpose": "Trace of the order insert",
                              "date": yday, "last": day, "stored_name": yday + "_order-trace.md", "versions": [1, 2]}},
         "files": {"src/OrderService.java": {"path": "src/OrderService.java", "role": "service", "changed": True, "last": day}},

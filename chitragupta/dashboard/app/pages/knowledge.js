@@ -10,7 +10,8 @@ const TABS = [{ id: 'ask', label: 'Ask' }, { id: 'db', label: 'DB map' }, { id: 
   { id: 'connections', label: 'Connections' }];
 
 function AnswerRow({ row }) {
-  const tab = row.kind === 'Endpoint trace' || row.kind === 'DB flow' ? 'dbflow' : 'evidence';
+  const tab = ['Endpoint trace', 'DB flow', 'Ticket relation'].includes(row.kind) ? 'dbflow'
+    : ['SQL join', 'Sent SQL'].includes(row.kind) ? 'queries' : 'evidence';
   return html`<li>
     <div class="kn-byline"><strong>${row.kind}</strong>
       <span class=${row.check === 'Cited files unchanged' ? 'kn-ok' : row.check === 'Source changed' ? 'kn-changed' : ''}>${row.check}</span>
@@ -57,6 +58,7 @@ function Ask({ question }) {
           <span class="small muted">${r.date}</span></li>`)}</ul>` : null}
       ${a.sections.map(s => html`<section key=${s.name}>
         <h3>${s.name}</h3>
+        ${s.name === 'Table relationships' ? html`<p class="small muted">These columns were linked in a saved flow or query. A join alone cannot establish a foreign key or a service call.</p>` : null}
         ${s.name === 'Other tables on these tickets' ? html`<p class="small muted">These tables appeared on matching tickets. Their connection to your question is unconfirmed.</p>` : null}
         <ul class="kn-facts">${s.rows.map((r, i) => html`<${AnswerRow} key=${i} row=${r} />`)}</ul>
         ${s.total > s.rows.length ? html`<p class="small muted">Showing ${s.rows.length} of ${s.total}. Narrow the question to see more detail.</p>` : null}

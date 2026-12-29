@@ -47,6 +47,8 @@ const cases = {
       const answer = await page.locator('.kn-ask').innerText();
       check(['ABC-1001', 'shop.orders', 'OrderService.create', 'INSERT'].every(part => answer.includes(part)),
         'the answer cites the order ticket, component, operation and table');
+      check(answer.includes('shop.order_items.order_id → shop.orders.id') && answer.includes('OrderService.java:92'),
+        'a recorded column relationship keeps its evidence');
       if (shots) await page.screenshot({ path: require('path').join(shots, 'answer.png'), fullPage: true });
       for (const width of [390, 320]) {
         await page.setViewportSize({ width, height: 740 });
