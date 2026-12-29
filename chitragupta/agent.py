@@ -1775,6 +1775,8 @@ class Agent:
         jiraworklog.prune_condense_cache(common.workday(common.now(), self.cfg))  # condensed lines keep 14 days
         from . import worklogcache
         worklogcache.prune(before=cutoff)  # a stored timeline never outlives its raw events
+        from . import contextbudget
+        contextbudget.prune(common.workday(common.now(), self.cfg))
         sessionproof.prune(cutoff, self.cfg)  # nor does a session reference
 
     @staticmethod

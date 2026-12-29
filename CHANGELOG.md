@@ -9,6 +9,9 @@ All notable changes to this project are documented here. The format follows [Kee
   The same summary is available from `cli profile context`.
   Filter repositories, edit collaborative ticket reasons, set the ticket map threshold and check source freshness
   on the new Tracking tab.
+- Open [Context budget](docs/dashboard.md#context-budget) to see internal model tokens by operation and compare
+  retrieved context with full files. Today, 7-day and 30-day views keep reported usage separate from estimated
+  savings. The recent operations list shows individual calls without storing their contents.
 - [Knowledge service guides](docs/dashboard.md#ask-about-your-work) group ticket evidence into paths,
   show table access and let you explore exact column joins with their SQL citations. Earlier behavior,
   fixes and questionable relationships have separate sections.

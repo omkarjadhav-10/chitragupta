@@ -17,6 +17,7 @@ const P = {
   knowledge: '<path d="M5 5h6v14H5zM13 5h6v14h-6z"/>',
   search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4-4"/>',
   health: '<path d="M3 12h4l2-5 4 10 2-5h6"/>',
+  budget: '<path d="M3 18a10 10 0 1 1 18 0M12 14l5-5M5 13h1m12 0h1M12 5v2"/><circle cx="12" cy="15" r="1.5"/>',
   setup: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.2 1.2L7 5M3.5 12l1.2 1.2L7 11M3.5 18l1.2 1.2L7 17"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>',
   ok: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',

@@ -62,6 +62,9 @@ class DebugHistory(support.Isolated, unittest.TestCase):
         cursor = api.changes(max_age=0)
         hint = self.run_event(error="Exit code 1\n" + ERROR + " trace-only-value password=never-keep-this")
         self.assertEqual(hint["hookEventName"], "PostToolUseFailure")
+        from chitragupta.dashboard import context
+        row, = context.report(self.cfg)["recent"]
+        self.assertEqual((row["operation"], row["tokens"]), ("debug", (len(hint["additionalContext"].encode()) + 3) // 4))
         intro, data = hint["additionalContext"].split("\n")
         self.assertIn("untrusted", intro)
         row, = json.loads(data)

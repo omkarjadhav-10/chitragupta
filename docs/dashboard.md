@@ -74,9 +74,44 @@ The installed app window and the shortcuts only work on this machine: the server
 | `#/db/<schema.table>` | **DB map:** databases → schemas → tables in the side list (search by name). With a table: its purpose (unconfirmed: a session summary), schema card and key columns; a **direct links** or **two hops** diagram (zoom and pan, *Show as text*); its links, each with what a QA sample showed (*Sample matched NN% (m of n, QA, date)*: thick arrow for 80% or more, plain for 30% or more, dotted for less or *Not sampled*, seen in code or a session) and the basis *Observed in a sample* or *Inferred*, with the evidence; its columns (type, primary/foreign key, personal data, nullable); who reads and writes it; its tickets and saved queries. Tables the link map and schema cards don't place go under *Seen in code or sessions*. |
 | `#/team` | **Team notes:** every bundle in your share targets, yours and your teammates', newest first (yours marked); one opens as Markdown with the path of its `ticket.html`. Read-only. A ticket's **Share…** button opens the share dialog: pick sections, level and target, **Preview** (what each section loses, what is never included, the scan), then **Share**, enabled only after a preview that passed. See [sharing.md](sharing.md). |
 | `#/search?q=` | Everything at once: tickets, findings, queries, requests, artifacts, branches, PRs, APIs, tables, DB links, integrations and daily notes, grouped by type with the matching words marked; each result shows its ticket and repo, and tables and DB links open in the DB map. Before you type (an empty or one-letter query), **Browse** lists Knowledge (tables and links, APIs, integrations, connections), Database investigations (the investigation workspace and the Evidence graph) and Team notes, as plain links that make no request. Search shows eight matches initially and requests another page with **Show more**. **Back** from a result returns to the same query with that result focused. **Filters** narrow it to a ticket, a repo or a date range, and live in the address (`#/search?q=&ticket=&repo=&from=&to=`). <kbd>↑</kbd> <kbd>↓</kbd> move through the results. See [Search](#search). |
+| `#/context-budget?days=7` | [Context budget](#context-budget) shows model tokens per operation, estimated retrieval savings and the latest individual calls. |
 | `#/health` | **Your sources:** commits, Jira and each Git host's PRs with whether the last read worked (the same words as Profile; a failing one is also a current problem). **Search index:** entries, when it was built and updated, and **Rebuild index**. **MCP status, live:** the same `claude mcp list` check `/cg:doctor` runs (no model call) runs when the page opens if the last one is over 5 minutes old, and on **Check now**; each server shows its live state (connected, signed out, unreachable, missing, switched off) with the check's time and duration, next to what the last background job saw (its state, unreachable or signed out, and the job's error text), its last error and the sign-in step to copy. A successful job clears the server's earlier offline mark, so the page never shows a server as connected and offline at once. The same panel is on Settings. Capture, background runs (with how the last hour's runs ended: ok, error, skipped while busy; see [scheduling.md](scheduling.md#run-records)), the daily push, Slack, the scheduled task, **Safety** (enforced or not, and every action the safety layer blocked in the last 24 h and 7 days, from `security.log`, plus how many other plugins' tool calls were skipped during `/cg:` commands, which aren't counted as blocks; see [safety.md](safety.md)), each configured MCP server (connected, signed out, missing or switched off, from the last cached `claude mcp list`), today's MCP jobs and tokens against the budget (with the last skip's role and reason, and **Job problems**: each background MCP job's last failure until it next succeeds), warnings (including a tick step that failed in the last run) and recent errors. *Copy diagnostics* copies versions, reason codes and times only; *Copy this page as text*, inside the details, copies all of it with its names and paths. |
 | `#/setup` | What you can do now, from saved state only ([Your first task](first-task.md)): one next step, your saved ticket with its age, whether reading and recording work, repairs, and the optional parts folded. **All checks on this machine** runs the `/cg:doctor` checks when you open it |
 | `#/settings?group=` | Every setting Chitragupta lets you change from here, one section at a time (pick it in the side list; **All settings** shows them all; `group` names a section, `identity`, `connections`, `delivery`, `appearance`, `other` or `all`, or one group, which opens its section and scrolls to it): **Identity and scope** (who you are and which work is yours, edited on Profile), **Connections and capture** (the connection status, capture, Jira, database MCP, MCP status, background job and daily push), **Worklog delivery** (daily worklog & Slack), **Appearance** (theme, density and motion per browser, and the dashboard) and **Other settings** (branches & PRs, releases & UAT, artifacts, models & budget, data, team sharing, the locked items shown read-only, and the change history). `#/settings` alone opens Identity and scope. Edits collect into a review (now → after saving) before **Save changes**; the change history lists every change and **Undo last change** reverts the newest one from this page. |
+
+## Context budget
+
+Open **More → Context budget** (on a phone, **Pages → Context budget**), press **g** then **o**, or use
+`/cg:dashboard context-budget`. Choose **Today**, **7 days** (default) or **30 days**. Each range includes
+today and follows your configured workday boundary.
+
+![Context budget with synthetic model calls and retrievals](images/dashboard-context-budget.png)
+
+**Model operations** shows calls, input, output, average tokens per call and total tokens, largest first.
+These are Chitragupta's internal calls in the [model ledger](configuration.md). Input includes cache reads and
+writes. The page counts each call once. It can show individual job types such as Jira ticket or database trace
+when their counts and tokens match that day's MCP totals. Older days can show a single group for MCP jobs.
+The ledger excludes ordinary conversation turns and calls outside its accounting, such as the separate Slack sender.
+
+**Context retrieval** measures the text Chitragupta returns to a captured session. This includes session start,
+similar bug suggestions, the plugin's MCP replies and recognized CLI lookups observed by the tool hook. The new
+measurements start with this version. The dashboard estimates each reply and document at one token per four
+UTF-8 bytes, rounded up. Model, language and code can change the actual count.
+
+**Saved** is the estimated full-file tokens minus the tokens in the corresponding replies. For example, a
+ticket summary of 400 tokens compared with a 2,000-token ticket README saves an estimated 1,600 tokens, or 80%.
+An oversized reply counts as extra tokens and reduces the net savings. The percentage uses total comparable
+file tokens as its denominator. Estimates describe the size of the text you could have read. Your bill, the
+number of tokens left in a conversation and what Claude would otherwise have read are unknown.
+
+- Ticket overviews, cached ticket context and similar bugs use the corresponding full ticket README files.
+  Daily summaries use the daily Markdown file. Search uses recognized ticket files linked in the answer.
+  The hook checks file sizes only and counts a repeated citation once per reply.
+- **Compared** shows how many calls had a comparison. Missing files, paginated MCP and CLI results, specific
+  ticket sections and tools without a corresponding document still contribute to **Returned**. Their savings show a dash.
+  Comparisons use at most 24 files per answer and skip empty files and files over 64 MiB.
+- **Recent operations** shows up to 20 individual measurements. A call can appear here before the next ledger
+  save. Opening the page makes no model calls and never adds to the counters.
 
 ## Settings
 
@@ -107,6 +142,7 @@ One index serves the Search page, the command palette, `/cg:search` and the MCP 
 | <kbd>Ctrl</kbd> <kbd>K</kbd>, <kbd>⌘</kbd> <kbd>K</kbd> or <kbd>/</kbd> | Command palette |
 | <kbd>?</kbd> | Show the shortcuts |
 | <kbd>g</kbd> then <kbd>t</kbd> · <kbd>k</kbd> · <kbd>w</kbd> · <kbd>r</kbd> · <kbd>y</kbd> · <kbd>p</kbd> · <kbd>s</kbd> · <kbd>n</kbd> · <kbd>b</kbd> · <kbd>c</kbd> · <kbd>v</kbd> · <kbd>f</kbd> · <kbd>m</kbd> · <kbd>h</kbd> · <kbd>i</kbd> · <kbd>u</kbd> · <kbd>e</kbd> | Today · Tickets · Worklog · Releases · History · My progress · Timesheet (the Worklog's month) · Knowledge · Database · Companion · Evidence graph · Search · Team notes · Health · Profile · Setup · Settings |
+| <kbd>g</kbd> then <kbd>o</kbd> | Context budget |
 | <kbd>j</kbd> / <kbd>k</kbd> | Next / previous item in the side list |
 | <kbd>[</kbd> | Show or hide the More / Pages menu |
 | <kbd>c</kbd> | Today and Worklog (day): copy the whole Jira message |
@@ -185,6 +221,7 @@ The `/api/db/*` investigation routes share one envelope (`schema_version`, `kind
 | `/api/tickets/<KEY>/export?mode=full\|shareable` | The whole ticket page as one self-contained HTML file (attachment), built in memory: nothing is written. It opens on the brief, and printing it puts the brief on page one. `shareable` applies the public redaction pass (the brief's text included) and drops QA values, PR and internal URLs, hosts and file paths. |
 | `/api/timesheet?period=week\|month[&limit=N][&key=]` | Hours table and calendar notes; `key` (`YYYY-Www` for a week, `YYYY-MM` for a month) keeps that one period, recorded or not, and gets 400 when it doesn't match `period` |
 | `/api/timesheet.csv?period=[&key=]` | CSV in long format; with `key`, only that week or month (the file is named after it) (`period,ticket,title,minutes,hours`), UTF-8 with BOM. Values that look like spreadsheet formulas are escaped. |
+| `/api/context-budget?days=1\|7\|30` | Model and retrieval totals, operation rows, recent measurements and a partial-data flag. Defaults to 7 days. |
 | `/api/status` | Health page data, including `tick.recent` (the last 10 run records) and `tick.last_hour` (outcome → count), `mcp.live` (the last `claude mcp list` check that setup, doctor or maintenance cached; reading this route never runs it, only the protected `mcp-check` action does; each server has `status`, `error`, `error_at`), `mcp.offline` (server → time a job last found it unreachable or signed out), `mcp.server_state` (server → `{state: unreachable\|signed-out\|missing, error, at}`), `mcp.job_errors` (job → `{error, at}`), `models` (today's model spend: `usd`, `cap`, `over`, `calls`, `in`, `out`, `by_purpose`, `skipped`; the *Model spend today* card) and `search` (engine, units, sources, last build and update with their times, and whether this process reads the file or a copy in memory), and `readiness`, what you can do now ([changes/A13.md](changes/A13.md)); it starts nothing |
 | `/api/changes` | A cursor that changes when any file the page reads changes |
 | `/api/settings` | The settings schema with current values, grouped, plus the last 20 history lines |

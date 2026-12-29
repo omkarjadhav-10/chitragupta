@@ -1450,6 +1450,8 @@ def _watch_paths(cfg):
     yield common.hp("data", "calendar.json")
     yield workinbox.path()
     yield debugging.latest_path()
+    from .. import contextbudget
+    yield contextbudget.path(day)
     yield common.hp("data", "catalog.json")
     yield common.hp("data", "db-schema", "_linkmap.json")
     yield common.hp("daily", day[:4], day[5:7], day + ".md")

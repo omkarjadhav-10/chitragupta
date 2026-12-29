@@ -448,6 +448,8 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
     if jsrc:
         jl[job].update(source=jsrc, server=jres["server"])  # which existing Jira definition this run used
     modelbudget.record(health, day, "mcp", res["input_tokens"], res["output_tokens"], res["cost"])
+    from . import contextbudget
+    contextbudget.model_sample(day, "mcp", res["input_tokens"], res["output_tokens"], job)
     common.log("mcp", "%s rc=%s servers=%s calls=%s in=%s out=%s $%.4f" % (
         job, rc, srv_state, [c["name"] for c in res["calls"]], res["input_tokens"], res["output_tokens"], res["cost"]))
     # A server still "pending" in the init line but whose tools answered during the run was reachable after all.

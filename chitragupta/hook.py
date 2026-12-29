@@ -173,6 +173,7 @@ def _session_start_output(cfg, common, ev, inp):
     health = common.read_json(common.wl("health.json"))
     warn = _health_warning(health, common)
     ticket = ev.get("ticket")
+    ctx = ""
     if ticket:
         cpath = common.wl("cache", "context", ticket + ".md")
         ctx = common.read_text(cpath).strip()
@@ -210,6 +211,9 @@ def _session_start_output(cfg, common, ev, inp):
     if len(out) > 1:
         sys.stdout.write(json.dumps({"hookSpecificOutput": out}, ensure_ascii=True))
         sys.stdout.flush()
+        if parts:
+            from . import contextbudget
+            contextbudget.hint(cfg, "session_start", out["additionalContext"], [ticket] if ctx else [])
 
 
 def _health_warning(health, common):
@@ -357,7 +361,12 @@ def _capture(event, common):
 
     if event == "session-start":
         _session_start_output(cfg, common, ev, inp)
-    elif event == "user-prompt" or (event == "post-tool" and payload["tool"] in ("Bash", "PowerShell")):
+    elif event == "post-tool":
+        command = payload["input"].get("command", "")
+        if tool.startswith("mcp__plugin_cg_chitragupta__") or "cg-hook" in command or "run.py" in command:
+            from . import contextbudget
+            contextbudget.post_tool(cfg, inp)
+    if event == "user-prompt" or (event == "post-tool" and payload["tool"] in ("Bash", "PowerShell")):
         _debug(event, inp, payload, cfg, ticket, repo_root)
     if common.env("HOOK_TIMING"):
         common.log("hook-timing", "%s %.1fms" % (event, (time.perf_counter() - _T0) * 1000))

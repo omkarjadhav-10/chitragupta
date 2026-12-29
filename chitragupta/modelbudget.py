@@ -47,9 +47,12 @@ def note(purpose, tokens_in, tokens_out, usd, cfg, priced=True):
     """One finished model call, held until the agent's health is at hand (drain). `priced` False: the answer named no
     price, so `usd` 0 is not what it cost (see priced())."""
     (_UNPRICED.discard if priced else _UNPRICED.add)(purpose)
-    _PENDING.append((common.workday(common.now(), cfg), purpose, int(tokens_in or 0), int(tokens_out or 0),
-                     float(usd or 0)))
-    _LAST[purpose] = (int(tokens_in or 0), int(tokens_out or 0), float(usd or 0))
+    day = common.workday(common.now(), cfg)
+    usage = (int(tokens_in or 0), int(tokens_out or 0), float(usd or 0))
+    _PENDING.append((day, purpose, *usage))
+    _LAST[purpose] = usage
+    from . import contextbudget
+    contextbudget.model_sample(day, purpose, usage[0], usage[1])
 
 
 def last_call(purpose):
