@@ -108,7 +108,7 @@ def mode(cfg):
              worklog stays measured and every interval is pending with `why`. It never falls back to per-turn tickets or
              a padded day.
     off      jira_worklog.attribution.enabled is false (your choice), or the Jira MCP is off (nothing can be posted):
-             the worklog keeps its earlier per-turn estimate."""
+             the ticket is inferred from the turn, and its duration still comes from recorded activity."""
     from . import mcpjobs, profile
     s = settings(cfg)
     if not s["enabled"]:

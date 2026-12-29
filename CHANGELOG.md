@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- Show time without a ticket in the [Worklog inbox](docs/worklog-planning.md#unassigned-work). Jira drafts use recorded minutes and manual entries even with attribution off. The daily target stays separate.
+- Page through all visible [search results](docs/search.md#searching), including more than eight matches of one type. Quick find ignores late replies when you change the query or close the palette.
+
 - Quick find requests only ticket keys and titles. Tickets now filters and sorts across the full personal scope before returning a page. Back restores the page and row. Existing unpaged callers keep their full summaries. [Ticket navigation](docs/dashboard-navigation.md#find-a-ticket)
 - Separate session event handling, Jira worklog response checks and MCP configuration from the workers that use them.
 

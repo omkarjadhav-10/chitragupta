@@ -118,18 +118,12 @@ function jiraRead(w, d, isToday) {
   return { text: 'Jira data as of ' + fmtTs(pv.facts_at), stale, at };
 }
 
-// Why the entries' total differs from the tracked time, from what is recorded: the sender's own note, time logged by
-// hand, and the target the 20:00 message fills (or the rounding of a day off). Otherwise the reason isn't recorded.
-function gapReasons(w, d) {
+// The daily target is a reference. Only explain a difference from evidence in the entry or preview.
+function gapReasons(w) {
   const reasons = [];
   if (!w.useSaved && w.pv.note) reasons.push(w.pv.note);
   const manual = w.entries.filter((e) => e.manual).reduce((a, e) => a + (e.minutes || 0), 0);
-  if (manual) reasons.push(fmtMin(manual) + ' logged by hand with /cg:log is in the entries but not in the tracked time.');
-  const tgt = w.useSaved ? (w.saved || {}).target : w.pv.target;
-  if (tgt && w.total === tgt && !/stretched/i.test(w.useSaved ? '' : w.pv.note || '')) {
-    reasons.push(['weekend', 'holiday', 'leave'].indexOf(d.day_kind) >= 0 ? 'The entries round the tracked time to whole steps (' + fmtMin(tgt) + ').'
-      : "The entries fill the day's target of " + fmtMin(tgt) + ': the 20:00 message stretches or trims the tracked time to it.');
-  }
+  if (manual) reasons.push(fmtMin(manual) + ' entered by hand with /cg:log. A timed entry replaces overlapping activity.');
   return reasons;
 }
 
@@ -140,6 +134,42 @@ function EntryRow({ e, i, title, pending, sendAt }) {
     <div class="wl-main"><p class="wl-tk"><${TicketLink} k=${e.ticket} />${title ? html` <span class="wl-title">${title}</span>` : null}${e.manual ? html` <span class="chip small">Logged by hand</span>` : null}</p>
       <div class="wl-desc"><span class="sr">Description </span><span class="wl-text">${e.description || html`<span class="muted">No description</span>`}${pending && e.pending_condense ? html` <span class="chip small" title="This line is shortened by the model when the message is composed at 20:00">condensed at ${sendAt}</span>` : null}</span>${e.description ? html`<${CopyButton} text=${e.description} quiet what=${'description ' + what} />` : null}</div></div>
     <div class="wl-dur"><span class="sr">Duration </span><span class="wl-num">${e.duration || fmtMin(e.minutes)}</span><${CopyButton} text=${e.duration || fmtMin(e.minutes)} quiet what=${'duration ' + what} /></div></li>`;
+}
+
+// Prepare a time: directive locally. The user reviews and runs it via the existing /cg:log workflow.
+function LogWork({ day, minutes }) {
+  const [ticket, setTicket] = useState('');
+  const [start, setStart] = useState('');
+  const [duration, setDuration] = useState('');
+  const [note, setNote] = useState('');
+  const valid = /^[A-Z][A-Z0-9]{1,9}-[0-9]{1,6}$/.test(ticket) && start && note.trim()
+    && Number.isInteger(+duration) && +duration > 0 && +duration <= Math.min(minutes, 960);
+  const line = valid && '/cg:log time: ' + day + ' ' + start + ' ' + Number(duration) + 'm ' + ticket + ' ' + note.trim();
+  return html`<details class="more"><summary>Prepare a /cg:log command</summary>
+    <p class="small">Choose one continuous stretch of work. Check its start and duration against the day line, then run the command in Claude Code. Leave unrelated work here.</p>
+    <div class="filtrow small">
+      <label class="filt">Ticket<input value=${ticket} placeholder="ABC-1001" maxlength="17" onInput=${e => setTicket(e.currentTarget.value.trim().toUpperCase())} /></label>
+      <label class="filt">Start<input type="time" value=${start} onInput=${e => setStart(e.currentTarget.value)} /></label>
+      <label class="filt">Minutes<input type="number" min="1" max=${Math.min(minutes, 960)} value=${duration} onInput=${e => setDuration(e.currentTarget.value)} /></label>
+      <label class="filt">Description<input maxlength="240" value=${note} onInput=${e => setNote(e.currentTarget.value)} /></label>
+    </div>
+    <div class="btnline" style="margin-top:var(--s3)">${valid ? html`<code class="wrapname">${line}</code><${CopyButton} text=${line} label="Copy command" what="the log command" />`
+      : html`<span class="muted small">Enter a ticket, start time, 1–${Math.min(minutes, 960)} minutes and a short description.</span>`}</div>
+  </details>`;
+}
+
+function UnassignedWork({ d, onCompare }) {
+  const rows = d.unassigned || [];
+  if (!d.unassigned_minutes) return null;
+  const attributed = d.worklog_preview?.attribution?.on;
+  return html`<section class="sec wl-inbox" aria-labelledby="sec-inbox">
+    <div class="sec-head"><h2 id="sec-inbox">Unassigned work inbox</h2><span class="sub">${fmtMin(d.unassigned_minutes)} outside Jira entries</span>
+      <span class="grow"></span><button class="btn quiet" type="button" onClick=${onCompare}>Review activity</button></div>
+    <ul class="other-list">${rows.map((r, i) => html`<li key=${i}><span class="wrapname">${r.group}
+      ${r.hint ? html` <${CopyButton} text=${r.hint} label="Copy suggestion" what="the suggested entry" />` : null}</span>
+      <strong class="wl-num">${fmtMin(r.minutes)}</strong></li>`)}</ul>
+    ${!attributed ? html`<${LogWork} key=${d.day} day=${d.day} minutes=${d.unassigned_minutes} />` : null}
+  </section>`;
 }
 
 // The day's Jira entries as a scannable list (start, ticket and description, duration), with a copy button for each
@@ -154,6 +184,10 @@ function Entries({ d, isToday, timelineGone, onReload, onCompare }) {
   const read = jiraRead(w, d, isToday);
   const tracked = d.total_minutes || 0, diff = total - tracked;
   const quals = [];
+  if (saved?.estimated) quals.push('The saved message used a padded estimate. This draft uses the recorded time.');
+  if (!useSaved && entries.some(e => !e.manual) && pv.attribution?.mode === 'off') {
+    quals.push('Durations come from recorded activity. Jira attribution is off, so check the ticket assignments.');
+  }
   if (!useSaved && pv.kind === 'message' && entries.length && isToday) quals.push(html`Draft through ${d.last_activity || "now"}. Entries may change.`);
   if (read && !read.at) quals.push(read.text + '.');
   if (read && read.stale) quals.push(html`<${Status} kind="warn" quiet>${read.text}: it may be out of date.</${Status}> Time logged in Jira since then isn't subtracted. ${d.preview_buttons && d.jira_on ? 'Refresh from Jira below before you copy.' : ''}`);
@@ -165,10 +199,14 @@ function Entries({ d, isToday, timelineGone, onReload, onCompare }) {
   if (saved && saved.status === 'failed' && saved.last_error) quals.push(html`<${Status} kind="bad" quiet>Slack answered: ${saved.last_error}</${Status}>${(saved.history || []).length ? ' Send it again from Send history below.' : ''}`);
   let body;
   if (!entries.length) {
-    const why = pv.kind === 'nudge' ? (isToday ? 'Nothing tracked yet today.' : 'Nothing was tracked that day.') : pv.kind === 'error' ? pv.reason : pv.reason ? 'No Jira worklog for this day: ' + pv.reason + '.' : 'No Jira worklog yet.';
-    body = html`<${Empty} title=${why} icon="timesheet">${['weekend', 'holiday', 'leave'].indexOf(d.day_kind) >= 0 ? 'A day off has no daily target, so nothing is padded to one. ' : ''}Leave, holidays and weekends have no entries. Log time by hand with /cg:log.</${Empty}>`;
+    const why = pv.kind === 'error' ? pv.reason : tracked || d.unassigned_minutes ? 'No Jira entries yet.'
+      : pv.kind === 'nudge' ? (isToday ? 'Nothing tracked yet today.' : 'Nothing was tracked that day.')
+        : pv.reason ? 'No Jira worklog for this day: ' + pv.reason + '.' : 'No Jira worklog yet.';
+    const detail = d.unassigned_minutes ? 'Review the unassigned work above. Only time linked to a ticket can appear in the draft.'
+      : pv.note || (tracked ? 'Tracked activity is still available under Compare activity and entries.' : 'Use /cg:log to record work by hand.');
+    body = html`<${Empty} title=${why} icon="timesheet">${detail}</${Empty}>`;
   } else {
-    const reasons = diff ? gapReasons(w, d) : [];
+    const reasons = diff ? gapReasons(w) : [];
     body = html`
       ${diff ? html`<div class="wl-why"><p><strong>${fmtMin(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'} in the entries than the tracked time.</strong>
         </p>
@@ -242,9 +280,10 @@ function DayView({ date, compare }) {
     if (!d) return [];
     const m = {};
     (d.tickets || []).forEach((t) => { m[t.key] = t.minutes; });
-    m[''] = (d.other || []).reduce((a, o) => a + o.minutes, 0);
+    if (d.other?.length) m[''] = d.other.reduce((a, o) => a + o.minutes, 0);
     const out = (d.lanes || []).map((l) => Object.assign({}, l, { minutes: m[l.ticket || ''] != null ? m[l.ticket || ''] : l.minutes }));
     (d.tickets || []).forEach((t) => { if (!out.some((l) => l.ticket === t.key)) out.push({ ticket: t.key, title: t.title, minutes: t.minutes, spans: [] }); });
+    if (m[''] && !out.some(l => !l.ticket)) out.push({ ticket: '', minutes: m[''], spans: [] });
     return out.filter((l) => l.minutes > 0 || (l.spans || []).length).sort((x, y) => y.minutes - x.minutes);
   }, [d]);
   const slots = useMemo(() => slotFor(lanes.map((l) => l.ticket || '')), [lanes.map((l) => l.ticket).join()]);
@@ -296,10 +335,11 @@ function DayView({ date, compare }) {
         <div><span class="total-label">Tracked time</span><span class="tracked-total">${fmtMin(d.total_minutes)}</span><span class="total-target">${target ? 'of ' + fmtMin(target) : 'tracked'}</span></div>
         <p>${target ? d.total_minutes >= target ? 'Daily target reached.' : fmtMin(Math.max(0, target - d.total_minutes)) + ' to your daily target.' : ({ weekend: 'A weekend. No daily target.', holiday: 'A holiday. No daily target.', leave: 'On leave. No daily target.' }[dayKind] || 'No daily target.')}${d.closed ? ' Day closed.' : ''}${d.updated_at ? html`<span class="updated-at">Updated ${fmtTs(d.updated_at)}</span>` : null}</p></div>
       ${d.summary ? html`<details class="more day-summary"><summary>Day summary</summary><p class="lede">${d.summary}</p></details>` : null}
+      <${UnassignedWork} d=${d} onCompare=${openCompare} />
       <${Entries} d=${Object.assign({ is_today: isToday }, d)} isToday=${isToday} timelineGone=${timelineGone} onReload=${res.reload} onCompare=${openCompare} />
       <details id="wl-compare" class="more day-records wl-compare" open=${!!compare} onToggle=${(e) => { const o = e.currentTarget.open; if (o !== !!compare) setParams({ compare: o ? '1' : '' }); }}>
       <summary>Compare activity and entries<span class="muted"> · ${plural(d.sessions || 0, 'session')} · ${plural(d.commits || 0, 'commit')}</span></summary>
-      ${compare ? html`${!(d.tickets || []).length && !(d.other || []).length && !d.worklog_saved ? html`<${Empty} title=${'Nothing was recorded on ' + fmtDay(d.day)} icon="day">
+      ${compare ? html`${!lanes.length && !d.total_minutes && !d.worklog_saved ? html`<${Empty} title=${'Nothing was recorded on ' + fmtDay(d.day)} icon="day">
         No Claude Code sessions, commits or Jira entries for this day. Use the date picker or previous and next to move; <a href="#/worklog">go to today</a>.</${Empty}>` : html`
       <section class="sec dayline-section" aria-labelledby="sec-day"><div class="sec-head"><h2 id="sec-day">The day line</h2>
         <p class="sub">${fmtMin(d.total_minutes)} tracked${d.other && d.other.length ? ', ' + fmtMin(d.other.reduce((a, o) => a + o.minutes, 0)) + ' without a ticket' : ''}</p></div>

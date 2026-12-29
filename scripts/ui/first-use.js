@@ -139,7 +139,8 @@ exports.run = async function run(browser, check, axe, shots) {
       await page.keyboard.press('Enter');
       picks++;
       await page.waitForFunction((k) => location.hash === '#/tickets/' + k + '?tab=plan', site.key);
-      await page.locator('#page-title').waitFor();
+      // The setup heading can still be visible after the hash changes. Wait for the actual ticket.
+      await page.locator('#page-title .tk-key').filter({ hasText: site.key }).waitFor();
       check(picks <= 3 && (await text(page, 'main')).includes(site.key), tag + ': the task opens after ' + picks + ' selections from Today');
       await ctx.close();
     }

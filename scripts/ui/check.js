@@ -517,7 +517,7 @@ async function launch() {
 
   let dayVariant;
   await page.route('**/api/today', (r) => r.fulfill({ json: dayVariant }));
-  const emptyDay = { ...recorded, total_minutes: 0, tickets: [], other: [], lanes: [], worklog_saved: null };
+  const emptyDay = { ...recorded, total_minutes: 0, tickets: [], other: [], unassigned: [], unassigned_minutes: 0, lanes: [], worklog_saved: null };
   dayVariant = { ...emptyDay, day_kind: 'workday', target_minutes: 480, worklog_preview: { kind: 'nudge', entries: [] } };
   await page.goto(base + '#/worklog');
   await page.locator('.day-total').waitFor();

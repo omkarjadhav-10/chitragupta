@@ -20,6 +20,22 @@ not an automatic Jira upload; to have Chitragupta add the entries, review them w
 `/cg:worklog-post` yourself (below). Approval alone does not resend Slack. Local corrections use the existing
 `/cg:log` directive grammar; copying the whole plan into extra-time lines can double-count automatic time.
 
+## Unassigned work
+
+**Today** links to the **Unassigned work inbox** in **Worklog → Day**. Time without a ticket still counts toward
+tracked time. For example, 90 minutes without a ticket shows 1h 30m in the inbox. An hour on ABC-1001 plus seven
+unassigned hours shows eight hours tracked, one hour in the draft and seven in the inbox. A daily target never
+adds minutes to a ticket.
+
+Use **Review activity** to check the day line. With Jira attribution off, **Prepare a /cg:log command** lets you
+choose a ticket, start, duration and description for one continuous stretch. Review the command and run it in
+Claude Code. A timed entry replaces overlapping recorded minutes. Work outside its window remains in the inbox.
+When only a day total survives, there are no original intervals to match against. Check the day before adding
+time by hand. With Jira-aware attribution on, review the reasons and any suggested corrections for held time.
+
+Saved messages stay in the delivery history. If a saved estimate exceeds the recorded time for a ticket,
+the dashboard and the next draft use the current preview for its entries. Nothing is posted by opening the inbox.
+
 ## Jira-aware attribution
 
 Which ticket's Jira worklog gets each measured minute is decided apart from which ticket a turn is *about*. A turn's
@@ -37,13 +53,10 @@ It has three modes (`worklogattr.mode`):
   the [pull request rule](#the-pull-request-rule) has no usable value. The worklog stays measured, every interval is *pending* with that reason, and the draft has no entries
   and says why. It never falls back to the turn's own ticket or a branch name, and never fills the daily target; a
   composed evening message or a saved draft from before can't put that time in a post either.
-- **off**: `enabled` is `false`, or the Jira MCP is off. The worklog keeps its earlier behaviour (each turn's own
-  ticket, stretched to the day's target), and the `/cg:worklog` draft says its entries are that estimate. Time you
-  already logged in Jira that day comes off the target, and off a ticket's `time:` lines once its tracked minutes are
-  used up, so a meeting logged in both places is not listed again. The largest entry evens the day out to the target
-  but never drops below `step_minutes`; when your `time:` lines or the short entries leave no room for that, the
-  closing note says the entries don't add up to the target. With the strict pull request rule and the Jira MCP on, the
-  draft keeps that estimate out of its entries (listed as *held*): only your `time:` lines and leave can be posted.
+- **Off** when `enabled` is `false` or the Jira MCP is off. The observed ticket is an estimate of which issue you
+  worked on. Its duration comes from its recorded intervals and manual entries. Each ticket's time already logged
+  in Jira comes off that ticket's automatic minutes first, then its manual entries. With the strict pull request
+  rule and the Jira MCP on, automatic assignments stay held. Only manual entries and leave can be posted.
 
 **Evidence.** The background tick runs one read-only job, `jira-worklog-tickets` (`mcpjobs.jira_worklog_tickets`):
 one `jira_search` for tickets assigned to your confirmed Jira accounts in `attribution.dev_statuses` or
@@ -358,9 +371,8 @@ add:
 
 A complete read is kept in `data/jira/_preflight/<day>.json` (your worklogs of that day only, and those without a
 comparable author, never a name). Until a newer evening read replaces it, the next `/cg:worklog` builds on it: the draft
-shows the remainder, says what is in Jira already, and gives a new hash to approve. With attribution off an entry is an
-estimate, so nothing is subtracted from it: the draft shows your worklog and the entry waits for a time or start of
-yours. A draft saved by an earlier version has no `basis`: show it once more before posting.
+shows the remainder, says what is in Jira already, and gives a new hash to approve. With attribution off the ticket assignment is
+an estimate. A newer preflight worklog on that ticket requires you to check the time or start before posting. A draft saved by an earlier version has no `basis`: show it once more before posting.
 
 Jira has no "add only if absent". A worklog someone adds in the seconds between the last read and the add is not seen,
 and both stay: the next review shows it.

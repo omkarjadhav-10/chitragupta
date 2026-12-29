@@ -58,6 +58,52 @@ class IdxBase(V2Base):
         return [r for g in self.ix.search(q, limit=200, **kw)["groups"] for r in g["results"]]
 
 
+class TestPaging(IdxBase):
+    def test_all_matches_and_disjoint_pages(self):
+        _w(os.path.join(self.home, "data", "tickets", "ABC-1006.json"), {
+            "id": "ABC-1006", "title": "Batch", "queries": {
+                "q%02d" % i: {"purpose": "Reconciliation batch"} for i in range(25)}})
+        self.ix.update()
+        for engine in self.engines():
+            def page(offset=0, limit=200):
+                return self.ix.search("reconciliation", types=["query"], engine=engine, limit=limit, offset=offset)
+
+            def refs(p):
+                return [r["ref"] for g in p["groups"] for r in g["results"]]
+
+            full = page()
+            self.assertEqual((full["total"], len(refs(full))), (25, 25))
+            self.assertEqual(len(set(refs(full))), 25)
+            pages = [page(i, 8) for i in (0, 8, 16, 24)]
+            self.assertEqual([p["next_offset"] for p in pages], [8, 16, 24, None])
+            self.assertEqual([p["groups"][0]["count"] for p in pages], [25] * 4)
+            self.assertEqual(sum(map(refs, pages), []), refs(full))
+            self.assertEqual(page(25)["groups"], [])
+            self.assertEqual(page(250)["total"], 25)
+            with self.assertRaises(ValueError):
+                page(-1)
+
+    def test_page_past_old_match_ceiling(self):
+        _w(os.path.join(self.home, "data", "tickets", "ABC-1006.json"), {
+            "id": "ABC-1006", "queries": {"q%d" % i: {"purpose": "Reconciliation"} for i in range(2001)}})
+        self.ix.update()
+        for engine in self.engines():
+            last = self.ix.search("reconciliation", engine=engine, offset=2000, limit=250)
+            self.assertEqual((last["total"], last["limit"], last["has_more"]), (2001, 200, False))
+            self.assertEqual(len(last["groups"][0]["results"]), 1)
+
+    def test_mixed_types_keep_counts_across_pages(self):
+        for engine in self.engines():
+            whole = self.ix.search("order", engine=engine, limit=200)
+            ids = lambda p: [(r["type"], r["ref"]) for g in p["groups"] for r in g["results"]]
+            seen = []
+            for n in range(0, whole["total"], 3):
+                part = self.ix.search("order", engine=engine, limit=3, offset=n)
+                self.assertEqual(part["facets"], whole["facets"])
+                seen.extend(ids(part))
+            self.assertCountEqual(seen, ids(whole))
+
+
 class TestBadRecords(IdxBase):
     """One record that can't be read never takes the index down with it."""
     BAD = "https://[truncated"  # urlsplit refuses it
@@ -276,6 +322,15 @@ class TestCliSearch(IdxBase):
         with contextlib.redirect_stdout(buf):
             rc = cli.main(["search"] + list(argv))
         return rc, buf.getvalue()
+
+    def test_cli_continues_at_offset(self):
+        self.assertIn("Continue with --offset 1", self.cli("order", "--limit", "1")[1])
+        rc, text = self.cli("order", "--limit", "1", "--offset", "1", "--json")
+        self.assertEqual(rc, 0)
+        data = json.loads(text)
+        self.assertEqual(data["offset"], 1)
+        self.assertEqual(data["groups"], self.ix.search("order", limit=1, offset=1)["groups"])
+        self.assertEqual(self.cli("order", "--offset", "-1")[0], 2)
 
     def test_prints_results_with_files(self):
         rc, out = self.cli("create", "order")
