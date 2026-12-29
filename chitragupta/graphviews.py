@@ -69,7 +69,7 @@ def _validate(args):
 
 # ---------------------------------------------------------------- access
 
-def _authorized(scope, cfg, wids, places, locations, visible=None):
+def _authorized(scope, cfg, wids, places, locations, visible=None, policy=None):
     """Complete `scope` with what the caller may see now: the workflows (by id) that pass companion.authorize's checks
     (an unreadable one does not), the profile's locations, and `bound`: when anything is left out, a digest of what is
     not, so a cursor issued for another visible set asks for a reload."""
@@ -84,7 +84,7 @@ def _authorized(scope, cfg, wids, places, locations, visible=None):
         if rec and ok(rec.get("binding") or {}):
             allowed.add(wid)
             proven.add(_place(rec["binding"]["location"]))   # in scope is one of the checks it just passed
-    policy = profile.Policy(cfg)
+    policy = policy or profile.Policy(cfg)
     located = cache(lambda place: place in proven or policy.repo_in_scope(place))
     inside = {p for p in locations if located(p)}
     scope.update(workflows=allowed, location_ok=located, places=places, records=records,
@@ -307,11 +307,11 @@ def _requirements(view, seen=None):
         out.append({"id": rid, "node": node, "revision": revision, "rows": rows, "combined": combined,
                     "excluded": bool(rows) and not counted, "removed": attrs.get("status") == "removed"})
     for req in out:
-        req["issues"] = _issues(req)
+        req["issues"] = _issues(req, seen=seen)
     return out
 
 
-def _issues(req, workflow=None):
+def _issues(req, workflow=None, seen=None):
     attrs = req["node"]["attrs"]
     rows = req["rows"] or [{"workflow": None, "detail": req["combined"]}]
     result = []
@@ -322,7 +322,7 @@ def _issues(req, workflow=None):
         for issue in graphmodel.issues({"id": req["id"], "workflow": row["workflow"],
                                         "aliases": [attrs.get("alias") or req["id"]], "statuses": detail,
                                         "excluded": detail.get("excluded"), "removed": req["removed"]}):
-            issue["reason"] = cv.safe(issue["reason"], 300)
+            issue["reason"] = _once(seen, cv.safe, issue["reason"], 300)
             result.append(issue)
     return sorted(result, key=lambda i: i["rank"])
 

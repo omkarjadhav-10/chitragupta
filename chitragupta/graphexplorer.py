@@ -200,7 +200,7 @@ def subgraph(reader, args, scope, graph, offset, privacy):
         _links(reader, edges[offset:offset + gv.PAGE_SIZE], privacy), len(edges)
 
 
-def _batch(con, keys, cfg, generation, visible):
+def _batch(con, keys, cfg, generation, visible, policy):
     """Three indexed reads per ticket batch. No histories, input signatures or per-ticket summaries."""
     placeholders = ",".join("?" for _ in keys)
     rows = {}
@@ -213,7 +213,7 @@ def _batch(con, keys, cfg, generation, visible):
         if key in rows:
             rows[key]["statuses"].append({"requirement": rid, "workflow": wid, "detail": json.loads(detail)})
     for data in rows.values():
-        gv._authorized(data, cfg, {s["workflow"] for s in data["statuses"]}, {}, set(), visible)
+        gv._authorized(data, cfg, {s["workflow"] for s in data["statuses"]}, {}, set(), visible, policy)
         data.pop("records")
         data["statuses"] = [s for s in data["statuses"] if s["workflow"] in data["workflows"]]
     for key, rid, attrs, wid, repo, place in con.execute(
@@ -241,15 +241,17 @@ def overview(args, cfg):
             if graphstore.meta(con).get("profile_generation") == generation:
                 # Build the personal projection once per request, never once for each ticket.
                 visible = cv.visibility(cfg)
+                policy = profile.Policy(cfg)
                 for n in range(0, len(tickets), 100):
-                    rows.update(_batch(con, [t["key"] for t in tickets[n:n+100]], cfg, generation, visible))
+                    rows.update(_batch(con, [t["key"] for t in tickets[n:n+100]], cfg, generation, visible, policy))
         finally:
             con.rollback()
-    items = []
+    # Status reasons recur throughout the queue. Share redaction work only within this read.
+    items, seen = [], {}
     for ticket in tickets:
         key = ticket["key"]
         data = rows.get(key)
-        reqs = sorted(gv._requirements(data), key=gv._ordinal) if data else []
+        reqs = sorted(gv._requirements(data, seen), key=gv._ordinal) if data else []
         live = [r for r in reqs if not r["removed"] and not r["excluded"]]
         issues = sorted((i for r in live for i in r["issues"]), key=lambda i: i["rank"])
         src = ((data or {}).get("source", {}).get("coverage", {}).get("requirements") or {}).get("state")
