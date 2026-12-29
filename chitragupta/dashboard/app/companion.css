@@ -1,5 +1,20 @@
 /* Companion page: planner beside the selected task on wide screens, stacked below 1100px. Tokens from app.css only;
    status is always text plus icon, never colour alone. Long values wrap; nothing scrolls the root sideways. */
+/* Companion: a task's next step, the checks you list and an attempt's state. A long label wraps at 390 px and at 200 % zoom. */
+.cmp-task .btn, .cmp-guide .btn, .cmp-cands .btn, .cmp-taskbar .btn { white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.cmp-main .status, .cmp-side .status { white-space: normal; }
+.cmp-main .btnline { margin: var(--s2) 0; }
+/* A step lands on a section and Shift+Tab goes back up: what has the focus stays clear of the sticky header. */
+:is(.cmp-layout, .cmp-embed) :is(h2, h3, h4, a, button, input, select, textarea, summary) { scroll-margin-top: calc(var(--top-h) + 16px); }
+.cmp-cands li { padding: var(--s1) 0; }
+/* A button that can't be pressed now looks like it; the words beside it say why. */
+:is(.cmp-main, .cmp-side) .btn:is(:disabled, [aria-disabled="true"]) { color: var(--ink-3); background: none; border: 1px dashed var(--rule-strong); cursor: default; }
+:is(.cmp-main, .cmp-side) .btn:is(:disabled, [aria-disabled="true"]):active { transform: none; }
+.cmp-step-why { margin: 0 0 var(--s2); }
+.cmp-step-go { flex-wrap: wrap; align-items: center; margin: var(--s2) 0; }
+.cmp-ask { border-bottom: 1px solid var(--rule); padding: 0 0 var(--s2); margin: 0 0 var(--s3); }
+.cmp-attempt { border-left: 3px solid var(--rule-strong); padding-left: var(--s3); margin: var(--s3) 0; }
+
 .companion-desk .pane { min-width: 0; }
 .cmp-status { min-height: 1.4em; margin: 0 0 var(--s3); color: var(--ink-2); }
 .cmp-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s5); min-width: 0; }
