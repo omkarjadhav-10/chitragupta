@@ -124,6 +124,7 @@ const cases = {
       await page.goto(base + '#/today');
       await page.locator('#quick-tickets').click();
       await page.locator('.daily-tickets li').first().waitFor();
+      await page.clock.runFor(1000);  // the page starts its timer just after it shows the rows; a fast run jumped first
       const before = seen.reads;
       await page.clock.fastForward(3600000);
       check(seen.reads === before, 'nothing polls while the list is fresh');
