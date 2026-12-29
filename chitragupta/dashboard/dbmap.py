@@ -17,32 +17,14 @@ every database view (DB-02 / DB-03).
 import collections
 import os
 
-from .. import common
+from .. import common, dbrefs
 from .api import read_json_cached, _listdir, TICKET_RE
 
 NO_SCHEMA = "(no schema)"
 UNPLACED = "Seen in code or sessions"
 
 
-def _key(name):
-    return str(name or "").strip().strip('"[]').lower()
-
-
-def _table_of(ref, known=()):
-    """'schema.table.column', 'schema.table', 'table.column' or 'table' -> the table key. Two parts are read as
-    schema.table unless only the first part names a table we know."""
-    parts = _key(ref).split(".")
-    if len(parts) >= 3:
-        return ".".join(parts[:-1])
-    whole = ".".join(parts)
-    if len(parts) == 2 and not any(_same(whole, k) for k in known) and any(_same(parts[0], k) for k in known):
-        return parts[0]
-    return whole
-
-
-def _same(a, b):
-    """Two table keys name the same table: equal, or one is the other without its schema."""
-    return a == b or a.endswith("." + b) or b.endswith("." + a)
+_key = dbrefs.key
 
 
 def _status(sampled, matched):
@@ -72,32 +54,49 @@ def _approved():
 
 def _cards(ok=None):
     """{table key: (connection, card)} from the schema cards (of approved connections when `ok` is a set)."""
-    out = {}
+    out, ambiguous = {}, set()
     root = common.hp("data", "db-schema")
     for conn in _listdir(root):
         d = os.path.join(root, conn)
         if conn.startswith("_") or not os.path.isdir(d) or (ok is not None and conn not in ok):
             continue
         for fn in _listdir(d):
-            if fn.endswith(".json"):
+            if fn.endswith(".json") and not fn.startswith("_"):
                 card = read_json_cached(os.path.join(d, fn)) or {}
-                out[_key(fn[:-5])] = (conn, card)
+                if not isinstance(card, dict) or card.get("connection", conn) != conn:
+                    continue
+                name = _key(card.get("table") or fn[:-5])
+                if name in out:
+                    ambiguous.add(name)
+                out[name] = (conn, card)
+    for name in ambiguous:
+        del out[name]
     return out
 
 
 def _linkmap():
     lm = read_json_cached(common.hp("data", "db-schema", "_linkmap.json")) or {}
-    return lm, (lm.get("result") or {}) if isinstance(lm, dict) else {}
+    if not isinstance(lm, dict) or not isinstance(lm.get("result"), dict):
+        return {}, {}
+    result = lm["result"]
+    return lm, {k: [r for r in result.get(k) or [] if isinstance(r, dict)] for k in ("links", "hierarchy")}
 
 
 def _known(cat, res, cards):
     out = {_key("%s.%s" % (h.get("schema"), t)) for h in res.get("hierarchy") or [] for t in h.get("tables") or []}
     out.update(cards)
     out.update(_key(t.get("name") or n) for n, t in (cat.get("tables") or {}).items())
+    for link in [*(res.get("links") or []), *(cat.get("db_relations") or {}).values()]:
+        if not dbrefs.eligible(link):
+            continue
+        for side in ("from", "to"):
+            ref = _key(link.get(side))
+            if ref.count(".") >= 2:
+                out.add(ref.rsplit(".", 1)[0])
     return out
 
 
-def _load():
+def sources():
     from .. import relevance
     cat = relevance.catalog_view(read_json_cached(common.hp("data", "catalog.json")) or {},
         lambda t: read_json_cached(common.hp("data", "tickets", t + ".json")))
@@ -106,55 +105,72 @@ def _load():
     cards = _cards(ok)
     if ok is not None:  # the link map's sampled links and hierarchy of a connection not approved now are hidden too
         res = dict(res, hierarchy=[h for h in res.get("hierarchy") or [] if str(h.get("database") or "") in ok],
-                   links=[l for l in res.get("links") or [] if not l.get("connection") or l.get("connection") in ok])
+                   links=[l for l in res.get("links") or [] if l.get("connection") in ok])
+    names = dbrefs.Tables(_known(cat, res, cards))
     if cat.get("relevance_filtered"):
-        good = {_key(k) for k in cat.get("tables") or {}}
+        good = {names.table(k) for k in cat.get("tables") or {}} - {""}
         def allowed(k):
-            return any(_same(_key(k), g) for g in good)
+            return names.table(k) in good
         cards = {k: v for k, v in cards.items() if allowed(k)}
         res = dict(res, hierarchy=[dict(h, tables=[t for t in h.get("tables") or [] if allowed(str(h.get("schema")) + "." + t)])
                                   for h in res.get("hierarchy") or []],
-                   links=[r for r in res.get("links") or [] if allowed(_table_of(r.get("from"), good)) and allowed(_table_of(r.get("to"), good))])
-    return cat, lm, res, cards, _links(cat, res, _known(cat, res, cards), lm)
+                   links=[r for r in res.get("links") or [] if all(names.end(r.get(side))[0] in good
+                                                                   for side in ("from", "to"))])
+    return cat, lm, res, cards, names
 
 
-def _links(cat, res, known=(), lm=None):
+def _load():
+    cat, lm, res, cards, names = sources()
+    return cat, lm, res, cards, names, _links(cat, res, names, lm)
+
+
+def _links(cat, res, names, lm=None):
     """Every known link as {from, to, from_col, to_col, kind, status, ratio, sampled, matched, label, basis,
     basis_label, evidence, tickets}."""
-    out = {}
+    out = collections.defaultdict(list)
     for l in res.get("links") or []:
-        a, b = _table_of(l.get("from"), known), _table_of(l.get("to"), known)
-        s, m = int(l.get("sampled") or 0), int(l.get("matched") or 0)
+        pair = names.pair(l)
+        if not pair:
+            continue
+        a, b = (names.end(l[side])[0] for side in ("from", "to"))
+        s, m = dbrefs.sample_counts(l)
         st, ratio = _status(s, m)
-        out[(a, b)] = dict({"from": a, "to": b, "from_col": str(l.get("from") or ""), "to_col": str(l.get("to") or ""),
-                            "kind": "QA link", "status": st, "ratio": ratio, "sampled": l.get("sampled"),
-                            "matched": l.get("matched"), "evidence": str(l.get("evidence") or "")[:300], "tickets": []},
-                           **_sample(s, m, lm))
+        out[pair].append(dict({"from": a, "to": b, "from_col": l["from"], "to_col": l["to"],
+                               "kind": "QA link", "status": st, "ratio": ratio, "sampled": s, "matched": m,
+                               "connection": l.get("connection"), "evidence": str(l.get("evidence") or "")[:300],
+                               "tickets": []}, **_sample(s, m, lm)))
     for r in (cat.get("db_relations") or {}).values():
-        a, b = _table_of(r.get("from"), known), _table_of(r.get("to"), known)
-        hit = next((v for (x, y), v in out.items() if _same(x, a) and _same(y, b) or _same(x, b) and _same(y, a)), None)
+        pair = names.pair(r)
+        if not pair or not dbrefs.eligible(r):
+            continue
+        a, b = (names.end(r[side])[0] for side in ("from", "to"))
+        hit = out[pair][0] if len(out[pair]) == 1 else None
         if hit:
             hit["tickets"] = sorted(set(hit["tickets"]) | set(r.get("tickets") or []))
             hit["kind"] = r.get("kind") or hit["kind"]
+            hit["evidence"] = hit["evidence"] or str(r.get("evidence") or "")[:300]
             continue
-        out[(a, b)] = dict({"from": a, "to": b, "from_col": str(r.get("from") or ""), "to_col": str(r.get("to") or ""),
+        out[pair].append(dict({"from": a, "to": b, "from_col": str(r.get("from") or ""), "to_col": str(r.get("to") or ""),
                             "kind": r.get("kind") or "link", "status": "not_sampled", "ratio": None, "sampled": None,
                             "matched": None, "evidence": str(r.get("evidence") or "")[:300],
-                            "tickets": list(r.get("tickets") or [])}, **_sample(0, 0, None))
-    return list(out.values())
+                            "tickets": list(r.get("tickets") or [])}, **_sample(0, 0, None)))
+    return [row for rows in out.values() for row in rows]
 
 
 def tree():
     """{"databases": [{"name", "schemas": [{"name", "tables": [{"key","name","links","sample_matched","columns"}]}]}],
     "linkmap": {...} | None, "counts": {tables, links, sample_matched}}"""
-    cat, lm, res, cards, links = _load()
+    return _tree(*_load())
+
+
+def _tree(cat, lm, res, cards, names, links):
     place = collections.OrderedDict()  # table key -> (database, schema, display name)
     for h in res.get("hierarchy") or []:
         db, sc = str(h.get("database") or "?"), str(h.get("schema") or NO_SCHEMA)
         for t in h.get("tables") or []:
             place.setdefault(_key("%s.%s" % (sc, t)), (db, sc, str(t)))
     for k, (conn, card) in cards.items():
-        if not any(_same(k, p) for p in place):
+        if names.table(k) and names.table(k) not in place:
             sc, _, t = k.rpartition(".")
             place[k] = (conn, sc or NO_SCHEMA, t)
     seen = collections.defaultdict(set)
@@ -163,17 +179,21 @@ def tree():
     home = {sc: next(iter(d)) for sc, d in seen.items() if len(d) == 1}  # schema -> the one database it was seen in
     for name, t in (cat.get("tables") or {}).items():
         k = _key(t.get("name") or name)
-        if any(_same(k, p) for p in place):
+        if not names.table(k) or names.table(k) in place:
             continue
         sc, _, tn = k.rpartition(".")
         # the catalog's own db label is free text from sessions; a schema we already placed decides the database
         place[k] = (home.get(sc) or UNPLACED, sc or NO_SCHEMA, tn)
     dbs = collections.OrderedDict()
+    by_table = collections.defaultdict(list)
+    for link in links:
+        for owner in {link["from"], link["to"]}:
+            by_table[owner].append(link)
     for k, (db, sc, tn) in place.items():
-        mine = [l for l in links if _same(l["from"], k) or _same(l["to"], k)]
+        mine = by_table[names.table(k)]
         dbs.setdefault(db, collections.OrderedDict()).setdefault(sc, []).append({
             "key": k, "name": tn, "links": len(mine), "sample_matched": sum(1 for l in mine if l["status"] == "sample_matched"),
-            "columns": any(_same(k, c) for c in cards)})
+            "columns": names.table(k) in cards})
     out = [{"name": db, "schemas": [{"name": sc, "tables": sorted(ts, key=lambda t: t["name"].lower())}
                                     for sc, ts in sorted(scs.items())]} for db, scs in sorted(dbs.items(), key=lambda x: (x[0] == UNPLACED, x[0].lower()))]
     return {"databases": out, "counts": {"tables": len(place), "links": len(links),
@@ -183,20 +203,22 @@ def tree():
 
 def graph():
     """Every recorded link, for the whole-map diagram."""
-    links = _load()[4]
+    *_, links = _load()
     return {"graph": {"nodes": sorted({n for l in links for n in (l["from"], l["to"])}), "edges": links, "hops": None}}
 
 
-def _queries(k):
+def _queries(k, names):
+    from . import api
+    scope = api.scope_index()
     out = []
     d = common.hp("data", "tickets")
     for fn in _listdir(d):
         key = fn[:-5]
-        if not fn.endswith(".json") or not TICKET_RE.match(key):
+        if not fn.endswith(".json") or not TICKET_RE.match(key) or not scope.get(key, {}).get("visible"):
             continue
         tk = read_json_cached(os.path.join(d, fn)) or {}
         for qid, q in (tk.get("queries") or {}).items():
-            if any(_same(_key(t), k) for t in q.get("tables") or []):
+            if dbrefs.eligible(q) and q.get("sent") is not False and any(names.table(t) == k for t in q.get("tables") or []):
                 out.append({"ticket": key, "id": qid, "purpose": q.get("purpose") or "", "dialect": q.get("dialect") or "",
                             "date": q.get("date") or "", "text": str(q.get("text") or "")[:400]})
     return sorted(out, key=lambda q: q["date"], reverse=True)[:30]
@@ -205,15 +227,17 @@ def _queries(k):
 def table(key, hops=1):
     """One table's panel plus its neighbourhood graph (1 or 2 hops), or None when unknown."""
     k = _key(key)
-    t = tree()
+    data = _load()
+    cat, _, _, cards, names, links = data
+    t = _tree(*data)
     every = [(db["name"], sc["name"], tb) for db in t["databases"] for sc in db["schemas"] for tb in sc["tables"]]
-    hits = [x for x in every if x[2]["key"] == k] or [x for x in every if _same(x[2]["key"], k)]
+    resolved = names.table(k)
+    hits = [x for x in every if resolved and names.table(x[2]["key"]) == resolved]
     if len(hits) != 1:  # unknown, or a bare table name that more than one schema has
         return None
     found = hits[0]
-    k = found[2]["key"]
-    cat, _, _, cards, links = _load()
-    card = next((c for ck, c in cards.items() if _same(ck, k)), None)
+    k = resolved
+    card = cards.get(k)
     columns = []
     if card:
         for c in (card[1].get("describe") or []):
@@ -221,20 +245,20 @@ def table(key, hops=1):
                 continue
             columns.append({"name": c.get("name"), "type": c.get("dataType"), "pk": bool(c.get("isPrimaryKey")),
                             "fk": bool(c.get("isForeignKey")), "phi": bool(c.get("isPhiField")), "nullable": c.get("nullable")})
-    ct = next((v for n, v in (cat.get("tables") or {}).items() if _same(_key(v.get("name") or n), k)), {}) or {}
+    ct = next((v for n, v in (cat.get("tables") or {}).items() if names.table(v.get("name") or n) == k), {}) or {}
     writers = {"reads": [], "writes": []}
     for n, w in (cat.get("db_writers") or {}).items():
-        if _same(_key(w.get("table") or n), k):
+        if names.table(w.get("table") or n) == k:
             writers["reads"] += [{"component": r.get("component"), "tickets": r.get("tickets") or []} for r in (w.get("reads") or {}).values()]
             writers["writes"] += [{"component": x.get("component"), "column": x.get("column"), "change": x.get("change"),
                                    "tickets": x.get("tickets") or []} for x in (w.get("writes") or {}).values()]
-    mine = [l for l in links if _same(l["from"], k) or _same(l["to"], k)]
+    mine = [l for l in links if k in (l["from"], l["to"])]
     nodes, edges = {k}, list(mine)
     if hops >= 2:
         for l in mine:
-            other = l["to"] if _same(l["from"], k) else l["from"]
+            other = l["to"] if l["from"] == k else l["from"]
             for l2 in links:
-                if l2 not in edges and (_same(l2["from"], other) or _same(l2["to"], other)):
+                if l2 not in edges and other in (l2["from"], l2["to"]):
                     edges.append(l2)
     for e in edges:
         nodes.update([e["from"], e["to"]])
@@ -242,7 +266,7 @@ def table(key, hops=1):
     return {"key": k, "database": found[0], "schema": found[1], "name": found[2]["name"], "purpose": ct.get("purpose") or "",
             "connection": card[0] if card else None, "fetched_at": card[1].get("fetched_at") if card else None,
             "columns": columns, "key_columns": ct.get("key_columns") or [], "links": mine, "writers": writers,
-            "tickets": tickets, "queries": _queries(k), "graph": {"nodes": sorted(nodes), "edges": edges, "hops": hops}}
+            "tickets": tickets, "queries": _queries(k, names), "graph": {"nodes": sorted(nodes), "edges": edges, "hops": hops}}
 
 
 # --------------------------------------------------------------------------- database investigation (database flow D1)

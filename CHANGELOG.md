@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- Knowledge now traces column pairs from recorded relationships and simple joins in sent SQL.
+  The DB map keeps separate joins between the same tables, avoids ambiguous schema matches and
+  shows table-level writes even when column details are missing.
+- [Ask about your work](docs/dashboard.md#ask-about-your-work) in Knowledge or use MCP `search(type="knowledge")`.
+  Combine findings and table operations across your profile's tickets, follow the citations and check whether
+  fingerprinted local source files have changed in the dashboard.
 - Surface [similar bugs](docs/debugging.md) in Claude Code and on Today after a tool failure or pasted diagnostic. Matches include recorded root causes, applied fixes and the evidence for verification. The existing local search index keeps lookups bounded.
 
 - Save requests from calls and messages in [Today → Task inbox](docs/worklog-planning.md#unassigned-work), Worklog → Day or with `/cg:log task: call Review the refund flow`. Open tasks carry across days. No Jira ticket is required and task notes leave time totals unchanged.

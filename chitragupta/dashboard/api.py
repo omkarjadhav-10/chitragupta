@@ -988,88 +988,51 @@ def _strs(xs, n=FIELDS_MAX):
     return [_cut(x, 120) for x in (xs if isinstance(xs, list) else [])[:n] if x not in (None, "")]
 
 
-def _schema_columns():
-    """{lowercase "schema.table" and bare "table": [column names]} from data/db-schema/<connection>/*.json."""
-    root = common.hp("data", "db-schema")
-    full, bare = {}, {}
-    for conn in _listdir(root):
-        cdir = os.path.join(root, conn)
-        if conn.startswith("_") or not os.path.isdir(cdir):
+def _sampled_links(res, lm, names):
+    """Only one unambiguous sample of the same column pair can back a catalog relation."""
+    from .. import dbmodel, dbrefs
+    out = {}
+    count = 0
+    for ln in res.get("links") or []:
+        pair = names.pair(ln)
+        if not pair:
             continue
-        for fn in _listdir(cdir):
-            if not fn.endswith(".json") or fn.startswith("_"):
-                continue
-            rec = read_json_cached(os.path.join(cdir, fn))
-            if not isinstance(rec, dict):
-                continue
-            name = str(rec.get("table") or fn[:-5]).lower()
-            cols = [c.get("name") for c in rec.get("describe") or [] if isinstance(c, dict) and c.get("name")]
-            if not cols:
-                continue
-            full.setdefault(name, cols)
-            bare.setdefault(name.rsplit(".", 1)[-1], []).append(cols)
-    return full, {k: v[0] for k, v in bare.items() if len(v) == 1}  # a bare name only when it is unambiguous
-
-
-def _sampled_links(lm):
-    """Link-map links whose QA sample matched (>= 80 % of sampled values found), as (from parts, to parts, sample).
-    A sample supports only the sampled relationship: observed, never verified."""
-    from .. import dbmodel
-    out = []
-    for ln in ((lm or {}).get("result") or {}).get("links") or []:
-        try:
-            s, m = int(ln.get("sampled") or 0), int(ln.get("matched") or 0)
-        except (TypeError, ValueError, AttributeError):
-            continue
-        if ln.get("checked", True) and s and m / s >= dbmodel.SAMPLE_STRONG:
+        s, m = dbrefs.sample_counts(ln)
+        sample = None
+        if s and m / s >= dbmodel.SAMPLE_STRONG:
+            count += 1
             sample = {"sampled": s, "matched": m, "ratio": round(m / s, 2), "basis": "observed_sample",
                       "basis_label": dbmodel.BASIS_LABEL["observed_sample"],
-                      "label": dbmodel.sample_label(s, m, (lm or {}).get("env") or "qa", (lm or {}).get("fetched_at"))}
-            out.append((str(ln.get("from") or "").lower().split("."), str(ln.get("to") or "").lower().split("."), sample))
-    return out
+                      "label": dbmodel.sample_label(s, m, lm.get("env") or "qa", lm.get("fetched_at"))}
+        out[pair] = None if pair in out else sample
+    return out, count
 
 
-def _ends_with(parts, ref):
-    return 0 < len(ref) <= len(parts) and parts[-len(ref):] == ref
-
-
-def _link_matches(a, b, links):
-    """The sample of the link a catalog relation a -> b ("table.column", "schema.table.column" or plain tables) names
-    when each side is a suffix of the link's side (with or without the column), in either direction; else None."""
-    a, b = a.lower().split("."), b.lower().split(".")
-    for lf, lt, sample in links:
-        for x, y in ((lf, lt), (lt, lf)):
-            if (_ends_with(x, a) or _ends_with(x[:-1], a)) and (_ends_with(y, b) or _ends_with(y[:-1], b)):
-                return sample
-    return None
-
-
-def knowledge():
+def knowledge(sources=None):
     """The knowledge base the tick builds from sessions: tables (with columns from the QA schema cards), relations
     (sample_matched: the QA link map's sample matched; observed in a sample, not a verified constraint), the code that
     writes each table, APIs and integrations."""
-    from .. import relevance
-    cat = relevance.catalog_view(read_json_cached(common.hp("data", "catalog.json")) or {},
-        lambda t: read_json_cached(common.hp("data", "tickets", t + ".json")))
-    lm = read_json_cached(common.hp("data", "db-schema", "_linkmap.json")) or {}
-    full, bare = _schema_columns()
+    from .. import dbrefs
+    from . import dbmap
+    cat, lm, res, cards, names = sources or dbmap.sources()
     tables = []
     for key, t in sorted((cat.get("tables") or {}).items()):
         if not isinstance(t, dict):
             continue
         name = t.get("name") or key
-        cols = full.get(name.lower()) or bare.get(name.lower().rsplit(".", 1)[-1]) or []
+        card = cards.get(names.table(name))
+        cols = [c.get("name") for c in card[1].get("describe") or [] if isinstance(c, dict)] if card else []
         tables.append({"name": name, "db": t.get("db") or "", "purpose": _cut(t.get("purpose")),
                        "key_columns": _strs(t.get("key_columns")), "columns": _strs(cols, 400),
                        "relations": _strs(t.get("relations"), 60), "tickets": _strs(t.get("tickets")),
                        "last_seen": t.get("last_seen") or ""})
-    links = _sampled_links(lm)
+    links, matched = _sampled_links(res, lm, names)
     relations = []
     for r in (cat.get("db_relations") or {}).values():
-        if not isinstance(r, dict):
+        if not dbrefs.eligible(r):
             continue
         a, b = str(r.get("from") or ""), str(r.get("to") or "")
-        sample = _link_matches(a, b, links) if a and b else None
+        sample = links.get(names.pair(r))
         relations.append({"from": a, "to": b, "kind": r.get("kind") or "", "evidence": _cut(r.get("evidence"), EVIDENCE_MAX),
                           "tickets": _strs(r.get("tickets")), "sample_matched": bool(sample), "sample": sample})
     relations.sort(key=lambda r: (r["from"], r["to"]))
@@ -1100,14 +1063,13 @@ def knowledge():
             integrations.append({"system": i.get("system") or k, "artifact": _cut(i.get("artifact"), 300),
                                  "notes": _cut(i.get("notes")), "tickets": _strs(i.get("tickets")),
                                  "last_seen": i.get("last_seen") or ""})
-    res = lm.get("result") if isinstance(lm, dict) else None
     linkmap = None
-    if isinstance(res, dict):
+    if isinstance(lm.get("result"), dict):
         hier = [h for h in res.get("hierarchy") or [] if isinstance(h, dict)]
         linkmap = {"env": lm.get("env") or "", "fetched_at": lm.get("fetched_at") or "",
                    "schemas": len({(h.get("database"), h.get("schema")) for h in hier}),
                    "tables": sum(len(h.get("tables") or []) for h in hier),
-                   "links": len(res.get("links") or []), "sample_matched": len(links)}
+                   "links": len(res.get("links") or []), "sample_matched": matched}
     result = {"tables": tables, "relations": relations, "writers": writers, "apis": apis, "integrations": integrations,
               "linkmap": linkmap}
     from .. import endpoint_traces

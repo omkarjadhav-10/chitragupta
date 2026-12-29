@@ -18,6 +18,7 @@ const PAGES = [['today', '#/today'], ['worklog', '#/worklog'], ['worklog-day', '
   ['releases', '#/releases'], ['releases-month', '#/releases?month=' + lastMonth],
   ['ticket-branches', '#/tickets/ABC-1001?tab=branches'], ['ticket-dbflow', '#/tickets/ABC-1001?tab=dbflow'],
   ['ticket-requests', '#/tickets/ABC-1001?tab=requests'], ['ticket-plan', '#/tickets/ABC-1001?tab=plan'], ['ticket-evidence', '#/tickets/ABC-1001?tab=evidence'], ['timesheet', '#/timesheet?day=' + today], ['knowledge', '#/knowledge'],
+  ['knowledge-answer', '#/knowledge?q=order'], ['knowledge-map', '#/knowledge?tab=db'],
   ['ticket-map', '#/ticket-map'], ['connections', '#/knowledge?tab=connections'], ['knowledge-apis', '#/knowledge?tab=apis'], ['search', '#/search?q=order'], ['health', '#/health'], ['setup', '#/setup'],
   ['settings', '#/settings'], ['db', '#/db'], ['db-table', '#/db/shop.orders'], ['team', '#/team'],
   ['progress', '#/progress'], ['progress-day', '#/progress?date=' + today], ['profile', '#/profile'], ['history', '#/history']]

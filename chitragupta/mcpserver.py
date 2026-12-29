@@ -30,7 +30,7 @@ INSTRUCTIONS = ("Chitragupta is the user's automatic worklog: tickets (findings,
 
 SECTIONS = ("brief", "findings", "requests", "queries", "dbflow", "branches", "artifacts", "timeline", "notes")
 SEARCH_TYPES = ("ticket", "finding", "query", "artifact", "api", "table", "integration", "day", "request", "branch",
-                "pr", "dblink")
+                "pr", "dblink", "knowledge")
 PERIODS = ("week", "month", "day")
 
 
@@ -55,7 +55,7 @@ _DATE_TEXT = "YYYY-MM-DD, today, yesterday or -N"
 
 TOOLS = [
     {"name": "search",
-     "description": "Search the worklog: tickets, findings, queries, artifacts, APIs, tables, days; with file paths.",
+     "description": "Find worklog records. Use type=knowledge for how a service works and its tables across your tickets.",
      "inputSchema": {"type": "object", "properties": {
          "q": _s(), "type": _s(enum=SEARCH_TYPES), "ticket": _s(), "repo": _s(), "from": _s(_DATE), "to": _s(_DATE),
          "limit": _s(kind="integer"), "offset": _s(kind="integer"), "page": _PAGE}, "required": ["q"]}},
@@ -248,6 +248,23 @@ def _result_path(r):
 def tool_search(args, cfg):
     q = _arg(args, "q", True)
     t = _arg(args, "type")
+    if t == "knowledge":
+        from .dashboard import answers
+        if any(args.get(k) for k in ("ticket", "repo", "from", "to", "limit", "offset")):
+            raise ToolError("Knowledge searches all your tickets. Use only q, type and page.")
+        result = answers.answer(q, cfg)
+        lines = ["# %s — %d of %d tickets" % (_one(q, 240), result["matched"], result["total"]),
+                 result["message"], "Saved evidence only. Check current code before relying on it. "
+                 "A query name match does not establish a service call."]
+        for section in result["sections"]:
+            lines.append("\n## %s (%d of %d)" % (section["name"], len(section["rows"]), section["total"]))
+            for r in section["rows"]:
+                parts = [r["kind"], r["text"], r["operation"], r["db"], r["table"], r["check"], r["cite"],
+                         "Table also in sent SQL" if r["query"] else "", ", ".join(r["tickets"])]
+                lines.append("- " + " · ".join(x for x in parts if x))
+        for source in result["sources"]:
+            lines.append("%s · %s · %s" % (source["key"], source["last"], _home("tickets", source["key"], "README.md")))
+        return "\n".join(lines)
     if t and t not in SEARCH_TYPES:
         raise ToolError("`type` must be one of %s" % ", ".join(SEARCH_TYPES))
     ticket = _arg(args, "ticket")
@@ -670,7 +687,7 @@ def _match_tables(name, tables):
     if exact:
         return exact
     tail = [t for t in tables if t["name"].lower().rsplit(".", 1)[-1] == n.rsplit(".", 1)[-1]
-            and (("." not in n) or t["name"].lower().endswith(n))]
+            and (("." not in n) or t["name"].lower().endswith("." + n))]
     return tail
 
 
@@ -695,13 +712,16 @@ def _passport_text(name, env, cursor, cfg):
 
 
 def tool_get_db_table(args, cfg):
-    from .dashboard import api
+    from . import dbrefs
+    from .dashboard import api, dbmap
     name = _arg(args, "name", True)
     env, cursor = _arg(args, "env"), _arg(args, "cursor")
     qual, qstate = _passport_text(name, env, cursor, cfg)
     if cursor:
         return qual
-    kb = api.knowledge()
+    sources = dbmap.sources()
+    kb = api.knowledge(sources)
+    _, lm, res, _, names = sources
     hits = _match_tables(name, kb["tables"])
     if not hits:
         if qual:
@@ -712,12 +732,12 @@ def tool_get_db_table(args, cfg):
         return "Several tables match %r: %s. Ask again with the full name." % (
             name, ", ".join(t["name"] for t in hits)) + ("\n\n" + qual if qstate == "candidates" else "")
     t = hits[0]
-    tn = t["name"].lower()
-    short = tn.rsplit(".", 1)[-1]
+    tn = names.table(t["name"])
+    if not tn:
+        raise ToolError("Ambiguous table. Ask again with the full schema and table name.")
 
     def involves(ref):
-        parts = str(ref or "").lower().split(".")
-        return tn in str(ref or "").lower() or short in parts[-2:]
+        return names.end(ref)[0] == tn
     L = ["# %s%s" % (t["name"], " (%s)" % t["db"] if t.get("db") else "")]
     if t.get("purpose"):
         L.append(_one(t["purpose"], 600))
@@ -731,8 +751,7 @@ def tool_get_db_table(args, cfg):
         L += ["- %s → %s%s%s" % (r["from"], r["to"], " · " + r["kind"] if r.get("kind") else "",
                                  " · " + r["sample"]["label"] if r.get("sample") else "") for r in rel[:40]]
         L += ["- " + _one(x, 160) for x in t.get("relations") or [] if not rel][:20]
-    lm = api.read_json_cached(_home("data", "db-schema", "_linkmap.json")) or {}
-    links = [ln for ln in ((lm.get("result") or {}).get("links") or []) if isinstance(ln, dict)
+    links = [ln for ln in res.get("links") or [] if isinstance(ln, dict) and dbrefs.sample_counts(ln)[0]
              and (involves(ln.get("from")) or involves(ln.get("to")))]
     if links:
         from . import dbmodel
@@ -740,7 +759,7 @@ def tool_get_db_table(args, cfg):
         for ln in links[:40]:
             L.append("- %s → %s · %s" % (ln.get("from"), ln.get("to"), dbmodel.sample_label(
                 ln.get("sampled"), ln.get("matched"), lm.get("env") or "qa", lm.get("fetched_at"))))
-    w = next((x for x in kb["writers"] if x["table"].lower() in (tn, short)), None)
+    w = next((x for x in kb["writers"] if names.table(x["table"]) == tn), None)
     if w:
         L += ["", "## Code that touches it"]
         L += ["- writes: %s%s%s" % (x["component"], " ." + x["column"] if x.get("column") else "",
@@ -756,7 +775,7 @@ def tool_get_db_table(args, cfg):
             continue
         tk = api.read_json_cached(_home("data", "tickets", fn)) or {}
         for q in (tk.get("queries") or {}).values():
-            if isinstance(q, dict) and any(involves(x) for x in q.get("tables") or []):
+            if dbrefs.eligible(q) and q.get("sent") is not False and any(names.table(x) == tn for x in q.get("tables") or []):
                 qs.append((q.get("date") or "", key, q))
     if qs:
         L += ["", "## Saved queries (%d)" % len(qs)]
