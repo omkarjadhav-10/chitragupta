@@ -43,7 +43,7 @@ from .sessionevents import (BLOCK_GAP_MIN, CONTINUE_S, _before_resume, _more_tod
                             dedupe_recovered, fallback_keys, migrate_raw_keys, parse_lines, prompt_facts, raw_day,
                             raw_files, raw_key, raw_path, read_lines, time_intent, time_only_sids)
 from .store import Store  # noqa: E402
-from .safety import paths  # noqa: E402
+from .safety import commands, paths  # noqa: E402
 from .safety.log import Blocked  # noqa: E402
 
 LOCK_STALE_S = 30 * 60
@@ -79,6 +79,7 @@ class Lock:
         self.stale_s = stale_s
         self.path = common.wl("locks", name)
         self.token = None  # ownership is the token in the file, not an open handle
+        self.ended = ""  # when the killed run this one took the lock over from had started
 
     def acquire(self):
         """True when this run holds the lock now, False when another one does; LockUnavailable when it can't be written.
@@ -89,18 +90,23 @@ class Lock:
             common.ensure_dir(os.path.dirname(self.path))
         except OSError as e:
             raise self._unavailable(e) from e
-        refused = None
+        refused, self.ended = None, ""
         for wait in LOCK_RETRY_S + (0,):
             try:
-                token = "%d %s %s" % (os.getpid(), common.now_iso(), os.urandom(4).hex())
+                token = "%d %s %s %s %s" % (os.getpid(), common.now_iso(), os.urandom(4).hex(),
+                                            commands.process_space() or "-", commands.process_start(os.getpid()) or "-")
                 # O_EXCL claims the path. Close immediately so Windows can remove a stale lock.
                 os.close(paths.create_exclusive(self.path, token.encode()))
                 self.token = token
                 return True
             except FileExistsError:
                 age = self._age()
-                if age is None or age <= self.stale_s:
+                if age is None:
                     return False
+                if age <= self.stale_s:
+                    self.ended = self.abandoned()
+                    if not self.ended:
+                        return False
                 try:
                     paths.delete(self.path)
                     refused = None
@@ -122,6 +128,23 @@ class Lock:
         if (age is None or age <= self.stale_s) and self._folder_writable():
             return False  # only this file is refused: another run is deleting or holding it
         raise self._unavailable(refused) from refused
+
+    def abandoned(self):
+        """When the run that left this lock behind had started, or "" while its process runs or that isn't certain. A
+        killed run (the scheduler's time limit, a crash, a restart) releases nothing, and nobody has to wait for it.
+        Certain means: the token names this machine, and no process with that number and start runs here. Another
+        machine's token, an earlier version's or an unreadable one waits for the stale limit."""
+        try:
+            raw = common.read_bytes(self.path)
+            pid, at, _, space, start = raw.decode("ascii").split(" ")
+            if space == "-" or space != commands.process_space():
+                return ""
+            now = commands.process_start(int(pid))
+            if now is None or (now and start != "-" and now != start):
+                return at if common.read_bytes(self.path) == raw else ""  # not one that was taken over meanwhile
+        except (OSError, ValueError, OverflowError):
+            pass
+        return ""
 
     def _age(self):
         """Seconds since the lock file was last touched, or None when there is none (any more)."""
@@ -182,8 +205,8 @@ class Lock:
         is stale."""
         try:
             if self.held() and not _delete_soon(self.path, self.held):
-                common.log("agent", "%s could not be removed; it is taken over in %d minutes" % (
-                    os.path.basename(self.path), self.stale_s // 60))
+                common.log("agent", "%s could not be removed; it is taken over once this process has ended, or in %d "
+                           "minutes" % (os.path.basename(self.path), self.stale_s // 60))
         finally:
             self.token = None
 
@@ -1938,6 +1961,9 @@ def cmd_tick(force=False):
         common.log("agent", "tick not run: %s" % e)
         print("tick not run: %s" % e, file=sys.stderr)
         return 1
+    if lock.ended:
+        common.log("agent", "the run of %s ended without finishing (stopped or crashed); this run took its lock over"
+                   % lock.ended)
     agent = None
     outcome = "error"
     try:

@@ -237,6 +237,10 @@ under a `Lock` sets `agent.lock`. `_extraction_failed` counts tries per chunk (`
 `state.extract_ok_at` later than the chunk's first failure. Request curation counts a failure towards
 its pick without the model only the same way (`replay.curate`; `state.curate_ok_at` is its own proof).
 `Lock.acquire` closes the file immediately after exclusive creation so Windows can reclaim a stale lock.
+Its token is `<pid> <time> <random> <process space> <process start>`. `Lock.abandoned` counts a lock as left behind only when
+`safety.commands.process_space` matches and `process_start(pid)` finds no such process, or a later one with the same
+number; an older three-part token and anything uncertain wait for `LOCK_STALE_S`. `runtime._publish` asks it too.
+So hold a `Lock` only in the process that took it: never pass one on to a child that outlives it.
 `Lock.release` and `Lock.refresh` touch only their own token. `agent.attribute` drops a seeded (previous-day) turn
 at a first `/cg:` prompt more than `CONTINUE_S` after it. `common.not_prefix(p, branch=True)` accepts `PROJECT_LIKE`. `timesheet.parse_directive` reports impossible dates, clock times and
 durations (`MAX_MINUTES`) as `{"kind": "invalid", "reason"}`. The CLI and the inbox scan use `sources._time_change`

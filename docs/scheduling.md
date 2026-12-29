@@ -41,6 +41,8 @@ When Claude Code hooks recorded events in the last hour but no background run ha
 
 **The lock.** One run at a time writes the data home. A run that finds `.worklog/locks/agent.lock` held leaves at once; commands you type wait for it. Windows can refuse the file for a moment while another run is still deleting it: that is tried again for a quarter of a second, then counts as busy. When the file or its folder can't be written at all (permissions, a full disk, an old lock that can't be removed), nobody is busy and waiting doesn't help: commands stop at once with "the lock file agent.lock can't be written", and the background run records `lock-unavailable`, which the stale-run warning lists. Hooks take no lock and keep capturing.
 
+A run that is stopped from outside can't remove its lock: Windows and systemd end a run after 20 minutes, also when the computer slept through part of them. The lock names the run's process, when that process started and the computer it runs on, so the next run (or the command you typed) sees that the process is gone, takes the lock over at once and notes it in `.worklog/logs/agent.log`. It goes on from what the stopped run had saved. When that can't be told for certain, the lock is taken over 30 minutes after its last use: a lock from another computer or from WSL on the same data home, or one written by an earlier version. Installing a runtime waits for a running run, not for the lock of a stopped one.
+
 A run that goes quiet for a long time, as when the computer sleeps, can lose the lock to the next one. It then stops at its next step and saves nothing more: the data is the other run's.
 
 ### Files that can't be read
