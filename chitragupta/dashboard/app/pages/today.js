@@ -4,8 +4,7 @@ import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { api, useApi, runAction, fmtMin, fmtDay, fmtTs, addDays, copyText, toast, plural, go, isoDay, href, notYours } from '../lib/core.js';
 import { Icon, Status, CopyButton } from '../lib/ui.js';
-import { TaskInbox } from '../lib/work-inbox.js';
-import { Desk, pageKeys } from '../lib/shell.js';
+import { Desk, loadStyle, pageKeys } from '../lib/shell.js';
 import { CodeText, KIND_WORD, actionTarget } from '../lib/action.js';
 
 export const SAVED_WORD = { sent: 'Sent to Slack', nudged: 'Reminder sent', failed: 'Send failed', composed: 'Composed, not sent yet', none: 'Nothing to send' };
@@ -379,9 +378,20 @@ function OtherActions({ setup }) {
 }
 
 function InboxPreview({ onChange }) {
+  const [mod, setMod] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    Promise.all([import('../lib/work-inbox.js'), loadStyle('worklog')]).then(
+      ([m]) => { if (active) setMod(m); }, () => { if (active) setMod(false); });
+    return () => { active = false; };
+  }, [attempt]);
+  if (mod === false) return html`<p role="alert">Couldn’t open the task inbox.
+    <button type="button" class="btn" onClick=${() => { setMod(null); setAttempt(attempt + 1); }}>Retry</button></p>`;
+  if (!mod) return html`<p role="status">Loading task inbox…</p>`;
   return html`<section aria-labelledby="inbox-title">
     <div class="sec-head"><h2 id="inbox-title">Unassigned work inbox</h2></div>
-    <${TaskInbox} onChange=${onChange} />
+    <${mod.TaskInbox} onChange=${onChange} />
   </section>`;
 }
 

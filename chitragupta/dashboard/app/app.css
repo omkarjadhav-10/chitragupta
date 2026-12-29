@@ -991,6 +991,7 @@ dialog.palette { width: min(680px, calc(100vw - 32px)); margin-top: 10vh; }
 .quick-controls > button:hover { border-color: var(--rule-strong); color: var(--ink); }
 .quick-controls > button[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-ink); border-color: transparent; }
 .quick-content { min-width: 0; grid-column: 1/-1; padding: 12px 0 24px; }
+.inbox-count { background: var(--accent-soft); color: var(--accent-ink); font-size: 13px; font-weight: 600; padding: 2px 7px; border-radius: 20px; }
 .quick-content h2 { font-size: 19px; }
 .quick-content a:hover { text-decoration: underline; }
 .daily-heading { margin-bottom: 6px; }
@@ -1055,46 +1056,6 @@ section.today-also { margin: 8px 0 20px; }
 @media print { .horizon, .recent-days, .quick-controls > button { display: none; } .cont { background: white; color: black; padding: 0; min-height: 0; --ink-2: #333; --accent: #333; } }
 
 /* ------------------------------------------------------------ Worklog: Day / Week / Month */
-/* Call and message tasks. The measured activity section keeps its own heading and totals. */
-.inbox-count { background: var(--accent-soft); color: var(--accent-ink); font-size: 13px; font-weight: 600; padding: 2px 7px; border-radius: 20px; }
-.task-inbox { margin-bottom: var(--s4); min-width: 0; }
-.task-inbox button:disabled { opacity: .55; cursor: default; }
-.task-inbox form { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-card); padding: var(--s4); }
-.inbox-line { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: var(--s2); }
-.inbox-line .seg button { display: inline-flex; gap: 6px; align-items: center; }
-.inbox-line input { width: 100%; min-height: 40px; }
-.inbox-details { display: grid; grid-template-columns: minmax(0, 2fr) minmax(170px, 1fr); gap: var(--s3); margin-top: var(--s3); }
-.inbox-details label, .inbox-details input, .inbox-details textarea { min-width: 0; }
-.inbox-details label:last-child { grid-column: 1 / -1; }
-.inbox-details textarea { font: var(--fs-m) var(--sans); color: var(--ink); background: var(--surface); border: 1px solid var(--rule-strong); border-radius: var(--r-control); padding: 6px 10px; resize: vertical; }
-.inbox-caption, .inbox-toolbar, .inbox-list li, .inbox-pager { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: var(--s2); }
-.inbox-caption { margin-top: var(--s2); }
-.inbox-toolbar { margin: var(--s4) 0 var(--s2); }
-.task-inbox [role="alert"], .task-inbox .inbox-remove { color: var(--bad); }
-.task-inbox [role="alert"] { margin-top: var(--s2); }
-.inbox-list { padding: 0; margin: 0; list-style: none; }
-.inbox-list li { border-bottom: 1px solid var(--rule); padding: var(--s3) 0; }
-.inbox-task { flex: 1 1 270px; min-width: 0; overflow-wrap: anywhere; }
-.inbox-task p { white-space: pre-wrap; color: var(--ink-2); margin: var(--s1) 0 0; }
-.inbox-meta { display: flex; gap: 2px var(--s3); flex-wrap: wrap; margin-top: var(--s1); }
-.inbox-meta > span:first-child { color: var(--accent-ink); font-weight: 500; }
-.inbox-pager { margin-top: var(--s3); }
-@media (max-width: 780px) {
-  .inbox-line { grid-template-columns: 1fr auto; }
-  .inbox-line .seg, .inbox-line input { grid-column: 1 / -1; }
-  .inbox-line .seg button, .inbox-line > button { min-height: 38px; justify-content: center; }
-  .inbox-line .seg button { flex: 1; }
-  .inbox-line > button.quiet { justify-self: start; }
-  .inbox-details { grid-template-columns: minmax(0, 1fr); }
-}
-@media print { .task-inbox { display: none; } }
-
-.wl-views { display: inline-flex; padding: 4px; background: var(--sunk); border-radius: 10px; margin: -12px 0 18px; }
-.wl-views a { display: inline-flex; align-items: center; min-height: 34px; padding: 0 18px; border-radius: 7px; color: var(--ink-3); text-decoration: none; font-size: 14px; }
-.wl-views a:hover, .wl-views a[aria-current="page"] { color: var(--ink); }
-.wl-views a[aria-current="page"] { background: var(--surface); color: var(--accent-ink); font-weight: 600; box-shadow: 0 1px 4px #0002; }
-.wl-compare > summary .muted { font-weight: 400; }
-.total-label { display: block; font: 600 13px var(--sans); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-2); margin-bottom: 4px; }
 .copy-fallback { display: block; width: 100%; min-height: 44px; margin-top: 6px; font: var(--fs-s) var(--mono); }
 .worklog-desk .day-summary { margin: 0 0 24px; }
 .day-alerts h2 { font: 600 14px var(--sans); margin: 0 0 12px; }
@@ -1107,15 +1068,6 @@ section.today-also { margin: 8px 0 20px; }
 .wd-k { color: var(--ink-3); overflow-wrap: anywhere; }
 .wd-h { font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 600px) { .week-day { grid-template-columns: minmax(0, 1fr) auto; } .wd-k { grid-column: 1 / -1; grid-row: 2; } }
-/* Worklog stage 3: one switcher for every view, the Day's entry list, capture against Jira, review marks. */
-.wl-nav .daynav { flex-wrap: nowrap; }
-.wl-nav .btn[aria-disabled="true"] { color: var(--ink-3); background: none; cursor: default; }
-.wl-nav .btn[aria-disabled="true"]:active { transform: none; }
-.wl-state { display: inline-flex; flex-wrap: wrap; gap: 8px; }
-.wl-why { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 16px 0 0; padding: 12px 16px; background: var(--sunk); border-radius: var(--r-card); font-size: var(--fs-s); }
-.wl-why p { margin: 0; flex: 1 1 320px; min-width: 0; }
-.wl-qual { margin: 12px 0 0; padding-left: 18px; font-size: var(--fs-s); color: var(--ink-2); }
-.wl-qual li + li { margin-top: 4px; }
 .wl-cols, .wl-row { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr) 7.5rem; gap: 4px 20px; }
 .wl-cols { padding: 20px 0 8px; border-bottom: 1px solid var(--rule); font: 600 11px var(--sans); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); }
 .wl-cols > span:first-child, .wl-cols > span:last-child { text-align: right; padding-right: 30px; }
