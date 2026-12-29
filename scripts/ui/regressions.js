@@ -1757,7 +1757,8 @@ const cases = {
       await page.waitForTimeout(300);
       check(/#\/releases/.test(page.url()), 'g then r opens Releases');
     } finally { await ctx.close(); }
-  }
+  },
+  workInbox: require('./work-inbox.js'),
 };
 exports.run = async (browser, base, check, focus) => {
   for (const [name, run] of Object.entries(cases)) if (!focus || focus === name) await run(browser, base, check);

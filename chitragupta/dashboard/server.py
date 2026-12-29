@@ -9,6 +9,7 @@ Routes
   /vendor/preact.module.js, /vendor/hooks.module.js   the vendored Preact build (third_party/preact)
   /api/health            identity: {"app", "version", "pid", "home", "build_id"} — the port is the lock, this says who holds it
   /api/home              ranked suggestion for Today, optional ?view=tickets or ?view=actions
+  /api/work-inbox        local call and message tasks, optional ?day=YYYY-MM-DD&state=open|done&offset=N
   /api/today             time per ticket today + tonight's Jira-worklog preview (read-only, no model call);
                          ?view=summary: only the totals and the worklog (Today’s Worklog preview excludes lanes, commits,
                          branch events or alerts)
@@ -485,6 +486,14 @@ class Handler(BaseHTTPRequestHandler):
             if view not in ("", "tickets", "actions"):
                 return self.send_json({"error": "unknown home view"}, 400)
             return self.send_json(api.home(view, cfg))
+        if path == "/api/work-inbox":
+            from .. import workinbox
+            try:
+                return self.send_json(workinbox.view(q("day"), q("state", "open"), int(q("offset", "0"))))
+            except ValueError:
+                return self.send_json({"error": "Invalid inbox date, state or offset."}, 400)
+            except OSError:
+                return self.send_json({"error": "Couldn’t read the local task inbox."}, 503)
         if path == "/api/today":
             data = api.today(cfg)
             return self.send_json(api.day_summary(data) if q("view") == "summary" else data)

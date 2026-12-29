@@ -18,6 +18,7 @@ from .. import common
 from .. import configstore
 from .. import store
 from .. import supersede
+from .. import workinbox
 
 TICKET_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d{1,6}$")
 FINDING_KINDS = ["root_cause", "finding", "how_it_works", "fix", "decision", "risk", "config", "repro_test", "reference",
@@ -1485,6 +1486,7 @@ def _watch_paths(cfg):
     day = _today(cfg)
     yield common.wl("health.json")
     yield common.hp("data", "calendar.json")
+    yield workinbox.path()
     yield common.hp("data", "catalog.json")
     yield common.hp("data", "db-schema", "_linkmap.json")
     yield common.hp("daily", day[:4], day[5:7], day + ".md")
@@ -1817,6 +1819,11 @@ def home(view="", cfg=None, now=None):
     title = next((t["title"] for t in ctx.tickets() if t["key"] == key), "") if key else ""
     out = {"day": _today(cfg, now), "status": status, "title": title,
            "next_actions": {**na, "actions": actions}, "tickets": alerts, "away": away}
+    if not view:
+        # Only a count on first paint. The panel reads task text on demand.
+        inbox = read_json_cached(workinbox.path())
+        if isinstance(inbox, dict) and isinstance(inbox.get("items"), list):
+            out["inbox_open"] = sum(isinstance(t, dict) and not t.get("done_at") for t in inbox["items"])
     expiries = [a["expires_in"] for t in ctx.tickets() for a in t["alerts"] if "expires_in" in a]
     if expiries:
         out["delivery_expires_in"] = min(expiries)

@@ -13,6 +13,7 @@ Today refreshes automatically when the background tracker saves changes. A confi
 Open a preview when you need it. Only one opens at a time. Select it again or press **Escape** inside the preview to close it.
 
 - **Active tickets** shows the unfinished tickets assigned to the account signed in through your Jira connection, as Jira gave them at the last check. The background sync checks every three hours. Opening, reloading or leaving the panel open never asks Jira and costs nothing. See [When Active tickets is checked](#when-active-tickets-is-checked).
+- **Task inbox** shows open requests from calls and messages across all days. Choose **Call** or **Message**, type a title and press **Enter**. [See the inbox](images/dashboard-work-inbox.png) or [learn how to edit and finish a task](worklog-planning.md#unassigned-work).
 - **Worklog** compares tracked time with your draft or saved Jira entries. The longer bar marks the larger total. Choose a date to review a recent worklog. The highlighted date opens the live view.
 - **Other actions** shows additional steps and delivery alerts. **View progress and sources** opens the activity breakdown.
 

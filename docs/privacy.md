@@ -41,6 +41,12 @@ Everything in the data home stays on your machine except the push allowlist belo
 - `inbox.md` and `_drop\`
 - your developer profile's derived data: the activity ledgers (`data\activity\`), your reflection notes (`data\reflections\`) and the identity suggestions (`.worklog\cache\profile-*`)
 
+The [task inbox](worklog-planning.md#unassigned-work) keeps the title, source, optional requester, notes and minutes
+in `data/work-inbox.json` in your data home. The dashboard masks recognized secrets before saving. Action history
+records only success or failure. The inbox does not feed daily files, ticket exports, sharing, Slack or Jira. Local
+backups can contain the file. A request entered through `/cg:log` also goes through your normal Claude Code
+conversation. Use the dashboard to keep the request out of that conversation.
+
 The same goes for the settings folder `%USERPROFILE%\.chitragupta\`.
 
 ## Your developer profile

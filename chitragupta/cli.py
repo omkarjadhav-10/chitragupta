@@ -8,6 +8,7 @@
   search <query…> [--type T] [--ticket K] [--repo R] [--from D] [--to D] [--limit N] [--offset N] [--json] [--rebuild]
                                          the top search results with the file to read for each
   log <directive…>                      append ONE time:/leave:/half-day:/holiday:/workday:/clear:/resend: line to inbox.md
+  log task: [YYYY-MM-DD] call|message <title>   save a local task without logging time
   log --today                            print the current work day (for resolving "Monday", "yesterday")
   worklog show|draft [<day>|--from A --to B] [--json]   the Jira worklog draft of a day (or up to 14 days): one
                                          entry per ticket, each with its hash, and the hash to type to post it;
@@ -37,7 +38,7 @@
   graph status | graph rebuild           what the index holds; replace it from cached records (skipped while a
                                          background run holds the lock)
 
-Everything is read-only except `log` (one line appended to inbox.md), `pause`/`resume`, `search --rebuild`
+Everything is read-only except `log` (one line appended to inbox.md or one local task), `pause`/`resume`, `search --rebuild`
 (rewrites the search index cache, .worklog/cache/search.sqlite), `check` (refreshes Chitragupta's own branch, PR and
 delivery data, like the background tick; it fetches remote-tracking refs only when fetching is on) and the `db`
 commands that keep their result in data/db/: `db ingest`, `db map-confirm` and `db flow` (saves a new flow version
@@ -69,6 +70,7 @@ KEY_RX = re.compile(r"^[A-Za-z][A-Za-z0-9]{1,9}-\d{1,6}$")
 # The /cg: skills inject `cli ticket '$0'`; typed without an argument, Claude Code leaves the placeholder as it is.
 SKILL_PLACEHOLDER = re.compile(r"^\$(?:\d+|ARGUMENTS(?:\[\d+\])?)$")
 GRAMMAR = """Accepted lines (one per call):
+  task: [YYYY-MM-DD] call|message <what needs doing>   (local task, no ticket or time required)
   time: [YYYY-MM-DD] [HH:MM] <2h|1h 30m|45m> <TICKET> <what you did>   (16h at most)
   untime: [YYYY-MM-DD] [HH:MM] [<duration>] <TICKET>   (removes that day's matching time: entries)
   leave: YYYY-MM-DD[..YYYY-MM-DD]
@@ -777,7 +779,7 @@ def cmd_hours(a):
 def normalize_directive(words):
     line = " ".join(w for w in words if w is not None).strip()
     line = re.sub(r"^\s*[-*]\s*", "", line)
-    m = re.match(r"^(time|untime|leave|half-day|holiday|workday|clear|resend|active)\b\s*:?\s*", line, re.I)
+    m = re.match(r"^(task|time|untime|leave|half-day|holiday|workday|clear|resend|active)\b\s*:?\s*", line, re.I)
     if m:  # "leave 2026-10-20" -> "leave: 2026-10-20"
         line = "%s: %s" % (m.group(1).lower(), line[m.end():].strip())
     return line.strip()
@@ -825,6 +827,23 @@ def cmd_log(a):
                                                   cfg.get("day_starts_at") or "04:00"))
         return 0
     line = normalize_directive(a.directive)
+    if line.startswith("task:"):
+        # A task is saved immediately. Never feed its free text to the background directive parser.
+        from . import workinbox
+        match = re.fullmatch(r"task: (?:(\d{4}-\d{2}-\d{2}) )?(call|message) (.+)", line, re.I)
+        if not match:
+            sys.stderr.write("Not added. Use task: [YYYY-MM-DD] call|message <what needs doing>.\n")
+            return 2
+        try:
+            task = workinbox.capture(match[2].lower(), match[3], match[1] or today)
+        except (ValueError, workinbox.Conflict) as e:
+            sys.stderr.write("Not added. %s\n" % e)
+            return 2
+        except OSError:
+            sys.stderr.write("Could not save the task. Check the local inbox.\n")
+            return 1
+        out("Saved a %s task for %s in Today > Task inbox. No time logged." % (task["source"], task["day"]))
+        return 0
     d, err = validate_directive(line, today, cfg)
     if err:
         sys.stderr.write("Not added: %s.\n%s\n" % (err, GRAMMAR))

@@ -158,6 +158,24 @@ def worklog_resend(body):
     return 200, out
 
 
+@action("inbox-task", cap=8192)
+def inbox_task(body):
+    """Record only the outcome in the dashboard history. Task text stays in the local inbox."""
+    from .. import workinbox
+    try:
+        item = workinbox.change(body)
+    except ValueError as e:
+        status, result = 400, {"error": str(e)}
+    except workinbox.Conflict as e:
+        status, result = 409, {"error": str(e)}
+    except OSError:
+        status, result = 503, {"error": "Couldn’t save the task. Check the local inbox and try again."}
+    else:
+        status, result = 200, {"ok": True, "id": item["id"]}
+    record_action("inbox-task", status == 200)
+    return status, result
+
+
 CAL_KINDS = ("leave", "half-day", "holiday", "workday", "clear")
 
 
