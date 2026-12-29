@@ -24,6 +24,7 @@ const GraphPage = lazyPage(() => import('./pages/graph.js'), 'GraphPage', ['tick
 const TeamPage = lazyPage(() => import('./pages/team.js'), 'TeamPage');
 const SearchPage = lazyPage(() => import('./pages/search.js'), 'SearchPage');
 const HealthPage = lazyPage(() => import('./pages/health.js'), 'HealthPage');
+const ContextBudgetPage = lazyPage(() => import('./pages/context-budget.js'), 'ContextBudgetPage', ['context-budget']);
 const SetupPage = lazyPage(() => import('./pages/setup.js'), 'SetupPage');
 const SettingsPage = lazyPage(() => import('./pages/settings.js'), 'SettingsPage');
 
@@ -68,7 +69,7 @@ function TopBar({ r, more, problems }) {
   const groups = [
     ['Work', ['companion', 'releases', 'progress', 'history', 'timesheet']],
     ['Explore', ['ticket-map', 'graph', 'knowledge', 'db', 'team']],
-    ['Account', ['profile', 'health', 'setup']],
+    ['Account', ['profile', 'context-budget', 'health', 'setup']],
   ];
   const closeMore = (focusTrigger) => {
     morePagesOpen.set(false);
@@ -216,7 +217,7 @@ function Palette() {
 const GLOBAL_KEYS = [
   ['Ctrl K or ⌘ K', 'Open the command palette'], ['/', 'Open the command palette'], ['?', 'Show this list'],
   ['g then t', 'Today'], ['g then k', 'Tickets'], ['g then w', 'Worklog'], ['g then r', 'Releases'], ['g then y', 'History'], ['g then p', 'My progress'], ['g then s', 'Timesheet (Worklog month)'], ['g then n', 'Knowledge'], ['g then b', 'Database'], ['g then c', 'Companion'], ['g then a', 'My ticket map'], ['g then v', 'Evidence graph'], ['g then f', 'Search'], ['g then m', 'Team notes'],
-  ['g then h', 'Health'], ['g then i', 'Profile'], ['g then u', 'Setup'], ['g then e', 'Settings'],
+  ['g then o', 'Context budget'], ['g then h', 'Health'], ['g then i', 'Profile'], ['g then u', 'Setup'], ['g then e', 'Settings'],
   ['j / k', 'Next / previous item in the side list'], ['[', 'Show or hide more pages'], ['Esc', 'Close a dialog'],
 ];
 function KeysDialog() {
@@ -304,6 +305,7 @@ function Page({ r, status }) {
     case 'team': return html`<${TeamPage} route=${r} />`;
     case 'search': return html`<${SearchPage} route=${r} />`;
     case 'health': return html`<${HealthPage} route=${r} status=${status} />`;
+    case 'context-budget': return html`<${ContextBudgetPage} route=${r} />`;
     case 'setup': return html`<${SetupPage} route=${r} />`;
     case 'settings': return html`<${SettingsPage} route=${r} status=${status} />`;
     default: return html`<${Missing} />`;

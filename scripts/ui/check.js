@@ -20,7 +20,7 @@ const PAGES = [['today', '#/today'], ['worklog', '#/worklog'], ['worklog-day', '
   ['ticket-requests', '#/tickets/ABC-1001?tab=requests'], ['ticket-plan', '#/tickets/ABC-1001?tab=plan'], ['ticket-evidence', '#/tickets/ABC-1001?tab=evidence'], ['timesheet', '#/timesheet?day=' + today], ['knowledge', '#/knowledge'],
   ['knowledge-answer', '#/knowledge?q=order'], ['knowledge-map', '#/knowledge?tab=db'],
   ['ticket-map', '#/ticket-map'], ['connections', '#/knowledge?tab=connections'], ['knowledge-apis', '#/knowledge?tab=apis'], ['search', '#/search?q=order'], ['health', '#/health'], ['setup', '#/setup'],
-  ['settings', '#/settings'], ['db', '#/db'], ['db-table', '#/db/shop.orders'], ['team', '#/team'],
+  ['settings', '#/settings'], ['context-budget', '#/context-budget'], ['db', '#/db'], ['db-table', '#/db/shop.orders'], ['team', '#/team'],
   ['progress', '#/progress'], ['progress-day', '#/progress?date=' + today], ['profile', '#/profile'], ['history', '#/history']]
   .concat(process.env.CG_UI_GRAPH ? [['graph-home', '#/graph'], ['graph', '#/graph?ticket=ABC-1001'], ['graph-empty', '#/graph?ticket=ABC-1002']] : []);
 let failed = 0;

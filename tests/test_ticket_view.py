@@ -329,6 +329,7 @@ class TestExport(Base):
         # Includes two local WOFF2 fonts and their license notices and the three-tab ticket workspace (the list and the
         # Companion are stubbed), still far smaller than Mermaid (about 3 MB).
         self.assertNotIn(".tk-sky canvas", html)
+        self.assertNotIn("/api/context-budget", html)
         self.assertLess(len(html), 470000)
         self.assertIsNone(export.export_ticket("ABC-4242", "full"))
         with self.assertRaises(ValueError):

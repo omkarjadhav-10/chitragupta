@@ -539,6 +539,19 @@ class TestHttp(Base):
         self.assertGreater(len(body), 100000)
         self.assertTrue(r.getheader("Content-Type").startswith("text/javascript"))
 
+    def test_context_budget(self):
+        from chitragupta import contextbudget
+        contextbudget.hint(common.load_config(), "session_start", "synthetic", [])
+        before = snapshot(self.home)
+        for suffix, days in [("", 7), ("?days=1", 1), ("?days=30", 30)]:
+            r, body = self.get("/api/context-budget" + suffix)
+            self.assertEqual((r.status, r.getheader("Cache-Control")), (200, "no-store"))
+            self.assertEqual(json.loads(body)["days"], days)
+            self.assertEqual(json.loads(body)["retrieval"]["tokens"], 3)
+        for bad in ("", "-1", "60", "7&days=1", "../"):
+            self.assertEqual(self.get("/api/context-budget?days=" + bad)[0].status, 400)
+        self.assertEqual(snapshot(self.home), before)
+
     def test_api_routes(self):
         r, body = self.get("/api/today")
         self.assertEqual(r.status, 200)
@@ -594,6 +607,7 @@ class TestHttp(Base):
         before = snapshot(self.home)
         for p in ("/", "/api/today", "/api/today?view=summary", "/api/tickets", "/api/tickets/ABC-1001", "/api/tickets/ABC-1002", "/api/timesheet",
                   "/api/timesheet?period=month", "/api/timesheet.csv", "/api/status", "/api/changes", "/api/health",
+                  "/api/context-budget",
                   "/api/day/" + self.days["yday"], "/api/calendar", "/api/knowledge", "/api/search?q=order",
                   "/api/knowledge/ask", "/api/knowledge/ask?q=order",
                   "/api/graph?view=summary&ticket=ABC-1001", "/api/graph?view=changes&ticket=ABC-1001"):

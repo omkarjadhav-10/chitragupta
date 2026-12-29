@@ -56,6 +56,13 @@ and the `askKnowledge` browser case for this feature.
 
 [Smart debugging](debugging.md) uses the search cache's indexed `bug_terms` table. `bugmatch.py` extracts symptoms and ranks live evidence. `debugging.py` reads a bounded shortlist for asynchronous tool failures, shell outcomes and pasted diagnostics. It returns redacted history in the session and publishes only references for Today. The dashboard checks visibility and evidence again. Tests live in `tests/test_debugging.py` and the `debugging` browser case.
 
+[Context budget](dashboard.md#context-budget) uses `contextbudget.py` for one guarded append per operation.
+The existing hooks observe the text that reaches a session. The read-only MCP server has no new side effects.
+`dashboard/context.py` reads the model ledger and a bounded set of daily sample files. It caches counters and
+the 20 latest rows per day, parses appended records incrementally and rebuilds after file replacement or
+truncation. A missing cache cannot change model totals. Damaged samples or a day over the 2 MiB read limit
+produce a partial-data warning. Tests live in `tests/test_context_budget.py` and the `contextBudget` browser case.
+
 ### Backend module boundaries
 
 `agent.py` owns the tick and checkpoints. `sessionevents.py` reads and attributes raw events.

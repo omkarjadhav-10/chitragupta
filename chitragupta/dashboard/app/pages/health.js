@@ -135,6 +135,7 @@ export function HealthPage({ status: res }) {
           lines=${[plural(md.calls || 0, 'model call') + ' · ' + (md.in || 0).toLocaleString() + ' tokens in · ' + (md.out || 0).toLocaleString() + ' out',
             Object.keys(md.by_purpose || {}).length ? Object.entries(md.by_purpose).map(([k, v]) => k + ' $' + Number(v.usd || 0).toFixed(2)).join(', ') : '',
             md.over ? 'Supersession and briefs wait until tomorrow; extraction continues.' : '',
+            html`<a href="#/context-budget?days=1">View tokens and retrieval savings</a>`,
             Object.keys(md.skipped || {}).length ? 'Skipped today: ' + Object.entries(md.skipped).map(([k, v]) => v + ' ' + k).join(', ') : '']} />
         <${Card} id="h-safe" title="Safety" status=${!sf.enforced ? html`<${Status} kind="bad">Not enforced</${Status}>` : blocks ? html`<${Status} kind="warn">${plural(blocks, 'blocked action')}</${Status}>` : html`<${Status} kind="ok">Enforced</${Status}>`}
           big=${sf.enforced ? 'Read-only' : '—'}

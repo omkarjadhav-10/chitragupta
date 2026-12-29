@@ -20,6 +20,13 @@ All of it passes through redaction (see [Redaction](#redaction)) before it is wr
 
 The hooks never call a model and never touch the network. Only two hooks are waited for: SessionStart (a 10-second budget) and, when you type a `/cg:` command, a UserPromptExpansion hook that stores only that prompt's ID and the session ID in `<home>\.worklog\cache\cg-active\<session>` for the safety guard ([safety.md](safety.md)); it records no prompt text.
 
+[Context budget](dashboard.md#context-budget) keeps local samples under `.worklog/cache/context-budget-v1/`.
+Each sample has a time, a fixed operation name and two token counts (one can be missing). It stores no text,
+arguments, session or ticket IDs, file paths, workspace names or job identifiers. The session hook observes
+retrievals only where full capture is allowed. Background calls use the model ledger independently. Normal
+maintenance removes samples older than the 30-day window. Deleting this cache removes the retrieval history
+and individual samples. The existing model ledger and spending limits remain intact.
+
 ### What is not captured
 
 - **Sessions inside the data home**, such as asking Claude about your own worklog. Only a timestamp and the ticket you mention are recorded, so that the time counts, never the content.

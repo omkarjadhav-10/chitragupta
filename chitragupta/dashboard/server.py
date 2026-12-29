@@ -36,6 +36,7 @@ Routes
   /api/graph?view=summary|trace|changes&ticket=&requirement=&workflow=&since=&cursor=&basis=&history=&privacy=
                          the Evidence Graph (graphviews): 403 with "revoke" outside the profile, 400 on bad input
   /api/status            health page data
+  /api/context-budget    internal model usage and estimated retrieval savings, ?days=1|7|30
   /api/changes           {"cursor"} — moves when any file the page reads changes
   /api/shutdown?token=T  stops the server (token from the user folder; used by `dashboard stop` / ensure)
 """
@@ -486,6 +487,11 @@ class Handler(BaseHTTPRequestHandler):
             if view not in ("", "tickets", "actions"):
                 return self.send_json({"error": "unknown home view"}, 400)
             return self.send_json(api.home(view, cfg))
+        if path == "/api/context-budget":
+            from . import context
+            if q("days", "7") not in ("1", "7", "30") or len(qs.get("days", [])) > 1:
+                return self.send_json({"error": "Choose 1, 7 or 30 days."}, 400)
+            return self.send_json(context.report(cfg, int(q("days", "7"))))
         if path == "/api/work-inbox":
             from .. import workinbox
             try:
