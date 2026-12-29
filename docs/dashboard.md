@@ -4,6 +4,8 @@ The dashboard is a page served from your own machine. It shows what Chitragupta 
 
 ![The Today page with synthetic data](images/dashboard-today.png)
 
+After a close match, [Similar bugs](debugging.md) appears below Today's main action. It links to the earlier tickets and shows what was tried and verified.
+
 ## Open it
 
 | How | What happens |

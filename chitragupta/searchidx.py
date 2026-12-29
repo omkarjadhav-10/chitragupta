@@ -54,8 +54,8 @@ import urllib.parse
 from . import common
 from .safety import paths
 
-SCHEMA = 3  # bump when units or tables change: every index is rebuilt on its next open (2: database units,
-#             3: endpoint traces as API units)
+SCHEMA = 4  # bump when units or tables change: every index is rebuilt on its next open (2: database units,
+#             3: endpoint traces as API units, 4: indexed debugging terms)
 DB_NAME = "search.sqlite"
 TYPES = [("ticket", "Tickets"), ("finding", "Findings"), ("query", "Queries"), ("request", "Requests"),
          ("artifact", "Artifacts"), ("branch", "Branches"), ("pr", "Pull requests"), ("api", "APIs"),
@@ -422,7 +422,7 @@ def _read(path, limit=None):
 
 
 def _load(src, files):
-    """(content hash, units) of one source."""
+    """Content hash and a lazy builder for the units and debugging terms of one source."""
     h = hashlib.sha1()
     blobs = []
     for p in files:
@@ -444,19 +444,25 @@ def _units(src, files, blobs):
     if src.startswith("data/tickets/"):
         tk = _json(blobs[0])
         if tk is None:
-            return []
+            return [], ()
         md = blobs[1].decode("utf-8", "replace") if blobs[1] else ""
-        return ticket_units(src[len("data/tickets/"):-5], tk, md)
+        units = ticket_units(src[len("data/tickets/"):-5], tk, md)
+        from . import bugmatch
+        try:
+            terms = bugmatch.index_terms(tk)
+        except (TypeError, ValueError, AttributeError, KeyError):
+            terms = ()  # an unsupported item must not cost the ticket its normal search results
+        return units, terms
     if src == "data/catalog.json":
-        return catalog_units(_json(blobs[0]) or {}, _json(blobs[1]) or {}, [_json(b) for b in blobs[2:]])
+        return catalog_units(_json(blobs[0]) or {}, _json(blobs[1]) or {}, [_json(b) for b in blobs[2:]]), ()
     if src == "data/db":
         from . import dbunits
-        return dbunits.units(_unit)
+        return dbunits.units(_unit), ()
     if src.startswith("daily/"):
         d = src.rsplit("/", 1)[-1][:-3]
         text = blobs[0].decode("utf-8", "replace") if blobs[0] else ""
-        return [_unit("day", d, d, text, "", d, "#/day/" + d, src)]
-    return []
+        return [_unit("day", d, d, text, "", d, "#/day/" + d, src)], ()
+    return [], ()
 
 
 # --------------------------------------------------------------------------- the database
@@ -502,6 +508,10 @@ def _create(con):
                 "ticket TEXT, tickets TEXT, repo TEXT, date TEXT, href TEXT, path TEXT)")
     con.execute("CREATE INDEX units_source ON units(source)")
     con.execute("CREATE INDEX units_ref ON units(type, ref)")
+    # One bounded reverse lookup per diagnostic term, including on SQLite without FTS5.
+    con.execute("CREATE TABLE bug_terms(term TEXT, day TEXT, ticket TEXT, "
+                "PRIMARY KEY(term, day, ticket)) WITHOUT ROWID")
+    con.execute("CREATE INDEX bug_ticket ON bug_terms(ticket)")
     fts = fts5_available()
     if fts:
         con.execute("CREATE VIRTUAL TABLE fts USING fts5(title, body, content = 'units', content_rowid = 'id', "
@@ -527,13 +537,19 @@ def _has_fts(con):
 
 
 def _delete_source(con, src, fts):
+    if src.startswith("data/tickets/"):
+        con.execute("DELETE FROM bug_terms WHERE ticket = ?", (src[len("data/tickets/"):-5],))
     if fts:
         con.execute("INSERT INTO fts(fts, rowid, title, body) SELECT 'delete', id, title, body FROM units WHERE source = ?",
                     (src,))
     con.execute("DELETE FROM units WHERE source = ?", (src,))
 
 
-def _insert(con, src, units, fts):
+def _insert(con, src, units, fts, terms):
+    if terms:
+        ticket = units[0]
+        con.executemany("INSERT INTO bug_terms VALUES (?, ?, ?)",
+                        ((term, ticket["date"], ticket["ticket"]) for term in terms))
     for u in units:
         cur = con.execute("INSERT INTO units(source, %s) VALUES (?%s)" % (", ".join(_COLS), ", ?" * len(_COLS)),
                           [src] + [u[c] for c in _COLS])
@@ -543,11 +559,11 @@ def _insert(con, src, units, fts):
 
 def _built(units):
     """A source's units, each checked to be storable text: a bad record fails here, before anything is written."""
-    out = units()
+    out, terms = units()
     for u in out:
         for c in _COLS:
             str(u[c]).encode("utf-8")
-    return out
+    return out, terms
 
 
 def _sync(con, current=None, full=False):
@@ -575,17 +591,17 @@ def _sync(con, current=None, full=False):
                 con.execute("UPDATE sources SET sig = ? WHERE path = ?", (sig, src))
                 continue
             try:
-                us = _built(units)
+                us, terms = _built(units)
             except sqlite3.Error:  # the database's own trouble, not this record's
                 raise
             except Exception as e:  # noqa: BLE001 - one bad record never stops the index
                 failed[src] = "%s: %s" % (e.__class__.__name__, str(e)[:160])
                 if old and old[0] == sig and not old[1] and not full:
                     continue  # still the same bad record
-                us, digest = [], ""
+                us, terms, digest = [], (), ""
             if old:
                 _delete_source(con, src, fts)
-            _insert(con, src, us, fts)
+            _insert(con, src, us, fts, terms)
             con.execute("INSERT OR REPLACE INTO sources(path, sig, hash, units) VALUES (?, ?, ?, ?)",
                         (src, sig, digest, len(us)))
             changed += 1

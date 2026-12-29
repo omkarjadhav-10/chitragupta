@@ -105,6 +105,12 @@ iterating, `CG_UI_DB_QUICK=light:1440` runs one theme and width, `CG_UI_DB_WALKS
 
 The page is plain ES modules with no build step: `chitragupta/dashboard/app/` (`main.js`, `lib/`, `pages/`, `app.css`) and the vendored Preact in `third_party/preact/`. Components use a small tagged-template helper (`lib/html.js`) instead of JSX.
 
+### Debugging lookup benchmark
+
+Run `python scripts/benchmark_debugging.py` for 1,000 and 10,000 synthetic tickets. It reports the initial search index build time separately, then times diagnostic parsing, a fresh read-only SQLite connection, candidate selection, personal scope checks, ranking and redaction. Each case checks the answer and reports the first lookup, median and p95 over 100 subsequent runs. Process startup, hook capture and browser rendering are outside the measurement.
+
+The hook probes up to 15 terms with 48 indexed entries per term and reads at most 12 ticket records, 2 MiB per record and 4 MiB total. It returns up to three matches. `tests.test_debugging` checks the query plan and forbids full ticket or scope scans on this path. Ordinary search keeps its own result counts and pagination. Only changed ticket sources refresh their debugging terms.
+
 ### Ticket response benchmark
 
 Run `python scripts/benchmark_dashboard.py` from the repository root. It creates disposable homes with 1,000 and 10,000 synthetic tickets and a confirmed profile. It measures requests over loopback through receipt of the complete uncompressed JSON body. Each request is checked for HTTP 200 and the expected ticket count outside the timed interval. The full list is the unpaged endpoint in the same build.
