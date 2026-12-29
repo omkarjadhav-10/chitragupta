@@ -256,9 +256,23 @@ def tool_search(args, cfg):
         lines = ["# %s — %d of %d tickets" % (_one(q, 240), result["matched"], result["total"]),
                  result["message"], "Saved evidence only. Check current code before relying on it. "
                  "A query name match does not establish a service call."]
+        guide = result.get("guide")
+        if guide:
+            lines.append("\n## " + guide["name"] + " paths")
+            for path in guide["flows"]:
+                lines.append("- %s · %s · %s" % (path["activity"], path["title"], path["ticket"]))
+                for step in path["steps"]:
+                    lines.append("  " + " → ".join(filter(None, [step["trigger"], step["actor"], *step["via"],
+                                                        " ".join(filter(None, (step["operation"], step["db"], step["table"]))),
+                                                        step["check"], step["cite"]])))
         for section in result["sections"]:
             lines.append("\n## %s (%d of %d)" % (section["name"], len(section["rows"]), section["total"]))
             for r in section["rows"]:
+                if r.get("proofs"):
+                    lines.append("- " + r["text"])
+                    for proof in r["proofs"]:
+                        lines.append("  %s · %s · %s" % (proof["ticket"], proof["check"], proof["cite"]))
+                    continue
                 parts = [r["kind"], r["text"], r["operation"], r["db"], r["table"], r["check"], r["cite"],
                          "Table also in sent SQL" if r["query"] else "", ", ".join(r["tickets"])]
                 lines.append("- " + " · ".join(x for x in parts if x))

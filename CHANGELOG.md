@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Knowledge service guides](docs/dashboard.md#ask-about-your-work) group ticket evidence into paths,
+  show table access and let you explore exact column joins with their SQL citations. Earlier behavior,
+  fixes and questionable relationships have separate sections.
 - Knowledge now traces column pairs from recorded relationships and simple joins in sent SQL.
   The DB map keeps separate joins between the same tables, avoids ambiguous schema matches and
   shows table-level writes even when column details are missing.
