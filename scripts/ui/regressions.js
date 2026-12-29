@@ -28,6 +28,61 @@ async function stubAssignments(page) { await serveList(page, () => savedList());
 const moveCursor = (page, value) => page.evaluate(async v => (await import('/app/lib/core.js')).cursor.set(v), value);
 
 const cases = {
+  async contextBudget(browser, base, check, shots) {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const errors = [], requests = [];
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('request', r => {
+      if (r.method() !== 'GET' || !r.url().startsWith(base)) errors.push(r.url());
+      if (r.url().includes('context-budget')) requests.push(r.url());
+    });
+    try {
+      page.setDefaultTimeout(6000);
+      await page.goto(base + '?theme=dark#/today');
+      await page.locator('#page-title').waitFor();
+      check(!requests.length, 'budget page is loaded on demand');
+      await page.locator('.more-pages').click();
+      await page.getByRole('link', { name: 'Context budget' }).click();
+      await page.locator('.cb-overview').waitFor();
+      const totals = () => page.locator('.cb-amount').allInnerTexts();
+      const [model, saved] = await totals();
+      check(model.includes('45,012') && saved.includes('25,830'), 'model totals and estimated savings are separate');
+      check((await page.locator('.cb-table').first().innerText()).includes('Jira ticket'), 'reconciled jobs show their operation');
+      check((await page.locator('.cb-table').last().innerText()).includes('get_graph'), 'a call without a comparison is visible');
+      if (shots) {
+        require('fs').mkdirSync(shots, { recursive: true });
+        await page.screenshot({ path: require('path').join(shots, 'context-budget.png'), fullPage: true });
+      }
+      await page.getByText('Recent operations', { exact: true }).click();
+      await page.locator('.cb-recent').waitFor();
+      check(await page.locator('.cb-recent li').count() === 10, 'inspect individual model and retrieval calls');
+      await page.getByRole('button', { name: 'Today', exact: true }).click();
+      await page.getByText('Latest 6', { exact: true }).waitFor();
+      check((await totals())[0].includes('23,150') && page.url().endsWith('days=1'), 'today uses only this workday');
+      for (const width of [390, 320]) {
+        await page.setViewportSize({ width, height: 800 });
+        check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'budget fits ' + width);
+        if (shots && width === 390) await page.screenshot({ path: require('path').join(shots, 'budget-phone.png'), fullPage: true });
+      }
+      await page.getByRole('button', { name: '30 days' }).click();
+      await page.getByText('Latest 10', { exact: true }).waitFor();
+      const sample = await (await page.request.get(base + 'api/context-budget?days=30')).json();
+      const retrieval = { calls: 1, tokens: 31, full: 20, compared: 1, matched: 31, saved: -11 };
+      await page.route('**/api/context-budget?days=30', route => route.fulfill({ json: {
+        ...sample, retrieval: { ...retrieval, operations: [{ ...retrieval, operation: 'get_ticket' }] }, recent: [],
+      } }));
+      await moveCursor(page, 'longer');
+      await page.getByText('Estimated extra tokens').waitFor();
+      check((await totals())[1].includes('55% more'), 'longer replies are visible as overhead');
+      await page.route('**/api/context-budget?days=7', route => route.fulfill({ json: {
+        ...sample, days: 7, retrieval: { calls: 0, compared: 0, tokens: 0, saved: null, operations: [] }, recent: [],
+      } }));
+      await page.getByRole('button', { name: '7 days' }).click();
+      await page.getByText(/No retrievals recorded/).waitFor();
+      check((await totals())[1].trim() === '—', 'missing comparisons never claim savings');
+      check(!errors.length, 'no errors, writes or external requests on the budget page');
+    } finally { await page.close(); }
+  },
   async askKnowledge(browser, base, check, shots) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     try {

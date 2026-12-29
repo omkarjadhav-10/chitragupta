@@ -167,7 +167,7 @@ def _context(results):
 
 
 def suggest(event, inp, payload, cfg, current, repo):
-    """At most one small local pointer file. Never save tool output or the query terms."""
+    """Save the latest match references and context size only. Never save tool output or the query terms."""
     failure = _failure(event, inp, payload)
     if not failure or common.path_mark(common.wl("config.json")):
         return None
@@ -200,4 +200,7 @@ def suggest(event, inp, payload, cfg, current, repo):
         return None  # parallel notifications must never wait for a writer
     except OSError:
         pass  # a read-only cache needn't prevent a session hint
-    return {"hookSpecificOutput": {"hookEventName": EVENTS[event], "additionalContext": _context(results)}}
+    from . import contextbudget
+    text = _context(results)
+    contextbudget.hint(cfg, "debug", text, [row["key"] for _, row, _ in results])
+    return {"hookSpecificOutput": {"hookEventName": EVENTS[event], "additionalContext": text}}

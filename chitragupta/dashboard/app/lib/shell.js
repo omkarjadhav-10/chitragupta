@@ -40,6 +40,7 @@ export const NAV = [
   { id: 'graph', label: 'Evidence graph', icon: 'branch', key: 'v' },
   { id: 'search', label: 'Search', icon: 'search', key: 'f' },
   { id: 'team', label: 'Team notes', icon: 'chat', key: 'm' },
+  { id: 'context-budget', label: 'Context budget', icon: 'budget', key: 'o' },
   { id: 'health', label: 'Health', icon: 'health', key: 'h' },
 ];
 export const NAV_END = [
