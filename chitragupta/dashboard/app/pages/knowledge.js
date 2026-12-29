@@ -25,6 +25,100 @@ function AnswerRow({ row }) {
   </li>`;
 }
 
+function Citation({ ticket, tab = 'dbflow' }) {
+  return html`<a class="tkey" href=${href('tickets', ticket, { tab })}>${ticket}</a>`;
+}
+
+function ServiceGuide({ guide, sections }) {
+  const [active, choose] = useState(0);
+  const flow = guide.flows[active] || guide.flows[0];
+  const notes = sections.find(s => s.name === 'How it works')?.rows || [];
+  const activities = [...new Set(guide.flows.map(f => f.activity))];
+  return html`<section class="kn-guide">
+    ${notes.length ? html`<ul class="kn-overview">${notes.slice(0, 3).map(n => {
+      const [title, detail] = n.text.split(' — ');
+      const first = detail?.match(/^(.{30,230}?[.!?])(?:\s|$)/)?.[1];
+      return html`<li>${first || title} <${Citation} ticket=${n.tickets[0]} tab="evidence" />
+        <span class="small muted">${n.check}</span></li>`;
+    })}</ul>` : null}
+    ${flow ? html`<h3>Service paths</h3>
+      ${activities.length > 1 ? html`<div class="kn-filters" role="group" aria-label="Choose an activity">
+        ${activities.map(label => html`<button type="button" class="btn" aria-pressed=${String(flow.activity === label)}
+          onClick=${() => choose(guide.flows.findIndex(f => f.activity === label))}>${label}</button>`)}
+      </div>` : null}
+      <div class="kn-path">
+        ${guide.flows.filter(f => f.activity === flow.activity).length > 1 ? html`<select aria-label="Recorded scenario" value=${String(guide.flows.indexOf(flow))}
+          onChange=${e => choose(Number(e.target.value))}>
+          ${guide.flows.map((f, i) => f.activity === flow.activity
+            ? html`<option value=${i}>${f.ticket} · ${f.title}</option>` : null)}
+        </select>` : null}
+        <div class="kn-byline"><strong>${flow.title}</strong> <${Citation} ticket=${flow.ticket} />
+          ${flow.revision || null}</div>
+        <ol>${flow.steps.map((s, i) => html`<li>
+          ${s.trigger && s.trigger !== flow.steps[i - 1]?.trigger ? html`<div class="mono small muted">${s.trigger}</div>` : null}
+          <div class="kn-chain"><strong>${s.actor}</strong>${s.via.map(x => html` → <span class="mono small">${x}</span>`)}
+            → <span class="kn-operation">${s.operation.toUpperCase()}</span> ${s.db || null}
+            <a class="mono" href=${href('db', s.table)}>${s.table}</a></div>
+          <details><summary class=${s.check === 'Source changed' ? 'kn-changed' : ''}>${s.check}</summary>
+            ${s.cite || 'No line citation saved.'} <${Citation} ticket=${flow.ticket} /></details>
+        </li>`)}</ol>
+        ${flow.total > flow.steps.length ? html`<p>Showing ${flow.steps.length} of ${flow.total} steps. Open the ticket for the full path.</p>` : null}
+      </div>
+      <p class="small muted">Each path comes from one scenario or endpoint. Only recorded steps are shown.
+        ${guide.total > guide.flows.length ? 'Showing ' + guide.flows.length + ' of ' + guide.total + ' paths.' : ''}</p>` : null}
+    ${guide.tables.length ? html`<h3>Tables and collections</h3>
+      <p class="small muted">Operations come from saved paths. A query confirms the table name only. File checks cover cited local files.</p>
+      <ul class="kn-tables">${guide.tables.map(t => html`<li>
+        <a href=${href('db', t.name)} class="mono">${t.db} ${t.name}</a>
+        <span class="kn-operation">${t.operations.join(' · ')}</span>
+        <div class="kn-links">
+          ${t.changed.length ? html`<span class="kn-changed">Source changed</span>` : null}
+          ${t.checked.length ? html`<span class="kn-ok">Cited files unchanged</span>` : null}
+          ${t.sql.length ? html`<span>Named in sent query</span> <${Citation} ticket=${t.sql[0]} tab="queries" />`
+            : html`<span>Flow evidence</span> <${Citation} ticket=${t.tickets[0]} />`}
+        </div>
+      </li>`)}</ul>
+      ${guide.tableTotal > guide.tables.length ? html`<p>Showing ${guide.tables.length} of ${guide.tableTotal} tables.</p>` : null}` : null}
+  </section>`;
+}
+
+function JoinMap({ section }) {
+  const [focus, setFocus] = useState('');
+  const [sqlOnly, setSqlOnly] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const tables = [...new Set(section.rows.flatMap(r => r.pair.map(end => end[0])))].sort();
+  const visible = section.rows.filter(r => (!focus || r.pair.some(end => end[0] === focus))
+    && (!sqlOnly || r.kind === 'SQL join'));
+  return html`<section class="kn-joins"><h3>Table relationships</h3>
+    <p class="small muted">Solid links have an exact column match in saved SQL. Dotted links come from ticket notes.
+      Neither establishes a database constraint or proves that the service ran the query.</p>
+    <div class="kn-filters">
+      <select aria-label="Focus on a table" value=${focus} onChange=${e => setFocus(e.target.value)}>
+        <option value="">All tables</option>${tables.map(t => html`<option value=${t}>${t}</option>`)}
+      </select>
+      <label><input type="checkbox" checked=${sqlOnly} onChange=${e => setSqlOnly(e.target.checked)} /> SQL evidence only</label>
+      <span role="status" class="small muted">${visible.length} of ${section.total} links</span>
+    </div>
+    <ul class="kn-facts">${visible.slice(0, expanded ? undefined : 6).map(r => html`<li key=${r.text}>
+      <div class=${'kn-pair' + (r.kind === 'SQL join' ? ' kn-observed' : '')}>
+        ${r.text.split(' → ').map(ref => {
+          const dot = ref.lastIndexOf('.');
+          const owner = ref.slice(0, dot);
+          return html`<button type="button" class="mono" onClick=${() => setFocus(owner === focus ? '' : owner)}
+            aria-pressed=${String(owner === focus)}><span>${owner}</span><strong>${ref.slice(dot + 1)}</strong></button>`;
+        })}
+      </div>
+      <details><summary>${r.check} · ${plural(r.proofs.length, 'citation')}</summary>
+        ${r.proofs.map(p => html`<div class="kn-links"><${Citation} ticket=${p.ticket} tab=${p.kind === 'SQL join' ? 'queries' : 'dbflow'} />
+          ${p.check} ${p.cite || ''}</div>`)}
+      </details>
+    </li>`)}</ul>
+    ${!visible.length ? html`<p>No links match these filters.</p>` : null}
+    ${visible.length > 6 ? html`<button type="button" class="btn" aria-expanded=${String(expanded)}
+      onClick=${() => setExpanded(!expanded)}>${expanded ? 'Show fewer' : 'Show all ' + visible.length + ' matches'}</button>` : null}
+  </section>`;
+}
+
 function Ask({ question }) {
   const res = useApi('/api/knowledge/ask?q=' + encodeURIComponent(question));
   const [draft, setDraft] = useState(question);
@@ -40,7 +134,8 @@ function Ask({ question }) {
       <div class="kn-scope small muted"><a href="#/profile">${a.name || 'Developer profile'}</a>
         <span>${plural(a.total, 'ticket')} · ${a.current} current · ${a.total - a.current} from your history</span></div>
       ${question ? html`<div class="kn-summary" role="status">
-        <strong>${plural(a.matched, 'matching ticket')} for “${a.question}”</strong>
+        <strong>${a.guide ? a.guide.name + ' · ' + plural(a.matched, 'matching ticket')
+          : plural(a.matched, 'matching ticket') + ' for “' + a.question + '”'}</strong>
         <p>${a.message}</p>
         ${a.matched ? html`<div class="small muted">Saved evidence only. File checks compare local content with saved citations.
           Deployment and live data are unverified.</div>` : null}
@@ -56,13 +151,20 @@ function Ask({ question }) {
           <a class="tkey" href=${href('knowledge', '', { q: r.key })}>${r.key}</a>
           <span><span class="small muted">${r.kind} · </span>${r.text}</span>
           <span class="small muted">${r.date}</span></li>`)}</ul>` : null}
-      ${a.sections.map(s => html`<section key=${s.name}>
-        <h3>${s.name}</h3>
+      ${a.guide ? html`<${ServiceGuide} key=${a.question} guide=${a.guide} sections=${a.sections} />` : null}
+      ${a.guide && a.sections.some(s => s.name === 'Table relationships') ? html`<${JoinMap} key=${'map-' + a.question}
+        section=${a.sections.find(s => s.name === 'Table relationships')} />` : null}
+      ${a.sections.filter(s => !a.guide || s.name !== 'Table relationships').map(s => {
+        const list = html`<section key=${s.name}>
+        ${!a.guide ? html`<h3>${s.name}</h3>` : null}
         ${s.name === 'Table relationships' ? html`<p class="small muted">These columns were linked in a saved flow or query. A join alone cannot establish a foreign key or a service call.</p>` : null}
         ${s.name === 'Other tables on these tickets' ? html`<p class="small muted">These tables appeared on matching tickets. Their connection to your question is unconfirmed.</p>` : null}
         <ul class="kn-facts">${s.rows.map((r, i) => html`<${AnswerRow} key=${i} row=${r} />`)}</ul>
         ${s.total > s.rows.length ? html`<p class="small muted">Showing ${s.rows.length} of ${s.total}. Narrow the question to see more detail.</p>` : null}
-      </section>`)}
+      </section>`;
+        return a.guide ? html`<details class="kn-more" key=${s.name}>
+          <summary>${s.name} · ${s.total}</summary>${list}</details>` : list;
+      })}
       ${a.matched ? html`<h3>Source tickets (${a.sources.length} of ${a.matched})</h3>
         <ul class="kn-sources">${a.sources.map(t => html`<li key=${t.key}><${TicketLink} k=${t.key} />
           <span>${t.title}</span><span class="small muted">${t.basis} ${t.last}</span></li>`)}</ul>` : null}

@@ -56,6 +56,85 @@ class KnowledgeAnswers(Base):
         self.assertEqual(answers.answer("", self.cfg)["current"], 1)
         self.assertEqual(answers.answer("", {})["current"], 0)
 
+    def test_service_paths_preserve_owners_steps_and_history(self):
+        def flow(step, actor, table, **extra):
+            return dict(step=step, component=actor, table=table, operation="select", scenario="Upload",
+                        trigger="POST /files?private=value", **extra)
+        self.record["data_flow"] = {
+            "later": flow(2, "DocumentServiceImpl.upload", "shop.versions", repo="acme-document-service",
+                          via="VersionRepo.lookup"),
+            "start": flow(1, "DocumentServiceImpl.upload", "shop.files", repo="acme-document-service"),
+            "other": flow(3, "OrderServiceImpl.updateDocuments", "shop.orders"),
+            "old": flow(4, "DocumentService.upload", "shop.old", phase="before")}
+        self.record["items"]["before"] = dict(kind="how_it_works", phase="before", title="DocumentService used stale files")
+        self.save(self.record)
+        a = answers.answer("acme-document-service", self.cfg)
+        self.assertEqual(a["guide"], answers.answer(self.question, self.cfg)["guide"])
+        guide = a["guide"]
+        self.assertNotIn("shop.orders", json.dumps(guide))
+        self.assertNotIn("shop.old", json.dumps(guide))
+        self.assertNotIn("private=value", json.dumps(a))
+        self.assertEqual(guide["name"], "Document Service")
+        trace = next(f for f in guide["flows"] if f["revision"])
+        self.assertEqual(trace["steps"][0]["via"], ["src/handlers.py:10", "src/repo.py:20-23"])
+        upload = next(f for f in guide["flows"] if f["activity"] == "Upload")
+        self.assertEqual([s["number"] for s in upload["steps"]], [1, 2])
+        self.assertEqual(upload["steps"][1]["via"], ["VersionRepo.lookup"])
+        sections = {s["name"]: s["rows"] for s in a["sections"]}
+        self.assertIn("stale files", json.dumps(sections["History and fixes"]))
+        self.assertNotIn("stale files", json.dumps(sections["How it works"]))
+
+    def test_only_exact_personal_sql_corroborates_a_pair(self):
+        def relation(a, b, note):
+            return {"from": a, "to": b, "evidence": note, "kind": "join"}
+        self.record["table_relations"] = {
+            "a": relation("shop.files.owner", "shop.people.id", "owner.py:7"),
+            "b": relation("shop.people.id", "shop.files.owner", "file.py:11"),
+            "c": relation("shop.files.editor", "shop.people.id", "file.py:15"),
+            "d": relation("shop.files.bad", "shop.people.id", "Lookup tests whether the IDs coincide (hypothesis)"),
+            "e": relation("shop.audit.ref", "shop.people.id", "unrelated")}
+        self.save(self.record)
+        def query(col, schema="shop", **kw):
+            return dict(text=f"SELECT * FROM {schema}.files f JOIN shop.people p ON p.id=f.{col}", **kw)
+        self.save(dict(id="ABC-1025", queries={"sent": query("owner", sent=True, date="2026-01-02"),
+                                               "draft": query("editor", sent=False),
+                                               "other": query("editor", "archive", sent=True),
+                                               "noise": query("editor", sent=True, review=True)}))
+        # Recording new work normally promotes a context ticket into personal history.
+        scope = answers.api.scope_index(self.cfg)
+        self.assertEqual(scope["ABC-1012"]["basis"], "context")
+        self.save(dict(id="ABC-1012", title="Context", queries={"hidden": query("editor", sent=True)}))
+        with mock.patch.object(answers.api, "scope_index", return_value=scope):
+            a = answers.answer(self.question, self.cfg)
+        sections = {s["name"]: s["rows"] for s in a["sections"]}
+        self.assertEqual(len(sections["Table relationships"]), 2)
+        verified, note = sections["Table relationships"]
+        self.assertIn("files.owner", verified["text"])
+        self.assertEqual(verified["proofs"][0]["ticket"], "ABC-1025")
+        self.assertEqual(verified["proofs"][0]["kind"], "SQL join")
+        self.assertEqual(len(verified["proofs"]), 3)
+        self.assertEqual(note["kind"], "Ticket relation")
+        self.assertIn("files.bad", sections["Needs review"][0]["text"])
+        self.assertNotIn("shop.people", json.dumps(a["guide"]))
+        self.assertNotIn("SELECT *", json.dumps(a))
+
+    def test_service_owner_is_not_a_method_or_unrelated_table(self):
+        self.save(dict(id="ABC-1026", data_flow={"a": dict(component="OrderService.updateDocuments",
+                       operation="delete", table="shop.documents")}))
+        self.assertNotIn("ABC-1026", json.dumps(answers.answer(self.question, self.cfg)))
+        self.assertFalse(answers.answer("missing-document-service", self.cfg)["matched"])
+
+    def test_scenarios_keep_their_ticket_and_do_not_merge_different_activities(self):
+        def step(activity):
+            return dict(scenario=activity, component="DocumentService.run", table="shop.files", operation="select")
+        for key in ("ABC-1027", "ABC-1028"):
+            self.save(dict(id=key, data_flow={name: step(name) for name in ("Preview", "Sync", "Download")}))
+        answer = answers.answer("document service", self.cfg)
+        paths = [p for p in answer["guide"]["flows"] if p["ticket"] in ("ABC-1027", "ABC-1028")]
+        self.assertEqual(len(paths), 6)
+        self.assertEqual({p["activity"] for p in paths}, {"Preview", "Synchronization", "Download"})
+        self.assertTrue(all(len(p["steps"]) == 1 for p in paths))
+
     def test_no_hidden_or_unsubstantiated_answers(self):
         self.record["items"].update(old=dict(kind="fix", title="Document outdated", status="superseded"),
                                     guess=dict(kind="finding", title="Document guess", status="hypothesis"))

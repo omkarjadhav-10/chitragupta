@@ -47,8 +47,18 @@ const cases = {
       const answer = await page.locator('.kn-ask').innerText();
       check(['ABC-1001', 'shop.orders', 'OrderService.create', 'INSERT'].every(part => answer.includes(part)),
         'the answer cites the order ticket, component, operation and table');
-      check(answer.includes('shop.order_items.order_id → shop.orders.id') && answer.includes('OrderService.java:92'),
-        'a recorded column relationship keeps its evidence');
+      check(answer.includes('Service paths') && answer.includes('POST /orders') && answer.includes('Tables and collections'),
+        'the service guide separates paths and tables');
+      const map = page.locator('.kn-joins');
+      await map.locator('summary').first().click();
+      check((await map.innerText()).includes('OrderService.java:92'), 'a recorded column relationship keeps its evidence');
+      await map.getByRole('button', { name: /shop.order_items/ }).click();
+      check(await map.locator('select').inputValue() === 'shop.order_items', 'the column map follows a table');
+      await map.getByLabel('SQL evidence only').check();
+      check(!await map.locator('.kn-pair').count(), 'a ticket note cannot pass the SQL filter');
+      await map.getByLabel('SQL evidence only').uncheck();
+      await map.locator('summary').first().click();
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
       if (shots) await page.screenshot({ path: require('path').join(shots, 'answer.png'), fullPage: true });
       for (const width of [390, 320]) {
         await page.setViewportSize({ width, height: 740 });

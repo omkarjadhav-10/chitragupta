@@ -241,9 +241,21 @@ Ask matches words in saved records, including names such as `OrderService` and `
 distinctive name if a long question has no match. It groups current findings and recorded operations across
 tickets. Follow a ticket key to see the evidence. **Other tables on these tickets** are leads only. A sent SQL
 match means the same ticket has a query listing that qualified table name. It cannot prove the service ran it.
-The page shows up to 12 entries per section and 12 source tickets. Narrow the question to see more.
+Most sections show up to 12 entries and the source list shows up to 12 tickets. Narrow the question to see more.
 When asking about a service, use its recorded name. If components use a different label, try the exact
 handler or endpoint. The local read is `/api/knowledge/ask?q=...`.
+
+**Service paths** groups recorded steps by activity. Select an activity, then choose a scenario if
+there are several. Each path follows one ticket and one recorded scenario or endpoint. Expand a step
+to inspect its trigger, component, repository or file references when available. An upload can involve
+several services. A method called `MailService.sendOrder` alone does not establish Order Service access.
+Names come from recorded components and traces. A unique project prefix can resolve to a shorter class name.
+
+**Tables and collections** lists the operations on those paths. A sent query on the same ticket can
+support a table name. Unchanged local files support a saved citation. Neither verifies a deployed write.
+Earlier behavior and fixes appear under **History and fixes**. **Needs review** keeps questionable
+links, such as notes marked as hypotheses, out of the map. These labels depend on the saved evidence.
+The guide shows up to 16 paths, 16 steps per path and 32 tables or collections.
 
 **Table relationships** shows direct links recorded on the ticket or observed in a sent SQL query.
 For example, `shop.order_items.order_id → shop.orders.id` explains how to join the tables.
@@ -251,6 +263,12 @@ Follow the ticket link to inspect the flow or query. A join alone cannot establi
 that the service accesses both tables. Ask recognizes a single flat `SELECT` with explicit `JOIN … ON`
 equalities between columns, including aliases and multiple keys joined with `AND`. It skips ambiguous
 expressions and nested queries and never runs the SQL.
+
+In the service map, select a table at either end of a link to focus on it. **SQL evidence only**
+shows pairs observed in a sent query. A query elsewhere in your own ticket history can corroborate an
+existing pair when both qualified table names and both columns match. Expand the citation to see which
+ticket supplied that query. Reversing a join keeps the same pair. Separate keys between the same two
+tables keep distinct links. The map shows six links initially and expands to 48.
 
 Use a schema-qualified name when two schemas contain the same table. The DB map keeps different
 column pairs separate, even between the same tables. A QA match describes the sampled values only.

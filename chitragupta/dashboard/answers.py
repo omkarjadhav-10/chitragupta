@@ -3,7 +3,7 @@ from collections import defaultdict
 import re
 
 from .. import dbflow, dbrefs, endpoint_traces, kbnorm, profile, relevance, store, supersede
-from . import api
+from . import api, serviceguide
 
 
 _QUESTION = set("""
@@ -13,6 +13,7 @@ use used uses using was we what when where which who why will with work worked w
 about explain describe list service services table tables ticket tickets flow flows related
 access accesses read reads write writes written get find happens behind
 relationship relationships relation relations between connect connected link linked join joined each other relate related
+verified verify architecture responsibility responsibilities overview
 """.split())
 _KINDS = {"how_it_works": "How it works", "finding": "Finding", "fix": "Fix",
           "decision": "Decision", "root_cause": "Root cause", "note": "Note"}
@@ -20,10 +21,7 @@ _LIMIT = 12
 
 
 def _words(text):
-    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
-    words = re.findall(r"[^\W_]+", text.casefold())
-    return {w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us", "is")) and w != "does" else w
-            for w in words}
+    return set(serviceguide.tokens(text))
 
 
 def _terms(text):
@@ -109,7 +107,7 @@ def _flows(tk):
     hidden = _hidden_tables(tk)
     rows = dbflow.entries(tk, ("core", "supporting"))
     for r in sorted(rows, key=lambda x: (x.get("scenario") or "", x.get("step") or 0)):
-        if r.get("confidence") != "hypothesis" and kbnorm.table_key(r["table"]) not in hidden:
+        if dbrefs.eligible(r) and kbnorm.table_key(r["table"]) not in hidden:
             yield r
 
 
@@ -121,12 +119,15 @@ def _facts(tk):
         for access in trace["accesses"] or [None]:
             a = access or {}
             yield dict(kind="Endpoint trace", text=name, subject=_line(trace["repo"], name),
+                       actor=_line(trace["repo"], trace["host"], trace["handler"]),
                        table=a.get("table"), db=a.get("db"), operation=a.get("operation"), trace=(trace, access))
 
     for r in _flows(tk):
         step = "step %s" % r["step"] if r.get("step") is not None else ""
-        name = " · ".join(x for x in (r.get("scenario"), step, r.get("trigger"), r.get("component")) if x)
+        trigger = (r.get("trigger") or "").split("?", 1)[0]
+        name = " · ".join(x for x in (r.get("scenario"), step, trigger, r.get("component")) if x)
         yield dict(kind="DB flow", text=name, subject=_line(r.get("repo"), name), table=r["table"],
+                   flow=r, history=serviceguide.historical(r),
                    actor=_line(r.get("repo"), r.get("component")), operation=r.get("operation"),
                    check="Recorded as " + r["confidence"] if r.get("confidence") else "Recorded",
                    cite=_line(*(r.get("evidence") or [])[:2]))
@@ -137,6 +138,7 @@ def _facts(tk):
         if r["kind"] == "fix":
             state = r.get("state") or "Recorded fix"
         yield dict(kind=_KINDS[r["kind"]], text=text, subject=text,
+                   history=serviceguide.historical(r), date=r.get("date") or "", confidence=r.get("confidence"),
                    check=" · ".join(s for s in (state, r.get("confidence"), r.get("date")) if s),
                    cite=_line(*(r.get("evidence") or [])[:2]))
     for r in _rows(tk, "apis"):
@@ -154,13 +156,13 @@ def _facts(tk):
     # A query can be the only evidence on an older ticket. Never infer a handler or an operation from it.
     hidden = _hidden_tables(tk)
     for r in _rows(tk, "queries"):
-        if r.get("sent") is True:
+        if dbrefs.eligible(r) and r.get("sent") is True:
             for table in r.get("tables") or []:
                 if isinstance(table, str) and table and kbnorm.table_key(table) not in hidden:
                     yield dict(kind="Sent SQL", text="", subject=_line(r.get("purpose"), table), table=table)
 
 
-def _relationships(tk, facts, terms, exact):
+def _relationships(tk, facts, terms, exact, service=False):
     """Show the ticket's explicit one-hop links, never turn a join into another service access."""
     hidden = _hidden_tables(tk)
     labels = [r["table"] for r in facts if r.get("table")]
@@ -175,7 +177,8 @@ def _relationships(tk, facts, terms, exact):
                 labels.append(owner)
     labels.extend(hidden)  # an excluded schema still makes a short name ambiguous
     names = dbrefs.Tables(labels)
-    anchors = {names.table(r["table"]) for r in facts if r.get("table") and r["direct"]} - {""}
+    anchors = {names.table(r["table"]) for r in facts if r.get("table") and r["direct"]
+               and (not service or (r.get("operation") and not r.get("history")))} - {""}
     rows = [(r, "Ticket relation", r.get("evidence") or "")
             for r in dbflow.relations(tk, tables=labels)]
     for r, kind, citation in rows + joins:
@@ -184,10 +187,17 @@ def _relationships(tk, facts, terms, exact):
                for table, column in ends):
             continue
         text = " → ".join(table + "." + column for table, column in ends)
-        if not (exact or anchors.intersection(t for t, _ in ends) or terms <= _words(text)):
+        if not (exact or anchors.intersection(t for t, _ in ends) or (not service and terms <= _words(text))):
             continue
+        if not all(re.fullmatch(r"[\w$-]+(?:\.[\w$-]+)*", t) and re.fullmatch(r"[\w$]+", c) for t, c in ends):
+            continue
+        if ends[0] == ends[1]:
+            continue
+        citation = _line(citation)
+        unresolved = serviceguide.uncertain(citation) or r.get("status") == "hypothesis"
         check = "Observed in sent SQL" if kind == "SQL join" else "Recorded as " + (r.get("kind") or "logical")
-        yield dict(kind=kind, text=text, direct=True, check=check, cite=citation, relation=True)
+        yield dict(kind=kind, text=text, direct=True, check="Needs review" if unresolved else check,
+                   cite=citation, relation=True, pair=tuple(sorted(ends)), unresolved=unresolved)
 
 
 def _evidence(tk, key, terms, question, service):
@@ -200,25 +210,33 @@ def _evidence(tk, key, terms, question, service):
         subject = row.pop("subject")
         table = row.get("table") or ""
         row["direct"] = exact or terms <= _words(subject) or terms <= _words(table)
-        if service and row.get("operation"):
-            # A scenario or trigger may mention several services. A table name alone is insufficient too.
-            if row["direct"]:
-                matches = True
-            row["direct"] = (terms | {"service"}) <= _words(row.get("actor", subject))
+        if service:
+            row["named"] = row["direct"] and serviceguide.matches(service, row.get("actor", subject))
+            if row.get("operation") or row.get("trace"):
+                row["direct"] = row["named"] and terms <= _words(subject)
+    if service:
+        if not any(r["direct"] and r["named"] and (r.get("operation") or r.get("trace")
+                   or r["kind"] in ("How it works", "Root cause", "Fix")) for r in facts):
+            return None
+        facts = serviceguide.select(facts)
     if not matches and not any(r["direct"] for r in facts) and not tk.get("table_relations") and not tk.get("queries"):
         return None
     # A query on a similarly named table in a different schema is no corroboration.
-    sent = {r["table"] for r in facts if r["kind"] == "Sent SQL" and "." in r["table"]}
+    sent = {dbrefs.key(r["table"]) for r in facts if r["kind"] == "Sent SQL" and "." in r["table"]}
     described = {r["table"] for r in facts if r["kind"] != "Sent SQL" and r.get("table")}
     facts = [r for r in facts if r["kind"] != "Sent SQL" or r["table"] not in described]
     for row in facts:
-        if row["kind"] != "Sent SQL" and row.get("table") in sent:
+        if row["kind"] != "Sent SQL" and dbrefs.key(row.get("table")) in sent:
             row["query"] = True
-    facts += list(_relationships(tk, facts, terms, exact))
+    if not service or any(r["direct"] and r.get("operation") for r in facts):
+        facts += list(_relationships(tk, facts, terms, exact, service))
     if not matches and not any(r["direct"] for r in facts):
         return None
-    return dict(key=key, title=api._cut(title, 140), last=tk.get("last") or "", facts=facts,
-                score=2 * any(r["direct"] and r.get("operation") for r in facts) + int(matches))
+    direct = [r for r in facts if r["direct"] and r.get("operation") and not r.get("history")]
+    score = 2 * bool(direct) + int(matches)
+    if service:
+        score += sum(r.get("check") == "Recorded as confirmed" or bool(r.get("trace")) for r in direct)
+    return dict(key=key, title=api._cut(title, 140), last=tk.get("last") or "", facts=facts, score=score)
 
 
 def _ranked(items):
@@ -238,14 +256,17 @@ def _ranked(items):
     return (first + more)[:_LIMIT]
 
 
-def _sections(hits, check):
-    groups = {k: {} for k in ("How it works", "Database access", "Table relationships", "Other tables on these tickets")}
+def _sections(hits, check, service=None, records=None):
+    groups = {k: {} for k in ("How it works", "Database access", "Table relationships", "Needs review",
+                              "History and fixes", "Other tables on these tickets")}
     for hit in hits:
         for row in hit["facts"]:
             table = row.get("table")
             direct = row["direct"]
             if row.get("relation"):
-                group = "Table relationships"
+                group = "Needs review" if row["unresolved"] else "Table relationships"
+            elif service and direct and row.get("history"):
+                group = "History and fixes"
             elif table:
                 group = "Database access" if direct and row.get("operation") else "Other tables on these tickets"
             elif direct:
@@ -258,7 +279,8 @@ def _sections(hits, check):
             cite = api._cut(row.get("cite"), 240)
             status = row.get("check") or "Recorded"
             if trace:
-                status, cite = _cite(trace, access, None)
+                status, cite = _cite(trace, access, check)
+                row.update(check=status, cite=cite)
             identity = (row.get("db"), table, row.get("operation"), row["kind"], row["text"], status, cite, bool(row.get("query")),
                         trace["revision"] if trace else None,
                         str((trace["route_at"], trace["handler_at"], access)) if trace else None)
@@ -267,21 +289,29 @@ def _sections(hits, check):
                 rows[identity] = dict(kind=row["kind"], text=text, table=table or "", db=row.get("db") or "",
                                       operation=row.get("operation") or "", check=status, cite=cite,
                                       query=bool(row.get("query")), tickets={}, direct=direct, trace=row.get("trace"))
+                if row.get("relation"):
+                    rows[identity]["pair"] = row["pair"]
             item = rows[identity]
             item["tickets"][hit["key"]] = None
     sections = []
+    owners = {dbrefs.key(row["table"]) for row in groups["Database access"].values()}
     for name, items in groups.items():
         if not items:
             continue
-        rows = _ranked(items.values())
+        if name in ("Table relationships", "Needs review"):
+            sql = serviceguide.corroboration(records, _hidden_tables) if service and name == "Table relationships" else {}
+            merged = serviceguide.relations(items.values(), sql, owners)
+            rows = merged[:48 if service and name == "Table relationships" else _LIMIT]
+            total = len(merged)
+        else:
+            rows = _ranked(items.values())
+            total = len(items)
         for row in rows:
-            trace = row.pop("trace")
-            if trace:
-                row["check"], citation = _cite(*trace, check)
-                row["cite"] = api._cut(citation, 800)
+            row.pop("trace")
+            row["cite"] = api._cut(row["cite"], 800)
             row["count"] = len(row["tickets"])
             row["tickets"] = list(row["tickets"])[:_LIMIT]
-        sections.append(dict(name=name, rows=rows, total=len(items)))
+        sections.append(dict(name=name, rows=rows, total=total))
     return sections
 
 
@@ -299,14 +329,15 @@ def answer(question, cfg, *, check_files=False):
         if not question:
             result["recent"] = _recent(own)
         return result
-    service = "service" in _words(question)
+    components = (_line(r.get("repo"), r.get("component")) for tk in own.values() for r in _flows(tk))
+    service, terms = serviceguide.subject(question, terms, components)
     hits = [hit for k, tk in own.items() if (hit := _evidence(tk, k, terms, question, service))]
     hits.sort(key=lambda hit: (hit["score"], hit["last"], hit["key"]), reverse=True)
     if not hits:
         result.update(topics=_topics(own, prof), message="No matching ticket evidence. Try a shorter name or a ticket key.")
         return result
     check = endpoint_traces.worktree_checker(cfg) if check_files else None
-    sections = _sections(hits, check)
+    sections = _sections(hits, check, service, own)
     operations = defaultdict(set)
     changed = False
     for section in sections:
@@ -317,6 +348,9 @@ def answer(question, cfg, *, check_files=False):
     message = ("Recorded database access · " + " · ".join(op + " " + ", ".join(sorted(names))
                                                          for op, names in operations.items()) if operations else
                "No matching route or flow step establishes table access for this subject.")
+    if service:
+        result["guide"] = serviceguide.build(hits, service)
+        message = serviceguide.summary(result["guide"])
     if changed:
         message += " Some cited files changed. Recheck those paths before using the recorded operations."
     sources = [dict(key=h["key"], title=h["title"], last=h["last"], basis=scope[h["key"]]["basis"])
