@@ -202,6 +202,9 @@ database, and never start a job.
 
 ## Storage and recovery
 
+To read a saved task from a script, run `python -m chitragupta.companion resume <w_…>` and decode the JSON
+output as UTF-8, including on Windows. This command leaves the task unchanged.
+
 Each task is `data/workflows/<w_…>/` in the data home: content-addressed, hash-checked checkpoints
 (`checkpoints/<sha256>.json`) and one `head.json` replaced atomically last, so a crash leaves either the previous or
 the new complete checkpoint, never a mix. Saves carry the revision you edited: a concurrent save from another session

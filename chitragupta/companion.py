@@ -1040,4 +1040,9 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # Windows can default to a legacy code page when a client pipes the CLI's JSON.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
     sys.exit(main())

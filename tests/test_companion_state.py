@@ -810,12 +810,20 @@ class A67ConcurrentSessions(Base):
 
 
 class A68NoHistoryRestart(Base):
-    def run_cli(self, *args):
+    def run_cli(self, *args, **env):
         # run() kills the child on its deadline; stdin is closed so nothing can wait on it.
-        proc = subprocess.run([PY, "-m", "chitragupta.companion"] + list(args), cwd=ROOT, env=self.child_env(),
+        proc = subprocess.run([PY, "-m", "chitragupta.companion"] + list(args), cwd=ROOT, env=self.child_env(**env),
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
         self.assertEqual(proc.returncode, 0, proc.stderr.decode())
         return json.loads(proc.stdout.decode())
+
+    def test_piped_resume_is_utf8_with_a_windows_code_page(self):
+        rec = self.started()
+        summary = "Review · 完了"
+        rec = companion.pause(rec["id"], rec["revision"], summary)
+        result = self.run_cli("resume", rec["id"], PYTHONIOENCODING="cp1252")
+        self.assertEqual(result["summary"], summary)
+        self.assertEqual(result["closure"]["label"], companion.resume(rec["id"])["closure"]["label"])
 
     def test_rebuild_from_canonical_records_only(self):
         rec = self.started()

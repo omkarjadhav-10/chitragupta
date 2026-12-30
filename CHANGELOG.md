@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- The [Companion CLI](docs/companion.md#storage-and-recovery) now writes UTF-8 output on Windows so scripts can
+  read task summaries and verification labels even when the system uses a legacy code page.
 - The [Tickets list](docs/dashboard-navigation.md) now follows the planner’s next step and opens the relevant part of the task.
   After copying a handoff, use **Check last handoff** to see what happened. Lists reuse ticket and session lookups.
 - A passing test or CI check on another commit or in another checkout can no longer hide a failure during
