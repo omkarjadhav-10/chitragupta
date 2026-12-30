@@ -53,8 +53,22 @@ const cases = {
       check(await menu.locator('a[href="#/knowledge"]').count() === 1 && !await menu.locator('a[href="#/db"]').count(),
         'More contains Knowledge without a standalone Database page');
       await page.locator('.more-pages').click();
+      // Type as soon as the lazy tab mounts, before its first paint or any saved data arrives.
+      await page.evaluate(() => {
+        const observer = new MutationObserver(() => {
+          const field = document.getElementById('dbx-q');
+          if (!field) return;
+          observer.disconnect();
+          field.value = 'shop.orders';
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+      });
       await page.getByRole('tab', { name: 'Database', exact: true }).click();
-      await page.locator('.db-list a', { hasText: 'shop.orders' }).click();
+      const orders = page.locator('.db-list a', { hasText: 'shop.orders' });
+      await orders.waitFor();
+      check(await page.inputValue('#dbx-q') === 'shop.orders', 'database search keeps input entered while the tab opens');
+      await orders.click();
       await page.locator('.db-query .copy').first().click();
       check(await page.evaluate(() => window.copiedSQL) === sql, 'Copy uses the complete saved SQL past 400 characters');
       await page.getByRole('link', { name: 'Open query in ABC-1001' }).click();

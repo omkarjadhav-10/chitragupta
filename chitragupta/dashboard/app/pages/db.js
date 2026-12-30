@@ -1,6 +1,6 @@
 // Knowledge → Database. Browse recorded tables, SQL and saved investigations locally. A record
 // journey can contact the database only after plan review and an explicit protected action.
-import { useEffect, useMemo, useRef, useState } from '/vendor/hooks.module.js';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, setParams, go, href, fmtDay, fmtTs, plural, api, runAction, toast } from '../lib/core.js';
 import { Icon, Status, Empty, Load, TicketLink, DataTable, Diagram, Scroll, CodeBlock, Tabs, TabPanel, Dialog, Chip, CopyButton } from '../lib/ui.js';
@@ -210,7 +210,8 @@ function Saved({ p }) {
 function Library({ p, ws }) {
   const [text, setText] = useState(p.q || '');
   const kind = ['table', 'ticket', 'api', 'symbol', 'text', 'flows', 'investigations'].includes(p.kind) ? p.kind : '';
-  useEffect(() => setText(p.q || ''), [p.q]);
+  // Restore a URL query before the field is interactive. A passive effect can erase the first input.
+  useLayoutEffect(() => setText(p.q || ''), [p.q]);
   const saved = kind === 'flows' || kind === 'investigations';
   const tables = kind === '' || kind === 'table' || kind === 'text';
   const res = useApi(tables ? '/api/db?view=library' : null);
