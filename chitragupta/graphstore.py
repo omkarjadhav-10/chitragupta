@@ -380,6 +380,15 @@ def load_history(key):
 _HISTORY = {}
 HISTORY_FILES, HISTORY_BYTES = 2, 1024 * 1024
 
+# An open reader can prevent an atomic replacement on Windows. Coordinate file I/O
+# in this process, with a fixed number of locks regardless of the ticket count.
+# Never hold a history lock while waiting for a SQLite reader or writer.
+_HISTORY_LOCKS = tuple(threading.Lock() for _ in range(32))
+
+
+def _history_lock(path):
+    return _HISTORY_LOCKS[hash(os.path.normcase(path)) % len(_HISTORY_LOCKS)]
+
 
 def read_history(key):
     """`load_history` for a reader that must not change the result: the same bytes are decoded once."""
@@ -405,7 +414,7 @@ def _history_bytes(key):
     if not os.path.lexists(p):
         return "missing", None
     try:
-        with open(p, "rb") as stream:
+        with _history_lock(p), open(p, "rb") as stream:
             raw = stream.read(MAX_BYTES + 1)
     except OSError:
         return "corrupt", None
@@ -455,7 +464,8 @@ def migrate_history(dry_run, notes, backup):
         return
     backup([path for path, _ in updates])
     for path, history in updates:
-        common.write_json(path, history)
+        with _history_lock(path):
+            common.write_json(path, history)
 
 
 def state_of(graph):
@@ -617,7 +627,8 @@ def publish(con, key, graph, history, sig, profile_generation, at, requirements_
     new["head"] = {"seq": seq, "content": content, "profile_generation": profile_generation, "state": state}
     new["next_seq"] = seq + 1
     dropped = _bounded(new)
-    common.write_json(path, new)                                                              # publish 1
+    with _history_lock(path):
+        common.write_json(path, new)                                                          # publish 1
     note = "history of %s exceeded its size bound; %d oldest entries dropped" % (key, dropped) if dropped else None
     coverage = _indexed_coverage(coverage, new, profile_generation)
     res = _index(con, key, graph, seq, sig, profile_generation, at, coverage, note)           # publish 2
@@ -692,7 +703,8 @@ def recover(con, key, rebuild):
         while os.path.lexists(aside):
             n += 1
             aside = "%s.corrupt-%s-%d" % (path, stamp, n)
-        paths.replace(path, aside, caller=CALLER)
+        with _history_lock(path):
+            paths.replace(path, aside, caller=CALLER)
         reason = "history file unreadable"
         note = "history of %s was unreadable; kept as %s and restarted" % (key, os.path.basename(aside))
         with con:

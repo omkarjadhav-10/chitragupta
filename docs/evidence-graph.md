@@ -262,6 +262,10 @@ and restarted; it is never replaced silently. Losing it resets that ticket's cha
 is rebuilt from the cached records as before. A valid history file over 4 MiB remains untouched and blocks that
 ticket's rebuild until reviewed.
 
+Within one process, graph readers close a ticket's history file before a writer
+replaces it. This avoids Windows file sharing conflicts. The writer releases
+the file lock before updating SQLite, so readers can finish their queries.
+
 History schema 2 adds retention and repository provenance. Existing schema-1 files are backed up before a forward
 migration changes them; the migration is safe to repeat. A history file from a future schema is left untouched and
 reported as unsupported. An old delta without enough scope information is withheld from changes and Resume.

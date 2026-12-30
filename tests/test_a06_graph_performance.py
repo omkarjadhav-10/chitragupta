@@ -527,6 +527,7 @@ class Recovery(Paged):
         self.commits(60)
         self.sync()
         errors, seen, stop = [], set(), threading.Event()
+        first_trace = threading.Event()
 
         def reader(view):
             try:
@@ -534,6 +535,7 @@ class Recovery(Paged):
                     out = self.read(view=view, **({"requirement": "R1"} if view == "trace" else {}))
                     if view == "trace":   # the snapshot and the evidence it counts belong together
                         seen.add((out["graph"]["snapshot"], out["totals"]["ticket evidence"], out["total"]))
+                        first_trace.set()
             except Exception as exc:   # noqa: BLE001 - any failure of a reader fails the test
                 errors.append(repr(exc))
             finally:
@@ -542,16 +544,19 @@ class Recovery(Paged):
         for t in threads:
             t.start()
         try:
+            self.assertTrue(first_trace.wait(10), errors)
             for n in range(4):
                 self.commits(1, at=6000 + n)
                 report = self.sync(keys=[A])
-                self.assertEqual((report["errors"], report["busy"]), ([], False))
+                self.assertEqual((report["errors"], report["busy"]), ([], False),
+                                 common.read_text(common.wl("logs", "graphstore.log")) if report["errors"] else None)
         finally:
             stop.set()
             for t in threads:
                 t.join(30)
         self.assertEqual(errors, [])
         last = self.read(view="trace", requirement="R1")
+        self.assertEqual(last["graph"]["snapshot"], 5)
         for snapshot, loose, total in seen:
             self.assertEqual(last["graph"]["snapshot"] - snapshot, last["totals"]["ticket evidence"] - loose)
             self.assertEqual(last["total"] - total, last["totals"]["ticket evidence"] - loose)

@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Evidence Graph](docs/evidence-graph.md#rebuild-and-recovery) updates on Windows now wait for
+  readers in the same process to close the ticket history file before replacing it.
 - [Companion](docs/companion.md#browser-page-tabs-deep-links-and-recovery) keeps keyboard focus on the task tab
   or Updates control you choose as the view opens.
 - The [Companion CLI](docs/companion.md#storage-and-recovery) now writes UTF-8 output on Windows so scripts can
