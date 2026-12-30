@@ -435,25 +435,26 @@ class TimeLeft(Isolated, unittest.TestCase):
         self.assertEqual(extract.cap(600), 600)
 
     def calls(self, answer):
-        """commands.run answers `answer`; -> the timeouts it was given."""
+        """commands.run answers `answer`; -> the timeouts it was given. Works where Claude Code isn't installed (CI)."""
+        from chitragupta import extract
         from chitragupta.safety import claude, commands
         seen = []
 
         def run(args, purpose, timeout=None, **k):
             seen.append(timeout)
             return answer
-        for p in (mock.patch.object(commands, "run", run), mock.patch.object(claude, "build", return_value=["claude"])):
+        for p in (mock.patch.object(commands, "run", run), mock.patch.object(claude, "build", return_value=["claude"]),
+                  mock.patch.object(extract, "resolve_claude", return_value=["claude"])):
             p.start()
             self.addCleanup(p.stop)
         return seen
 
     def test_every_claude_call_ends_with_it(self):
-        from chitragupta import extract, mcpjobs, slack
+        from chitragupta import extract, slack
         cfg = {"mcp": {"daily_call_budget": 9}, "jira_worklog": {"slack": SLACK}}
         seen = self.calls((124, "", "timeout after 100s"))
         end = time.monotonic() + 100
-        with mock.patch.object(extract, "resolve_claude", return_value=["claude"]), \
-                mock.patch.object(mcpjobs, "claude_exe", return_value=["claude"]), extract.until(end):
+        with extract.until(end):
             with self.assertRaises(extract.ExtractError):
                 extract.call_claude("extract", "text", cfg)
             self.assertFalse(slack.send(cfg, "Today's update", {})["ok"])
