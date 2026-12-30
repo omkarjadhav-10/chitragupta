@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useStore, useApi, write, runAction, toast, fmtTs, setParams, plural } from '../lib/core.js';
-import { Icon, Status, PageHead, Dialog, Load, Empty, themeMode, Scroll } from '../lib/ui.js';
+import { Icon, Status, PageHead, Dialog, Load, Empty, themeMode, Scroll, Reveal } from '../lib/ui.js';
 import { Desk, pageKeys, appearance } from '../lib/shell.js';
 import { McpStatusPanel } from '../lib/mcpstatus.js';
 import { SchedulerPanel, schedulerState } from '../lib/scheduler.js';
@@ -366,7 +366,17 @@ function ConnectionStatus({ st }) {
       ${r.fix ? html`<div class="conn-fix">${r.fix.action
         ? html`<button type="button" class="btn" aria-describedby=${'conn-' + r.id} disabled=${busy === r.id} onClick=${() => run(r)}><${Icon} name="reset" size=${15} />${busy === r.id ? 'Working…' : r.fix.label}</button>`
         : html`<a href=${r.fix.href}>${r.fix.label}<span class="sr"> for ${r.name}</span></a>`}</div>` : null}</li>`)}</ul>
+    <${Reveal} label="Database coverage" hint="Saved metadata and missing connections"><${DatabaseCoverage} /></${Reveal}>
     <p class="muted small">Every component's detail and the diagnostics to copy are on <a href="#/health">Health</a>.</p>`;
+}
+
+function DatabaseCoverage() {
+  const res = useApi('/api/db/workspace');
+  return html`<${Load} res=${res} lines=${2}>${w => html`
+    <p class="small wrapname">${w.data.environment} · ${w.data.coverage_line}</p>
+    ${w.states.map(s => html`<p class="small wrapname" key=${s.id}><strong>${s.title}</strong> ${s.text} ${s.next}</p>`)}
+    <a href="#/knowledge?tab=db">Browse saved database evidence</a>
+  `}</${Load}>`;
 }
 
 function IdentitySummary({ g }) {

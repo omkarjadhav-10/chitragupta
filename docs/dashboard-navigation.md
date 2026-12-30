@@ -75,7 +75,7 @@ In **Worklog**, use **Day**, **Week** or **Month** to change the period. The day
 
 Open [Engineering insights](dashboard.md#engineering-insights) to find bugs, changed files and investigations that recur across your tickets. Choose a date range, then expand a pattern to open the evidence. If only folders recur, the page selects **Folders** automatically.
 
-Choose a requirement in **Evidence graph** to see its trace. **What changed** loads the journal. A shared requirement link opens its trace directly. **Ticket map** has a key for stage symbols and connections. **Knowledge** includes a searchable index, expandable request fields and integration notes. **Database investigation** keeps scope and coverage visible while you choose a starting point or a saved flow.
+Choose a requirement in **Evidence graph** to see its trace. **What changed** loads the journal. A shared requirement link opens its trace directly. **Ticket map** has a key for stage symbols and connections. **Knowledge** includes a searchable index, expandable request fields and integration notes. **Knowledge → Database** searches recorded tables, shows saved SQL and code references, and opens saved flows and investigations. Press **g** then **b** to go there directly.
 
 ## Manage the workspace
 

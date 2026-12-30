@@ -1,5 +1,5 @@
 // Database workspace walkthroughs (DB-20/21/23, DBT-33/35/37 render half), loaded by check.js when run.py merged the
-// database scenario (dbhome.py) into the synthetic home. The seven PRD walkthroughs at 390/768/900/1280/1440 px in
+// database scenario (dbhome.py) into the synthetic home. The library and seven investigation walkthroughs at 390/768/900/1280/1440 px in
 // light and dark, then a keyboard-only pass of Explain flow and Record journey. Fails on: root horizontal scroll, a
 // serious/critical axe violation (1440 px), a console or page error, a request leaving 127.0.0.1, a request carrying the
 // record key in its URL, any transport / mcpjobs.run / process call while rendering (counted by the fake transport in
@@ -18,7 +18,7 @@ function snip(text) { return process.env.CG_UI_DB_VERBOSE ? ' [' + String(text).
 
 class Walk {
   constructor(browser, base, check, shots, info) {
-    Object.assign(this, { browser, base, check, shots, info, timings: [], writes: [] });
+    Object.assign(this, { browser, base, check, shots, info, timings: [], writes: [], postCount: 0 });
     this.assets = shots ? path.dirname(path.resolve(shots)) : null;
   }
 
@@ -40,7 +40,7 @@ class Walk {
     page.on('console', (m) => { if (m.type() === 'error') this.errors.push(m.text()); });
     page.on('request', (r) => {
       const u = r.url();
-      if (r.method() === 'POST') this.writes.push(Date.now());
+      if (r.method() === 'POST') { this.postCount++; this.writes.push(Date.now()); }
       if (!u.startsWith(this.base) && !/^(data|blob):/.test(u)) this.errors.push('request left the machine: ' + u);
       const rest = decodeURIComponent(u.slice(this.base.length)).replace(/ABC-1\d{3}/g, '');
       if (/(^|[^0-9a-z])1001([^0-9a-z]|$)/i.test(rest) || /tenant_id=/.test(rest)) this.errors.push('a record key value in a request URL: ' + u);
@@ -121,6 +121,56 @@ class Walk {
 module.exports.Walk = Walk;
 module.exports.KEY = KEY;
 module.exports.WIDTHS = WIDTHS;
+
+Walk.prototype.library = async function(){
+  const p = this.page, t = this.tag('Knowledge database'), before = this.counts();
+  await this.go('#/db');
+  const writes = this.postCount;
+  await p.waitForSelector('.db-library .db-list a', { timeout: 8000 });
+  this.check(p.url().endsWith('#/knowledge?tab=db') && await p.locator('#kn-tab-db[aria-selected=true]').count() === 1,
+    t + ': old address opens the Database tab');
+  this.check((await p.locator('.db-list').allInnerTexts()).join(' ').includes('Cancelling an order refunds it'),
+    t + ': visible ticket flows show the ticket title');
+  await this.settle('library', 'database-in-knowledge');
+  await p.fill('#dbx-q', 'shop.payment_ledger');
+  await p.selectOption('#dbx-kind', 'table');
+  await p.getByRole('button', { name: 'Find', exact: true }).click();
+  await p.getByText(/No matching flow start. Recorded tables/).waitFor({ timeout: 8000 });
+  const row = p.locator('.db-list a', { hasText: 'shop.payment_ledger' });
+  this.check(await row.count() === 1, t + ': a catalog table remains available without a graph match');
+  await row.click();
+  await p.locator('.db-detail h2').waitFor();
+  this.check((await p.locator('.db-detail').innerText()).includes('Ledger of captured payments'), t + ': summary without a schema card');
+  await p.goBack();
+  await p.waitForSelector('#dbx-q');
+  this.check(await p.inputValue('#dbx-q') === 'shop.payment_ledger', t + ': Back restores search');
+  await this.go('#/db/shop.orders');
+  await p.waitForSelector('.db-query code', { timeout: 8000 });
+  this.check(p.url().endsWith('#/knowledge?tab=db&table=shop.orders') && (await p.locator('.db-detail').innerText()).includes('OrderService.create'),
+    t + ': table bookmark shows code and SQL');
+  await this.settle('table', 'database-table');
+  await p.getByRole('button', { name: 'Show diagram' }).click();
+  await p.getByRole('button', { name: 'Two hops' }).click();
+  await p.waitForSelector('.diagram-view svg', { timeout: 8000 });
+  this.check(p.url().includes('hops=2'), t + ': two-hop diagram opens on demand');
+  await p.getByRole('button', { name: 'Direct links' }).click();
+  await p.waitForSelector('.diagram-view svg', { timeout: 8000 });
+  this.check(!p.url().includes('hops=2'), t + ': switching back keeps the diagram open');
+  await p.getByRole('link', { name: 'Database', exact: true }).click();
+  await p.getByRole('link', { name: 'View all', exact: true }).click();
+  await p.fill('#dbx-q', this.info.ticket);
+  await p.getByRole('button', { name: 'Find', exact: true }).click();
+  await p.locator('.db-list a[href*="flow=' + this.info.flow + '"]').click({ timeout: 8000 });
+  await p.waitForSelector('.dbx-stepbtn');
+  await this.tab('Evidence');
+  this.check(p.url().includes('tab=db') && p.url().includes('view=evidence'), t + ': saved flow opens inside Knowledge');
+  await p.getByRole('link', { name: 'Database', exact: true }).click();
+  await p.getByRole('link', { name: 'My investigations' }).click();
+  await p.locator('.db-list a[href*="investigation=' + this.info.investigation + '"]').click({ timeout: 8000 });
+  await p.waitForSelector('#dbx-notes');
+  this.check(this.postCount === writes, t + ': no writes while browsing tables, flows or investigations');
+  this.same(before, t);
+};
 
 // 1. Discover one table: a shared name lists both candidates (nothing chosen), then the passport of the chosen one.
 Walk.prototype.discover = async function () {
@@ -245,7 +295,7 @@ Walk.prototype.missing = async function () {
   this.check(/billing\.refunds/.test(await p.locator('section.dbx-focus').innerText()), t + ': the focus header names the unresolved refund');
   await p.locator('section.dbx-focus').getByRole('button', { name: 'View evidence', exact: true }).click();
   await this.idle();
-  this.check((await p.locator('.tabpanel').innerText()).includes('billing-worker/refunds/consumer.py'), t + ': the evidence lists the consumer’s code');
+  this.check((await p.locator('#dbx-panel').innerText()).includes('billing-worker/refunds/consumer.py'), t + ': the evidence lists the consumer’s code');
   this.same(before, t);
   await this.settle('4-missing', 'walkthrough-4-missing-downstream-observation');
 };
@@ -328,8 +378,8 @@ Walk.prototype.revoke = async function () {
     const steps = (await p.locator('.dbx-steps').allInnerTexts()).join(' | ');
     this.check(!/billing\.refunds/.test(steps) && /outside your access now/.test(page),
       t + ': the saved flow drops the revoked connection’s steps and says so' + snip(steps + ' || ' + page));
-    this.check(!/qa-billing|refunds/.test(await p.locator('.rail').innerText()) && !/qa-billing/.test((await get('api/db')).text),
-      t + ': the DB map rail no longer lists the revoked connection’s tables');
+    this.check(!/qa-billing/.test((await get('api/db?view=library')).text) && !/qa-billing/.test((await get('api/db')).text),
+      t + ': the Knowledge library and table tree exclude revoked connections');
     this.check((await get('api/db/passport?id=' + info.refunds)).status === 404, t + ': the passport by ID is gone (404)');
     this.check((await get('api/db/investigation?id=' + info.investigation)).status === 404, t + ': the investigation by ID is gone (404)');
     this.check(!(await get('api/db/investigations')).text.includes(info.investigation), t + ': the investigation is not listed');
@@ -378,7 +428,7 @@ Walk.prototype.keyboard = async function () {
   this.check(!!(await tabTo((s) => s.role === 'tab', 160, true)), t + ': Shift+Tab reaches the view tabs');
   await p.keyboard.press('ArrowRight');
   await p.waitForSelector('#dbx-obj', { timeout: 10000 });
-  this.check(/tab=journey/.test(p.url()), t + ': ArrowRight opens Record journey');
+  this.check(/view=journey/.test(p.url()), t + ': ArrowRight opens Record journey');
   this.check(!!(await tabTo((s) => s.id === 'dbx-obj', 40)), t + ': Tab reaches the start object');
   await p.keyboard.type('shop.orders (qa');
   await p.waitForSelector('#dbx-key-tenant_id', { timeout: 5000 });
@@ -399,7 +449,7 @@ Walk.prototype.keyboard = async function () {
 exports.run = async (browser, base, check, shots, infoPath) => {
   const info = readJson(infoPath);
   const w = new Walk(browser, base, check, shots, info);
-  const order = ['discover', 'explain', 'trace', 'missing', 'impact', 'compare', 'revoke'];
+  const order = ['library', 'discover', 'explain', 'trace', 'missing', 'impact', 'compare', 'revoke'];
   const quick = process.env.CG_UI_DB_QUICK;  // dev iteration only: one theme and width (e.g. "light:1440")
   for (const theme of quick ? [quick.split(':')[0]] : ['light', 'dark']) {
     for (const width of quick ? [+quick.split(':')[1]] : WIDTHS) {

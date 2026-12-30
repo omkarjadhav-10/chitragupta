@@ -29,6 +29,81 @@ const moveCursor = (page, value) => page.evaluate(async v => (await import('/app
 
 const cases = {
   insights: require('./insights.js'),
+  async databaseLibrary(browser, base, check) {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    const errors = [], writes = [], calls = [];
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('request', r => {
+      if (r.method() !== 'GET') writes.push(r.method());
+      if (r.url().includes('/api/db/')) calls.push(new URL(r.url()).pathname);
+    });
+    try {
+      const sql = 'SELECT ' + Array.from({ length: 90 }, (_, i) => `field_${i}`).join(', ') + ' FROM shop.orders';
+      await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: {
+        writeText: async text => { window.copiedSQL = text; },
+      } }));
+      await page.route('**/api/db/table?key=shop.orders*', async route => {
+        const data = await (await route.fetch()).json();
+        data.queries[0].text = sql;
+        await route.fulfill({ json: data });
+      });
+      await page.goto(base + '#/knowledge');
+      await page.locator('.more-pages').click();
+      const menu = page.locator('#more-pages');
+      check(await menu.locator('a[href="#/knowledge"]').count() === 1 && !await menu.locator('a[href="#/db"]').count(),
+        'More contains Knowledge without a standalone Database page');
+      await page.locator('.more-pages').click();
+      // Type as soon as the lazy tab mounts, before its first paint or any saved data arrives.
+      await page.evaluate(() => {
+        const observer = new MutationObserver(() => {
+          const field = document.getElementById('dbx-q');
+          if (!field) return;
+          observer.disconnect();
+          field.value = 'shop.orders';
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+      });
+      await page.getByRole('tab', { name: 'Database', exact: true }).click();
+      const orders = page.locator('.db-list a', { hasText: 'shop.orders' });
+      await orders.waitFor();
+      check(await page.inputValue('#dbx-q') === 'shop.orders', 'database search keeps input entered while the tab opens');
+      await orders.click();
+      await page.locator('.db-query .copy').first().click();
+      check(await page.evaluate(() => window.copiedSQL) === sql, 'Copy uses the complete saved SQL past 400 characters');
+      await page.getByRole('link', { name: 'Open query in ABC-1001' }).click();
+      await page.locator('#f-queries[open] #q-q1').waitFor();
+      check(page.url().includes('item=q-q1'), 'a saved query opens its exact ticket evidence');
+      await page.goto(base + '#/tickets/ABC-1001?tab=dbflow');
+      await page.getByRole('link', { name: 'Explore this flow in Knowledge' }).click();
+      await page.locator('#dbx-tab-explain').waitFor();
+      check(page.url().includes('tab=db&start=ticket%3AABC-1001'), 'ticket DB flow opens in Knowledge');
+      await page.goto(base + '#/settings?group=connections');
+      await page.getByText('Database coverage', { exact: true }).click();
+      await page.getByRole('link', { name: 'Browse saved database evidence' }).click();
+      await page.getByRole('link', { name: 'View relationship map' }).click();
+      await page.locator('.diagram-view svg').waitFor();
+      check(calls.includes('/api/db/graph'), 'Settings links to the database library and its cached relationship map');
+      await page.route('**/api/db/flows?*', route => {
+        const p = new URL(route.request().url()).searchParams;
+        const second = !!p.get('cursor'), q = p.get('q');
+        const offset = second ? 50 : 0, count = second || q ? 1 : 50;
+        const items = Array.from({ length: count }, (_, i) => ({ id: 'f_' + (offset + i), title: 'Flow ' + (q || offset + i + 1) }));
+        return route.fulfill({ json: { items, cursor: second || q ? null : 'more',
+          page: { offset, count, total: q ? 1 : 51 } } });
+      });
+      await page.goto(base + '#/knowledge?tab=db&kind=flows');
+      await page.getByRole('button', { name: 'Next', exact: true }).click();
+      await page.getByText('Flow 51', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Previous', exact: true }).click();
+      await page.getByText('Flow 1', { exact: true }).waitFor();
+      await page.fill('#dbx-q', '51');
+      await page.press('#dbx-q', 'Enter');
+      await page.getByText('Flow 51', { exact: true }).waitFor();
+      check(await page.locator('.db-list li').count() === 1, 'search covers saved flows beyond the first page');
+      check(!writes.length && !errors.length, 'browsing and copying issue no writes or page errors ' + errors.join(' '));
+    } finally { await page.close(); }
+  },
   async contextBudget(browser, base, check, shots) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     const errors = [], requests = [];
@@ -129,9 +204,9 @@ const cases = {
       await box.press('Enter');
       await page.getByText(/No matching ticket evidence/).waitFor();
       check(!await page.locator('.kn-facts').count(), 'an unanswered question clears previous evidence');
-      await page.getByRole('tab', { name: /DB map/ }).click();
-      await page.locator('#kn-q').waitFor({ state: 'attached' });
-      check(true, 'DB map is still available');
+      await page.getByRole('tab', { name: 'Database' }).click();
+      await page.locator('#dbx-q').waitFor({ state: 'attached' });
+      check(true, 'Database opens in Knowledge');
     } finally { await page.close(); }
   },
   async debugging(browser, base, check) {
@@ -162,6 +237,8 @@ const cases = {
       await panel.waitFor({ timeout: 4000 });
       check((await panel.innerText()).includes('Ticket passed QA') && (await panel.innerText()).includes('<b>two</b>')
         && !await panel.locator('b').count(), 'Today shows historical evidence as plain text');
+      // The debugging panel mounts before its route stylesheet finishes loading.
+      await page.waitForFunction(() => document.querySelector('link[href="/app/debugging.css"]')?.sheet != null);
       check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'long exceptions fit on mobile');
       await panel.getByRole('button', { name: 'Next similar bug' }).press('Enter');
       check((await panel.innerText()).includes('No applied fix recorded.') && !await panel.locator('.status.ok').count(),
@@ -722,7 +799,7 @@ const cases = {
       check((await fallback.inputValue()).length > 0 && await fallback.getAttribute('readonly') !== null, 'a refused copy shows the text to select');
     } finally { await ctx.close(); }
   },
-  async ticketMap(browser, base, check) {
+  async ticketMap(browser, base, check, shots) {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, permissions: ['clipboard-read', 'clipboard-write'] });
     const page = await ctx.newPage();
     const stages = [['done', 'Done', 'completed'], ['in_release', 'Ready for UAT', 'reached status'], ['unknown', '', 'last worked']];
@@ -731,10 +808,15 @@ const cases = {
       stage: stages[i][0], status: stages[i][1], day_kind: stages[i][2], source: 'worklog', basis: 'in your worklog', evidence: [],
     }));
     const edges = [{ a: nodes[0].key, b: nodes[1].key, reasons: [{ kind: 'Shared table', text: 'warehouse / shop.cart' }] }];
+    const groups = [];
     try {
-      await page.route('**/api/ticket-map', r => r.fulfill({ json: { account: true, nodes, edges } }));
+      await page.route('**/api/ticket-map', r => r.fulfill({ json: { account: true, nodes, edges, groups } }));
       await page.goto(base + '#/knowledge');
       await page.getByRole('link', { name: 'My ticket map', exact: true }).click();
+      await page.locator('.map-header').waitFor();
+      check(await page.getByRole('heading', { name: 'Chitragupta · My ticket map', exact: true }).count() === 1
+        && await page.title() === 'My ticket map · Chitragupta'
+        && !await page.getByRole('button', { name: /Spread stars|Gravity well/ }).count(), 'the Chitragupta map has a single layout');
       await page.locator('.map-hit').click();
       await page.getByRole('heading', { name: 'Why these tickets connect' }).waitFor();
       await page.getByRole('button', { name: 'Copy investigation brief' }).click();
@@ -769,15 +851,22 @@ const cases = {
           }
         }
       }
+      groups.push({ key: 'cart-api', kind: 'Shared endpoint', text: 'shop GET /cart', tickets: nodes.slice(0, 9).map(n => n.key) },
+        { key: 'orders-db', kind: 'Shared table', text: 'warehouse / shop.orders', tickets: nodes.slice(-31).map(n => n.key) });
       await page.goto(base + '#/ticket-map');
       await page.reload();
       await page.locator('.map-dot').last().waitFor();
       const star = page.locator('.map-dot').first();
-      const shots = process.argv[4];
+      async function settled() {
+        await page.waitForFunction(() => {
+          const svg = document.querySelector('.ticket-wires'), map = document.querySelector('.ticket-viewport');
+          return svg?.clientWidth === map.clientWidth && svg.clientHeight === map.clientHeight;
+        });
+        await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(() => {}))));
+      }
       for (const [width, height] of [[320, 640], [390, 800], [1440, 900]]) {
         await page.setViewportSize({ width, height });
-        await page.waitForFunction(() => document.querySelector('.ticket-wires')?.width.baseVal.value === document.querySelector('.ticket-viewport').clientWidth);
-        await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(() => {}))));
+        await settled();
         const fit = await page.evaluate(() => {
           const stars = Array.from(document.querySelectorAll('.map-dot'));
           return stars.length === 94 && document.documentElement.scrollHeight <= innerHeight && document.documentElement.scrollWidth <= innerWidth &&
@@ -788,7 +877,19 @@ const cases = {
             });
         });
         check(fit, 'all 94 stars fit and are selectable without scrolling at ' + width);
-        if (shots) await page.screenshot({ path: require('path').join(shots, 'singularity-' + width + '.png') });
+        check(await page.locator('.map-group[aria-expanded=false]').count() === 2 && !await page.locator('.map-spokes').count()
+          && await page.locator('.map-wire').count() === edges.length, 'large groups start collapsed without new pairs at ' + width);
+        if (shots) await page.screenshot({ path: require('path').join(shots, 'ticket-map-' + width + '.png') });
+        const api = page.getByRole('button', { name: /API .*shop GET \/cart .*9 tickets/ });
+        await api.click();
+        await page.locator('.map-spokes').waitFor();
+        check(await api.getAttribute('aria-expanded') === 'true' && await page.locator('.map-members a').count() === 9
+          && await page.locator('.map-dot:not(.subdued)').count() === 9 && await page.locator('.map-dot').count() === 94,
+          'expanded API shows its nine tickets at ' + width);
+        await settled();
+        if (shots) await page.screenshot({ path: require('path').join(shots, 'ticket-map-api-' + width + '.png') });
+        await api.click();
+        await page.locator('.map-spokes').waitFor({ state: 'detached' });
       }
       const sizes = await page.locator('.map-dot i').evaluateAll(list => list.map(el => el.getBoundingClientRect().width));
       check(sizes[0] > sizes[1] && sizes[1] > sizes[41] && sizes[41] > 0, 'time controls star size and zero-minute tickets remain visible');
@@ -797,7 +898,7 @@ const cases = {
       await star.click();
       await page.getByText('30h 00m tracked', { exact: false }).waitFor();
       // Let the orbit transition finish before issuing the keyboard command for this selection.
-      await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(() => {}))));
+      await settled();
       check(await page.locator('.map-wire.active').count() === 14, 'selection brings its neighbours into orbit');
       await page.keyboard.press('Escape');
       await page.locator('.ticket-inspector').waitFor({ state: 'detached' });
@@ -812,8 +913,33 @@ const cases = {
         !await page.locator('.ticket-inspector').count(), 'drag pans the zoomed map without opening a ticket');
       await page.getByRole('button', { name: 'Fit all tickets' }).click();
       check(await page.locator('.map-zoom span').innerText() === '100%', 'fit restores the overview');
-      await page.getByRole('button', { name: 'Spread stars' }).click();
-      await page.getByRole('button', { name: 'Gravity well' }).click();
+      const table = page.getByRole('button', { name: /Table .*shop.orders .*31 tickets/ });
+      await table.press('Enter');
+      await page.locator('#group-members').waitFor();
+      await page.reload();
+      await page.getByRole('heading', { name: 'warehouse / shop.orders' }).waitFor();
+      check(await page.locator('.map-count').innerText() === '94 tickets' && await page.locator('.map-members a').count() === 25,
+        'an expanded group survives reload and only renders its first page of links, with ticket counts unchanged');
+      await page.getByRole('button', { name: 'Show more tickets' }).click();
+      await page.locator('.map-members a').last().click();
+      await page.getByRole('heading', { name: 'Checkout case 94' }).waitFor();
+      check(!await page.getByText(/No recorded connection/).count(), 'a group-only ticket has a connection');
+      await page.locator('.ticket-neighbours a', { hasText: 'shop.orders' }).click();
+      await page.locator('.map-spokes').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('#group-members').waitFor({ state: 'detached' });
+      await page.getByRole('searchbox').fill('/cart');
+      await page.getByRole('searchbox').press('Enter');
+      await page.getByRole('heading', { name: 'shop GET /cart' }).waitFor();
+      await page.locator('.map-stages button', { hasText: 'Unknown' }).click();
+      check(!await page.locator('.map-spokes, .map-api').count() && await page.locator('.map-group').count() === 1,
+        'changing stage closes the group and hides a resource with only one visible member');
+      await page.locator('.map-group').click();
+      await page.locator('#group-members').waitFor();
+      check(await page.locator('.map-members a').count() === 6 && await page.locator('.map-dot:not(.subdued)').count() === 6,
+        'only members of this stage appear in the list and the expanded map');
+      await page.getByRole('button', { name: 'Collapse group' }).click();
+      await page.locator('.map-stages button', { hasText: 'All' }).click();
       await page.getByRole('button', { name: 'Zoom in' }).click();
       await star.click();
       await page.locator('.ticket-inspector').waitFor();
@@ -826,6 +952,22 @@ const cases = {
         await page.waitForFunction(() => !document.fullscreenElement);
         check(true, 'native full screen can be entered and left');
       }
+      // More named resources than a phone can fit at once. The last one is reachable by keyboard.
+      for (let i = 1; i <= 12; i++) {
+        groups.push({ ...groups[0], key: 'api-' + i, text: 'shop GET /checkout/' + i });
+      }
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.reload();
+      const row = page.locator('.map-group-row');
+      await row.waitFor();
+      await settled();
+      check(await row.locator('button').count() === 14 && await row.evaluate(el => el.scrollWidth > el.clientWidth
+        && document.documentElement.scrollWidth <= innerWidth), 'many groups scroll separately from the map on a phone');
+      await row.locator('button').last().press('Enter');
+      await page.getByRole('heading', { name: 'shop GET /checkout/12' }).waitFor();
+      await page.getByRole('button', { name: 'Fit all tickets' }).click();
+      await row.waitFor();
+      check(!await page.locator('#group-members').count(), 'fit returns to the collapsed groups');
     } finally { await ctx.close(); }
   },
   async graphPhases(browser, base, check, shots) {
@@ -1034,11 +1176,14 @@ const cases = {
       await page.goto(base + '#/graph?ticket=ABC-1002');
       await page.locator('.kn-map').waitFor();
       check(await page.locator('.kn-origin h3').innerText() === 'ABC-1002', 'a ticket without criteria shows its recorded connections');
+      // Database uses the scoped table endpoint. The customer relation exists with and without
+      // the QA hierarchy. Python's test_dbmap covers rejection of ambiguous bare names.
       await page.goto(base + '#/knowledge?tab=db&table=shop.orders');
+      await page.getByRole('button', { name: 'Show diagram' }).click();
       await page.locator('.diagram-view svg').waitFor();
       const diagram = await page.locator('.diagram-view svg').textContent();
-      check(diagram.includes('shop.orders') && diagram.includes('shop.items') && !diagram.includes('archive.orders'),
-        'column-qualified relations render the owning tables without joining an ambiguous short name');
+      check(diagram.includes('shop.orders') && diagram.includes('customers') && !diagram.includes('archive.orders'),
+        'the scoped diagram links orders to customers without pulling in the other catalog schema');
       await page.route('**/api/graph?view=summary*', route => route.fulfill({ json: { graph: { state: 'not_built' } } }));
       await page.goto(base + '#/graph?ticket=ABC-1002');
       await page.locator('.egx-not_built .kn-map').waitFor();
@@ -1904,12 +2049,12 @@ const cases = {
       const browse = page.locator('section.browse');
       await browse.waitFor();
       const heads = await browse.locator('h3').allInnerTexts();
-      check(['Knowledge', 'Database investigations', 'Team notes'].every((h) => heads.some((x) => x.trim() === h)), 'empty Search offers Knowledge, Database investigations and Team notes');
+      check(['Knowledge', 'Evidence', 'Team notes'].every((h) => heads.some((x) => x.trim() === h)), 'empty Search offers Knowledge, Evidence and Team notes');
       const hrefs = await browse.locator('a').evaluateAll((as) => as.map((a) => a.getAttribute('href')));
-      check(['#/knowledge', '#/knowledge?tab=apis', '#/db', '#/team'].every((h) => hrefs.includes(h)), 'browse links open the catalog, the investigation workspace and the team notes');
+      check(['#/knowledge', '#/knowledge?tab=apis', '#/knowledge?tab=db', '#/team'].every((h) => hrefs.includes(h)), 'browse links open the catalog, the investigation workspace and the team notes');
       check(!searched.length, 'an empty Search makes no search request');
-      await browse.getByRole('link', { name: /Investigation workspace/ }).click();
-      await page.waitForFunction(() => location.hash.startsWith('#/db'));
+      await browse.getByRole('link', { name: 'Database', exact: true }).click();
+      await page.waitForFunction(() => location.hash.startsWith('#/knowledge?tab=db'));
       check(true, 'a browse link opens the database investigation workspace');
       await page.goBack();
       await page.waitForFunction(() => location.hash.startsWith('#/search'));
@@ -1997,7 +2142,7 @@ const cases = {
         await ready(page);
         check(decodeURIComponent(new URL(page.url()).hash).startsWith(to), 'bookmark ' + from + ' lands on ' + to);
       }
-      const keys = { t: 'today', k: 'tickets', w: 'worklog', r: 'releases', y: 'history', p: 'progress', n: 'knowledge', b: 'db', c: 'companion', v: 'graph', d: 'insights', f: 'search', m: 'team', h: 'health', i: 'profile', u: 'setup', e: 'settings' };
+      const keys = { t: 'today', k: 'tickets', w: 'worklog', r: 'releases', y: 'history', p: 'progress', n: 'knowledge', b: 'knowledge?tab=db', c: 'companion', v: 'graph', d: 'insights', f: 'search', m: 'team', h: 'health', i: 'profile', u: 'setup', e: 'settings' };
       const missed = [];
       for (const [k, name] of Object.entries(keys)) {
         await page.locator('#page-title').focus().catch(() => null);

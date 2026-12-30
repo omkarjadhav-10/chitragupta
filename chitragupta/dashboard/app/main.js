@@ -17,7 +17,7 @@ const TicketsPage = lazyPage(() => import('./pages/ticketlist.js'), 'TicketsPage
 const ReleasesPage = lazyPage(() => import('./pages/releases.js'), 'ReleasesPage');
 const WorklogPage = lazyPage(() => import('./pages/worklog.js'), 'WorklogPage', ['worklog']);
 const KnowledgePage = lazyPage(() => import('./pages/knowledge.js'), 'KnowledgePage', ['knowledge']);
-const DbPage = lazyPage(() => import('./pages/db.js'), 'DbPage', ['db']);
+const Database = lazyPage(() => import('./pages/db.js'), 'Database', ['db']);
 const CompanionPage = lazyPage(() => import('./pages/companion.js'), 'CompanionPage', ['companion']);
 const TicketMapPage = lazyPage(() => import('./pages/ticket-map.js'), 'TicketMapPage', ['ticket-map']);
 const GraphPage = lazyPage(() => import('./pages/graph.js'), 'GraphPage', ['ticket-sky', 'graph', 'knowledge']);
@@ -47,10 +47,11 @@ function lazyPage(load, name, styles = []) {
       return () => { active = false; };
     }, [attempt]);
     if (state.Page) return html`<${state.Page} ...${props} />`;
-    return html`<${Desk}><div class="startup" role="status">
+    const Frame = props.inline ? 'div' : Desk;
+    return html`<${Frame}><div class="startup" role="status">
       ${state.error ? html`<p>This page could not load.</p><button class="btn" onClick=${() => setAttempt(attempt + 1)}>Retry</button>`
         : html`<span class="startup-book" aria-hidden="true"><span class="ledger-cover"></span><span class="ledger-page ledger-left"></span><span class="ledger-page ledger-right"></span><span class="ledger-page ledger-turn"></span><span class="ledger-ribbon"></span></span><p>Loading page…</p>`}
-    </div></${Desk}>`;
+    </div></${Frame}>`;
   };
 }
 
@@ -69,7 +70,7 @@ function TopBar({ r, more, problems }) {
   const side = ['search', 'settings'].map((id) => all.find((n) => n.id === id));
   const groups = [
     ['Work', ['companion', 'releases', 'progress', 'history', 'timesheet']],
-    ['Explore', ['insights', 'ticket-map', 'graph', 'knowledge', 'db', 'team']],
+    ['Explore', ['insights', 'ticket-map', 'graph', 'knowledge', 'team']],
     ['Account', ['profile', 'context-budget', 'health', 'setup']],
   ];
   const closeMore = (focusTrigger) => {
@@ -161,6 +162,8 @@ function Palette() {
     const out = [];
     const pages = NAV.concat(NAV_END).filter((n) => !q || matches(q, n.label + ' page go'));
     pages.forEach((n) => out.push({ group: 'Pages', id: 'p-' + n.id, title: 'Go to ' + n.label, sub: 'g then ' + n.key, icon: n.icon, run: () => go('#/' + n.id) }));
+    if (q && matches(q, 'Knowledge Database tables SQL flows')) out.push({ group: 'Knowledge', id: 'kn-db',
+      title: 'Knowledge · Database', sub: 'g then b', icon: 'db', run: () => go('#/knowledge?tab=db') });
     (looking ? [] : tickets.data).forEach((t) => out.push({ group: 'Tickets', id: 't-' + t.key, title: t.key, sub: t.title, icon: 'tickets', run: () => go('#/tickets/' + encodeURIComponent(t.key)) }));
     ACTIONS.filter((a) => !q || matches(q, a.title + ' ' + a.sub)).forEach((a) => out.push({ group: 'Actions', id: 'a-' + a.id, title: a.title, sub: a.sub, icon: 'keyboard', run: a.run }));
     const seen = {};
@@ -217,7 +220,7 @@ function Palette() {
 // ------------------------------------------------------------------ keyboard shortcuts
 const GLOBAL_KEYS = [
   ['Ctrl K or ⌘ K', 'Open the command palette'], ['/', 'Open the command palette'], ['?', 'Show this list'],
-  ['g then t', 'Today'], ['g then k', 'Tickets'], ['g then w', 'Worklog'], ['g then r', 'Releases'], ['g then y', 'History'], ['g then p', 'My progress'], ['g then s', 'Timesheet (Worklog month)'], ['g then n', 'Knowledge'], ['g then b', 'Database'], ['g then c', 'Companion'], ['g then a', 'My ticket map'], ['g then v', 'Evidence graph'], ['g then f', 'Search'], ['g then m', 'Team notes'],
+  ['g then t', 'Today'], ['g then k', 'Tickets'], ['g then w', 'Worklog'], ['g then r', 'Releases'], ['g then y', 'History'], ['g then p', 'My progress'], ['g then s', 'Timesheet (Worklog month)'], ['g then n', 'Knowledge'], ['g then b', 'Knowledge · Database'], ['g then c', 'Companion'], ['g then a', 'My ticket map'], ['g then v', 'Evidence graph'], ['g then f', 'Search'], ['g then m', 'Team notes'],
   ['g then d', 'Engineering insights'], ['g then o', 'Context budget'], ['g then h', 'Health'], ['g then i', 'Profile'], ['g then u', 'Setup'], ['g then e', 'Settings'],
   ['j / k', 'Next / previous item in the side list'], ['[', 'Show or hide more pages'], ['Esc', 'Close a dialog'],
 ];
@@ -241,6 +244,7 @@ function useShortcuts() {
       if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target) || document.querySelector('dialog[open]')) return;
       if (pendingG && Date.now() - pendingG < 1200) {
         pendingG = 0;
+        if (e.key === 'b') { e.preventDefault(); go('#/knowledge?tab=db'); return; }
         const n = NAV.concat(NAV_END).find((x) => x.key === e.key);
         if (n) { e.preventDefault(); go('#/' + n.id); }
         return;
@@ -298,8 +302,7 @@ function Page({ r, status }) {
     case 'progress': return html`<${ProgressPage} route=${r} />`;
     case 'history': return html`<${HistoryPage} route=${r} />`;
     case 'profile': return html`<${ProfilePage} route=${r} />`;
-    case 'knowledge': return html`<${KnowledgePage} route=${r} />`;
-    case 'db': return html`<${DbPage} route=${r} />`;
+    case 'knowledge': return html`<${KnowledgePage} route=${r} Database=${Database} />`;
     case 'companion': return html`<${CompanionPage} />`;
     case 'ticket-map': return html`<${TicketMapPage} route=${r} />`;
     case 'graph': return html`<${GraphPage} route=${r} />`;

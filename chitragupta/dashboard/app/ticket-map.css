@@ -1,4 +1,4 @@
-/* Singularity is its own full-window workspace. The dashboard's page menu
+/* The ticket map is its own full-window workspace. The dashboard's page menu
    remains available through [ and the command palette through Ctrl K. */
 #app:has(.ticket-map) > .top { position:fixed; inset:0 0 auto; }
 #app:has(.ticket-map) > .top:not(:has(.more-nav)) { display:none; }
@@ -33,11 +33,9 @@
   background:var(--surface); border:1px solid var(--rule); border-radius:10px;
 }
 .map-tools button { height:38px; min-width:38px; }
-.map-tools .map-spread { padding:0 13px; }
-.map-tools .map-spread[aria-pressed=true] { border-color:var(--ink-3); }
 .map-search { height:38px; padding-left:10px; gap:0; position:relative; color:var(--ink-2); }
 .map-search input[type="search"] {
-  width:165px; min-width:0; height:34px; min-height:0; background:none; border:0; color:var(--ink);
+  width:188px; min-width:0; height:34px; min-height:0; background:none; border:0; color:var(--ink);
   font-size:13px; padding:0 10px;
 }
 .map-search input::placeholder { color:var(--ink-3); opacity:1; }
@@ -48,6 +46,9 @@
 .map-results { position:absolute; top:calc(100% + 8px); right:0; width:min(310px,80vw); }
 .map-results select { display:block; width:100%; font-size:14px; margin-top:8px; border-color:var(--rule); }
 .map-body { min-width:0; min-height:0; position:relative; margin:0 var(--map-pad); display:grid; grid-template-columns:minmax(0,1fr); }
+.map-body:has(.map-group-row) { grid-template-rows:auto minmax(0,1fr); }
+.map-group-row { display:flex; gap:8px; overflow-x:auto; padding:5px; scrollbar-width:thin; }
+.map-group-row .map-group { flex:none; }
 .map-body.inspecting { grid-template-columns:minmax(0,1fr) clamp(270px,24vw,340px); }
 .ticket-viewport { min-width:0; min-height:0; position:relative; cursor:grab; touch-action:none; user-select:none; }
 .ticket-viewport.panning, .ticket-viewport.panning * { cursor:grabbing; }
@@ -55,6 +56,26 @@
 .ticket-world { touch-action:none; }
 .ticket-world canvas { position:absolute; left:-10%; top:-30%; width:120%; height:160%; pointer-events:none; }
 .ticket-wires { overflow:visible; fill:none; }
+.map-api { --resource:#ffbf85; }
+.map-table { --resource:#b4adff; }
+.map-spokes { stroke:var(--resource); stroke-opacity:.62; stroke-width:1.4; stroke-dasharray:4 4; vector-effect:non-scaling-stroke; pointer-events:none; }
+.ticket-world .map-group { position:absolute; z-index:1; transform:translate(-50%,-50%); }
+.ticket-map .map-group {
+  flex-direction:column; gap:3px;
+  padding:5px 9px; border:1px solid color-mix(in srgb,var(--resource) 65%,#141323); border-radius:12px;
+  background:color-mix(in srgb,var(--resource) 9%,#0a0b19); color:var(--resource); font-size:12px;
+  box-shadow:0 3px 12px #0005;
+}
+.map-group span { display:flex; align-items:center; width:100%; gap:4px; }
+.map-group strong { margin-left:auto; font-variant-numeric:tabular-nums; }
+.map-group b {
+  width:100%; text-align:left; color:var(--ink); font:500 11px/1.25 var(--mono);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.ticket-map .map-group:is(:hover,:focus-visible,[aria-expanded=true]) {
+  border-color:var(--resource); box-shadow:0 0 16px color-mix(in srgb,var(--resource) 28%,transparent); z-index:2;
+}
+.map-group.subdued:not(:hover,:focus-visible) { opacity:.25; }
 .map-wire { stroke:#d5d6fd; stroke-opacity:.26; stroke-width:1.15; cursor:pointer; }
 .map-wire.inferred { stroke-opacity:.21; stroke-dasharray:4 4; }
 .map-wire.faint { stroke-opacity:.045; pointer-events:none; }
@@ -104,6 +125,9 @@
 .ticket-inspector summary::before { content:'›'; color:var(--ink-3); }
 .ticket-inspector details[open] summary::before { transform:rotate(90deg); }
 .ticket-neighbours a { display:block; padding:4px 0; }
+.map-members a { display:flex; align-items:baseline; gap:10px; padding:9px 0; border-top:1px solid var(--rule); }
+.map-members strong { flex:none; color:var(--dot); font:600 12px var(--mono); }
+.map-members span { color:var(--ink-2); }
 .map-status { color:var(--dot); font-size:13px; font-weight:500; }
 .map-actions { justify-content:space-between; padding:10px 14px 14px; border-top:1px solid var(--rule); }
 .map-actions :is(a,button) { font-size:12px; padding:5px 9px; text-decoration:none; min-height:32px; }
@@ -132,8 +156,7 @@
   .map-stages button { padding:0 5px; font-size:12px; }
 }
 @media (max-width:830px) {
-  .map-count, .map-spread span { display:none; }
-  .map-tools .map-spread { padding:0; }
+  .map-count { display:none; }
   .map-header h1 { font-size:21px; }
   .map-stages { max-width:390px; }
   .map-footer, .map-header { padding-block:12px; }

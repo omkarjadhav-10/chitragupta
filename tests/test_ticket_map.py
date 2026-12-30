@@ -65,9 +65,61 @@ class TicketMap(Case):
         self.assertIn("Confirm your Jira account", result["hint"])
         self.assertNotIn("empty", result)
 
-    def test_common_signals_do_not_generate_cliques(self):
+    def test_eight_distinct_tickets_keep_pairwise_links(self):
+        self.seed(9)  # The third ticket has only archived or unreviewed evidence.
+        path = store.ticket_path("ABC-1001")
+        tk = common.read_json(path)
+        tk["apis"]["again"] = {"method": "get", "path": "/cart", "host_or_service": "SHOP"}
+        tk["tables"]["again"] = {"db": "Warehouse", "name": "SHOP.CART"}
+        common.write_json(path, tk)
+        result = self.read()
+        self.assertEqual(result["groups"], [])
+        self.assertEqual(len(result["edges"]), 28)
+        for edge in result["edges"]:
+            self.assertEqual([r["kind"] for r in edge["reasons"] if r["kind"] != "Jira link"],
+                             ["Shared endpoint", "Shared table"])
+
+    def test_common_signals_group_without_cliques_or_inflating_counts(self):
         self.seed(10)
-        self.assertEqual(len(self.read()["edges"]), 1)
+        result = self.read()
+        keys = ["ABC-%d" % i for i in range(1001, 1011) if i != 1003]
+        self.assertEqual([(g["kind"], g["text"], g["tickets"]) for g in result["groups"]], [
+            ("Shared endpoint", "shop GET /cart", keys),
+            ("Shared table", "warehouse / shop.cart", keys)])
+        self.assertEqual(result["edges"], [{"a": "ABC-1001", "b": "ABC-1002", "reasons": [
+            {"kind": "Jira link", "text": "ABC-1001 blocks ABC-1002"}]}])
+        self.assertEqual(result["counts"]["total"], 10)
+        self.assertEqual(len(result["nodes"]), 10)
+        # A changing membership must not change a bookmarked resource's identity.
+        self.seed(11)
+        ids = [g["key"] for g in result["groups"]]
+        self.assertEqual(len(set(ids)), 2)
+        self.assertEqual([g["key"] for g in self.read()["groups"]], ids)
+
+    def test_each_resource_has_its_own_threshold(self):
+        self.seed(10)
+        path = store.ticket_path("ABC-1010")
+        tk = common.read_json(path)
+        tk["tables"]["cart"]["relevance"] = "noise"
+        tk["apis"]["a"]["relevance"] = "supporting"
+        common.write_json(path, tk)
+        result = self.read()
+        self.assertEqual([g["text"] for g in result["groups"]], ["shop GET /cart"])
+        self.assertEqual(len(result["edges"]), 28)
+        self.assertEqual({r["kind"] for e in result["edges"] for r in e["reasons"]}, {"Shared table", "Jira link"})
+
+    def test_profile_scope_applies_before_grouping(self):
+        self.seed(11)
+        from chitragupta.dashboard import api
+        scope = api.scope_index(self.cfg, api._ticket_records()).copy()
+        scope["ABC-1011"] = {"visible": False}
+        scope["ABC-1010"] = {"visible": True, "basis": "context"}
+        with mock.patch.object(api, "scope_index", return_value=scope):
+            result = self.read()
+        self.assertEqual(result["groups"], [])
+        self.assertEqual(len(result["edges"]), 28)
+        self.assertNotIn("ABC-1010", json.dumps(result))
+        self.assertNotIn("ABC-1011", json.dumps(result))
 
 
 class Stages(unittest.TestCase):

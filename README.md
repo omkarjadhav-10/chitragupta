@@ -13,7 +13,7 @@ Chitragupta is a Claude Code plugin that writes your worklog for you. Hooks reco
 - a **developer profile** that decides which commits, PRs and tickets are yours (confirmed identities only, never a display name or a guess) and a **My progress** view: today's authored commits, committed changes, PRs raised and merged, a calendar, personal records, weekly wins, a short reflection and next steps, with zero kept apart from unknown (see [docs/progress.md](docs/progress.md))
 - a **Companion** for deliberate task work: a Daily Planner of your tickets, requirement baselines from Jira with their gaps named, immutable plan versions (written by you or drafted by Claude on request), an exact approved plan handed to your own Claude session as text to paste (Chitragupta never runs it), and resume / verify from recorded evidence after a restart, with coverage, progress and verification kept apart (see [docs/companion.md](docs/companion.md))
 - an **evening Jira-worklog summary** (8 h laid out as Jira entries), sent to you on Slack at 20:00 if Slack is connected
-- a **dashboard** on `127.0.0.1`: today (with the exact 20:00 message), any past day, tickets, timesheet, the DB map, knowledge, search, team notes and settings, with a command palette, live updates and keyboard shortcuts
+- a **dashboard** on `127.0.0.1`: today (with the exact 20:00 message), any past day, tickets, timesheet, knowledge, search, team notes and settings, with a command palette, live updates and keyboard shortcuts
 - a read-only **MCP server**, so Claude asks the worklog through 14 tools (`search`, `get_ticket`, `get_day`, `get_timesheet`, `get_branch_status`, `get_db_table`, `get_db_flow`, `get_db_investigation`, `get_db_impact`, `get_db_comparison`, `list_tickets`, `get_alerts`, `get_progress`, `get_graph`) instead of reading files; about 200 tokens per session with tool search (see [docs/mcp.md](docs/mcp.md))
 
 The engine uses only the Python standard library. Plugin hooks and [background jobs](docs/scheduling.md) have launchers for Windows, macOS and Linux. Slack, Jira and a database MCP are optional. Daily notes stay local unless you configure a private GitHub remote. Companion can also send a Jira ticket and the selected plan or mapped evidence to Google for an opt-in [Gemini review](docs/companion.md#gemini-decision-1).
@@ -77,7 +77,7 @@ Run `/cg:dashboard`, use the **Chitragupta** shortcut setup adds to the Start me
 - **Today**: time against the day's target, the day lane by lane per ticket, delivery alerts, and tonight's Jira entries with a copy button per field
 - **Tickets**: filter and sort every ticket; each ticket has tabs for its findings, Branches & PRs, DB flow, saved requests (copy as curl), queries, artifacts, timeline and notes, and exports as one HTML file
 - **Timesheet**: a month calendar against your targets, leave and holidays marked, weekly bars, hours per ticket and a CSV export
-- **Knowledge**: the DB map (tables, links, which ones QA verified), the API catalog and integrations
+- **Knowledge**: [Database](docs/database.md) for saved SQL, code references, table links and investigations, plus APIs and integrations
 - **Search** across everything, **Health**, a **Setup** checklist, and **Settings** for appearance
 
 <kbd>Ctrl</kbd> <kbd>K</kbd> opens a command palette from anywhere and <kbd>?</kbd> lists the keyboard shortcuts. The page updates live, works offline, is checked against WCAG 2.2 AA in both themes, and listens only on `127.0.0.1`. See [docs/dashboard.md](docs/dashboard.md).

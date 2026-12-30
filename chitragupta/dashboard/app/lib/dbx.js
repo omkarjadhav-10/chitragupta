@@ -10,7 +10,7 @@ import { Status, Dialog, Scroll, Chip } from './ui.js';
 // One polite live region per page: short announcements of what changed (computed, planned, failed, revoked).
 let announceEl = null;
 export function announce(text) {
-  if (!announceEl) announceEl = document.getElementById('dbx-live');
+  if (!announceEl?.isConnected) announceEl = document.getElementById('dbx-live');
   if (!announceEl) return;
   announceEl.textContent = '';
   setTimeout(() => { if (announceEl) announceEl.textContent = text; }, 30);
@@ -34,8 +34,8 @@ export function EnvBar({ ws, onChange }) {
   const d = ws.data;
   return html`<div class="dbx-head" role="group" aria-label="Environment and coverage">
     <${Chip} icon="db" title="Environment of the approved scope">${d.environment}</${Chip}>
-    <button type="button" class="btn quiet" onClick=${onChange} aria-haspopup="dialog">Change</button>
-    <span class="muted small dbx-cov">${d.coverage_line}</span></div>`;
+    <button type="button" class="btn quiet" onClick=${onChange} aria-haspopup="dialog">Scope and coverage</button>
+    </div>`;
 }
 
 const GAP_ORDER = ['unknown_boundary', 'runtime_events_unavailable', 'mapping_unresolved', 'permission_denied', 'definition_unavailable', 'dynamic_sql', 'deployed_revision_unknown'];
