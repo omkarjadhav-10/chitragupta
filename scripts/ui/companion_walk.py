@@ -1,13 +1,16 @@
-"""Recorded UX-04 and UX-06 walkthroughs of the Companion on synthetic homes (dev only; never a real home).
+"""Recorded walkthroughs of the Companion on synthetic homes (dev only; never a real home).
 
-    python scripts/ui/companion_walk.py [OUT_DIR] [--only ux04-1,ux06-3]
+    python scripts/ui/companion_walk.py [OUT_DIR] [--only ux04-1,ux06-3,a18-2]
+    python scripts/ui/companion_walk.py --exercise     (serves the home for the exercises with people, docs/changes/A18.md)
 
-Three synthetic homes, built and served from this checkout one at a time on a free port:
+Four synthetic homes, built and served from this checkout one at a time on a free port:
 - `new`: nothing confirmed yet, plus one other developer's ticket (UX-04 1);
 - `dash`: the dashboard's synthetic home of scripts/ui/run.py (releases, delivery, profile, activity) plus Companion
   tasks for one ticket on two repositories and one on a third (UX-04 2-7);
 - `plan`: the planner home of scripts/ui/companion.py (every stage) plus the review-incomplete, three-step, switch and
-  race tasks (UX-06).
+  race tasks (UX-06);
+- `work`: a development day on seven tickets: from a new task to a closed one with nothing but the page's own controls, and the
+  keyboard replays for an approval that ran out and for a wrong task (A18, T4 to T6).
 scripts/ui/companion-walkthroughs.js drives Chrome or Edge (playwright-core) and asks this process over a line protocol
 (its stdout `@@ctl {json}`, our answer on its stdin) to switch homes, restart the server (a new server instance after
 clearing this process's caches and deleting the synthetic raw history, session state and search cache), land synthetic
@@ -17,6 +20,7 @@ refused. Writes walkthroughs.json, walkthroughs.md (the record table) and the sc
 scripts/ui/node_modules; nothing is installed.
 """
 import datetime as dt
+import hashlib
 import importlib.util
 import json
 import os
@@ -336,6 +340,76 @@ def _plan_tasks(fx, extra, ids):
     ids["repos"] = {k: os.path.basename(v) for k, v in dict(r, **extra).items()}
 
 
+WORK = {"ABC-1001": "Keep the list filter after a page change", "ABC-1002": "Export the order history", "ABC-1003": "Show the active filter as a badge",
+        "ABC-1004": "Sort orders by date", "ABC-1005": "Round the order total once", "ABC-1006": "Warn before an empty export",
+        "ABC-1007": "Search orders by customer"}
+CARDS = {"ABC-1003": "Users lose track of filters. Acceptance criteria: - The badge names the active filter - The badge goes with the filter",
+         "ABC-1004": "Sales wants the newest order first. See the mail thread for the rest."}
+
+
+def build_work():
+    """A18: ABC-1001 is being verified in web-app (its proof is from an earlier commit, one listed check is open) and only planned in web-app-2;
+    ABC-1002 is in development; ABC-1003 and ABC-1004 have a cached card and no task (the second without acceptance criteria); ABC-1005 has a
+    reviewed plan; nobody knows what became of ABC-1006's handoff; ABC-1007's one visible test passed, its scope is partial."""
+    fx = PlanHome()
+    fx.setUp()
+    repos = {n: os.path.realpath(os.path.join(common.home(), n)) for n in ("web-app", "web-app-2", "shop-api", "badge-app", "sort-app", "total-app",
+                                                                           "export-app", "search-app")}
+    for path in repos.values():
+        os.makedirs(path)
+    fx.cfg = {"profile": {"accounts": [{"provider": "jira", "instance": JIRA, "id": "dev-a"}], "repos": list(repos.values()), "include_tickets": dict(WORK)},
+              "watched_repos": list(repos.values()), "git_author_emails": ["dev@acme.test"]}
+    write_config(common.home(), fx.cfg)
+    for key, title in WORK.items():
+        tk = store.new_ticket(key)
+        tk["title_hint"] = title
+        common.write_json(store.ticket_path(key), tk)
+    for key, words in CARDS.items():
+        common.write_json(common.hp("data", "jira", key + ".json"), {"instance": JIRA, "fetched_at": fx.stamp(), "card": {
+            "key": key, "summary": WORK[key], "status": "In Development", "priority": "High", "description": words}})
+
+    def plan(key, repo, wanted, scope, steps, text):
+        rec = companion.create(key, repos[repo], JIRA, [{"id": "ac%d" % i, "text": t} for i, t in enumerate(wanted, 1)], scope)
+        rec = companion.save_plan(rec["id"], rec["revision"], plan_body(steps, text))
+        return companion.review(rec["id"], rec["revision"], "Read it")
+
+    def step(sid, words, *criteria, **more):
+        return dict({"id": sid, "text": words, "criteria": list(criteria)}, **more)
+    ids = {"repos": {k: os.path.basename(v) for k, v in repos.items()}}
+    one = plan("ABC-1001", "web-app", ["The filter stays after a page change", "An empty result says so"], "complete",
+               [step("address", "Keep the filter in the address", "ac1"), step("empty", "Say that nothing was found", "ac2"),
+                step("check", "Try both", "ac1", "ac2", kind="verification", depends_on=["address", "empty"])],
+               "Keep the filter in the address and say when a filter finds nothing.")
+    one = fx.associate(fx.approve(one), "sess-1", "ABC-1001", repos["web-app"])
+    one = fx.observe(one, HEAD0, branch="fix/filter")
+    one = _test(one, "t-filter", HEAD0, fx.stamp(), "2026-11-08", ["ac1"])
+    one = companion.request_verification(one["id"], one["revision"], ["Filter for a customer without orders"])
+    ids["ABC-1001"] = fx.observe(one, HEAD1, branch="fix/filter")["id"]
+    second = companion.create("ABC-1001", repos["web-app-2"], JIRA, [{"id": "ac1", "text": "The filter stays after a page change"}], "partial")
+    ids["ABC-1001b"] = companion.save_plan(second["id"], second["revision"], plan_body(text="Keep the filter in the session instead."))["id"]
+    two = plan("ABC-1002", "shop-api", ["Orders of one year can be exported"], "complete",
+               [step("write", "Write the export", "ac1"), step("check", "Open the file", "ac1", kind="verification", depends_on=["write"])],
+               "Export the order history as a file.")
+    ids["ABC-1002"] = fx.associate(fx.approve(two), "sess-2", "ABC-1002", repos["shop-api"])["id"]
+    five = plan("ABC-1005", "total-app", ["The total is rounded once"], "complete",
+                [step("round", "Round at the end", "ac1"), step("check", "Compare ten orders", "ac1", kind="verification", depends_on=["round"])],
+                "Round the order total once, at the end.")
+    ids["ABC-1005"] = five["id"]
+    seven = plan("ABC-1007", "search-app", ["A customer is found by name"], "partial",
+                 [step("search", "Search by name", "ac1"), step("check", "Search for one name", "ac1", kind="verification", depends_on=["search"])],
+                 "Find orders by the customer's name.")
+    seven = fx.observe(fx.associate(fx.approve(seven), "sess-7", "ABC-1007", repos["search-app"]))
+    seven = _test(seven, "t-search", HEAD1, fx.stamp(), "2026-11-08", ["ac1"])
+    ids["ABC-1007"] = companion.request_verification(seven["id"], seven["revision"], ["Search for two customers with the same name"])["id"]
+    fx.advance(days=1)  # the work above was yesterday
+    six = plan("ABC-1006", "export-app", ["An empty export warns first"], "complete",
+               [step("warn", "Warn before the export", "ac1"), step("check", "Export nothing", "ac1", kind="verification", depends_on=["warn"])],
+               "Warn before an export without orders.")
+    six = fx.approve(six)
+    ids["ABC-1006"] = companionexecution.record_dispatch(six["id"], six["revision"], six["approvals"][-1]["attempt"], "unknown")["id"]
+    return fx, ids
+
+
 # ---------------------------------------------------------------- mutations the walkthroughs ask for
 
 def _put(key, **fields):
@@ -425,6 +499,13 @@ def m_work_on_b(run, args):
     return {"ticked": companionevidence.tick(common.load_config(), {key})}
 
 
+def m_session(run, args):
+    """A18: the person pasted the copy; a minute later the background run has read the turn that did it."""
+    key, repo = args["key"], os.path.realpath(os.path.join(common.home(), args["repo"]))
+    run.fx.advance(minutes=1)
+    return {"session": run.fx.session("sess-" + key[-4:], key, repo)}
+
+
 def m_revoke(run, args):
     """UX-06 7: the race task's repository leaves the profile (written outside the dashboard)."""
     cfg = json.loads(json.dumps(run.fx.cfg_snapshot))
@@ -452,8 +533,8 @@ def m_jobs(run, args):
 
 MUTATIONS = {"disconnect": m_disconnect, "reconnect": m_reconnect, "land_change": m_land_change,
              "pr_update": m_pr_update, "work_on_b": m_work_on_b, "revoke": m_revoke, "restore": m_restore,
-             "jobs": m_jobs}
-BUILD = {"new": build_new, "dash": build_dash, "plan": build_plan}
+             "jobs": m_jobs, "session": m_session}
+BUILD = {"new": build_new, "dash": build_dash, "plan": build_plan, "work": build_work}
 
 
 # ---------------------------------------------------------------- the runner and its control protocol
@@ -531,7 +612,21 @@ class Runner:
                 "unread": len(companionevidence.unread(rec)), "location": os.path.basename(rec["binding"]["location"]),
                 "ticket_items": model.digest(tk.get("items") or {})[:16], "session": rec.get("session"),
                 "profile_generation": rec["binding"]["profile_generation"],
-                "current_generation": profile.signature(common.load_config())}
+                "current_generation": profile.signature(common.load_config()),
+                "closed": [(c.get("closure") or {}).get("as") for c in rec.get("completions") or []],
+                "checks": len((rec.get("verification_request") or {}).get("checks") or [])}
+
+    def tree(self, args):
+        """One digest over every file of the synthetic home but its logs: equal digests mean that nothing was written."""
+        found = {}
+        for folder, _, names in os.walk(common.home()):
+            for name in names:
+                path = os.path.join(folder, name)
+                rel = os.path.relpath(path, common.home()).replace("\\", "/")
+                if not rel.startswith(".worklog/logs/") and not rel.endswith(".log"):
+                    with open(path, "rb") as f:
+                        found[rel] = hashlib.sha256(f.read()).hexdigest()
+        return {"files": len(found), "digest": model.digest(found)}
 
     def cli(self, args):
         """The text fallback in a fresh process against the same home (read-only by contract)."""
@@ -551,6 +646,8 @@ class Runner:
             return counters(self.fx)
         if op == "inspect":
             return self.inspect(args)
+        if op == "tree":
+            return self.tree(args)
         if op == "cli":
             return self.cli(args)
         if op == "mutate":
@@ -561,10 +658,27 @@ class Runner:
         raise ValueError("unknown op %r" % op)
 
 
+def exercise():
+    """The home for the exercises T4 to T6 (docs/changes/A18.md), served until Enter is pressed. Nothing is timed or recorded here."""
+    _install()
+    run = Runner()
+    try:
+        got = run.phase({"name": "work"})
+        page = got["base"] + "#/companion"
+        print("Synthetic data only. Open one address in a new browser window for each exercise:")
+        for name, address in (("T4", page), ("T5", page + "?w=" + got["info"]["ABC-1007"]), ("T6", page)):
+            print("  %s  %s" % (name, address), flush=True)
+        input("Press Enter when the exercises are over. The data is deleted then. ")
+    finally:
+        run.teardown()
+    print("counters: %s" % json.dumps(counters()))
+    return 0
+
+
 def render(results, out, previous):
     """walkthroughs.md: one row per walkthrough plus the detail of each, and the stability line."""
     rows = results["walkthroughs"]
-    lines = ["# Companion walkthroughs (UX-04 and UX-06), synthetic data", "",
+    lines = ["# Companion walkthroughs, synthetic data", "",
              "Generated by `python scripts/ui/companion_walk.py %s` on %s. Dashboard only (plus the CLI text fallback "
              "where a step is text); the native panes are not covered here." % (
                  os.path.relpath(out, ROOT).replace("\\", "/"), results["finished_at"]), "",
@@ -607,6 +721,8 @@ def render(results, out, previous):
 
 
 def main(argv):
+    if "--exercise" in argv:
+        return exercise()
     out = os.path.abspath(argv[0]) if argv and not argv[0].startswith("--") else os.path.join(
         ROOT, "notes", "local-tests", "companion-review-assets", "walkthroughs")
     only = argv[argv.index("--only") + 1] if "--only" in argv else ""

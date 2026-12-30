@@ -218,7 +218,7 @@ async function main() {
       await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme);
       const text = await page.locator('.cmp-planner').innerText();
       check(['New', 'Planned', 'In development', 'Paused', 'Testing', 'PR review'].every((g) => text.includes(g)), tag + ': planner shows every open stage group');
-      check(/Show completed \(1\)/.test(text), tag + ': completed tasks are collapsed');
+      check(/Show closed \(1\)/.test(text), tag + ': closed tasks are collapsed');
       check(await page.locator('.cmp-task-details[open]').count() === 0, tag + ': task details start collapsed');
       await page.locator('.cmp-task-details summary').first().click();
       check(await page.locator('.cmp-task-details[open]').count() === 1, tag + ': task details expand on request');
@@ -284,6 +284,16 @@ async function routes(browser) {
     const out = {}; j.items.forEach((c) => { if (c.workflow) out[c.ticket] = c.workflow; }); return out;
   });
   check(['ABC-1001', 'ABC-1002', 'ABC-1004', 'ABC-1005', 'ABC-1006'].every((k) => W[k]), tag + ': fixture workflows found');
+  await open(page, '#/tickets?q=ABC-1006');
+  const review = page.getByRole('link', { name: 'Review checks', exact: true });
+  await review.waitFor();
+  check(await review.getAttribute('href') === '#/tickets/ABC-1006?tab=plan&w=' + W['ABC-1006'] + '&view=verify&section=ledger',
+    tag + ': Tickets points to the saved task and its requirement ledger');
+  await page.locator('.tk-next summary').click();
+  check((await page.locator('td.tk-next').innerText()).includes('Open the task to see what is proven'),
+    tag + ': the list explains where proof is checked');
+  await review.click();
+  check(await waitFocus(page, 'ledger') && !log.writes.length, tag + ': the ticket action focuses the ledger without a write');
   const selected = async (name) => (await page.getByRole('tab', { name, exact: true }).getAttribute('aria-selected')) === 'true';
   const opened = [];
   page.on('request', req => {
@@ -520,7 +530,7 @@ async function walkthrough(page, tag) {
     tag + ': active development shows the prerequisite instead of an inert editor');
   await m.getByRole('button', { name: 'Go to Pause task', exact: true }).click();
   check(await waitFocus(page, 'actions', 8000) && (await page.getByRole('tab', { name: 'Overview', exact: true }).getAttribute('aria-selected')) === 'true', tag + ': Go to Pause task lands on Task actions (nothing paused)');
-  check(/Testing/.test(await page.locator('.cmp-task > .sec-head .sub').innerText()), tag + ': the task stage is unchanged');
+  check(/Checks remain/.test(await page.locator('.cmp-task > .sec-head .sub').innerText()), tag + ': the task stage is unchanged');
   // 3. manual edit -> new immutable version, survives reload
   await pickTask(page, 'ABC-1001');
   await openTab(page, 'Plan');
@@ -579,7 +589,7 @@ async function walkthrough(page, tag) {
   await m.getByText('I reviewed the continuation').click();
   await m.getByRole('button', { name: 'Prepare continuation', exact: true }).click();
   await waitStatus(page, /Saved/);
-  check((await page.locator('.cmp-task > .sec-head .sub').innerText()).includes('Execution ready'), tag + ': Prepare continuation prepared a continuation');
+  check((await page.locator('.cmp-task > .sec-head .sub').innerText()).includes('Continuation ready; not submitted'), tag + ': Prepare continuation prepared a continuation');
   await shot('6-resume');
   // 7. recheck saved evidence: ledger with three separate measures (no tests run)
   await pickTask(page, 'ABC-1006');
@@ -656,18 +666,24 @@ async function walkthrough(page, tag) {
 
 async function keyboard(page, tag) {
   await page.goto(base + '#/companion');
-  await page.locator('.cmp-pick').first().waitFor();
-  await page.locator('.cmp-pick').first().focus();
+  await page.locator('.cmp-pick', { hasText: 'ABC-1001' }).first().focus();
+  // Check the first frame, before a late heading focus could steal the next keystroke.
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      if (!document.getElementById('cmp-tab-resume')) return;
+      observer.disconnect();
+      window.taskFocusAtOpen = document.activeElement.id;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
   await page.keyboard.press('Enter');
-  await page.locator('#cmp-task-h, #cmp-new-h').first().waitFor({ timeout: 15000 });
-  const tabs = page.getByRole('tab');
-  if (await tabs.count()) {
-    await tabs.first().focus();
-    await page.keyboard.press('ArrowRight');
-    await page.waitForTimeout(200);  // Tabs moves focus on the next tick
-    const sel = await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('aria-selected'));
-    check(sel === 'true', tag + ': arrow keys move between task views');
-  }
+  await page.locator('#cmp-tab-resume').waitFor({ timeout: 15000 });
+  check(await page.evaluate(() => window.taskFocusAtOpen === 'cmp-task-h'), tag + ': the task heading has focus when the views appear');
+  await page.keyboard.press('Tab');
+  check(await page.locator('#cmp-tab-resume:focus').count() === 1, tag + ': Tab reaches Overview from the task heading');
+  await page.keyboard.press('ArrowRight');
+  const plan = page.locator('#cmp-tab-plan[aria-selected="true"]:focus');
+  check(await plan.waitFor({ timeout: 5000 }).then(() => true, () => false), tag + ': Right Arrow selects and focuses Plan');
   for (let i = 0; i < 8; i++) await page.keyboard.press('Tab');
   const visible = await page.evaluate(() => { const el = document.activeElement; if (!el || el === document.body) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
   check(visible, tag + ': keyboard focus stays on a visible control');
@@ -677,8 +693,8 @@ async function keyboard(page, tag) {
   await page.getByRole('button', { name: 'Next', exact: true }).focus();
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.querySelector('.cmp-range').innerText.startsWith('Showing 11–'), null, { timeout: 15000 });
-  await page.waitForTimeout(100);
-  check(await page.evaluate(() => document.activeElement && document.activeElement.classList.contains('cmp-range')), tag + ': paging Updates by keyboard keeps focus on the list position');
+  const range = page.locator('.cmp-range:focus');
+  check(await range.waitFor({ timeout: 5000 }).then(() => true, () => false), tag + ': paging Updates by keyboard keeps focus on the list position');
 }
 
 main().catch((e) => { console.error(e); process.exitCode = 1; });

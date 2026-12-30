@@ -45,7 +45,7 @@ class TicketPages(Isolated, unittest.TestCase):
                 mock.patch.object(api, "_release_line", side_effect=AssertionError), \
                 mock.patch.object(api, "list_counts", side_effect=AssertionError), \
                 mock.patch.object(api, "read_json_cached", side_effect=AssertionError), \
-                mock.patch.object(companionviews, "ticket_tasks", side_effect=AssertionError):
+                mock.patch.object(companionviews, "TicketTasks", side_effect=AssertionError):
             recent = self.read(view="palette")["tickets"]
             self.assertEqual(len(recent), 5)
             self.assertTrue(all(set(t) == {"key", "title"} for t in recent))
@@ -82,9 +82,20 @@ class TicketPages(Isolated, unittest.TestCase):
         data = self.read(stage="new", page="2")
         self.assertEqual(data["total"], 73)
         self.assertEqual(data["count"], 23)
-        self.assertEqual(data["tickets"][0]["task"]["action"], "Generate Plan")
+        self.assertEqual(data["tickets"][0]["task"]["action"], "Set up task")
         groups = {r["id"]: r["count"] for r in data["facets"]["groups"]}
         self.assertEqual(groups, {r["id"]: r["count"] for r in companionviews.planner()["groups"]})
+
+    def test_next_step_keeps_jira_priority_and_due_date_on_the_returned_page(self):
+        folder = Path(self.home) / "data" / "jira"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "ABC-1002.json").write_text(json.dumps({"card": {"priority": "High", "due": "2026-12-31"}}),
+                                               encoding="utf-8")
+        with mock.patch.object(api, "read_json_cached", wraps=api.read_json_cached) as reads:
+            task = self.read(page_size="1")["tickets"][0]["task"]
+        self.assertEqual((task["priority"], task["due"]), ("High", "2026-12-31"))
+        self.assertEqual([Path(c.args[0]).name for c in reads.call_args_list if Path(c.args[0]).parent == folder],
+                         ["ABC-1002.json"])
 
     def test_cache_rechecks_scope_parents_edits_and_deletion(self):
         self.assertEqual(set(self.keys()), {r["key"] for r in api.tickets()["tickets"]})

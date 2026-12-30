@@ -14,11 +14,11 @@ from contextlib import ExitStack, redirect_stdout
 from unittest import mock
 
 from tests.support import write_config
-from tests.test_companion_state import plan_body
+from tests.test_companion_state import HEAD1, plan_body
 from tests.test_companion_views import ViewBase, tree
 from chitragupta import (brief, common, companion, companionattention as attention, companiondrafts as drafts,
                          companionimpact as impact, companionviews as views, extract, profile, progress, store,
-                         supersede, workflowstore)
+                         supersede, verificationstatus, workflowstore)
 from chitragupta.dashboard import companion_api
 
 UTC = dt.timezone.utc
@@ -130,6 +130,17 @@ class A18Drafts(DraftBase):
         self.assertIn("Developer-recorded environment (self-reported): qa", qa["text"])
         self.assertNotIn("No reproducible steps recorded (no saved requests).", qa["missing"])
         self.assertIn("Configured environments", qa["self_reported"], "self-reported sections are labelled")
+
+    def test_a_draft_says_what_is_verified_and_lists_only_the_checks_that_remain(self):
+        rec = self.observe(self.started())
+        rec = companion.request_verification(rec["id"], rec["revision"], ["Run the UAT checklist"] + [
+            "Look at page %d" % i for i in range(1, 7)], optional=["Compare the old export"])
+        rec = self.act(rec, "record_evidence", mapping={"checks": [verificationstatus.check_id("Run the UAT checklist")], "manual": {
+            "kind": "acceptance", "outcome": "passed", "text": "Went through the list", "revision": HEAD1, "limits": "Chrome"}})
+        text = self.audience(rec, "session")["preview"]["text"]
+        self.assertIn("What is verified: 0 of 1 known criterion verified · full scope unconfirmed · 6 checks open.", text)
+        self.assertNotIn("check: Run the UAT checklist", text)
+        self.assertIn("- Remaining check: Look at page 5\n- 2 more checks remain; the task lists them", text)
 
     def test_deployment_and_acceptance_are_claimed_only_with_current_evidence(self):
         rec = self.started_with_evidence()

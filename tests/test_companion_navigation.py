@@ -40,7 +40,7 @@ class NextAction(ViewBase):
         self.assertIsNone(snap["suggestion"]["workflow"])
         self.assertEqual(snap["next_action"]["id"], "use_suggestion")
         self.assertEqual(snap["next_action"]["ticket"], "ABC-1001")
-        self.assertEqual(snap["next_action"]["label"], "Resume Task ABC-1001", "legacy label kept for CLI readers")
+        self.assertEqual(snap["next_action"]["label"], "Use ABC-1001", "it only selects the task; nothing is resumed")
 
     def test_selected_workflow_stage_actions_route_by_id(self):
         rec = self.create("ABC-1001")

@@ -3,8 +3,9 @@
 // handlers (`act`) that run later, on the person's press. Status is always words, never color alone.
 //
 // One main pane with four destinations (Task, Tasks, Updates, More) and detail screens drawn as replacement bodies.
-// Primary actions are routed by stable action IDs from the projection, never by comparing English labels. Buttons
-// that open the browser say so; when a label does not fit, a deliberate short label is used, never an ellipsis.
+// The one next step (its label, reason, place and what waits for it) comes from the projection (chitragupta/nextaction.py);
+// the pane only gives it a press: a screen of its own, the approved copy, or an exact browser page. Buttons that open the
+// browser say so; when a label does not fit, the step's own short label is used, never an ellipsis.
 import { NATIVE_PAGE, SCREEN_NAME } from './panes.js';
 import { S, cachedRead, landing, peekLocal, peekTask, prefs, readError, viewReads } from './session.js';
 import { HIDDEN, clean, count, fit, measure, scrub, when } from './text.js';
@@ -15,10 +16,10 @@ const DETAIL = new Set(['evidence', 'changes', 'next_step', 'pr_status', 'alert'
 const VERIFIED = 'Verified within recorded scope';
 const NOT_READY = { not_built: 'Evidence graph not built yet', rebuilding: 'Evidence graph rebuilding for the current profile' };
 const FILTERS = [['all', 'All open'], ['new', 'Needs a plan'], ['plan_review', 'Plan review'], ['in_development', 'In development'],
-  ['paused', 'Paused'], ['awaiting_verification', 'Testing'], ['pr_review', 'PR review'], ['completed', 'Completed']];
-const SHORT = { 'Set up another repository': 'Another repository', 'View plan progress': 'Plan progress',
-  'Prepare continuation': 'Continuation', 'Mark changes reviewed': 'Mark reviewed', 'Recheck saved evidence': 'Recheck evidence',
-  'Open full trace': 'Full trace', 'Review handoff': 'Handoff', 'Open delivery': 'Delivery', 'Set up profile': 'Profile' };
+  ['paused', 'Paused'], ['awaiting_verification', 'Testing'], ['pr_review', 'PR review'], ['completed', 'Closed']];
+const SHORT = { 'Set up another repository': 'Another repository', 'Prepare continuation': 'Continuation',
+  'Mark changes reviewed': 'Mark reviewed', 'Recheck saved evidence': 'Recheck evidence', 'Open full trace': 'Full trace',
+  'Open delivery': 'Delivery' };
 
 function kit(el, cols, p) {
   const gap = p.density === 'comfortable' ? 1 : 0;
@@ -39,11 +40,11 @@ function kit(el, cols, p) {
     strong: (key, s) => line(key, s, { bold: true }),
     dim: (key, s) => line(key, s, { dimColor: true }),
     /** A button that opens the browser: `Label (browser)`, or when that does not fit, `Opens in browser` above it. */
-    browser: (key, label, onPress, extra) => {
+    browser: (key, label, onPress, extra, short) => {
       const full = label + ' (browser)';
       if (full.length + 4 <= cols) return button(key, full, onPress, extra);
       return col(key + '-wrap', [line(key + '-hint', 'Opens in browser', { dimColor: true }),
-        button(key, fit(label, SHORT[label], cols), onPress, extra)]);
+        button(key, fit(label, short || SHORT[label], cols), onPress, extra)]);
     },
   };
 }
@@ -74,74 +75,80 @@ function pager(k, key, start, n, total, prev, next) {
     k.row(key + '-nav', [prev ? k.button(key + '-prev', 'Previous', prev) : null, next ? k.button(key + '-next', 'Next', next) : null])]);
 }
 
-// ---------------------------------------------------------------- the one primary action, by stable ID
+// ---------------------------------------------------------------- the one next step, as the projection decided it
 
-const LEGACY_ID = { 'Choose a task': 'choose_task', 'Open profile setup': 'setup_profile', 'Open setup': 'choose_task',
-  'Generate Plan': 'create_plan', 'Review saved plan': 'review_plan', 'Copy approved plan': 'copy_handoff',
-  'Open PR Review': 'review_pr', 'Verify Requirements': 'review_checks', 'View completion evidence': 'view_completion',
-  'Review Changes': 'review_changes', 'Review continuation': 'review_next_step', 'Set up task': 'setup_task' };
-const KIND_ID = { planner: 'use_suggestion', delivery: 'resolve_release', recovery: 'resolve_recovery', setup_task: 'setup_task' };
-
-export function actionId(na) {
-  if (!na) return null;
-  return (typeof na.id === 'string' && ACTIONS[na.id] ? na.id : null) || LEGACY_ID[na.label] || KIND_ID[na.kind] || 'view_task';
-}
-
-const wf = c => c.workflow;
-export const ACTIONS = {
-  setup_profile: { label: 'Set up profile', browser: true, explain: 'Confirm who you are and which repositories count as yours. Nothing changes automatically.',
-    press: a => a.browser('profile', {}, 'Profile') },
-  choose_task: { label: 'Choose a task', short: 'Choose task', explain: 'Choosing does not start work.',
-    press: (a, v) => a.go(v, 'tasks', 'primary') },
-  use_suggestion: { label: na => 'Use ' + clean(na.ticket, 40), short: 'Use task', explain: 'Selects this task. Nothing starts.',
-    press: (a, v, na) => a.select({ ticket: na.ticket, workflow: na.workflow || null }, 'primary') },
-  choose_attempt: { label: 'Choose an attempt', short: 'Choose attempt', explain: 'Several repository attempts are saved for this ticket.',
-    press: (a, v) => a.go(v, 'attempts', 'primary') },
-  setup_task: { label: 'Set up task', browser: true, explain: 'Confirm its requirements in the browser. Nothing is created until you save there.',
-    press: (a, v, na, c) => a.browser('setup_ticket', { ticket: c.ticket }, 'Task setup') },
-  create_plan: { label: 'Create plan', browser: true, explain: 'Write the plan yourself; opening it generates and charges nothing.',
-    press: (a, v, na, c) => a.browser('plan', { workflow: wf(c), section: 'manual' }, 'Plan') },
-  plan_progress: { label: 'View plan progress', browser: true, explain: 'A plan is being prepared. Cancelling stays an explicit choice there.',
-    press: (a, v, na, c) => a.browser('plan', { workflow: wf(c), section: 'job' }, 'Plan') },
-  review_plan: { label: 'Review plan', browser: true, explain: 'Review the saved plan. Nothing is evaluated or approved automatically.',
-    press: (a, v, na, c) => a.browser('review', { workflow: wf(c) }, 'Review') },
-  copy_handoff: { label: 'Copy approved handoff', short: 'Copy handoff', explain: 'Approved handoff ready; not submitted. You paste it into a Claude turn yourself.',
-    press: (a, v, na, c) => a.copyHandoff(v, wf(c)) },
-  review_handoff: { label: 'Review handoff', browser: true, explain: 'The last handoff needs your decision. Execution is not assumed; nothing is resent.',
-    press: (a, v, na, c) => a.browser('handoff', { workflow: wf(c) }, 'Handoff') },
-  review_next_step: { label: 'Review next step', short: 'Next step', explain: 'Review what carries forward and what remains.',
-    press: (a, v) => a.go(v, 'next_step', 'primary') },
-  view_task: { label: 'View task', browser: true, explain: 'Next step unavailable: no usable continuation is saved.',
-    press: (a, v, na, c) => a.browser('task', { workflow: wf(c), section: 'recovery' }, 'Overview') },
-  review_checks: { label: 'Review checks', explain: 'Checks remain. See the saved evidence and what is still unknown.',
-    press: (a, v) => a.go(v, 'evidence', 'primary') },
-  review_pr: { label: 'Review PR status', short: 'PR status', explain: 'See recorded pull requests, CI and current-head gaps.',
-    press: (a, v) => a.go(v, 'pr_status', 'primary') },
-  view_completion: { label: 'View completion evidence', short: 'Evidence', explain: 'Completed. Reopening stays an explicit browser action.',
-    press: (a, v) => a.go(v, 'evidence', 'primary') },
-  review_changes: { label: 'Review changes', explain: 'Saved changes arrived since your last review. Reading them acknowledges nothing.',
-    press: (a, v) => a.go(v, 'changes', 'primary') },
-  review_requirements: { label: 'Review changes', browser: true, explain: 'Requirements or context changed; earlier evidence may be historical. Gates stay in place.',
-    press: (a, v, na, c) => a.browser('plan', { workflow: wf(c), section: 'requirements' }, 'Plan') },
-  resolve_recovery: { label: 'Review task', browser: true, explain: 'This task needs recovery before its next step.',
-    press: (a, v, na, c) => a.browser('task', { workflow: wf(c), section: 'recovery' }, 'Overview') },
-  resolve_release: { label: 'Open delivery', browser: true, explain: 'The release mapping needs your decision.',
-    press: (a, v, na, c) => a.browser('delivery', { ticket: c.ticket }, 'Branches & PRs') },
+const BROWSER = { profile: 'Profile', setup: 'Setup', setup_ticket: 'Task setup', plan: 'Plan', review: 'Review', task: 'Overview',
+  evidence: 'Evidence', handoff: 'Handoff', delivery: 'Branches & PRs' };
+const SCREENS = new Set(['tasks', 'attempts', 'next_step', 'evidence', 'pr_status', 'changes']);
+// Steps of an engine that sends no more than an ID and a destination, and the pane's own steps without a snapshot to name them:
+// id: [label, short label, what a press does (a screen, "copy", "select" or a browser destination), section].
+const KNOWN = {
+  setup_profile: ['Set up profile', '', 'profile'], choose_task: ['Choose a task', '', 'tasks'],
+  use_suggestion: ['Use this task', 'Use task', 'select'], choose_attempt: ['Choose an attempt', 'Choose attempt', 'attempts'],
+  setup_task: ['Set up task', '', 'setup_ticket'], create_plan: ['Create plan', '', 'plan', 'manual'],
+  plan_progress: ['View plan progress', 'View progress', 'plan', 'job'], review_plan: ['Review plan', '', 'review'],
+  copy_handoff: ['Copy approved handoff', 'Copy handoff', 'copy'], review_handoff: ['Review handoff', '', 'handoff'],
+  review_next_step: ['Review next step', '', 'next_step'], view_task: ['View task', '', 'task', 'recovery'],
+  review_checks: ['Review checks', '', 'evidence'], review_pr: ['Review PR status', '', 'pr_status'],
+  view_completion: ['View evidence', '', 'evidence'], review_changes: ['Review changes', '', 'changes'],
+  review_requirements: ['Review changed requirements', 'Review criteria', 'plan', 'requirements'],
+  resolve_recovery: ['Review task', '', 'task', 'recovery'], resolve_release: ['Resolve release mapping', 'Resolve release', 'delivery'],
+};
+const EXPLAIN = {
+  setup_profile: 'Confirm who you are and which repositories count as yours. Nothing changes automatically.',
+  choose_task: 'Choosing does not start work.', use_suggestion: 'Selects this task. Nothing starts.',
+  choose_attempt: 'Several repository attempts are saved for this ticket.',
+  setup_task: 'Confirm its requirements in the browser. Nothing is created until you save there.',
+  view_task: 'Next step unavailable: no usable continuation is saved.',
+  copy_handoff: 'Approved handoff ready; not submitted. You paste it into a Claude turn yourself.',
 };
 
-function primary(k, view, act, id, na, c, autoFocus) {
-  const spec = ACTIONS[id];
-  const label = typeof spec.label === 'function' ? spec.label(na || {}) : spec.label;
-  const extra = { variant: 'primary', ...(autoFocus ? { autoFocus: true } : {}) };
-  const press = spec.press(act, view, na || {}, c);
-  return spec.browser ? k.browser('primary', label, press, extra) : k.button('primary', fit(label, spec.short, k.cols), press, extra);
+/** The step to draw: the projection's own, or `id` in the pane's words. `ctx` is the committed selection. */
+export function stepOf(na, id, ctx = {}) {
+  const at = na && na.place && typeof na.place === 'object' ? na.place : null;
+  if (at && !id) {
+    const how = na.gesture === 'copy' || na.gesture === 'select' ? na.gesture : SCREENS.has(at.screen) ? 'screen' : 'browser';
+    const to = how === 'screen' ? at.screen : how === 'browser' ? at.destination : '';
+    if (how !== 'browser' || BROWSER[to]) {
+      return { id: clean(na.id, 40), label: clean(na.label, 60), short: clean(na.short, 20), how, to, section: at.section || undefined,
+        workflow: at.workflow || null, ticket: at.ticket || na.ticket || ctx.ticket || null, text: scrub(na.text, 300), then: scrub(na.then, 200),
+        first: scrub(na.first, 200), waits: na.waits ? clean(na.waits.label, 60) : '',
+        also: (Array.isArray(na.also) ? na.also : []).map(x => clean(x && x.label, 60)).filter(Boolean),
+        job: na.job && typeof na.job === 'object' ? na.job : null, until: na.fresh && na.fresh.until ? na.fresh.until : null };
+    }
+  }
+  const known = id || (na && KNOWN[na.id] ? na.id : 'view_task');
+  const [label, short, does, section] = KNOWN[known];
+  const how = does === 'copy' || does === 'select' ? does : SCREENS.has(does) ? 'screen' : 'browser';
+  const to = how === 'browser' && !id && na && BROWSER[na.destination] ? na.destination : does;
+  return { id: known, label: known === 'use_suggestion' && ctx.ticket ? 'Use ' + clean(ctx.ticket, 40) : label, short: short || undefined, how, to,
+    section: to === does ? section : na.section || undefined, workflow: ctx.workflow || null, ticket: ctx.ticket || null,
+    text: EXPLAIN[known] || (na && na.text ? scrub(na.text, 200) : ''), then: '', first: '', waits: '', also: [], job: null, until: null };
 }
 
-function explainOf(id, na) {
-  const t = na && na.text ? scrub(na.text, 200) : '';
-  if ((id === 'resolve_recovery' || id === 'resolve_release' || id === 'review_requirements') && t) return t + '.';
-  return ACTIONS[id].explain;
+/** What one press does: this pane's own screen, the approved copy, a selection for viewing, or one exact browser page. */
+function pressOf(n, act, view) {
+  if (n.how === 'copy') return act.copyHandoff(view, n.workflow);
+  if (n.how === 'select') return act.select({ ticket: n.ticket, workflow: n.workflow || null }, 'primary');
+  if (n.how === 'screen') return act.go(view, n.to, 'primary');
+  const ids = n.to === 'profile' || n.to === 'setup' ? {} : n.to === 'setup_ticket' || n.to === 'delivery' ? { ticket: n.ticket }
+    : { workflow: n.workflow, ...(n.section ? { section: n.section } : {}) };
+  return act.browser(n.to, ids, BROWSER[n.to]);
 }
+
+function primary(k, view, act, n, autoFocus) {
+  const extra = { variant: 'primary', ...(autoFocus ? { autoFocus: true } : {}) };
+  const press = pressOf(n, act, view);
+  return n.how === 'browser' ? k.browser('primary', n.label, press, extra, n.short) : k.button('primary', fit(n.label, n.short, k.cols), press, extra);
+}
+
+/** Why this step, what follows it, why it comes first and what else waits: words around the one button. */
+const reasonOf = (k, n) => [k.line('next-text', n.text || EXPLAIN[n.id] || ''),
+  n.job && n.job.since ? k.dim('next-job', 'Started ' + when(n.job.since) + '.') : null];
+const aroundOf = (k, n) => [n.then ? k.dim('next-then', n.then) : null,
+  n.first ? k.dim('next-first', 'Why first: ' + n.first + (n.waits ? ' Then: ' + n.waits + '.' : '')) : null,
+  n.also.length ? k.line('next-also', 'Also to settle: ' + n.also.join(', ')) : null,
+  n.until ? k.dim('next-until', 'The approval holds until ' + when(n.until) + '.') : null];
 // ---------------------------------------------------------------- frame: header, notice, navigation
 
 function header(k, p, mod, screen) {
@@ -161,6 +168,7 @@ function noticeBlock(k, act, local) {
         n.address ? k.button('copy-address', 'Copy address', act.copyAddress(n.address)) : null,
         n.retry ? (n.retryLabel ? k.browser('retry', n.retryLabel, act.retry()) : k.button('retry', 'Retry', act.retry())) : null,
         n.tone === 'error' ? k.button('hide-message', 'Hide message', act.hide()) : null,
+        S.copying && !S.copying.writing ? k.button('stop-copy', 'Stop copying', act.hide()) : null,
       ]),
     ]));
   }
@@ -220,7 +228,7 @@ function noSelection(k, view, snap, p, act, af) {
   if (sug) {
     const card = (Array.isArray(snap.items) ? snap.items : []).find(c => c && c.ticket === sug.ticket);
     const title = card ? titleOf(p, snap, card.title) : '';
-    const target = { id: 'use_suggestion', ticket: sug.ticket, workflow: sug.workflow || null };
+    const target = { ticket: sug.ticket, workflow: sug.workflow || null };
     if (sug.legacy || (!sug.workflow && !sug.attempts)) {
       out.push(k.head('suggest-head', 'Choose work to view'), k.line('suggest-basis', 'Suggested from saved activity:'),
         ...ticketLines(k, 'suggest-ticket', sug.ticket, ''), k.line('suggest-plan', 'No Companion plan saved.'));
@@ -231,13 +239,18 @@ function noSelection(k, view, snap, p, act, af) {
       if (sug.saved_at) out.push(k.line('suggest-saved', 'Last saved: ' + when(sug.saved_at)));
       if (sug.basis) out.push(k.dim('suggest-why', 'Why: ' + scrub(sug.basis, 200)));
     }
-    out.push(primary(k, view, act, 'use_suggestion', target, {}, af), k.dim('suggest-note', 'Selects this task. Nothing starts.'));
+    out.push(primary(k, view, act, stepOf(null, 'use_suggestion', target), af), k.dim('suggest-note', 'Selects this task. Nothing starts.'));
     return out;
   }
   out.push(k.head('first-head', 'Choose your first task'),
     k.line('first-why', 'Keep your plan and stopping point together across conversations.'));
   if (snap.state === 'empty' && snap.empty) out.push(k.dim('first-empty', scrub(snap.empty, 240)));
-  out.push(primary(k, view, act, 'choose_task', null, {}, af), k.dim('first-note', 'Choosing does not start work.'));
+  if (na && na.id === 'open_setup' && na.place) {
+    const n = stepOf(na);
+    out.push(k.line('next-text', n.text), primary(k, view, act, n, af), k.button('to-tasks', 'Choose a task', act.go(view, 'tasks', 'to-tasks')));
+    return out;
+  }
+  out.push(primary(k, view, act, stepOf(null, 'choose_task'), af), k.dim('first-note', EXPLAIN.choose_task));
   return out;
 }
 
@@ -250,8 +263,8 @@ function taskScreen(k, el, view, local, p, act, af) {
   if (snap.state === 'identity_unconfirmed') {
     return [k.head('setup-head', 'Set up your work profile'),
       k.line('setup-why', 'Chitragupta shows only work it can tell is yours; your identity and repositories decide that.'),
-      k.head('next-head', 'Next step'), k.line('next-text', ACTIONS.setup_profile.explain),
-      primary(k, view, act, 'setup_profile', null, {}, af)];
+      k.head('next-head', 'Next step'), k.line('next-text', EXPLAIN.setup_profile),
+      primary(k, view, act, stepOf(null, 'setup_profile'), af)];
   }
   const out = [];
   if (S.pending) {
@@ -276,15 +289,15 @@ function taskScreen(k, el, view, local, p, act, af) {
   }
   if (S.pending) return out; // the previous selection stays labelled; its primary waits for the switch
   const na = snap.next_action;
-  let id = actionId(na);
-  if (ctx.state === 'ambiguous') id = 'choose_attempt';
-  else if (!sel.workflow) id = 'setup_task'; // an explicit ticket without a workflow: its own setup, never another card
-  else if (!id || (na && na.ticket && na.ticket !== sel.ticket) || ['use_suggestion', 'choose_task', 'setup_task'].includes(id)) id = 'view_task';
-  out.push(k.head('next-head', 'Next step'), k.line('next-text', explainOf(id, na)), primary(k, view, act, id, na, c, af));
+  // The projection answers for the selected task. Only a card of another task, or no answer, is replaced by a safe view.
+  const id = ctx.state === 'ambiguous' ? 'choose_attempt' : !sel.workflow ? 'setup_task'
+    : !na || (na.ticket && na.ticket !== sel.ticket) || ['use_suggestion', 'choose_task', 'setup_task'].includes(na.id) ? 'view_task' : null;
+  const n = stepOf(na, id && !(na && na.id === id && na.place) ? id : null, c);
+  out.push(k.head('next-head', 'Next step'), ...reasonOf(k, n), primary(k, view, act, n, af), ...aroundOf(k, n));
   if (w) {
     const advisory = (Array.isArray(w.recovery) ? w.recovery : []).filter(r => r && !r.blocking)[0];
     if (advisory) out.push(k.dim('advisory', 'Note: ' + clean(advisory.label, 80) + ' (advisory)'));
-    if (w.unread && id !== 'review_changes') out.push(k.row('unread', [k.text(count(w.unread, 'saved change') + ' to review'),
+    if (w.unread && n.id !== 'review_changes') out.push(k.row('unread', [k.text(count(w.unread, 'saved change') + ' to review'),
       k.button('changes', 'Review changes', act.go(view, 'changes', 'changes'))]));
   }
   out.push(k.button('evidence', 'Evidence', act.go(view, 'evidence', 'evidence')));
@@ -298,7 +311,8 @@ function cardStage(c) {
   if (c.stage === 'legacy') return 'Recorded activity; no saved plan';
   if (!c.workflow && !attempts.length) return 'No Companion plan saved';
   if (attempts.length > 1) return count(attempts.length, 'repository attempt');
-  return [attempts[0] && attempts[0].repository, c.group_label || c.stage].filter(Boolean).map(x => clean(x, 40)).join(' · ');
+  return [attempts[0] && attempts[0].repository, c.group === 'completed' && c.stage_label ? c.stage_label : c.group_label || c.stage]
+    .filter(Boolean).map(x => clean(x, 40)).join(' · ');
 }
 
 function tasksScreen(k, el, view, local, p, act, af) {
@@ -344,6 +358,7 @@ function tasksScreen(k, el, view, local, p, act, af) {
     out.push(k.col('card-' + i, [
       ...ticketLines(k, 'card-title-' + i, c.ticket, titleOf(p, d, c.title)),
       k.line('card-stage-' + i, cardStage(c)),
+      c.next ? k.dim('card-next-' + i, 'Next: ' + clean(c.next.gesture === 'copy' ? c.next.opens : c.next.label, 60)) : null,
       k.button('details-' + i, local.taskDetails === c.ticket ? 'Hide details' : 'Task details',
         act.setLocal(view, { taskDetails: local.taskDetails === c.ticket ? null : c.ticket })),
       local.taskDetails === c.ticket && c.why ? k.dim('card-why-' + i, scrub(c.why, 200)) : null,
@@ -359,7 +374,7 @@ function tasksScreen(k, el, view, local, p, act, af) {
   out.push(pager(k, 'tasks-page', start, pg.slice.length, total + (needle ? ' loaded matches' : ''),
     pg.hasPrevLocal ? act.page(view, 'tasks', 'prev', d) : null, more ? act.page(view, 'tasks', 'next', d) : null));
   if (group !== 'completed' && d.completed && d.completed.count) {
-    out.push(k.dim('tasks-completed', count(d.completed.count, 'completed task') + ' hidden; Filter tasks, Completed shows them.'));
+    out.push(k.dim('tasks-completed', count(d.completed.count, 'closed task') + ' hidden; Filter tasks, Closed shows them.'));
   }
   return out;
 }
@@ -375,6 +390,7 @@ function attemptsScreen(k, view, local, act, af) {
   if (!cands.length) out.push(k.line('attempts-none', 'No saved attempts to choose from.'));
   cands.forEach((c, i) => out.push(k.col('attempt-row-' + i, [
     k.line('attempt-text-' + i, clean(c.repository || 'repository unknown', 60) + ' · ' + clean(c.stage_label || String(c.stage || '').replace(/_/g, ' '), 60)),
+    k.line('attempt-branch-' + i, (c.branch ? 'Branch ' + clean(c.branch, 80) : 'No branch recorded') + (c.next ? ' · Next: ' + clean(c.next.opens || c.next.label, 60) : '')),
     k.dim('attempt-saved-' + i, 'Last saved: ' + when(c.saved_at)),
     k.button('attempt-' + i, 'Use this attempt', act.select({ ticket: c.ticket || ticket, workflow: c.workflow }, 'attempt-' + i),
       i === 0 && af ? { autoFocus: true } : undefined),
@@ -427,6 +443,7 @@ function updatesScreen(k, view, local, p, act, af) {
   items.forEach((it, i) => out.push(k.col('alert-' + i, [
     k.text(clean(it.ticket || 'Profile', 40) + ' · ' + clean(it.label, 60) + (it.required ? ' (required)' : ''), { bold: true }),
     k.text(scrub(it.text, 200)),
+    it.next ? k.dim('alert-next-' + i, 'Next: ' + clean(it.next.opens || it.next.label, 60)) : null,
     it.presentation && it.presentation.label ? k.dim('alert-state-' + i, clean(it.presentation.label, 120)) : null,
     k.button('view-' + i, 'View issue', act.alert(view, it, 'view-' + i)),
   ])));
@@ -451,6 +468,7 @@ function alertScreen(k, local, act) {
     k.line('alert-source', 'Source: ' + clean(it.source || 'unknown', 60)),
     k.line('alert-state', 'State: ' + state + (pr.changed ? ' (changed since you last acted)' : '')),
     k.line('alert-time', 'Time: not recorded for this alert'),
+    it.next ? k.line('alert-next', 'Next step of its task: ' + clean(it.next.opens || it.next.label, 60) + (it.next.text ? '. ' + scrub(it.next.text, 200) : '')) : null,
     it.required ? k.dim('alert-required', 'Required: it stays listed until its evidence resolves it.') : null,
     k.browser('manage', 'Manage alert', act.browser('updates', { alert: it.id }, 'Updates')),
     k.dim('alert-note', 'Viewing changes nothing: the selected task, its evidence and delivery stay as they are.'),
@@ -486,7 +504,11 @@ function planScreen(k, view, p, act) {
   if (!r) return out.concat([k.line('plan-loading', S.inflight > 0 ? 'Reading the saved plan review…' : 'No plan review read yet.')]);
   const versions = Array.isArray(r.versions) ? r.versions : [];
   const sel = versions.find(v => v && v.selected);
-  const ev = r.evaluation || {};
+  const ev = r.evaluation || {}, q = r.quality;
+  const first = q && (q.errors[0] || q.gaps[0]);
+  if (first) out.push(k.strong('plan-open', q.errors_total ? count(q.errors_total, 'problem') + ' to repair before an approval' : count(q.gaps_total, 'open gap')),
+    k.line('plan-first', scrub(first.text + ' ' + first.repair, 300)));
+  if (q && q.parts_total > 1) out.push(k.dim('plan-parts', 'Larger than one session: ' + count(q.parts_total, 'part') + ' to choose from in the browser.'));
   out.push(k.line('plan-version', sel ? 'Plan version ' + sel.number + ' of ' + versions.length : 'No plan selected'),
     k.line('plan-approved', r.approved_plan ? 'An exact version is approved' : 'Not approved'),
     k.line('plan-eval', 'Automated evaluation: ' + clean(ev.label || 'Evaluation unavailable', 80) + (ev.reason ? '. ' + scrub(ev.reason, 200) : '')),
@@ -617,6 +639,28 @@ function traceBlock(k, view, task, req, p, act) {
   return k.col('trace', parts);
 }
 
+/** What closing this task may claim, from the server's decision: never more than is known, and always what stays open. */
+function closingBlock(k, d, act, sel) {
+  const c = d && d.closure;
+  if (!c) return [];
+  const done = c.closed;
+  const left = (done ? done.limits : c.limits) || [];
+  const against = (done && done.contradicted) || [];
+  const cut = c.more || {};
+  const hiddenLimits = Math.max(0, left.length - 3) + ((done ? cut.closed_limits : cut.limits) || 0);
+  const hiddenNews = Math.max(0, against.length - 2) + (cut.contradicted || 0);
+  const aside = (c.scope && c.scope.left_out) || [];
+  const asideMore = Math.max(0, aside.length - 1) + (cut.left_out || 0);
+  return [k.strong('closing-label', scrub((done && done.label) || c.label || c.reason, 200)),
+    ...against.slice(0, 2).map((x, i) => k.line('closing-against-' + i, (x.contradicts ? 'Speaks against it: ' : 'Came in since: ') + scrub(x.text, 200))),
+    hiddenNews ? k.line('closing-news', count(hiddenNews, 'more result') + ' came in since; see them in the browser.') : null,
+    ...left.slice(0, 3).map((x, i) => k.dim('closing-limit-' + i, 'Unconfirmed: ' + scrub(x.text, 200))),
+    hiddenLimits ? k.dim('closing-more', count(hiddenLimits, 'more limit') + ' in the browser.') : null,
+    aside.length ? k.dim('closing-aside', 'Left out on purpose: ' + scrub(aside[0].what + ' (' + (aside[0].ids || []).join(', ') + ')', 200)
+      + (asideMore ? '. ' + count(asideMore, 'more entry', 'more entries') + ' in the browser.' : '')) : null,
+    k.browser('closing', done ? 'View closing details' : 'Open closing', act.browser('evidence', { workflow: sel.workflow, section: 'closure' }, 'Evidence'), undefined, 'Closing')];
+}
+
 function evidenceScreen(k, view, p, act) {
   const sel = S.select;
   if (!sel) return [k.line('evidence-none', 'Choose a task to see its evidence.')];
@@ -632,6 +676,7 @@ function evidenceScreen(k, view, p, act) {
     out.push(k.head('attempt-head', 'This repository attempt' + (d && d.repository ? ' · ' + clean(d.repository, 40) : '')));
     const dErr = readError(detReq);
     if (dErr) out.push(k.line('detail-error', errorText(dErr) + (d ? ' Showing the earlier read.' : '')));
+    out.push(...closingBlock(k, d, act, sel));
     const m = (v && v.measures) || (d && d.measures) || null;
     if (m) {
       out.push(k.line('m-plan', 'Plan coverage (advisory): ' + measure(m.plan_coverage, 'Evaluation unavailable')),
@@ -672,7 +717,7 @@ function evidenceScreen(k, view, p, act) {
   return out;
 }
 
-function changesScreen(k, view, act) {
+function changesScreen(k, view, p, act) {
   const req = viewReads(view).find(r => r.operation === 'changes');
   const d = cachedRead(req);
   const err = readError(req);
@@ -684,7 +729,8 @@ function changesScreen(k, view, act) {
   out.push(k.line('changes-count', d.total ? count(d.total, 'saved change') + ' to review' : clean(d.label || 'No new changes since your last review', 80)));
   const task = peekTask();
   const pg = pageOf(task.pages, 'changes', items);
-  pg.slice.forEach((c, i) => out.push(k.line('change-' + i, scrub(c.label || c.id, 160) + ' · ' + when(c.observed_at))));
+  // This read can't ask for a masked answer, so the pane itself leaves the wording out.
+  pg.slice.forEach((c, i) => out.push(k.line('change-' + i, (p.privacy ? clean(c.kind, 20) || 'change' : scrub(c.label || c.id, 160)) + ' · ' + when(c.observed_at))));
   if (d.total) {
     out.push(pager(k, 'changes-page', (d.offset || 0) + pg.sub * NATIVE_PAGE + 1, pg.slice.length, d.total,
       pg.hasPrevLocal ? act.page(view, 'changes', 'prev', d, 'task') : null,
@@ -759,7 +805,7 @@ function appearanceScreen(k, p, act) {
   return [
     k.head('appearance-head', 'Appearance'),
     k.button('privacy', p.privacy ? 'Show titles' : 'Hide titles for this session', act.appearance({ privacy: !p.privacy })),
-    k.dim('privacy-note', 'Hides ticket and pull request titles in this pane only; your transcript is unchanged.'),
+    k.dim('privacy-note', 'Hides titles and everything you, Jira or a tool wrote, in this pane only; your transcript is unchanged.'),
     k.row('density', [
       k.button('density-compact', (p.density === 'compact' ? '› ' : '') + 'Compact', act.appearance({ density: 'compact' })),
       k.button('density-comfortable', (p.density === 'comfortable' ? '› ' : '') + 'Comfortable', act.appearance({ density: 'comfortable' })),
@@ -803,7 +849,7 @@ export function pane(table, e, mod, act) {
   else if (screen === 'updates') body = updatesScreen(k, view, local, p, act, af('filter-all'));
   else if (screen === 'more') body = moreScreen(k, view, act, af('more-database'));
   else if (screen === 'evidence') body = evidenceScreen(k, view, p, act);
-  else if (screen === 'changes') body = changesScreen(k, view, act);
+  else if (screen === 'changes') body = changesScreen(k, view, p, act);
   else if (screen === 'next_step') body = nextStepScreen(k, view, act);
   else if (screen === 'pr_status') body = prScreen(k, view, p, act);
   else if (screen === 'alert') body = alertScreen(k, local, act);
@@ -834,9 +880,8 @@ export function band(el, e, below) {
   if (!snap) text = p.mark + ' · Chitragupta · /cg-panel opens the companion';
   else {
     const t = S.select ? clean(S.select.ticket, 40) : null;
-    const id = t ? actionId(snap.next_action) : null;
-    const spec = id && ACTIONS[id];
-    const next = spec && !['use_suggestion', 'choose_task'].includes(id) ? (typeof spec.label === 'function' ? spec.label(snap.next_action || {}) : spec.label) : null;
+    const n = t && snap.next_action ? stepOf(snap.next_action, null, S.select) : null;
+    const next = n && !['use_suggestion', 'choose_task'].includes(n.id) ? n.label : null;
     const att = snap.attention_summary ? snap.attention_summary.total || 0 : 0;
     text = cols < 60
       ? [p.mark, t || 'no task selected', att ? count(att, 'alert') : null].filter(Boolean).join(' · ')

@@ -61,7 +61,8 @@ VERIFYING = {"test", "ci", "acceptance"}
 MANUAL = {"acceptance", "code_inspection"}
 DEFAULTS = {"history": [], "observations": [], "verifications": [], "completions": [], "obligations": [],
             "verification_request": None, "archived": None, "owner": None, "ingested_at": None,
-            "legacy_ingested": [], "imported": {}, "child_plan": None, "pr_applied": [], "graph_checkpoint": None}
+            "legacy_ingested": [], "imported": {}, "child_plan": None, "pr_applied": [], "graph_checkpoint": None,
+            "reopenings": [], "check_dispositions": [], "requirement_words": {}}
 
 
 def digest(value):
@@ -69,12 +70,26 @@ def digest(value):
                                      separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
 
 
-def text(value, limit=16000):
+_CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _sendable(value, what):
+    """Refuse what no saved text may hold. The answer names the field and shows the masked place, never the value."""
+    if redact(value) != value:
+        from .handoffpacket import masked_line
+        raise ValueError("%s contains something that looks like a secret or personal data: \"%s\". Remove it, then save again"
+                         % (what, masked_line(value)))
+    bad = _CONTROLS.search(value)
+    if bad:
+        line = value[:bad.start()].count("\n") + 1
+        raise ValueError("%s contains a control character in line %d. Remove it, then save again" % (what, line))
+
+
+def text(value, limit=16000, what="This text"):
+    """`what` names the field in a refusal, in the words of the form."""
     if not isinstance(value, str) or len(value.encode("utf-8")) > limit:
-        raise ValueError("text missing or exceeds its size limit")
-    # Preserve exact accepted text. Never silently redact a developer's approved plan.
-    if redact(value) != value or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", value):
-        raise ValueError("remove sensitive data or terminal controls before saving")
+        raise ValueError("%s is missing or exceeds its size limit" % what)
+    _sendable(value, what)  # exact accepted text is kept; a developer's approved plan is never redacted silently
     return value
 
 
@@ -84,15 +99,14 @@ def identifier(value):
     return value
 
 
-def bounded(value, limit=32768):
+def bounded(value, limit=32768, what="A structured detail"):
     """An optional structured field (lineage, source coverage, plan details): JSON, finite, sanitized, size-capped."""
     if not isinstance(value, dict):
         raise ValueError("structured detail must be an object")
     raw = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
     if len(raw.encode("utf-8")) > limit:
         raise ValueError("structured detail exceeds its size limit")
-    if redact(raw) != raw or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", raw):
-        raise ValueError("remove sensitive data or terminal controls before saving")
+    _sendable(raw, what)
     return json.loads(raw)
 
 
@@ -127,13 +141,13 @@ def baseline(criteria, completeness="partial", source_revision="", assumptions=N
         weight = row.get("weight", 1)
         if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not math.isfinite(weight) or weight <= 0:
             raise ValueError("criterion weights must be positive finite numbers")
-        wording = text(row.get("text"), 8000)
+        wording = text(row.get("text"), 8000, "Criterion " + cid)
         if not wording.strip():
             raise ValueError("empty criterion")
         excluded = row.get("excluded", False)
         if not isinstance(excluded, bool):
             raise ValueError("excluded must be boolean")
-        rationale = text(row.get("rationale", ""), 2000)
+        rationale = text(row.get("rationale", ""), 2000, "The reason why %s is left out" % cid)
         if excluded and not rationale.strip():
             raise ValueError("excluded criterion needs developer rationale")
         rows.append({"id": cid, "text": wording, "weight": weight, "excluded": excluded,
@@ -142,7 +156,8 @@ def baseline(criteria, completeness="partial", source_revision="", assumptions=N
     if not math.isfinite(sum(row["weight"] for row in rows)):
         raise ValueError("total criterion weight must remain finite")
     out = {"schema_version": SCHEMA, "criteria": rows, "completeness": completeness,
-           "source_revision": text(source_revision, 200), "assumptions": [text(s, 2000) for s in (assumptions or [])],
+           "source_revision": text(source_revision, 200), "assumptions": [text(s, 2000, "Assumption %d" % n) for n, s in
+                                                                         enumerate(assumptions or [], 1)],
            "rubric": "coverage-v1"}
     # Optional: absent fields keep the identity of baselines saved before them.
     if lineage is not None:
@@ -254,7 +269,7 @@ def _dispositions(value, criteria):
             raise ValueError("the disposition of %s must be one of: %s" % (cid, ", ".join(DISPOSITIONS)))
         if not meaningful(row.get("reason")):
             raise ValueError("say why %s stays open in this plan" % cid)
-        out[cid] = {"state": row["state"], "reason": text(row["reason"], 1000)}
+        out[cid] = {"state": row["state"], "reason": text(row["reason"], 1000, "The reason why %s stays open" % cid)}
     return out
 
 
@@ -285,7 +300,7 @@ def plan(body, requirements, parent=None, source="developer"):
     criterion is refused for a manual and for a generated plan alike. Saved versions are never validated again."""
     if source not in {"developer", "claude"} or not isinstance(body, dict):
         raise ValueError("invalid plan source/body")
-    sections = {s: text(body.get(s), 8000) for s in REQUIRED_SECTIONS}
+    sections = {s: text(body.get(s), 8000, "The plan section " + s.capitalize()) for s in REQUIRED_SECTIONS}
     if any(not value.strip() for value in sections.values()):
         raise ValueError("all plan sections required; record unknown/not applicable explicitly")
     raw = body.get("steps")
@@ -302,18 +317,18 @@ def plan(body, requirements, parent=None, source="developer"):
         if kind not in ("implementation", "verification"):
             raise ValueError("step %s: the kind must be implementation or verification" % step["id"])
         wording = "" if step.get("text") is None else step["text"]
-        steps.append({"id": step["id"], "text": text(wording, 4000), "kind": kind, "criteria": maps, "depends_on": deps})
+        steps.append({"id": step["id"], "text": text(wording, 4000, "Step " + step["id"]), "kind": kind, "criteria": maps, "depends_on": deps})
         if step.get("supporting") is not None:  # optional: absent fields keep the identity of earlier plans
-            steps[-1]["supporting"] = text(step["supporting"], 1000)
+            steps[-1]["supporting"] = text(step["supporting"], 1000, "Why step %s is needed" % step["id"])
     part = _part(body["part"], steps) if body.get("part") else None
     problems = [p for p in step_problems(steps, requirements, part) if p["code"] != "unlinked_step"]
     if problems:
         raise PlanRefused(problems)
-    out = {"schema_version": SCHEMA, "text": text(body.get("text"), 64000), "sections": sections,
+    out = {"schema_version": SCHEMA, "text": text(body.get("text"), 64000, "The plan text"), "sections": sections,
            "steps": steps, "baseline": requirements["id"], "parent": parent, "source": source,
-           "assumptions": [text(s, 2000) for s in body.get("assumptions", [])]}
+           "assumptions": [text(s, 2000, "Assumption %d" % n) for n, s in enumerate(body.get("assumptions", []), 1)]}
     if body.get("details") is not None:  # structured files/tests/mapping/unknowns of a generated plan
-        out["details"] = bounded(body["details"], 65536)
+        out["details"] = bounded(body["details"], 65536, "A detail of the plan")
     if body.get("dispositions"):
         out["dispositions"] = _dispositions(body["dispositions"], {c["id"] for c in requirements["criteria"]})
     if part:
@@ -403,7 +418,8 @@ def progress(saved_plan, groups):
 
 def verification(requirements, evidence, current, *, describe_evidence=False):
     """Requirement ledger. Verified needs current, scoped test/CI/acceptance evidence mapped to the
-    criterion on this baseline. Plan coverage, Jev confidence, PRs, commits and old passes never verify."""
+    criterion on this baseline. Plan coverage, Jev confidence, PRs, commits and old passes never verify. A row with
+    `withdrawn` (verificationstatus.standing) no longer holds: that is the reason its line gives."""
     rows = []
     for criterion in requirements["criteria"]:
         refs = [e for e in evidence if criterion["id"] in e.get("criteria", [])
@@ -414,22 +430,24 @@ def verification(requirements, evidence, current, *, describe_evidence=False):
         failed = any(e.get("outcome") == "failed" for e in applicable)
         status = ("Missing" if failed else "Verified" if any(e.get("coverage") == "complete" for e in passed)
                   else "Partial" if passed else "Unverified")
-        cited = []
+        cited, invalidated = [], set()
         for e in refs:
             state, reason = applies(e, current)
+            reason = e.get("withdrawn") or reason
+            if state != "current" or e.get("withdrawn"):
+                invalidated.add(reason)
             cited.append({"id": e["id"], "applicability": state, "reason": reason, "kind": e.get("kind"),
                           "outcome": e.get("outcome"), "observed_at": e.get("observed_at"),
                           "revision": (e.get("context") or {}).get("head"),
                           "basis": "self-reported" if e.get("kind") in MANUAL else "captured"})
             if describe_evidence:
                 cited[-1].update(label=e.get("label", ""), limits=e.get("limits", ""))
-        invalidated = [c["reason"] for c in cited if c["applicability"] != "current"]
         rows.append({"criterion": criterion["id"], "status": status, "excluded": criterion["excluded"],
                      "failing": failed, "evidence": cited,
                      "basis": sorted({c["basis"] for c in cited if c["applicability"] == "current"}),
                      "applicable_revision": current.get("head") if not _unknown(current.get("head")) else None,
                      "observed_at": max((e.get("observed_at") or "" for e in applicable), default=None) or None,
-                     "invalidation": "; ".join(sorted(set(invalidated))) if status != "Verified" else ""})
+                     "invalidation": "; ".join(sorted(invalidated)) if status != "Verified" else ""})
     denominator = sum(c["weight"] for c in requirements["criteria"] if not c["excluded"])
     verified = {r["criterion"] for r in rows if r["status"] == "Verified" and not r["excluded"]}
     numerator = sum(c["weight"] for c in requirements["criteria"] if c["id"] in verified)
@@ -473,12 +491,29 @@ def normalize(record):
     return out
 
 
+def closed_as(record):
+    """How a closed task was closed, from a record or its summary (workflowstore.slim): None while it is open, "verified",
+    "known_work", or "earlier_rule" when its completion doesn't say, as every one saved before closures were recorded."""
+    if record.get("stage") != "completed":
+        return None
+    mark = record.get("closed")
+    if not isinstance(mark, dict):
+        done = (record.get("completions") or [None])[-1]
+        mark = done.get("closure") if isinstance(done, dict) else None
+    how = mark.get("as") if isinstance(mark, dict) else None
+    return how if how in ("verified", "known_work") else "earlier_rule"
+
+
 def rollup(workflows):
-    """Per-repository workflows of one ticket. Never hides an unfinished repository."""
+    """Per-repository workflows of one ticket. Never hides an unfinished repository, nor one that is closed for its known work
+    only: that is no completion. One completed under the earlier rule counts as it was decided then, and the label says so."""
     rows = [{"repo_id": w["binding"]["repo_id"], "location": w["binding"]["location"], "stage": w["stage"],
-             "workflow": w["id"], "archived": bool(w.get("archived"))} for w in workflows]
+             "workflow": w["id"], "archived": bool(w.get("archived")), "closed_as": closed_as(w)} for w in workflows]
     open_rows = [r for r in rows if r["stage"] != "completed"]  # archived is not completion
-    done = sum(1 for r in rows if r["stage"] == "completed")
-    return {"total": len(rows), "completed": done, "unfinished": open_rows, "repositories": rows,
-            "complete": bool(rows) and not open_rows and done == len(rows),
-            "label": "%d of %d repositories completed" % (done, len(rows)) if rows else "No workflows"}
+    known, earlier = ([r for r in rows if r["closed_as"] == how] for how in ("known_work", "earlier_rule"))
+    done = len(rows) - len(open_rows) - len(known)
+    label = "%d of %d repositories completed" % (done, len(rows)) if rows else "No workflows"
+    label += "; %d closed for known work only, full scope unconfirmed" % len(known) if known else ""
+    label += "; %d under the earlier rule" % len(earlier) if earlier else ""
+    return {"total": len(rows), "completed": done, "unfinished": open_rows, "repositories": rows, "known_work": known,
+            "complete": bool(rows) and done == len(rows), "label": label}

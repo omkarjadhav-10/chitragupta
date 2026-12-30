@@ -95,6 +95,11 @@ def kind_of(tk, cfg=None):
 def jira_card(key):
     """data/jira/<KEY>.json card with its description and comments (taken from the raw result for older cards)."""
     rec = common.read_json(common.hp("data", "jira", key + ".json"), {}) or {}
+    return card_from_record(rec)
+
+
+def card_from_record(rec):
+    """Build the same card when a list has already read the Jira record."""
     card = dict(rec.get("card") or {}) if isinstance(rec.get("card"), dict) else {}
     if card and rec.get("raw") and "comments" not in card:
         from . import mcpjobs

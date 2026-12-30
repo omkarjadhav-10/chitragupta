@@ -6,13 +6,15 @@ events stay new. The ingested watermark and the acknowledged cursor are separate
 the tick never acknowledge. Cited evidence is pinned minimally so ticket pruning cannot erase it;
 uncited pruned sources become unavailable. CI check runs arrive the same way, beside the ticket's PR facts
 (git.repos[<repo>].ci from hosts.ci_record via delivery), one row per attempt; only the developer maps one to a
-criterion.
+criterion or a listed check. What the saved evidence proves is decided elsewhere: workflowmodel.verification for the
+criteria, verificationstatus.decide for the listed checks and for a closure.
 """
 import os
 import re
 
-from . import brief, common, store, workflowmodel as model, workflowstore
+from . import brief, common, store, verificationstatus, workflowmodel as model, workflowstore
 from .redact import redact
+from .verificationstatus import Refused
 
 CAP = 300          # newest sources per kind considered for one workflow
 TICK_LIMIT = 20    # workflows checkpointed per tick
@@ -121,8 +123,9 @@ def with_ci(r, p):
     return dict(p, ci=ci) if isinstance(ci, dict) else p
 
 
-def sources(tk, binding, requirements=(None, None)):
-    """{stable ID: minimal sanitized row} from the ticket record, scoped to the workflow's repository."""
+def sources(tk, binding, requirements=(None, None), words=None):
+    """{stable ID: minimal sanitized row} from the ticket record, scoped to the workflow's repository. `words`
+    (companion.requirement_words) travel with the Jira card's row; they are no part of its version."""
     repo = repo_key(binding["location"])
     out = {}
 
@@ -190,15 +193,17 @@ def sources(tk, binding, requirements=(None, None)):
     if revision:
         add({"id": "requirements:" + binding["ticket"], "kind": "requirements", "origin": "captured",
              "source_ref": "jira:" + binding["ticket"], "observed_at": fetched, "outcome": "observed",
-             "label": "Jira requirement fields"}, revision)
+             "label": "Jira requirement fields", "words": words}, revision)
     return out
 
 
-def current_sources(rec):
+def current_sources(rec, *, tk=None):
     """Rows for a record's own ticket. Caller has authorized the record."""
+    from .companion import requirement_words
     key = rec["binding"]["ticket"]
-    tk = common.read_json(store.ticket_path(key), {}) or {}
-    return tk, sources(tk, rec["binding"], requirement_marker(key))
+    if tk is None:
+        tk = common.read_json(store.ticket_path(key), {}) or {}
+    return tk, sources(tk, rec["binding"], requirement_marker(key), requirement_words(key))
 
 
 def _migrate(rec, tk, rows):
@@ -310,7 +315,7 @@ def manual_row(body, ctx, baseline, at):
     text = model.text(body.get("text"), 2000)
     limits = model.text(body.get("limits"), 1000)
     revision = body.get("revision")
-    if not text.strip() or not limits.strip():
+    if not model.meaningful(text) or not model.meaningful(limits):
         raise ValueError("describe the observation and its limits")
     if not isinstance(revision, str) or not _HEAD.fullmatch(revision):
         raise ValueError("record the revision (commit ID) the observation applies to")
@@ -324,13 +329,62 @@ def manual_row(body, ctx, baseline, at):
             "context": context, "origin": "self-reported", "baseline": baseline}
 
 
+def _listed(rec, ids):
+    """The listed checks an action names, in its order."""
+    known = {c["id"]: c for c in verificationstatus.listed(rec.get("verification_request"))}
+    if ids is None or ids == []:
+        return []
+    if not isinstance(ids, list) or not all(isinstance(i, str) and i in known for i in ids):
+        raise Refused("check_unknown")
+    return [known[i] for i in dict.fromkeys(ids)]
+
+
+def _settles(rec, checks, kind, outcome):
+    """May a result of this kind speak for listed checks? A closed task takes only one that speaks against it."""
+    if checks and kind not in model.VERIFYING:
+        raise Refused("check_not_proof")
+    if checks and rec["stage"] == "completed" and outcome != "failed":
+        raise Refused("check_closed")
+
+
+def set_aside(rec, rows, body, ctx, at):
+    """Your decision that optional listed checks are not needed, with its reason, who and when. It is no evidence: it holds only
+    for the requirements, the plan and the state of the code it was made for, and never against a failing result."""
+    if any(body.get(k) for k in ("criteria", "steps", "evidence", "manual", "coverage")):
+        raise Refused("mapping_mixed")
+    checks = _listed(rec, body.get("checks"))
+    if not checks:
+        raise Refused("check_unknown")
+    if rec["stage"] == "completed":
+        raise Refused("check_closed")
+    if not all(c["optional"] for c in checks):
+        raise Refused("check_mandatory")
+    if not model.meaningful(body["not_needed"]):
+        raise Refused("check_reason_missing")
+    baseline, current = rec["baselines"][rec["baseline"]], applicable(ctx)
+    found = verificationstatus.decide(rec, judged(rec, rows, current), rows)
+    states = {c["id"]: c["state"] for c in found["checks"]}
+    if not all(c["id"] in states for c in checks):
+        raise Refused("unreadable", found["blockers"][0]["text"])
+    if any(states[c["id"]] == "failing" for c in checks):
+        raise Refused("check_failing")
+    row = {"as": "not_needed", "reason": model.text(body["not_needed"], 1000), "at": at, "baseline": baseline["id"],
+           "by": model.text(body.get("actor") or "developer", 100), "context": current,
+           "plan": rec.get("approved_plan") or rec.get("selected_plan")}
+    rec["check_dispositions"] += [dict(row, check=c["id"]) for c in checks]
+    return row
+
+
 def map_evidence(rec, rows, body, ctx, at):
-    """record_evidence: pin an existing source, or a manual observation, to criteria/steps."""
+    """record_evidence: pin an existing source, or a manual observation, to criteria, steps or listed checks. One result may
+    speak for several of them. With `not_needed` it sets optional checks aside instead."""
+    if body.get("not_needed") is not None:
+        return set_aside(rec, rows, body, ctx, at)
     baseline = rec["baselines"][rec["baseline"]]
     plan_id = rec.get("approved_plan") or rec.get("selected_plan")
-    criteria, steps = body.get("criteria") or [], body.get("steps") or []
-    if not isinstance(criteria, list) or not isinstance(steps, list) or not (criteria or steps):
-        raise ValueError("map the evidence to at least one criterion or plan step")
+    criteria, steps, checks = body.get("criteria") or [], body.get("steps") or [], _listed(rec, body.get("checks"))
+    if not isinstance(criteria, list) or not isinstance(steps, list) or not (criteria or steps or checks):
+        raise ValueError("map the evidence to at least one criterion, plan step or listed check")
     if not set(criteria) <= {c["id"] for c in baseline["criteria"]}:
         raise ValueError("unknown criterion for the current baseline")
     if steps and (not plan_id or not set(steps) <= {s["id"] for s in rec["plans"][plan_id]["steps"]}):
@@ -338,12 +392,16 @@ def map_evidence(rec, rows, body, ctx, at):
     coverage = body.get("coverage", "partial")
     if coverage not in {"complete", "partial"}:
         raise ValueError("coverage is complete or partial for the mapped criteria")
+    marks = lambda who: {c["id"]: {"by": who, "at": at, "plan": plan_id} for c in checks}  # noqa: E731
     if body.get("manual") is not None:
         row = manual_row(body["manual"], ctx, baseline["id"], at)
+        _settles(rec, checks, row["kind"], row["outcome"])
         row.update(criteria=sorted(set(criteria)), steps=sorted(set(steps)), coverage=coverage, pinned=True,
                    mapped_by=row["actor"], mapped_at=at)
         if steps:  # a step id means something only inside its plan version
             row["plan"] = plan_id
+        if checks:
+            row["checks"] = marks(row["actor"])
         rec["evidence"].append(row)
         return row
     sid = body.get("evidence")
@@ -351,30 +409,49 @@ def map_evidence(rec, rows, body, ctx, at):
         raise ValueError("evidence is not available in the current ticket record")
     if rows[sid]["kind"] not in EVIDENCE_KINDS:
         raise ValueError("release reminders and requirement changes are not evidence")
+    _settles(rec, checks, rows[sid]["kind"], rows[sid]["outcome"])
     actor = model.text(body.get("actor") or "developer", 100)
     # Steps are amended only on a pin of the same plan: the same step id in another plan version is another step,
     # so that mapping becomes its own pin. A criteria-only mapping (criteria belong to the baseline, not to a plan)
     # also amends a pin that records no plan, which is every pin saved before plans were recorded.
     same_plan = (plan_id,) if steps else (None, plan_id)
-    for e in rec["evidence"]:
-        if e.get("id") == sid and e.get("version") == rows[sid]["version"] and e.get("baseline") == baseline["id"] \
-                and e.get("plan") in same_plan:
-            e["criteria"] = sorted(set(e.get("criteria", [])) | set(criteria))
-            e["steps"] = sorted(set(e.get("steps", [])) | set(steps))
-            e["coverage"] = coverage
-            return e
-    row = pin(rows[sid], set(criteria), set(steps), coverage, baseline["id"], actor, at)
-    if steps:
-        row["plan"] = plan_id
-    rec["evidence"].append(row)
+    pins = [e for e in rec["evidence"] if e.get("id") == sid and e.get("version") == rows[sid]["version"]
+            and e.get("baseline") == baseline["id"] and e.get("plan") in same_plan]
+    # A pin has one coverage for all its criteria, so it is amended only when that stays true. Another coverage for one of
+    # them gets a pin of its own: mapping a run to ac2 must never turn a partial ac1 into a verified one, or the reverse.
+    row = next((e for e in pins if not criteria or e.get("coverage") == coverage
+                or set(e.get("criteria") or []) <= set(criteria)), None)
+    if row is None:
+        row = pin(rows[sid], set(criteria), set(steps), coverage, baseline["id"], actor, at)
+        if steps:
+            row["plan"] = plan_id
+        rec["evidence"].append(row)
+    else:
+        row["criteria"] = sorted(set(row.get("criteria", [])) | set(criteria))
+        row["steps"] = sorted(set(row.get("steps", [])) | set(steps))
+        row["coverage"] = coverage if criteria else row.get("coverage", coverage)
+    for e in pins:
+        if e is not row and e.get("coverage") != coverage:
+            e["criteria"] = [c for c in e.get("criteria") or [] if c not in criteria]
+    if checks:
+        row["checks"] = dict(row.get("checks") or {}, **marks(actor))
     return row
 
 
-def ledger(rec, ctx, at, note="", *, describe_evidence=False):
-    """FLOW-16 result: criterion ledger plus three separate measures. Pure over the given context."""
+def judged(rec, rows, current, *, describe_evidence=False):
+    """The requirement ledger of a record over its saved results as they stand now: a linked run that its ticket has taken back,
+    or whose command failed later, verifies nothing. The one way to ask, so no page says Verified where a closure says no."""
+    found = model.verification(rec["baselines"][rec["baseline"]], verificationstatus.standing(rec["evidence"], rows, current),
+                               current, describe_evidence=describe_evidence)
+    return dict(found, context=current)
+
+
+def ledger(rec, ctx, at, note="", *, describe_evidence=False, rows=None):
+    """FLOW-16 result: criterion ledger plus three separate measures, over the given context and the ticket's current sources
+    (`rows`, read here when not given)."""
     baseline = rec["baselines"][rec["baseline"]]
     current = applicable(ctx)
-    result = model.verification(baseline, rec["evidence"], current, describe_evidence=describe_evidence)
+    result = judged(rec, current_sources(rec)[1] if rows is None else rows, current, describe_evidence=describe_evidence)
     plan_id = rec.get("approved_plan") or rec.get("selected_plan")
     plan = rec["plans"].get(plan_id) if plan_id else None
     steps = {}
@@ -458,7 +535,7 @@ def obligations(rec, current, rows):
     if not plan_id:
         return []
     groups = model.reconcile(rec["plans"][plan_id], rec["evidence"], current)
-    gaps = model.verification(rec["baselines"][rec["baseline"]], rec["evidence"], current)["gaps"]
+    gaps = judged(rec, rows, current)["gaps"]
     out = []
     if groups["pending"] or groups["uncertain"]:
         out.append({"kind": "implementation", "steps": groups["pending"] + groups["uncertain"]})

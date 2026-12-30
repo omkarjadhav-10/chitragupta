@@ -16,14 +16,15 @@ plugin works the same without it.
 The pane has four destinations, each a replacement body (never stacked above another):
 
 - **Task**: the selected ticket and repository, its stage, **Where you left off** (the saved summary and its recorded
-  time, or *No saved checkpoint yet.*), **Next step** with exactly one primary button, an optional note, and
-  **Evidence**. Without a selection it shows one labelled suggestion (*Pick up saved work?*, or *Choose work to view /
+  time, or *No saved checkpoint yet.*), **Next step** with its reason and exactly one primary button, why it comes first when
+  something else waits, what else there is to settle, an optional note, and **Evidence**. The step is the one
+  the dashboard and `/cg:resume` show; the pane works out none of its own. An approval says until when it can be copied. Without a selection it shows one labelled suggestion (*Pick up saved work?*, or *Choose work to view /
   Suggested from saved activity / No Companion plan saved.* for recorded activity without a plan) with **Use TICKET**,
   or *Choose your first task*. Selecting changes only what you view: nothing is created, approved, executed or
   acknowledged.
 - **Tasks**: **Ticket key** (Enter = **Find**; it looks the ticket up in saved, authorized data and never fetches
-  Jira), **Filter tasks** (All open, Needs a plan, Plan review, In development, Paused, Testing, PR review, Completed),
-  **Filter loaded tasks** (filters only the cards already read), five cards a page with **Showing X–Y of N** and
+  Jira), **Filter tasks** (All open, Needs a plan, Plan review, In development, Paused, Testing, PR review, Closed),
+  **Filter loaded tasks** (filters only the cards already read), each card with its next step, five cards a page with **Showing X–Y of N** and
   Previous / Next, and **Use TICKET** on each card. A ticket with several repository attempts opens **Choose a
   repository attempt**; nothing is chosen for you.
 - **Updates**: **Alerts across your tasks** with the profile-wide count of active recorded alerts (the badge on
@@ -35,7 +36,7 @@ The pane has four destinations, each a replacement body (never stacked above ano
 
 **Evidence** keeps three things apart: this repository attempt's three measures (*Plan coverage (advisory)*,
 *Implementation steps*, *Functional verification (weighted)*; an unavailable evaluation reads *Evaluation unavailable*,
-never 0 of N), its criteria five a page, and the **Ticket-wide trace · All repository attempts** from one cached
+never 0 of N), what closing the task may claim and what stays unconfirmed, its criteria five a page, and the **Ticket-wide trace · All repository attempts** from one cached
 Evidence Graph summary. The trace selects a requirement by its stable ID (a refresh or a reordering keeps your place),
 labels *Linked* as a recorded relationship and a declared *Covered* as not evaluated, and says *Evidence may be out of
 date* with the build time when the graph is behind its inputs.
@@ -105,7 +106,7 @@ remote or mobile surface cannot reach this machine's loopback address: copy it i
 |---|---|---|
 | `auto_open` | off | Opens the Chitragupta pane when a session starts, without taking focus or selecting anything. |
 | `prompt_band` | off | One line above the prompt: the selected task and its true next action, from the last cached read. |
-| `privacy` | off | Masks ticket and pull request titles in the pane and the band. It does not redact your transcript. |
+| `privacy` | off | Hides titles and every text you, Jira or a tool wrote in the pane and the band; steps, IDs, states and counts stay. It does not redact your transcript. |
 | `density`, `accent` | compact, suggestion | Spacing and the heading accent. The accent follows your Claude Code theme. |
 | `mark` | `CG` | A custom mark (at most 12 plain characters) leads the pane's header; anything else falls back to `CG`. |
 
@@ -128,7 +129,7 @@ dashboard and the `/cg:` commands are not affected, and no records are removed.
 - **Never:** submitting prompts or editing your prompt input; running commands; permission or tool-check hooks; model
   calls, processes, network access, file writes or settings writes from the mod itself.
 - **Copy, not submit.** **Copy approved handoff** reads the prepared text again, checks that it is whole and still
-  approved, and copies it or nothing. It says *Prepared; not submitted*. You paste it into a separate ordinary turn
+  approved, and copies it or nothing. **Stop copying** ends it while it reads. It says *Prepared; not submitted*. You paste it into a separate ordinary turn
   yourself; nothing is recorded as copied. A handoff over about 256 KB is refused here; copy it in the browser.
 
 ## Tests
