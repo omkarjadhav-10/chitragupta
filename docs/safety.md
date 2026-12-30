@@ -63,6 +63,7 @@ The dashboard reads with GET and HEAD. It writes only through a short allowlist 
 
 | Action | What it does | Paid call |
 |---|---|---|
+| `release-work` | Saves a local release choice, UAT confirmation, checklist item, review or environment record for one in-scope ticket. Checks the displayed revision under the agent lock. A contribution alone grants no access to this action. Records only the ticket key and outcome in action history. Never runs scripts, changes refs or updates Jira. | no |
 | `mcp-check` | `claude mcp list`, the same check `/cg:doctor` runs | no |
 | `planner-add` | Add to planner: writes one small request (`.worklog/cache/planner-add/<KEY>.json`) for a ticket on Home's list, only while that list is fresh and only for the list you saw. The next background run reads the ticket's Jira card and saves the card and a ticket record only when Jira's own answer names that ticket on your site, unfinished and assigned to your confirmed account; otherwise nothing is kept. Pressing it again changes nothing. No plan, worklog time or Jira write | one read-only MCP job in the background run, within the daily budget, never from the part kept for the worklog |
 | `inbox-task` | Add, edit, complete, reopen or delete one task in `data/work-inbox.json`. Edits require the version shown. Task text is redacted before storage and omitted from action history. | no |

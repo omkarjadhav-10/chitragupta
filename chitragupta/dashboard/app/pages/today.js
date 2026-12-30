@@ -498,6 +498,15 @@ export function TodayPage() {
       <button type="button" class="btn" onClick=${home.reload}>Retry</button></p>` : null}
     ${p ? html`<${Focus} p=${p} />` : html`<${QuietPanel} heading=${home.error ? 'Next step unavailable' : 'Finding your next step…'}>
       ${home.error ? html`<button type="button" class="btn" onClick=${() => home.reload()}>Retry</button>` : null}</${QuietPanel}>`}
+    ${p?.commit_due && !home.error ? html`<p class="home-warning">
+      <${Icon} name="branch" /> <a href="#/releases">My commits missing from Release or UAT</a>
+      ${Object.entries(p.commit_due).map(([key, n]) => html` <a key=${key} class="tkey"
+        href=${'#/releases?ticket=' + encodeURIComponent(key)}>${key} (${n})</a>`)}
+    </p>` : null}
+    ${p?.release_due && !home.error ? html`<p class="home-warning">
+      <${Icon} name="release" /> <a href="#/releases">Release checks due on ${plural(p.release_due.count, 'ticket')}</a>
+      ${p.release_due.tickets.map(k => html` <a key=${k} class="tkey" href=${'#/releases?ticket=' + encodeURIComponent(k)}>${k}</a>`)}
+    </p>` : null}
     ${p?.debugging?.matches?.length && !home.error ? html`<${SimilarBugs} key=${p.debugging.at} hint=${p.debugging} />` : null}
     <${QuickViews} inboxOpen=${p?.inbox_open} onChange=${home.reload} setup=${p && p.status.state === 'setup'} />
   </${Desk}>`;
