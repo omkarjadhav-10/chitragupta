@@ -59,7 +59,7 @@ def budget_fixture(days, clock):
     health = common.read_json(common.wl("health.json"))
     for index, (when, op, first, second) in enumerate([
         ("yday", "extract", 14300, 2100), ("yday", "consolidate", 4650, 812),
-        ("yday", "session_start", 586, 9520), ("yday", "search", 804, 4560),
+        ("yday", "ticket_recall", 586, 9520), ("yday", "search", 804, 4560),
         ("day", "session_start", 694, 9520), ("day", "extract", 10200, 1620),
         ("day", "jira-card", 3120, 410), ("day", "get_ticket", 426, 4740),
         ("day", "brief", 6820, 980), ("day", "get_graph", 264, None),

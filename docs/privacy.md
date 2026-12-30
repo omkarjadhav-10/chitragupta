@@ -4,6 +4,12 @@ Chitragupta records your work sessions, so it holds sensitive material by design
 
 ## What is captured
 
+[Other assistants](assistants.md) require explicit setup. Their hooks use the same folder rules
+and masking, retain no transcript path and store only test facts from tool responses. As with
+Claude Code, the background task can file eligible artifacts from recorded edits. Enabling
+automatic recall shares cached ticket text with the selected assistant. Any separately configured
+MCP server remains available when capture is paused.
+
 The hooks record five Claude Code events into `<home>\.worklog\raw\<work day>\<session>.jsonl`:
 
 | Event | What is kept |

@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Connect Codex, Gemini CLI or another coding assistant](docs/assistants.md) to capture work
+  and recall ticket context across sessions. The opt-in adapters share a bounded JSON Lines
+  format and keep session IDs separate. Existing Claude Code settings continue to work.
 - [Companion](docs/companion.md#browser-page-tabs-deep-links-and-recovery) keeps keyboard focus on the task tab
   or Updates control you choose as the view opens.
 - The [Companion CLI](docs/companion.md#storage-and-recovery) now writes UTF-8 output on Windows so scripts can

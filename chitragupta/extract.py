@@ -102,7 +102,8 @@ def _line(ev):
         return "[%s] PROMPT: %s" % (t, common.truncate(p.get("prompt", ""), PER_EVENT["prompt"]))
     if e == "stop":
         from . import blocks
-        line = "[%s] CLAUDE: %s" % (t, common.truncate(blocks.strip(p.get("message", "")), PER_EVENT["message"]))
+        speaker = common.session_assistant(ev.get("session_id")).upper()
+        line = "[%s] %s: %s" % (t, speaker, common.truncate(blocks.strip(p.get("message", "")), PER_EVENT["message"]))
         for b in p.get("blocks") or []:
             marker = "[worklog-%s block: ingested separately]" % b.get("kind")
             if marker not in line:

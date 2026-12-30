@@ -23,7 +23,7 @@ MODEL = frozenset(("extract", "extract_delta", "consolidate", "brief", "curate",
                    "worklog_condense", "dbflow", "dbflow_explain", "mcp", "companion_plan",
                    "companion_improve", "companion_continuation", "companion_verification", "other", *MCP_JOBS))
 CLI = frozenset(("ticket", "today", "search", "progress", "timesheet", "branch", "branches", "graph", "db", "trace"))
-RETRIEVAL = mcp.OWN_MCP_TOOLS | {"session_start", "debug", "knowledge"} | {"cli_" + op for op in CLI}
+RETRIEVAL = mcp.OWN_MCP_TOOLS | {"session_start", "ticket_recall", "debug", "knowledge"} | {"cli_" + op for op in CLI}
 # Only generated file names. Never stat a path supplied by a tool or prompt.
 _TICKET = re.compile(r"[A-Z][A-Z0-9]{1,9}-[0-9]{1,6}")
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")

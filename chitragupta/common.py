@@ -1025,6 +1025,21 @@ def git_exe(cfg=None):
 
 # --------------------------------------------------------------------------- misc
 
+def session_assistant(sid):
+    """The adapter's stable namespace survives the tick and older readers. Legacy IDs stay untouched."""
+    match = re.fullmatch(r"[0-9a-f]{32}-cg-([a-z][a-z0-9_-]{0,31})", str(sid or ""))
+    return match[1] if match else "claude"
+
+
+def trim_hook_caches():
+    """Keep a streaming hook's path and Jira lookups small, even across many different projects."""
+    if len(_NORM) > 256:
+        _NORM.clear()
+    if len(_CARD_CACHE) > 32:
+        _CARD_CACHE.clear()
+    clear_marks()
+
+
 def stable_id(*parts):
     s = "|".join(normalize_title(str(p)) for p in parts)
     return hashlib.sha1(s.encode("utf-8")).hexdigest()[:10]

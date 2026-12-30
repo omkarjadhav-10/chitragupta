@@ -1,11 +1,12 @@
-"""Claude Code hook: append one redacted JSON line per event to .worklog/raw/<work-day>/<session_id>.jsonl.
+"""Session hooks: append one redacted JSON line per event to .worklog/raw/<work-day>/<session_id>.jsonl.
 
 Usage through the plugin launcher in hooks/hooks.json:
     bin/cg-hook hook session-start      (sync; may print SessionStart context)
+    bin/cg-hook hook codex|gemini|event (opt-in coding assistant adapters)
     bin/cg-hook hook cg-expand          (sync UserPromptExpansion for /cg: commands; prints nothing)
     bin/cg-hook hook user-prompt|post-tool|tool-failure|stop|session-end   (async)
 
-Rules: never call claude, only print SessionStart or matching debug context, always exit 0.
+Rules: never call claude, only print hook responses, always exit 0.
 Until setup has run (plugin.is_set_up), SessionStart prints one "not set up" line and every other event exits
 without writing anything. Once set up, SessionStart also starts the detached maintenance process (plugin.py).
 """
@@ -138,12 +139,12 @@ def _observed_head(cmd, repo_root):
         return None
 
 
-def _outcome(tool, ti, resp, cwd, redact, repo_root=None):
+def _outcome(tool, ti, resp, cwd, redact, repo_root=None, *, tests_only=False):
     """Outcome facts kept from tool_response: HTTP status + response key skeleton, artifact share links, a test run's
     status and pass/fail counts (numbers only) and, for a simple test command, the HEAD observed after it."""
     ti = ti if isinstance(ti, dict) else {}
     from . import capture
-    if tool in ("Bash", "PowerShell") and _is_http(str(ti.get("command", ""))):
+    if not tests_only and tool in ("Bash", "PowerShell") and _is_http(str(ti.get("command", ""))):
         return {"http": capture.http_capture(str(ti.get("command", "")), resp, cwd, redact,
                                              keep_body=getattr(redact, "keywords", {}).get("mode") == "secrets")}
     if tool == "Artifact":
@@ -157,7 +158,7 @@ def _outcome(tool, ti, resp, cwd, redact, repo_root=None):
             if head:
                 out["head"] = head
             return {"test": out}
-    if tool in ("Bash", "PowerShell") and _PR_CREATE.search(str(ti.get("command", ""))):
+    if not tests_only and tool in ("Bash", "PowerShell") and _PR_CREATE.search(str(ti.get("command", ""))):
         from . import gittrack  # PR link only: nothing else from the output is kept
         r = resp if isinstance(resp, dict) else {"stdout": str(resp or "")}
         urls = gittrack.pr_urls("%s\n%s" % (r.get("stdout") or "", r.get("stderr") or ""))
@@ -243,6 +244,11 @@ def main():
         if event == "session-start":
             plugin.write_not_set_up()
         return
+    if event in ("codex", "gemini", "event"):
+        # A separate ingress. Only Claude Code may mark commands, clear the guard or start maintenance.
+        from . import assistants
+        assistants.run(event, _record)
+        return
     if event == "pre-tool":  # the branch guard: never records anything
         from . import guard
         guard.main(_read_stdin())
@@ -277,9 +283,28 @@ def _capture(event, common):
     if os.path.exists(common.wl("PAUSED")):
         return
     inp = _read_stdin()
-    cwd = inp.get("cwd") or os.getcwd()
     cfg = common.load_config()
-    mode = common.capture_mode(cwd, cfg)  # the same rules the transcript safety net applies
+    ev = _record(event, inp, cfg, common)
+    if not ev:
+        return
+    payload = ev["payload"]
+    if event == "session-start":
+        _session_start_output(cfg, common, ev, inp)
+    elif event == "post-tool":
+        command = payload["input"].get("command", "")
+        if payload["tool"].startswith("mcp__plugin_cg_chitragupta__") or "cg-hook" in command or "run.py" in command:
+            from . import contextbudget
+            contextbudget.post_tool(cfg, inp)
+    if event == "user-prompt" or (event == "post-tool" and payload["tool"] in ("Bash", "PowerShell")):
+        _debug(event, inp, payload, cfg, ev["ticket"], ev["repo_root"])
+    if common.env("HOOK_TIMING"):
+        common.log("hook-timing", "%s %.1fms" % (event, (time.perf_counter() - _T0) * 1000))
+
+
+def _record(event, inp, cfg, common, *, mode=None, external=False):
+    """Apply the shared scope, redaction and attribution rules. Only full capture may drive recall."""
+    cwd = inp.get("cwd") or os.getcwd()
+    mode = mode or common.capture_mode(cwd, cfg)  # the same rules the transcript safety net applies
     if mode == "time":
         _time_only(event, inp, cfg, common, cwd)
         return
@@ -316,7 +341,7 @@ def _capture(event, common):
                 extra["intent"] = [wi[0], wi[1], list(wi[2])] if wi[0] else None
     elif event == "post-tool":
         tool = str(inp.get("tool_name") or "")
-        env = _qa_env(tool, inp.get("tool_input"), cfg, common)
+        env = None if external else _qa_env(tool, inp.get("tool_input"), cfg, common)
         if env:  # QA data may stay literal locally: secrets-only masking for this call
             import functools
             redact = functools.partial(redact, mode="secrets")
@@ -324,7 +349,9 @@ def _capture(event, common):
         if env:
             payload["env"] = env
         try:
-            oc = _outcome(tool, inp.get("tool_input"), inp.get("tool_response"), cwd, redact, repo_root)
+            # External tool results contribute only test counts. Never follow request body files from their input.
+            oc = _outcome(tool, inp.get("tool_input"), inp.get("tool_response"), cwd, redact, repo_root,
+                          tests_only=external)
         except Exception:
             oc = {}
         if oc:
@@ -358,18 +385,7 @@ def _capture(event, common):
     ev.update(extra)
     day = common.workday(common.now(), cfg)
     common.append_line(common.wl("raw", day, sid + ".jsonl"), json.dumps(ev, ensure_ascii=False))
-
-    if event == "session-start":
-        _session_start_output(cfg, common, ev, inp)
-    elif event == "post-tool":
-        command = payload["input"].get("command", "")
-        if tool.startswith("mcp__plugin_cg_chitragupta__") or "cg-hook" in command or "run.py" in command:
-            from . import contextbudget
-            contextbudget.post_tool(cfg, inp)
-    if event == "user-prompt" or (event == "post-tool" and payload["tool"] in ("Bash", "PowerShell")):
-        _debug(event, inp, payload, cfg, ticket, repo_root)
-    if common.env("HOOK_TIMING"):
-        common.log("hook-timing", "%s %.1fms" % (event, (time.perf_counter() - _T0) * 1000))
+    return ev
 
 
 if __name__ == "__main__":
