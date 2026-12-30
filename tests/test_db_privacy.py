@@ -10,11 +10,11 @@ import unittest
 import zipfile
 from unittest import mock
 
-from tests.dbfixture import Clock
+from tests.dbfixture import Clock, OPEN_ORDER_ID
 from tests.test_db_trace import Case
 
-KEY = {"tenant_id": "7", "id": "1002"}  # order 1002 (open, never refunded)
-RAW = re.compile(r"(?<![0-9A-Za-z])1002(?![0-9A-Za-z])")
+KEY = {"tenant_id": "7", "id": str(OPEN_ORDER_ID)}
+RAW = re.compile(rf"(?<![0-9A-Za-z]){OPEN_ORDER_ID}(?![0-9A-Za-z])")
 PERSONAL = ("c2@acme.test", "customer1@acme.test", "c3@acme.test")  # values of a column the catalog flags personal
 
 
@@ -57,6 +57,8 @@ class RawValues(Case):
         # A generated fingerprint can contain the same digits as the synthetic key.
         self.assertIsNone(RAW.search(json.dumps(dbstore.load("plans", p["id"]))))
         self.run_plan(p)
+        order = self.obs(self.inv(p)["runs"][0], "shop.orders (qa-main)")
+        self.assertEqual(order["values"][0]["status"], "open")
         self.assertNoRaw()
 
     def test_every_end_state_deletes_the_transient_files(self):
@@ -75,10 +77,12 @@ class RawValues(Case):
 
         class Broken:
             def execute(self, *a, **k):
-                raise RuntimeError("transport down at 1002")  # even an error text with the value stays out
+                raise RuntimeError(f"transport down at {OPEN_ORDER_ID}")  # even an error text with the value stays out
         self.assertIn(self.run_plan(self.plan2(), transport=Broken())["state"], ("failed", "partial"))
         self.assertNoRaw()
         clock = Clock()
+        # Exercise the deadline fraction that used to match the four-digit test order ID.
+        clock.t = int(clock.t) + 0.1002
         self.fake.clock, self.fake.slow = clock, {"qa-main": 500}
         with mock.patch.object(dbtrace, "_clock", clock):
             self.assertEqual(self.run_plan(self.plan2())["state"], "timed_out")
