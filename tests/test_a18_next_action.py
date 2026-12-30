@@ -26,7 +26,7 @@ from tests.test_companion_state import HEAD1, HEAD2, JIRA, THREE, criteria, plan
 from tests.test_companion_views import ViewBase, tree
 from chitragupta import (cli, common, companion, companionexecution as execution, companionjobs, companionnav, companionviews as views,
                          configstore, nextaction, planquality, profile, sessionproof, store, verificationstatus, workflowstore)
-from chitragupta.dashboard import companion_api
+from chitragupta.dashboard import companion_api, ticketlist
 
 DOC = os.path.join(ROOT, "docs", "changes", "A18.md")
 START, END = "<!-- matrix:start -->", "<!-- matrix:end -->"
@@ -297,7 +297,9 @@ class PageBase(ViewBase):
             paths[name] = os.path.join(cls.dir, name)
             with open(paths[name], "w", encoding="utf-8") as f:
                 f.write(text)
-        env = dict(os.environ, CG_ROOT=ROOT.replace("\\", "/"), CG_LOADER="file:///" + paths["loader.mjs"].replace("\\", "/").lstrip("/"))
+        # Render the frozen UTC timestamps in the same local zone on every test host.
+        env = dict(os.environ, TZ="Asia/Kolkata", CG_ROOT=ROOT.replace("\\", "/"),
+                   CG_LOADER="file:///" + paths["loader.mjs"].replace("\\", "/").lstrip("/"))
         cls.node = subprocess.Popen([shutil.which("node"), "--no-warnings", paths["client.mjs"]], env=env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, encoding="utf-8")
 
@@ -925,6 +927,13 @@ class Lists(States):
                     return c
         return None
 
+    def ticket_step(self, card):
+        rows = ticketlist.read(common.load_config(), {"q": card["ticket"]})["tickets"]
+        task = next(r["task"] for r in rows if r["key"] == card["ticket"])
+        self.assertEqual((task["action"], task["stage_label"], task["why"]),
+                         (card["action"], card["stage_label"], views.scrub(card["next"]["text"])))
+        return task
+
     def test_a_card_names_the_step_of_the_task(self):
         for name, (action, label, *_rest) in EXPECT.items():
             if name in self.IN_FULL_ONLY or name in ("nothing_selected", "ticket_without_a_task", "two_attempts"):
@@ -934,6 +943,11 @@ class Lists(States):
                 n = self.read("snapshot", workflow=wid)["next_action"]
                 with mock.patch.object(workflowstore, "_checkpoint", side_effect=AssertionError("a list opened a checkpoint")):
                     c = self.card(wid)
+                    task = self.ticket_step(c)
+                if n["place"]["workflow"] == wid and n["place"]["view"]:
+                    self.assertIn("w=" + wid + "&view=" + n["place"]["view"], task["link"])
+                elif n["place"]["href"]:
+                    self.assertEqual(task["link"], n["place"]["href"])
                 self.assertEqual((c["next"]["id"], c["action"]), (action, label))
                 there = dict({"workflow": wid}, **c["next"])  # it names a task only where the step is done on another one
                 self.assertEqual({k: there[k] for k in ("view", "section", "workflow")}, {k: n["place"][k] for k in ("view", "section", "workflow")})
@@ -963,6 +977,7 @@ class Lists(States):
             with self.subTest(name):
                 wid = getattr(self, "s_" + name)()["workflow"]
                 c = self.card(wid)
+                self.ticket_step(c)
                 self.assertEqual(c["next"]["id"], "view_completion" if name.startswith("closed") else "review_checks")
                 self.assertEqual(c["next"]["view"], "verify")
                 if not name.startswith("closed"):
@@ -981,6 +996,7 @@ class Lists(States):
                 change(rec)
                 with mock.patch.object(workflowstore, "_checkpoint", side_effect=AssertionError("a list opened a checkpoint")):
                     c = self.card(rec["id"])
+                    self.ticket_step(c)
                 page = self.read("detail", workflow=rec["id"])
                 want = ("Handoff ready; not submitted", "Copy approved handoff") if name == "nothing" else (
                     "Approval no longer fits; not submitted", "Review changed requirements" if name == "requirements" else "Review handoff")
@@ -999,6 +1015,7 @@ class Lists(States):
                 self.without_facts()
                 wid = getattr(self, "s_" + name)()["workflow"]
                 c = self.card(wid)
+                self.ticket_step(c)
                 self.assertEqual((c["next"]["id"], c["next"]["text"]), (want, ""))
             self.tearDown()
             self.doCleanups()

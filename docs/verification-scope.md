@@ -47,7 +47,7 @@ Proof stops counting when
 - another result on the same state failed. A passing result doesn't outweigh a failing one: fix it, record the new state and check
   again.
 
-The task then says for each criterion what had proved it and why it needs another look. Earlier results stay on record.
+A passing rerun in another checkout or on another commit cannot clear a failure on the commit being checked. The task then says for each criterion what had proved it and why it needs another look. Earlier results stay on record.
 
 ## Listed checks
 

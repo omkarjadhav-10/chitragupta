@@ -107,7 +107,7 @@ function Checkpoint({ t, c, extra }) {
   return html`<div class="tk-cp">
     <div class="tk-status" data-phase=${t.status_stage || 'unknown'}>${t.status ? html`<${StatusChips} t=${t} />` : 'No status'}</div>
     ${blockers.length ? html`<${Status} kind="warn">Blocked</${Status}> <span>${blockers[0]}</span>`
-      : c && c.attempt_count ? html`<span class="tk-task">Task · ${c.group_label}</span>${c.attempt_count > 1 ? html` <span class="muted small">· ${c.attempt_count} attempts</span>` : null}`
+      : c && c.attempt_count ? html`<span class="tk-task">Task · ${c.stage_label || c.group_label}</span>${c.attempt_count > 1 ? html` <span class="muted small">· ${c.attempt_count} attempts</span>` : null}`
       : al.length ? html`<${Status} kind=${al.some((a) => a.kind === 'lost' || a.kind === 'only-copy') ? 'bad' : 'warn'}>${plural(al.length, 'delivery alert')}</${Status}> <details class="tk-why" open=${extra}><summary>View alert</summary>${al[0].text}</details>`
       : null}
     ${(t.reminders || []).length ? html`<div><${Chip} icon="release" title=${t.reminders.map((r) => r.text).join(' | ')}>${plural(t.reminders.length, 'reminder')}</${Chip}></div>` : null}</div>`;
@@ -117,7 +117,10 @@ function Checkpoint({ t, c, extra }) {
 function NextStep({ t, c }) {
   const k = encodeURIComponent(t.key);
   if (c && c.action) {
-    return html`<a href=${'#/tickets/' + k + '?tab=plan'} onClick=${() => rememberList(t.key)}>${c.action}</a>${c.why ? html`<details class="tk-why"><summary>Why?</summary>${c.why}</details>` : null}`;
+    const timing = [c.priority && 'Priority ' + c.priority, c.due && 'Due ' + c.due].filter(Boolean).join(' · ');
+    return html`<a href=${c.link} onClick=${() => rememberList(t.key)}>${c.opens || c.action}</a>
+      ${c.why || timing ? html`<details class="tk-why"><summary>Why?</summary>${c.why}
+        ${timing ? html`<div class="muted small">${timing}</div>` : null}</details>` : null}`;
   }
   if ((t.alerts || []).length && !notYours(t.ownership)) return html`<a href=${'#/tickets/' + k + '?tab=overview&open=delivery'} onClick=${() => rememberList(t.key)}>Review delivery</a>`;
   return html`<a class="tk-open" href=${'#/tickets/' + k} onClick=${() => rememberList(t.key)}>Open ticket <${Icon} name="arrow" size=${15} /></a>`;

@@ -444,6 +444,20 @@ class Later(unittest.TestCase):
         before = status.decide(**_with(FIXTURES["complete"], sources=captured("t8", minute=2)))
         self.assertNotIn("run_failed", codes(before["limits"]), "older than the proof")
 
+    def test_a_newer_pass_elsewhere_cannot_clear_a_failure_here(self):
+        failed = captured("t8", label=SAME)
+        for place in ({"head": HEAD2}, {"location": "/work/other"}):
+            with self.subTest(place):
+                runs = {**failed, **captured("t9", "passed", 31, SAME, **place)}
+                task = _with(FIXTURES["complete"], sources=runs)
+                decision = status.decide(**task)
+                self.assertFalse(decision["allowed"]["verified"])
+                self.assertEqual(decision["criteria"][0]["evidence"], ["test:t1", "test:t8"])
+                ledger = status.standing(task["rec"]["evidence"], task["sources"], HERE)
+                self.assertEqual(next(r["outcome"] for r in ledger if r["id"] == "test:t1"), "failed")
+                closed = status.decide(**_with(FIXTURES["closed_verified"], sources=runs))
+                self.assertEqual(codes(closed["closed"]["contradicted"]), ["criterion_failing"])
+
     def test_a_ci_check_is_compared_within_its_pull_request(self):
         run = lambda n, outcome, minute, pr=7: {"ci:github:shop:%d:1" % n: {  # noqa: E731
             "id": "ci:github:shop:%d:1" % n, "kind": "ci", "source_ref": "git:shop:pr:%d:ci:%d" % (pr, n), "outcome": outcome,
@@ -457,6 +471,10 @@ class Later(unittest.TestCase):
         self.assertTrue(elsewhere["allowed"]["verified"], "another pull request's check")
         d = status.decide(**_with(found, sources=run(2, "failed", 9)))
         self.assertEqual((d["allowed"]["verified"], d["criteria"][0]["reason"]), (False, "the same check failed in a later run"))
+        newer = run(3, "passed", 10)
+        newer["ci:github:shop:3:1"]["context"]["head"] = HEAD2
+        d = status.decide(**_with(found, sources={**run(2, "failed", 9), **newer}))
+        self.assertFalse(d["allowed"]["verified"])
 
 
 # ---------------------------------------------------------------- the real actions

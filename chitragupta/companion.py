@@ -53,16 +53,18 @@ def ticket(key, cfg=None):
 
 
 def authorize(record, cfg=None):
+    """Check the binding and return the ticket already read for its scope check."""
     cfg = cfg if cfg is not None else common.load_config()
     binding = record["binding"]
     if binding["profile_generation"] != profile.signature(cfg):
         raise PermissionError("profile changed; workflow access needs reconciliation")
-    ticket(binding["ticket"], cfg)
+    tk = ticket(binding["ticket"], cfg)
     pol = profile.Policy(cfg)
     if not pol.repo_in_scope(binding["location"]):
         raise PermissionError("repository is outside the selected profile")
     if not any(a.get("instance", "") == binding["jira_instance"] for a in pol.p["jira_accounts"]):
         raise PermissionError("Jira instance is no longer authorized")
+    return tk
 
 
 def get(wid):
@@ -115,12 +117,19 @@ def observation(record):
 
 def context(record):
     """Cached facts plus the latest developer-recorded observation. Unknown state stays unknown."""
-    cfg = common.load_config()
-    authorize(record, cfg)
+    return _context_for_ticket(record, authorize(record))
+
+
+def _context_for_ticket(record, tk):
     b = record["binding"]
-    tk = ticket(b["ticket"], cfg)
+    return recorded_context(record, tk, b["profile_generation"], source_revision(b["ticket"]), os.path.isdir(b["location"]))
+
+
+def recorded_context(record, tk, generation, source, available):
+    """Build the context from already authorized inputs. A list has checked scope for the whole answer."""
+    b = record["binding"]
     led = activity.load(b["location"]) or {}
-    if led.get("profile_sig") != profile.signature(cfg):
+    if led.get("profile_sig") != generation:
         led = {}
     repo = led.get("repo") or {}
     obs = observation(record)
@@ -128,10 +137,10 @@ def context(record):
             "head": obs.get("head"), "branch": obs.get("branch"), "worktree": obs.get("worktree"),
             "config": obs.get("config"), "environment": obs.get("environment"),
             "observed_at": obs.get("at"), "observation": obs.get("label") or "none",
-            "requirements_source": source_revision(b["ticket"]),
+            "requirements_source": source,
             "ticket_evidence": model.digest({k: tk.get(k) for k in
                                             ("items", "files", "commits", "tests", "git", "release")}),
-            "repository_available": os.path.isdir(b["location"]),
+            "repository_available": available,
             "coverage": "partial",
             "reason": ("Developer-recorded observation; Chitragupta did not inspect the working tree" if obs
                        else "Cached evidence; current working tree requires interactive inspection")}
@@ -758,12 +767,14 @@ def situation(rec):
             "completed": "completed"}.get(stage, "B"), stage
 
 
-def others(rec):
+def others(rec, workflows=None):
     """Ticket switch (E): other visible tasks still in an active stage. Selection alone changes nothing.
 
     Reads the views' slim index (one scope check per read, cached per head), not every full record."""
-    from .companionviews import index
-    slims = [s for rows in index(common.load_config()).values() for s in rows]
+    if workflows is None:
+        from .companionviews import index
+        workflows = index(common.load_config())
+    slims = [s for rows in workflows.values() for s in rows]
     return [{"workflow": s["id"], "ticket": s["binding"]["ticket"], "stage": s["stage"]}
             for s in sorted(slims, key=lambda s: s["id"])
             if s["id"] != rec["id"] and s["stage"] in model.ACTIVE and not s.get("archived")][:10]
@@ -774,10 +785,16 @@ def resume(wid):
 
     Rebuilt from durable records only (no conversation history). Never acknowledges, dispatches,
     generates, evaluates or scans a repository."""
+    return resume_record(get(wid))[0]
+
+
+def resume_record(rec, workflows=None):
+    """Candidate, ticket and ledger from one revision. Views can reuse their authorized workflow index."""
     from . import companionevidence as evidence
-    rec = get(wid)
-    current = context(rec)
-    tk, rows = evidence.current_sources(rec)
+    wid = rec["id"]
+    tk = authorize(rec)
+    current = _context_for_ticket(rec, tk)
+    _, rows = evidence.current_sources(rec, tk=tk)
     applicable = evidence.applicable(current)
     plan_id = rec["approved_plan"] or rec["selected_plan"]
     plan = rec["plans"].get(plan_id) if plan_id else None
@@ -835,7 +852,7 @@ def resume(wid):
             next_action = "Review approval again: " + (problem or "the last handoff was " + state)
         elif rec["stage"] != "approved":
             actions = [a for a in actions if a != "Review approval again"]
-    switch = others(rec)
+    switch = others(rec, workflows)
     if switch and rec["stage"] not in model.ACTIVE:
         actions = actions + ["Pause current task"]
     impl = model.progress(plan, progress) if plan else None
@@ -857,7 +874,7 @@ def resume(wid):
     candidate["ownership"] = owner_state(rec)
     # What closing the task may claim now; no part of what a continuation approves, so outside its identity too.
     candidate["closure"] = status.decide(rec, ledger, rows)
-    return candidate
+    return candidate, tk, ledger
 
 
 def delta_ids(rec):

@@ -423,32 +423,46 @@ def _blockers(rec):
     return out
 
 
+def task_group(recs, legacy):
+    """Stage, filter group and blockers without building attempt descriptions or picking a next action."""
+    if len(recs) > 1:
+        stages = (r["stage"] for r in recs if r["stage"] != "completed")
+        stage = min(stages, key=lambda s: GROUPS.index(DISPLAY[s]), default="completed")
+    elif recs:
+        stage = recs[0]["stage"]
+    else:
+        stage = "legacy" if legacy else "new"
+    group = "in_development" if stage == "legacy" else DISPLAY.get(stage, "new")
+    return stage, group, [b for r in recs for b in _blockers(r)]
+
+
 def task_state(recs, legacy):
     """Shared stage, action and blockers for non-archived attempts, independent of the planner page."""
-    stage, workflow, attempts, action, reconstruction = "new", None, [], "Generate Plan", None
+    stage, group, blockers = task_group(recs, legacy)
+    workflow, attempts, action, reconstruction = None, [], "Generate Plan", None
     if len(recs) > 1:
         attempts = sorted(({"workflow": r["id"], "stage": r["stage"], "repository": safe(r["binding"]["location"].replace("\\", "/").rsplit("/", 1)[-1], 80),
                             "updated_at": r.get("updated_at")} for r in recs), key=lambda a: a["workflow"])
-        open_ = [a for a in attempts if a["stage"] != "completed"]
-        stage = min((a["stage"] for a in open_), key=lambda s: GROUPS.index(DISPLAY[s])) if open_ else "completed"
         action = "Choose attempt"
     elif recs:
-        stage, workflow = recs[0]["stage"], recs[0]["id"]
+        workflow = recs[0]["id"]
         action = "View evidence" if stage == "completed" else "Resume Task" if stage != "new" else "Generate Plan"
     elif legacy:
-        stage, action = "legacy", "Resume Task"
+        action = "Resume Task"
         reconstruction = "Earlier development without a workflow: reconstruct it from recorded evidence and review it; " \
                          "nothing is generated automatically"
-    group = "in_development" if stage == "legacy" else DISPLAY.get(stage, "new")
-    blockers = [b for r in recs for b in _blockers(r)]
     return stage, workflow, attempts, action, reconstruction, group, blockers
+
+
+def priority_due(jira):
+    c, raw = jira.get("card") or {}, jira.get("record") or {}
+    due = c.get("due") or (raw.get("raw") and (_issue(raw).get("fields") or {}).get("duedate"))
+    return safe(c.get("priority"), 40) or "Unavailable", safe(due, 20) or "Unavailable"
 
 
 def task_reason(row, stage, blockers, jira, pinned=()):
     key = row["key"]
-    c, rec_raw = jira.get("card") or {}, jira.get("record") or {}
-    priority = safe(c.get("priority"), 40) or "Unavailable"
-    due = safe(c.get("due") or ((_issue(rec_raw).get("fields") or {}).get("duedate")), 20) or "Unavailable"
+    priority, due = priority_due(jira)
     why = []
     if key in pinned:
         why.append("Pinned by you for this session")

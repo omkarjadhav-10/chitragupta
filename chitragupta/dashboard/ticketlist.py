@@ -109,15 +109,17 @@ def _facets(rows, tasks):
             "groups": [{"id": k, "label": label, "count": groups[k]} for k, label in companionviews.GROUP_LABELS.items()]}
 
 
-def _order(row, column, task):
+def _order(row, column, tasks):
     if column == "title":
         return (row["title"] or row["title_hint"] or row["key"]).casefold()
     if column == "checkpoint":
+        task = tasks.by_key.get(row["key"])
         if not task:
             return "2" + row["status"]
         return "0" + task["blockers"][0] if task["blockers"] else "1" + task["group_label"]
     if column == "next":
-        return task["action"] if task else ""
+        step = tasks.resolve(row["key"])
+        return step["opens"] if step else ""
     if column in ("findings", "requests"):
         return row["counts"][column]
     return row[column]
@@ -128,17 +130,11 @@ def _newest(row):
     return row["first"], project, int(number), row["key"]
 
 
-def _present(row, scope, task):
+def _present(row, scope, tasks):
     item = dict(row, scope={k: scope[k] for k in ("current", "basis", "reason")},
                 ownership={k: scope[k] for k in ("current", "state", "reason")})
-    if task:
-        # Only the returned page needs the reason's Jira priority and due date.
-        rec = api.read_json_cached(common.hp("data", "jira", row["key"] + ".json"))
-        rec = rec if isinstance(rec, dict) else {}
-        card = rec.get("card")
-        jira = {"record": rec, "card": card if isinstance(card, dict) else {}}
-        _, _, why = companionplanning.task_reason(row, task["stage"], task["blockers"], jira)
-        item["task"] = dict(task, why=companionviews.scrub(why))
+    if row["key"] in tasks.by_key:
+        item["task"] = tasks.present(row["key"])
     return item
 
 
@@ -162,7 +158,7 @@ def _table(cfg, generation, p):
     since = (common.now().date() - dt.timedelta(days=int(p["since"]))).isoformat() if p.get("since") else ""
     query = p.get("q", "")[:200].strip().casefold()
     entries, scope = _snapshot(cfg, generation, True)
-    tasks = companionviews.ticket_tasks(cfg, scope, {k for k in scope if entries[k].legacy})
+    tasks = companionviews.TicketTasks(cfg, scope, entries)
     rows = [entries[k].row for k in scope]
 
     def matches(row):
@@ -181,20 +177,20 @@ def _table(cfg, generation, p):
             return False
         if p.get("alerts") and (not row["alerts"] or s["state"] in ("other", "reassigned")):
             return False
-        if p.get("stage") and tasks.get(key, {}).get("group") != p["stage"]:
+        if p.get("stage") and tasks.by_key.get(key, {}).get("group") != p["stage"]:
             return False
         return row["last"] >= since
 
     selected = sorted(filter(matches, rows), key=_newest, reverse=True)
     if column:  # stable tie-breaker: newest first, including numeric issue order
-        selected.sort(key=lambda r: _order(r, column, tasks.get(r["key"])), reverse=direction == "desc")
+        selected.sort(key=lambda r: _order(r, column, tasks), reverse=direction == "desc")
     total = len(selected)
     pages = max(1, (total + size - 1) // size)
     page = min(page, pages)
     start = (page - 1) * size
-    items = [_present(r, scope[r["key"]], tasks.get(r["key"])) for r in selected[start:start + size]]
+    items = [_present(r, scope[r["key"]], tasks) for r in selected[start:start + size]]
     return {"tickets": items, "count": len(items), "total": total, "visible": len(rows),
-            "page": page, "page_size": size, "pages": pages, "facets": _facets(rows, tasks),
+            "page": page, "page_size": size, "pages": pages, "facets": _facets(rows, tasks.by_key),
             "releases": api.releases_enabled(cfg)}
 
 

@@ -221,7 +221,8 @@ def _decide(rec, ledger, sources):
     base = rec["baselines"][rec["baseline"]]
     current = dict(ledger.get("context") or {})
     plan_id = rec.get("approved_plan") or rec.get("selected_plan")
-    runs = _newest_runs(sources)
+    news = {} if rec["stage"] == "completed" else None
+    runs = _newest_runs(sources, current, news)
     results = _Results(rec, base["id"], current, sources, runs)
     known = {c["id"]: c for c in base["criteria"]}
     criteria = [_criterion(row, known[row["criterion"]], results) for row in ledger["rows"]]
@@ -244,10 +245,10 @@ def _decide(rec, ledger, sources):
     out = {"v": V, "baseline": base["id"], "revision": rec.get("revision"), "scope": scope, "counts": counts,
            "criteria": criteria, "checks": checks,
            "blockers": state if rec.get("archived") or rec["stage"] == "completed" else state + open_,
-           "limits": _limits(scope, drift, parts, criteria, checks, _unlinked(runs, results, _proved_at(criteria), current)),
+           "limits": _limits(scope, drift, parts, criteria, checks, _unlinked(runs, results, _proved_at(criteria))),
            "needs": {VERIFIED: asks, KNOWN_WORK: asks[:1] + ["rationale"] + asks[1:]}, "pr": prs, "reopened": reopened,
            "label": label(counts, scope["state"])}
-    out["closed"] = _closed(rec, out, open_, runs, results, current)
+    out["closed"] = _closed(rec, out, open_, news, results, current)
     if out["closed"]:
         since = out["closed"]["contradicted"]
         out["label"] = out["closed"]["label"] + (" · a later result contradicts it" if any(r["contradicts"] for r in since)
@@ -312,7 +313,7 @@ def _what(row):
     return row.get("kind"), label, row.get("id") if label.endswith(CUT) or not label else ""
 
 
-def _withdrawn(row, state, sources, runs, current):
+def _withdrawn(row, state, sources, runs):
     """A saved captured run that says passed proves nothing once its source says otherwise, or once a later run of the same
     command or check failed on the same state of the code: (outcome now, why, that later run or None). None while it holds."""
     if row.get("kind") in model.MANUAL or row.get("outcome") != "passed":
@@ -321,7 +322,7 @@ def _withdrawn(row, state, sources, runs, current):
     if now not in (None, "passed"):
         return now, "the run it came from is now recorded as " + str(now), None
     if state == "current" and last and last["outcome"] == "failed" \
-            and _instant(last["observed_at"]) > _instant(row.get("observed_at")) and not _elsewhere(last.get("context"), current):
+            and _instant(last["observed_at"]) > _instant(row.get("observed_at")):
         return "failed", "the same %s failed in a later run" % ("check" if row["kind"] == "ci" else "command"), last["id"]
     return None
 
@@ -329,30 +330,35 @@ def _withdrawn(row, state, sources, runs, current):
 def standing(evidence, sources, current):
     """The saved results as they stand now, for the requirement ledger (workflowmodel.verification): a captured run that no
     longer holds has the outcome it has now, and `withdrawn` says why. A copy; what was linked stays saved as it was."""
-    runs, out = _newest_runs(sources), []
+    runs, out = _newest_runs(sources, current), []
     for e in evidence or []:
         gone = isinstance(e, dict) and e.get("kind") in model.VERIFYING and \
-            _withdrawn(e, _fits(e.get("context"), current)[0], sources, runs, current)
+            _withdrawn(e, _fits(e.get("context"), current)[0], sources, runs)
         out.append(dict(e, outcome=gone[0], withdrawn=gone[1]) if gone else e)
     return out
 
 
-def _newest_runs(sources):
-    """{what was run: its newest captured run that passed or failed}. Nothing here links a run to a criterion."""
+def _newest_runs(sources, current, news=None):
+    """Newest run per command or check on this checkout and commit. Filter before ranking so a newer pass
+    elsewhere can't hide a failure here. Closed tasks also show news from other commits in this checkout."""
     out = {}
     for row in sources.values():
-        if row.get("kind") in ("test", "ci") and row.get("outcome") in ("passed", "failed") and row.get("observed_at"):
-            what = _what(row)
-            if what not in out or _instant(row["observed_at"]) > _instant(out[what]["observed_at"]):
-                out[what] = row
+        if row.get("kind") not in ("test", "ci") or row.get("outcome") not in ("passed", "failed") or not row.get("observed_at"):
+            continue
+        what, ctx = _what(row), row.get("context")
+        if news is not None and not _elsewhere(ctx, current, commits=False):
+            if what not in news or _instant(row["observed_at"]) > _instant(news[what]["observed_at"]):
+                news[what] = row
+        if not _elsewhere(ctx, current) and (what not in out or _instant(row["observed_at"]) > _instant(out[what]["observed_at"])):
+            out[what] = row
     return out
 
 
-def _unlinked(runs, results, since, current):
+def _unlinked(runs, results, since):
     """Captured runs that failed after `since` here and are linked to nothing: known, and nobody has said what they mean."""
     return [] if since is None else sorted(
-        (row for row in runs.values() if row["outcome"] == "failed" and row["id"] not in results.linked | results.contested
-         and _instant(row["observed_at"]) > since and not _elsewhere(row.get("context"), current)), key=lambda row: row["id"])
+        (row for row in runs.values() if row["outcome"] == "failed" and row["id"] not in results.linked
+         and row["id"] not in results.contested and _instant(row["observed_at"]) > since), key=lambda row: row["id"])
 
 
 def _proved_at(criteria):
@@ -384,7 +390,7 @@ class _Results:
                 state, why = "unknown", "its actor, time, revision or limits are not recorded"
             r = {"e": e, "state": state, "why": why, "outcome": e.get("outcome"), "order": (_instant(e.get("observed_at")), n)}
             if e["kind"] not in model.MANUAL:
-                self._ask_the_source(r, sources, runs, current)
+                self._ask_the_source(r, sources, runs)
             place = self.criteria if e.get("baseline") == baseline else self.earlier
             for cid in e.get("criteria") or []:
                 place.setdefault(cid, []).append(r)
@@ -392,10 +398,10 @@ class _Results:
             for kid, mark in marks.items():
                 self.checks.setdefault(kid, []).append((r, mark if isinstance(mark, dict) else {}))
 
-    def _ask_the_source(self, r, sources, runs, current):
+    def _ask_the_source(self, r, sources, runs):
         if r["outcome"] == "passed":
             self.ran.add(_what(r["e"]))
-        gone = _withdrawn(r["e"], r["state"], sources, runs, current)
+        gone = _withdrawn(r["e"], r["state"], sources, runs)
         if gone:
             now, r["why"], r["later"] = gone
             r["outcome"], r["taken"] = "failed" if now == "failed" else "taken back", True
@@ -664,7 +670,7 @@ def _pull_requests(sources):
     prs = sorted((r for r in sources.values() if r.get("kind") == "pr"), key=lambda r: r["id"])
     at = lambda *states: [r["id"] for r in prs if r.get("outcome") in states]  # noqa: E731
     merged, live = at("merged"), at("open", "draft")
-    other = [r["id"] for r in prs if r["id"] not in merged + live]
+    other = [r["id"] for r in prs if r.get("outcome") not in ("merged", "open", "draft")]
     return {"state": "open" if live else "merged" if merged else "not_merged" if other else "none", "merged": merged,
             "open": live, "other": other, "reason_needed": not merged}
 
@@ -725,9 +731,9 @@ def _since(done, confirmed, found, open_, runs, results, current):
            or b["code"] == "requirements_changed" and confirmed == "complete"]
     at = _instant(done.get("at"))
     for what, run in sorted(runs.items(), key=lambda kv: kv[1]["id"]) if at else ():
-        if run["outcome"] != "failed" or run["id"] in results.linked | results.contested \
-                or _instant(run["observed_at"]) <= at or _elsewhere(run.get("context"), current, commits=False):
-            continue  # passed, said already, earlier, or from another folder
+        if run["outcome"] != "failed" or run["id"] in results.linked or run["id"] in results.contested \
+                or _instant(run["observed_at"]) <= at:
+            continue  # passed, said already or earlier
         same, moved = what in results.ran, _elsewhere(run.get("context"), current)
         out.append({"code": "run_failed", "ref": run["id"], "contradicts": same and not moved, "text":
                     "%s recorded after the closure failed%s: %s.%s" % (

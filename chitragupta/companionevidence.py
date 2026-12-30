@@ -197,11 +197,12 @@ def sources(tk, binding, requirements=(None, None), words=None):
     return out
 
 
-def current_sources(rec):
+def current_sources(rec, *, tk=None):
     """Rows for a record's own ticket. Caller has authorized the record."""
     from .companion import requirement_words
     key = rec["binding"]["ticket"]
-    tk = common.read_json(store.ticket_path(key), {}) or {}
+    if tk is None:
+        tk = common.read_json(store.ticket_path(key), {}) or {}
     return tk, sources(tk, rec["binding"], requirement_marker(key), requirement_words(key))
 
 

@@ -45,12 +45,12 @@ def _held(rec):
     return False
 
 
-def _want(rec, expected=None, owned=False):
+def _want(rec, expected=None, owned=False, *, generation=None):
     """What the current attempt of a task asks of a session (sessionproof.decide)."""
     intent = service.latest_intent(rec) or {}
     scope = rec["binding"]["profile_generation"]
     return {"ticket": rec["binding"]["ticket"], "root": sessionproof.place(rec["binding"]["location"]),
-            "scope": profile.signature(common.load_config()), "approval_scope": intent.get("profile_generation", scope),
+            "scope": generation or profile.signature(common.load_config()), "approval_scope": intent.get("profile_generation", scope),
             "attempt": service.attempt_id(intent) if intent else None, "approved_at": intent.get("at"),
             "expires_at": intent.get("expires_at"), "dispatch": service.intent_state(intent) if intent else None,
             "copied": bool(intent.get("copied_at")), "stage": rec["stage"], "revision": rec["revision"],
@@ -64,21 +64,29 @@ def _names(folder):
         return []
 
 
-class _Captured:
-    """The saved records about sessions, read once: the index, state.json, the ticket's own citations."""
+class SessionFiles:
+    """The index and session metadata shared by all handoffs in one read. No ticket citations here."""
 
-    def __init__(self, rec):
+    def __init__(self):
         self.index = sessionproof.Index.load()
         found = (common.read_json(common.wl("state.json"), {}) or {}).get("sessions")
         self.state = {k: v for k, v in found.items() if isinstance(v, dict)} if isinstance(found, dict) else {}
-        tk = service.ticket(rec["binding"]["ticket"])
-        self.refs = [str(value.get("ref") or "") for kind in ("items", "tests", "files", "commits")
-                     for value in (tk.get(kind) or {}).values() if isinstance(value, dict)]
         self.raw = {}  # session: [the days it has a raw file of]
         for day in filter(sessionproof.DAY.fullmatch, _names(common.wl("raw"))):
             for name in _names(common.wl("raw", day)):
                 if name.endswith(".jsonl"):
                     self.raw.setdefault(name[:-6], []).append(day)
+
+
+class _Captured:
+    """The saved sessions and one ticket's own citations. Lists may supply their authorized record."""
+
+    def __init__(self, rec, *, ticket=None, files=None):
+        tk = service.ticket(rec["binding"]["ticket"]) if ticket is None else ticket
+        files = files or SessionFiles()
+        self.index, self.state, self.raw = files.index, files.state, files.raw
+        self.refs = [str(value.get("ref") or "") for kind in ("items", "tests", "files", "commits")
+                     for value in (tk.get(kind) or {}).values() if isinstance(value, dict)]
 
     def cited(self, sid):
         return any("/" + sid + ".jsonl:" in ref for ref in self.refs)

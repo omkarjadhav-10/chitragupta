@@ -49,7 +49,7 @@ A ticket you have not worked on yet has an **Add to planner** button after a suc
 
 Search by ticket key, title or summary. Open **Filters** to narrow the list by ownership, task stage, last activity, status, repository or delivery alerts. Closing the controls keeps your selections. **Clear filters** resets them.
 
-Each row includes the ticket's checkpoint and next action. On a phone these stack under the ticket title. Select **Why?** to see the reason for a recommendation. On desktop, **Extra columns** shows time, Jira status, repositories, findings, requests and a sortable ticket key. **Ticket map** opens the connections between tickets.
+Each row shows the ticket's checkpoint and the same next step as the planner. Select that step to open the relevant part of the task. After you record a copy, **Check last handoff** takes you back to the handoff without copying it again. On a phone these stack under the ticket title. Select **Why?** to see the reason for a recommendation. On desktop, **Extra columns** shows time, Jira status, repositories, findings, requests and a sortable ticket key. **Ticket map** opens the connections between tickets.
 
 Open a ticket to see its goal, checkpoint, blockers and next action. Open **Ticket brief** for the supporting explanation. **Ticket details and release** shows the branch, date range, tracked time and release. Use **Switch ticket** or press **j** or **k** to open the list without leaving the ticket.
 

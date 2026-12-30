@@ -46,7 +46,7 @@ class CompanionTest(Isolated, unittest.TestCase):
         self.assertEqual(rec["binding"]["location"], os.path.realpath(self.repo))
         saved = companion.save_plan(rec["id"], rec["revision"], plan_body())
         card, = companionviews.snapshot()["items"]
-        self.assertEqual((card["workflow"], card["action"]), (rec["id"], "Resume Task"))
+        self.assertEqual((card["workflow"], card["action"]), (rec["id"], "Review plan"))
         self.assertEqual(companion.resume(card["workflow"])["plan"], saved["selected_plan"])
 
         other = os.path.join(common.home(), "other-repo")

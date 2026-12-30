@@ -360,17 +360,20 @@ def _forget():
         cache.clear()
 
 
-class _Read:
-    """What one answer reads, collected once: the ticket records, the personal projection over them and the tasks,
-    each authorized for this answer."""
+class _TaskRead:
+    """Workflow visibility, working trees and session files shared by one listing."""
 
-    def __init__(self, cfg):
-        from .dashboard import api
+    def __init__(self, cfg, scope):
         self.cfg, self.generation, self.policy = cfg, profile.signature(cfg), profile.Policy(cfg)
-        self.records = _records()
-        self.scope = api.scope_index(cfg, self.records)
+        self.scope = scope
         self.tasks = _tasks(visibility(cfg, read=self))
-        self._held, self._there = None, {}
+        self._held, self._there, self._sessions = None, {}, None
+
+    def sessions(self):
+        if self._sessions is None:
+            from . import companionexecution
+            self._sessions = companionexecution.SessionFiles()
+        return self._sessions
 
     def exists(self, folder):
         """Whether a repository folder is there, asked once per folder and answer."""
@@ -408,6 +411,24 @@ class _Read:
         fits = visibility(self.cfg, any_generation=True, read=self)
         return sum(1 for shown, s in self.tasks if not shown and not s.get("archived")
                    and s["binding"].get("profile_generation") != self.generation and fits(s["binding"]))
+
+
+class _Read(_TaskRead):
+    """A Companion read also needs the full ticket records and their planner rows."""
+
+    def __init__(self, cfg):
+        from .dashboard import api
+        self.records, self.jira = _records(), {}
+        super().__init__(cfg, api.scope_index(cfg, self.records))
+
+    def record(self, key):
+        return self.records.get(key) or {}
+
+    def source(self, key):
+        # Only trust a cached card checked during this read. Updates and drafts may run without the planner.
+        if key not in self.jira:
+            self.jira[key] = {"card": brief.jira_card(key) or {}}
+        return self.jira[key]
 
     def rows(self):
         """api.tickets' rows, newest activity first, with the parts of `ownership` and `scope` these views read."""
@@ -457,24 +478,85 @@ def _rollup(data, key):
     return out
 
 
-def ticket_tasks(cfg, scope, legacy):
-    """Tickets needs stage membership across the whole planner, without building or paging full cards."""
-    from . import companionplanning as planning
-    if not _confirmed(cfg):
-        return {}
-    index = {}
-    for shown, record in _tasks(visibility(cfg, scope=scope)):
-        if shown:
-            index.setdefault(record["binding"]["ticket"], []).append(record)
-    out = {}
-    for key, entry in scope.items():
-        if not entry["visible"] or (key not in index and entry["state"] in ("reassigned", "other", "outside")):
-            continue
-        recs = [r for r in index.get(key, ()) if not r.get("archived")]
-        stage, _, attempts, action, _, group, blockers = planning.task_state(recs, key in legacy)
-        out[key] = {"stage": stage, "group": group, "group_label": GROUP_LABELS.get(group, group),
-                    "action": action, "attempt_count": min(10, len(attempts)), "blockers": blockers[:5]}
-    return out
+class TicketTasks(_TaskRead):
+    """Planner groups for the whole Tickets table, with a fresh next step only for rows that need it."""
+
+    def __init__(self, cfg, scope, entries):
+        self.by_key = {}
+        if not _confirmed(cfg):
+            return
+        super().__init__(cfg, scope)
+        self.entries, self.privacy = entries, _privacy({}, cfg)
+        self.jira_folder = common.hp("data", "jira")
+        self.has_jira = os.path.isdir(self.jira_folder)
+        index = self.index()
+        # The two kinds of ticket without a workflow share their state and step within this request.
+        plain = {legacy: self._state([], legacy) for legacy in (False, True)}
+        for key, entry in scope.items():
+            if key not in index:
+                if entry["state"] not in ("reassigned", "other", "outside"):
+                    self.by_key[key] = plain[entries[key].legacy]
+                continue
+            recs = [r for r in index[key] if not r.get("archived")]
+            self.by_key[key] = self._state(recs, entries[key].legacy)
+
+    def _state(self, recs, legacy):
+        from . import companionplanning as planning
+        stage, group, blockers = planning.task_group(recs, legacy)
+        return {"stage": stage, "group": group, "group_label": GROUP_LABELS.get(group, group),
+                "attempt_count": min(10, len(recs)), "blockers": [VEILED] * min(5, len(blockers)) if self.privacy else blockers[:5],
+                "records": recs}
+
+    def row(self, key):
+        return {"scope": self.scope[key], "ownership": self.scope[key], "reminders": self.entries[key].row["reminders"]}
+
+    def record(self, key):
+        # The table cache never holds a full ticket, even for a global next-action sort.
+        from . import store
+        tk = common.read_json(store.ticket_path(key))
+        return tk if isinstance(tk, dict) else {}
+
+    def jira_record(self, key):
+        from .dashboard import api
+        rec = api.read_json_cached(os.path.join(self.jira_folder, key + ".json")) if self.has_jira else {}
+        return rec if isinstance(rec, dict) else {}
+
+    def source(self, key):
+        return {"card": brief.card_from_record(self.jira_record(key))}
+
+    def resolve(self, key):
+        """Sort and display use the very same decision, even if a handoff expires during the request."""
+        state = self.by_key.get(key)
+        if not state:
+            return None
+        if "step" not in state:
+            recs = state["records"]
+            facts = _listed(recs[0], self, self.privacy) if len(recs) == 1 else None
+            state["step"] = nextaction.card(facts, len(recs))
+            state["stage_label"] = _listed_stage(state["stage"], facts)
+        return state["step"]
+
+    def present(self, key):
+        step = self.resolve(key)
+        state = self.by_key[key]
+        wid = state["records"][0]["id"] if len(state["records"]) == 1 else None
+        task = {k: state[k] for k in ("stage", "stage_label", "group", "group_label", "attempt_count", "blockers")}
+        if "why" not in state:
+            state["why"] = scrub(step["text"])
+        task.update(action=step["label"], why=state["why"], link=_step_link(key, wid, step) or "#/tickets/%s?tab=plan" % key)
+        if self.has_jira and not self.privacy:
+            from . import companionplanning as planning
+            rec = self.jira_record(key)
+            if rec:
+                card = rec.get("card")
+                priority, due = planning.priority_due({"card": card if isinstance(card, dict) else {}, "record": rec})
+                if priority != "Unavailable":
+                    task["priority"] = scrub(priority, 40)
+                if due != "Unavailable":
+                    task["due"] = scrub(due, 20)
+        if step["opens"] != step["label"]:
+            task["opens"] = step["opens"]
+        return task
 
 
 def _jira(keys):
@@ -487,11 +569,7 @@ def _jira(keys):
         hit = _JIRA.get(path)
         if not hit or hit[0] != stat:
             rec = common.read_json(path, {}) or {} if stat else {}
-            card = rec.get("card")
-            if not isinstance(card, dict) or not card or "comments" in card or not rec.get("raw"):
-                card = dict(card) if isinstance(card, dict) else {}  # what jira_card returns, without a second read
-            else:
-                card = brief.jira_card(key)
+            card = brief.card_from_record(rec)
             hit = _JIRA[path] = (stat, {"card": card, "record": rec})
         used.add(path)
         out[key] = hit[1]
@@ -518,10 +596,10 @@ def _cards(read, idx, pinned=()):
     visible = {r["key"] for r in plannable}
     fields, prefixes = planning.criteria_fields(read.cfg), read.cfg.get("ticket_prefixes") or ()
     rules = (fields, prlink.basis(prefixes))
-    jira, out = _jira(visible), []
+    read.jira, out = _jira(visible), []
     for row in plannable:
         key = row["key"]
-        tk, source, recs = read.records[key], jira[key], idx.get(key) or []
+        tk, source, recs = read.records[key], read.jira[key], idx.get(key) or []
         hit = None if key in pinned else _CARDS.get(key)
         if hit:
             was_tk, was_source, was_recs, was_rules, links = hit[0]
@@ -542,18 +620,12 @@ def _cards(read, idx, pinned=()):
 
 def _shown_cards(cards, data, idx, privacy):
     """The cards of one page with the step each task's own page names (nextaction.card)."""
-    owners, out = data.owners(), []
+    out = []
     for c in cards:
-        key, recs = c["ticket"], [r for r in idx.get(c["ticket"]) or [] if not r.get("archived")]
-        facts = _listed(recs[0], data, owners, _source(key), privacy) if len(recs) == 1 else None
+        recs = [r for r in idx.get(c["ticket"]) or [] if not r.get("archived")]
+        facts = _listed(recs[0], data, privacy) if len(recs) == 1 else None
         out.append(_card_view(c, privacy, nextaction.card(facts, len(recs)), facts))
     return out
-
-
-def _source(key):
-    """The ticket's Jira card as this answer has it: from the planner's cache, else read for this one ticket and not kept."""
-    hit = _JIRA.get(os.path.join(common.hp("data", "jira"), key + ".json"))
-    return hit[1] if hit else {"card": brief.jira_card(key) or {}}
 
 
 def _step_link(key, wid, step):
@@ -567,6 +639,11 @@ def _reason_listed(card, privacy, limit=300):
     """Why a card stands where it does. A blocker is the only part of it somebody may have written."""
     why = card["why"]
     return scrub(why.replace(card["blockers"][0], VEILED) if privacy and card["blockers"] else why, limit)
+
+
+def _listed_stage(stage, facts):
+    facts = facts or {}
+    return nextaction.stage_label(stage, facts.get("handoff"), (facts.get("closed") or {}).get("as"))
 
 
 def _card_view(card, privacy, step=None, facts=None):
@@ -583,8 +660,7 @@ def _card_view(card, privacy, step=None, facts=None):
                coverage={"jira": "partial" if card["freshness"]["state"] == "cached" else "unavailable",
                          "ticket": "cached"},
                freshness=dict(card["freshness"], state="cached" if card["freshness"]["fetched_at"] else "unknown"))
-    f = facts or {}
-    out.update(stage_label=nextaction.stage_label(card["stage"], f.get("handoff"), (f.get("closed") or {}).get("as")))
+    out.update(stage_label=_listed_stage(card["stage"], facts))
     if step:
         out.update(action=step["label"], next=_step_listed(step, card["workflow"]))
     return out
@@ -788,7 +864,7 @@ def attention(args):
     tasks, steps = {r["id"]: r for recs in idx.values() for r in recs}, {}
     for wid in {(i.get("task") or {}).get("workflow") for i in page} & set(tasks):  # several facts, one task: one next step
         r = tasks[wid]
-        step = nextaction.card(_listed(r, data, data.owners(), _source(r["binding"]["ticket"]), out["privacy"]))
+        step = nextaction.card(_listed(r, data, out["privacy"]))
         steps[wid] = dict(step, link=_step_link(r["binding"]["ticket"], wid, step))
     own = lambda i: steps.get((i.get("task") or {}).get("workflow"))  # noqa: E731
     out.update(status=status, ticket=key, active_total=len(active), quiet_total=len(quiet), total=len(pool),
@@ -862,7 +938,7 @@ def _attempts(sel, data, privacy):
                 seen = ((workflowstore.load(r["id"]) or {}).get("observations") or [])[-1:]
             except ValueError:  # damaged: the choice still names its repository
                 seen = []
-        facts = _listed(r, data, data.owners(), _source(c["ticket"]), privacy)
+        facts = _listed(r, data, privacy)
         out.append(dict(c, branch=safe((seen or [{}])[-1].get("branch"), 120) or None, next=_step_listed(nextaction.card(facts), c["workflow"]),
                         stage_label=nextaction.stage_label(r["stage"], facts.get("handoff"), model.closed_as(r))))
     return out
@@ -870,24 +946,15 @@ def _attempts(sel, data, privacy):
 
 # ---------------------------------------------------------------- the next step: nextaction decides, these collect
 
-def _candidate(wid, rec=None):
-    """(companion.resume's candidate, the record) of one revision. `rec`: the record this answer read already."""
-    res = companion.resume(wid)
-    if not rec or rec["revision"] != res["revision"]:
-        rec = companion.get(wid)
-        if rec["revision"] != res["revision"]:  # saved between the two reads
-            res = companion.resume(wid)
-    return res, rec
-
-
-def _standing(rec, held):
+def _standing(rec, held, data=None, tk=None):
     """companionexecution.attempt_status, when the reader already knows whether another task holds the working tree: the
     same answer without looking through every saved task. tests/test_a18_next_action keeps the two equal."""
     from . import companionexecution as run, sessionproof
-    want, seen = run._want(rec, owned=held), run._Captured(rec)
+    want = run._want(rec, owned=held, generation=data.generation if data else None)
     code = sessionproof.attempt_problem(want)
     if code:
         return sessionproof.answer(code)
+    seen = run._Captured(rec, ticket=tk, files=data.sessions() if data else None)
     sessions = run._shown(rec, want, seen)
     first = {k: sessions[0][k] for k in sessionproof.answer("matched")} if sessions else None
     if first and first["result"] == sessionproof.MATCHED:
@@ -1050,20 +1117,20 @@ def task_facts(rec, res, data, privacy=False):
             "revision": rec["revision"], "saved_at": rec.get("updated_at"), "behind": res["delta"]["unprocessed_total"],
             "recovery": [{"state": r["state"], "reason": safe(r["reason"], 300), "action": safe(r["action"], 300),
                           "blocking": r["blocking"]} for r in _told(res["recovery"], privacy)],
-            "owners": owners, "handoff": _handoff(rec, res, privacy), "attempt": _standing(rec, bool(owners)) if open_ else None,
+            "owners": owners, "handoff": _handoff(rec, res, privacy),
+            "attempt": _standing(rec, bool(owners), data, data.record(rec["binding"]["ticket"])) if open_ else None,
             "job": _plan_job(rec, privacy), "release": _release(data.row(rec["binding"]["ticket"]), privacy),
             "unread": 0 if res["delta"]["first_use"] else res["unread_total"], "plan": nextaction.plan_state(rec, bare=privacy),
             "child": nextaction.child_state(rec), "steps": _steps_left(rec, res, privacy),
             "closure": _quiet(closure) if privacy and closure else closure}
 
 
-def _listed(slim, data, owners, source, privacy=False):
+def _listed(slim, data, privacy=False):
     """task_facts for one row of a list, from its summary and what this answer read anyway: the same rules over the few
-    fields the summary keeps (`next`, nextaction.saved). A summary without them gives `coarse` facts. `source`: the ticket's
-    cached Jira card. No checkpoint is opened; a job file, the captured sessions and the context of an open approval only where
-    the step depends on them."""
+    fields the summary keeps (`next`, nextaction.saved). A summary without them gives `coarse` facts. No checkpoint is opened.
+    Read a job file, the captured sessions or an approval context only where the step depends on them."""
     more, key, stage = slim.get("next"), slim["binding"]["ticket"], slim["stage"]
-    held = [o for o in owners.get(common.norm_path(slim["binding"]["location"]), []) if o["workflow"] != slim["id"]]
+    held = [o for o in data.owners().get(common.norm_path(slim["binding"]["location"]), []) if o["workflow"] != slim["id"]]
     out = {"ticket": key, "workflow": slim["id"], "stage": stage, "resume_stage": slim.get("resume_stage"), "archived": None,
            "revision": slim["revision"], "saved_at": slim.get("updated_at"), "behind": 0, "owners": held,
            "release": _release(data.row(key), privacy), "recovery": [], "handoff": None, "attempt": None, "job": None, "unread": 0,
@@ -1080,6 +1147,9 @@ def _listed(slim, data, owners, source, privacy=False):
     from . import companionevidence as evidence
     base = dict(slim["baselines"][slim["baseline"]], source_revision=more["source_revision"])
     rec = dict(slim, baselines={slim["baseline"]: base}, **{k: more[k] for k in ("approvals", "observations", "jobs", "history")})
+    source = data.source(key)
+    # Only an observed branch or an open handoff needs anything beyond the table projection.
+    tk = data.record(key) if stage in nextaction.HANDED or companion.observation(rec).get("branch") else {}
     ctx = {"repository_available": data.exists(slim["binding"]["location"]), "requirements_source": _revision(source)}
     intent = companion.latest_intent(rec)
     if intent and stage in nextaction.HANDED:
@@ -1087,13 +1157,17 @@ def _listed(slim, data, owners, source, privacy=False):
         why, code = None, None
         if state == "prepared" and companion.intent_expired(intent):
             why, code = nextaction.EXPIRED, "expired"
-        elif state == "prepared" and model.digest(companion.context(rec)) != intent.get("context_digest"):
-            why, code = nextaction.MOVED, "context_changed"
+        elif state == "prepared" and intent.get("profile_generation", data.generation) != data.generation:
+            why, code = "profile changed after approval; review again", "profile_changed"
+        elif state == "prepared":
+            current = companion.recorded_context(rec, tk, data.generation, ctx["requirements_source"], ctx["repository_available"])
+            if model.digest(current) != intent.get("context_digest"):
+                why, code = nextaction.MOVED, "context_changed"
         out["handoff"] = {"dispatch": state, "copied": bool(intent.get("copied_at")), "until": intent.get("expires_at"),
                           "problem": why, "code": code, "continuation": intent.get("resume_stage")}
         if state in model.OPEN_DISPATCH:
-            out["attempt"] = _standing(rec, bool(held))
-    return dict(out, recovery=_told(evidence.recovery(rec, ctx, data.records.get(key) or {}, {}, bool(source.get("card"))), privacy),
+            out["attempt"] = _standing(rec, bool(held), data, tk)
+    return dict(out, recovery=_told(evidence.recovery(rec, ctx, tk, {}, bool(source.get("card"))), privacy),
                 job=_plan_job(rec, privacy), unread=more["unread"], plan=more["plan"], steps=more["steps"], child=more["child"])
 
 
@@ -1101,7 +1175,7 @@ def standing(rec, cfg, closure):
     """(stage, next step) of one task in words, for a text that is written outside these reads (companiondrafts): a list's facts
     and the closing decision the writer has already."""
     data, gone = _Read(cfg), rec.get("archived")
-    facts = dict(_listed(workflowstore.slim(rec), data, data.owners(), _source(rec["binding"]["ticket"])), closure=closure,
+    facts = dict(_listed(workflowstore.slim(rec), data), closure=closure,
                  archived=(safe(gone.get("reason"), 160) or True) if gone else None)
     step = nextaction.card(facts)
     return (nextaction.stage_label(rec["stage"], facts["handoff"], model.closed_as(rec)),
@@ -1222,7 +1296,8 @@ def snapshot(args=None):
     out["context"] = sel
     res = facts = None
     if sel.get("workflow"):
-        res, rec = _candidate(sel["workflow"])
+        rec = companion.get(sel["workflow"])
+        res, _, _ = companion.resume_record(rec, idx)
         facts = task_facts(rec, res, data, privacy)
         out["workflow_context"] = _workflow_context(rec, res, facts, privacy)
     if sel.get("ticket"):
@@ -1413,19 +1488,17 @@ def resume_graph(cfg, key, wid, since, privacy=False):
 def detail(wid, args=None):
     """RESUME-02 view of one workflow, with only its stage-appropriate actions, its decisions (FLOW-05) and its
     impact suggestions from recorded links (FLOW-06)."""
-    from . import companiondrafts, companionevidence as evidence, companionexecution, companionimpact, companionjobs
+    from . import companiondrafts, companionexecution, companionimpact, companionjobs
     args = dict(args or {}, workflow=wid)
     cfg, rec, out = _start("detail", args)
-    data, (res, rec) = _Read(cfg), _candidate(wid, rec)
+    data = _Read(cfg)
+    res, tk, ledger = companion.resume_record(rec, data.index())
     facts = task_facts(rec, res, data, out["privacy"])
     stage_words, situation = _words(rec, res, facts["handoff"])
     key = rec["binding"]["ticket"]
-    tk = companion.ticket(key, cfg)
     card = brief.jira_card(key) or {}
     baseline = rec["baselines"][rec["baseline"]]
     ctx = res["context"]
-    # The saved results as they stand now, judged like the closure is; the rows come from the ticket record read above.
-    ledger = evidence.judged(rec, evidence.sources(tk, rec["binding"]), evidence.applicable(ctx))
     plan_ids = companion.plan_order(rec)  # oldest first: version numbers follow creation, not plan IDs
     candidates = rec.get("candidates") or {}
     jobs = [companionjobs.public(j) for j in companionjobs.jobs(wid)]

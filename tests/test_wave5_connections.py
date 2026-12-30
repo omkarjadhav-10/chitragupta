@@ -8,8 +8,9 @@ from unittest import mock
 
 from tests.support import write_config
 from tests.test_a18_next_action import EXPECT, PageBase, States
-from chitragupta import common, companion, companionviews as views, configstore, graphbuild, workflowmodel as model, workflowstore
-from chitragupta.dashboard import api
+from chitragupta import (common, companion, companionviews as views, configstore, graphbuild, sessionproof,
+                         workflowmodel as model, workflowstore)
+from chitragupta.dashboard import api, ticketlist
 
 HIDDEN = "hunter2hunter2"
 
@@ -129,6 +130,45 @@ class OneTask(States):
             workflowstore.write_summaries()
 
 
+class TicketSteps(States):
+    """The paged table must choose as the planner does, including across page boundaries."""
+
+    def page(self, **params):
+        return ticketlist.read(common.load_config(), params)["tickets"]
+
+    def test_sort_uses_the_shown_step_and_only_resolves_matching_tasks_once(self):
+        wid = self.s_copied()["workflow"]
+        self.planned("ABC-1002", self.repo_b)
+        with mock.patch.object(views, "_listed", wraps=views._listed) as resolve:
+            self.assertEqual(self.page(page_size="1")[0]["key"], "ABC-1002")
+            self.assertEqual(resolve.call_count, 1)
+            resolve.reset_mock()
+            row = self.page(page_size="1", sort="next:asc")[0]
+            self.assertEqual(resolve.call_count, 2)
+            self.assertEqual((row["key"], row["task"]["action"]), ("ABC-1001", "Check last handoff"))
+            self.assertEqual(row["task"]["link"], "#/tickets/ABC-1001?tab=plan&w=%s&view=handoff&section=sessions" % wid)
+            resolve.reset_mock()
+            self.assertEqual(self.page(sort="next:desc", q="ABC-1002")[0]["task"]["action"], "Review plan")
+            self.assertEqual(resolve.call_count, 1)
+
+    def test_two_attempts_open_the_choice_and_no_attempt_is_assumed(self):
+        self.s_two_attempts()
+        task = self.page(q="ABC-1001")[0]["task"]
+        self.assertEqual((task["attempt_count"], task["action"], task["link"]),
+                         (2, "Choose an attempt", "#/tickets/ABC-1001?tab=plan"))
+        self.assertNotIn("w_", json.dumps(task))
+
+    def test_expiry_and_changed_requirements_are_checked_again_on_a_warm_list(self):
+        self.s_approved()
+        task = self.page(q="ABC-1001")[0]["task"]
+        self.assertEqual(task["opens"], "Open approved handoff")
+        self.assertTrue(task["link"].endswith("&view=handoff&section=copy"))
+        self.advance(minutes=6)
+        self.assertEqual(self.page(q="ABC-1001")[0]["task"]["action"], "Review handoff")
+        self.jira()
+        self.assertEqual(self.page(q="ABC-1001")[0]["task"]["action"], "Review changed requirements")
+
+
 class Scope(States):
     """Whether a ticket is yours is asked about ten times for one page of a task (every access check), so asking must be cheap."""
 
@@ -156,6 +196,21 @@ class Scope(States):
         self.assertGreaterEqual(len(got), 30)
         self.assertEqual((got, asked, listed), (want, 0, 1))
         self.assertEqual(list(got), sorted(got), "in the order the lists rely on")
+
+    def test_open_handoffs_share_one_scope_and_session_index_but_keep_separate_citations(self):
+        self.s_copied()
+        self.approve(self.planned("ABC-1002", self.repo_b))
+        self.session()
+        for read in (lambda: self.read("planner"), lambda: ticketlist.read(common.load_config(), {})):
+            with mock.patch.object(sessionproof.Index, "load", wraps=sessionproof.Index.load) as loads, \
+                    mock.patch.object(workflowstore, "_checkpoint", side_effect=AssertionError("opened a checkpoint")):
+                result, _, scans = self.counted(read)
+                self.assertEqual((scans, loads.call_count), (1, 1))
+                if "tickets" in result:
+                    actions = {r["key"]: r["task"]["action"] for r in result["tickets"]}
+                else:
+                    actions = {r["ticket"]: r["action"] for r in result["items"]}
+                self.assertEqual(actions, {"ABC-1001": "Associate session", "ABC-1002": "Copy approved handoff"})
 
     def test_what_changed_is_read_and_what_is_gone_is_forgotten(self):
         self.fill_folder((3001, 3002, 3003))

@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- The [Tickets list](docs/dashboard-navigation.md) now follows the planner’s next step and opens the relevant part of the task.
+  After copying a handoff, use **Check last handoff** to see what happened. Lists reuse ticket and session lookups.
+- A passing test or CI check on another commit or in another checkout can no longer hide a failure during
+  [verification](docs/verification-scope.md).
+
 - Personalize your [developer profile](docs/progress.md#personalize-claude-code) with your role, tech stack,
   current focus and working style. Preview and copy the summary for Claude Code or turn it off at session start.
   The same summary is available from `cli profile context`.

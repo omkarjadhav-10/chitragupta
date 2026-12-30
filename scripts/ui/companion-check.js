@@ -284,6 +284,16 @@ async function routes(browser) {
     const out = {}; j.items.forEach((c) => { if (c.workflow) out[c.ticket] = c.workflow; }); return out;
   });
   check(['ABC-1001', 'ABC-1002', 'ABC-1004', 'ABC-1005', 'ABC-1006'].every((k) => W[k]), tag + ': fixture workflows found');
+  await open(page, '#/tickets?q=ABC-1006');
+  const review = page.getByRole('link', { name: 'Review checks', exact: true });
+  await review.waitFor();
+  check(await review.getAttribute('href') === '#/tickets/ABC-1006?tab=plan&w=' + W['ABC-1006'] + '&view=verify&section=ledger',
+    tag + ': Tickets points to the saved task and its requirement ledger');
+  await page.locator('.tk-next summary').click();
+  check((await page.locator('td.tk-next').innerText()).includes('Open the task to see what is proven'),
+    tag + ': the list explains where proof is checked');
+  await review.click();
+  check(await waitFocus(page, 'ledger') && !log.writes.length, tag + ': the ticket action focuses the ledger without a write');
   const selected = async (name) => (await page.getByRole('tab', { name, exact: true }).getAttribute('aria-selected')) === 'true';
   const opened = [];
   page.on('request', req => {
