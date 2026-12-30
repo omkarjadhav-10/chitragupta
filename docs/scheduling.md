@@ -33,7 +33,7 @@ The status says *current* when the job is exactly what setup would write now (fo
 
 ## Run records
 
-Every background run appends one line to `.worklog\logs\ticks.jsonl`: `{"at", "outcome", "ms", "steps"}` (`steps`: milliseconds per tick step, which the slow-run warning reads), where `outcome` is `ok`, `error`, `skipped-busy` (another run held the agent lock), `lock-unavailable` (the lock file can't be written: see below) or `skipped-upgrade` (an upgrade was in progress). A skipped run can't write `health.json` (the run holding the lock owns it), so this file is where skips show; the run that holds the lock keeps it to the last 50 lines.
+Every background run appends one line to `.worklog\logs\ticks.jsonl`: `{"at", "outcome", "ms", "steps"}` (`steps`: milliseconds per tick step, which the slow-run warning reads; a message sent in the middle of another step counts in both), where `outcome` is `ok`, `error`, `skipped-busy` (another run held the agent lock), `lock-unavailable` (the lock file can't be written: see below) or `skipped-upgrade` (an upgrade was in progress). A skipped run can't write `health.json` (the run holding the lock owns it), so this file is where skips show; the run that holds the lock keeps it to the last 50 lines.
 
 A step that fails inside a run that still finishes (pending summaries, a commit, Bruno, SQL or inbox item, profile, activity, artifacts, curate, pathcheck, day close, the Jira worklog, the MCP jobs, the database ingest, the Companion checkpoint, the planner summaries, the Evidence Graph, including tickets the graph could not index, the search index, including records it had to leave out) is logged to `agent.log` and kept in `health.json` `step_errors` until that step next succeeds. It shows as a warning on the Health page, in `get_alerts` and at session start, and in `/cg:doctor`'s *recent errors* row, which also lists each MCP job's last failure and a Slack send that keeps failing.
 
@@ -61,6 +61,26 @@ A file that can be read but is **damaged** (not valid JSON) is copied to `.workl
 
 Text files don't have to be UTF-8. UTF-16 files with a byte order mark are read as such, and a line that isn't UTF-8 is read in the system's older code page. Pages Chitragupta writes are always UTF-8.
 
+## When the evening message goes out
+
+The first background run after `jira_worklog.send_at` (20:00) sends the day's message, before the steps that can take minutes:
+
+1. It reads new session events, commits and `inbox.md` lines. This takes seconds.
+2. It prepares the message: summaries of sessions that have none yet, then the Jira reads. Together they get 7 minutes at most, the summaries the first half of that. The message goes out without what isn't ready by then: time without a summary still counts, but its entry asks for a description.
+3. It words the message and sends it.
+4. Then come the hourly release check, the other summaries, the branch checks, the activity ledger, the request sets and the MCP jobs.
+
+A run that is already going at 20:00 sends the message when its current step ends. The longest steps stop early for it: after the session being summarised, the ticket whose branches or release are being checked, the request set being sorted or the MCP job that is running. A `resend:` line, a "Corrected update" and the next try of a failed send go first in the same way.
+
+Windows and systemd end a run after 20 minutes, and a send that is cut off could reach you twice. So a run that started more than 9½ minutes ago doesn't begin a message: it ends its slow steps, and the next run starts with the message. A run counts its time from the start of its process, sleep included, because the scheduler's 20 minutes can go on while the computer sleeps.
+
+Two things follow from sending first:
+
+- PRs and branches are as the last run saw them. When a later check gives time to a ticket, the day gets its ["Corrected update"](#corrections-after-the-message). The delivery check in the message stays as it was sent.
+- Nothing is sent while the computer sleeps. The first run after it wakes sends the message.
+
+**A send that fails** is tried again 5 minutes, 15 minutes, an hour and 4 hours after the try before it: five tries in all. So when Slack can't be reached for more than about 80 minutes, the message can come up to 4 hours after it is back. From the third failed try on, Health shows a warning with the time of the next one. After the last one, or when you don't want to wait, `resend: <day>` sends it.
+
 ## When Jira is read for the worklog
 
 With Jira-aware attribution on, the background run reads your tickets in one read-only job (`jira-worklog-tickets`) when there is a reason to:
@@ -74,7 +94,7 @@ One read asks for the histories of at most 40 tickets: those you worked on first
 
 **A ticket whose history Jira leaves out** is asked for again after 10 minutes and after an hour, then not before the next work day unless another read is due anyway. At most two reads a day are made for that alone, and never the day's last one. Its time stays pending with the reason.
 
-The limits are `attribution.reads_per_day` and the daily MCP budget, with the evening's part kept. Half of the rest of that budget is kept for these reads (3 of the default 10 calls), so other jobs can't use it up. When only those are left, they are spread over the time until the evening message. Right before the evening message one more read may run from the evening's part. The message never waits for a read that can't run. `health.json` `jira_worklog.jira_read` says what the read is waiting for: `state` (`idle`, `waiting`, `blocked`, `read`, `failed`), `reason`, `next_at`, the last attempt, the last good read, whether the last search was complete, and the tickets left out.
+The limits are `attribution.reads_per_day` and the daily MCP budget, with the evening's part kept. Half of the rest of that budget is kept for these reads (3 of the default 10 calls), so other jobs can't use it up. When only those are left, they are spread over the time until the evening message. Right before the evening message one more read may run from the evening's part. The message never waits for a read that can't run, and [7 minutes at most](#when-the-evening-message-goes-out) for one that can. `health.json` `jira_worklog.jira_read` says what the read is waiting for: `state` (`idle`, `waiting`, `blocked`, `read`, `failed`), `reason`, `next_at`, the last attempt, the last good read, whether the last search was complete, and the tickets left out.
 
 To read now, press **Refresh from Jira** on the Worklog page or run `agent worklog-show --jira`. It reads the selected day's tickets first, then the comments and worklogs for both observed and assigned work, outside these limits. If Jira omits a history or returns an incomplete search, the preview keeps the usable results and tells you what is missing. Over 40 tickets on the selected day, the next refresh gives priority to those left out. The other Jira jobs carry on, and the next background read comes after `attribution.refresh_minutes` as usual.
 

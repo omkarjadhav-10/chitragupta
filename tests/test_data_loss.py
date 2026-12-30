@@ -317,7 +317,7 @@ class LostLock(Home):
         from chitragupta import agent, features
         self.ticket(n=1)
 
-        def slow(fs, force=False):
+        def slow(fs, force=False, give_way=None):
             self.item(fs.store, "from this run")
             self.take_over()
         steps = []

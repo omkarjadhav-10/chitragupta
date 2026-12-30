@@ -71,6 +71,23 @@ class Curation(Isolated, unittest.TestCase):
         self.assertIn("c2", [s["call_id"] for sc in tk["replay"]["scenarios"] for s in sc["steps"]])
         self.assertEqual(apicalls.EnvIndex({}).resolve(CUT), (CUT, None, None))
 
+    def test_no_more_model_calls_once_a_message_is_due(self):
+        """What is left stays due; the request files of what was curated are written."""
+        from chitragupta import dbflow, replay
+        for t in (T, "ABC-1002"):
+            tk = self.a.store.ticket(t)
+            tk["api_calls"] = {"c1": call("c1", "https://api.acme.test/v1/orders", ticket=t)}
+            tk.update(replay={"dirty": True}, dbflow_dirty=True)
+            self.a.store.touch_ticket(t)
+        dirty = lambda: [self.a.store.ticket(t)["replay"]["dirty"] for t in (T, "ABC-1002")]
+        with mock.patch.object(dbflow, "consolidate", return_value=0.0) as consolidate, \
+                mock.patch.object(replay, "generate", return_value=([], [])) as generate:
+            self.a.features.curate_and_generate(give_way=lambda: len(self.inputs) > 0)
+            self.assertEqual((len(self.inputs), dirty(), consolidate.call_count), (1, [False, True], 0))
+            self.assertEqual([c.args[1] for c in generate.call_args_list], [T])
+            self.a.features.curate_and_generate()
+            self.assertEqual((len(self.inputs), dirty(), consolidate.call_count), (2, [False, False], 2))
+
     def test_a_crash_waits_before_the_next_try(self):
         from chitragupta import common, replay
         tk = self.ticket(call("c1", "https://api.acme.test/v1/orders"))

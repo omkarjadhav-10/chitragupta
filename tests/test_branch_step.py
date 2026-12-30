@@ -80,6 +80,42 @@ class Step(TrackingCase):
         self.tick()
         self.assertNotIn("branches_left", self.state())
 
+    def test_a_message_that_becomes_due_ends_the_checks(self):
+        """It waits for the check of one ticket at most, and the others come first in the next run."""
+        from chitragupta import agent
+        due = []
+        with mock.patch.object(agent.Agent, "message_due", lambda a: bool(due)):
+            a = self.tick(due.append)  # due from the first ticket's check on
+            self.assertTrue(a._tracker().late())  # nor is another branch's PR asked for
+            self.assertEqual(self.checked(), KEYS[:1])
+            self.assertEqual(self.state()["branches_left"]["tickets"], KEYS[1:])
+            due.clear()
+            self.assertFalse(a._tracker().late())
+            self.tick()
+        self.assertEqual([t for t, _ in self.asked], KEYS + KEYS[:1])
+        self.assertEqual(self.checked(), KEYS)
+
+    def test_a_message_that_becomes_due_ends_the_release_checks(self):
+        """Every ticket with a release has one before and one after the branch checks. The message waits for one of them at
+        most, and the next run goes through all the tickets."""
+        from chitragupta import agent, release
+        write_config(self.home, dict(self.config, releases={"enabled": True}))
+        for phase in ("resolve", "evaluate"):
+            due, done, real = [], [], getattr(release, phase)
+
+            def step(store, key, *rest):
+                done.append(key)
+                if len(done) == 1:
+                    due.append(key)
+                return real(store, key, *rest)
+            with self.subTest(phase), mock.patch.object(release, phase, step), \
+                    mock.patch.object(agent.Agent, "message_due", lambda a: bool(due)):
+                self.tick()
+                self.assertEqual(done, KEYS[:1])
+                due.clear()
+                self.tick()
+                self.assertEqual(done, KEYS[:1] + KEYS)
+
     def test_a_stopped_run_keeps_the_tickets_it_checked(self):
         from chitragupta import agent, common
 

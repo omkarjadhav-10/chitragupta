@@ -374,12 +374,12 @@ class ScheduleTests(AgentCase):
         d = "2026-10-16"
         self.raw(d, "ABC-1", 11, 0, n=20)
         os.environ["CHITRAGUPTA_SLACK_FAIL"] = "1"
-        for k in range(6):
-            self.clock(d, 20, 5 + k * 5)
+        for hh, mm in ((20, 5), (20, 10), (20, 15), (20, 25), (20, 30), (21, 25)):
+            self.clock(d, hh, mm)
             a = self.agent()
             a.jwl.tick()
             agent.save_state(a)
-        self.assertEqual(len(self.sent), 4)  # first try + 3 retries
+        self.assertEqual(len(self.sent), 4)  # first try + 3 retries, 5, 15 and 60 minutes after the one before
         self.assertIn("send_warning", a.health["jira_worklog"])
         txt = render.render_day(a.store, d, a.cfg, a.health)
         self.assertIn("## Jira worklog", txt)

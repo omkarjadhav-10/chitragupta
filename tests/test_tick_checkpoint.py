@@ -49,6 +49,14 @@ class TickCase(Isolated, unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def pin(self, hhmm):
+        """The clock stands at hhmm of today, so a test does the same before and after the evening message is due."""
+        from chitragupta import common
+        self.now = common.workday_instant(self.day, hhmm, common.load_config())
+        clock = mock.patch.object(common, "now", return_value=self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+
     def session(self, sid, ticket="ABC-1001", minutes_ago=30):
         from chitragupta import common
 
@@ -109,11 +117,7 @@ class StoreBeforeState(TickCase):
 
     def test_a_store_that_cannot_be_saved_keeps_the_old_offsets(self):
         from chitragupta import agent, common, store
-        # Exercise the pre-send extraction path on every runner, including before the evening send time.
-        self.now = common.workday_instant(self.day, "20:30", common.load_config())
-        clock = mock.patch.object(common, "now", return_value=self.now)
-        clock.start()
-        self.addCleanup(clock.stop)
+        self.pin("20:30")  # with the pre-send extraction
         self.session("s1")
         with mock.patch.object(store.Store, "save", side_effect=OSError("disk full")):
             self.assertEqual(agent.cmd_tick(), 1)
@@ -130,6 +134,7 @@ class StoreBeforeState(TickCase):
     def test_the_store_is_saved_before_state_json(self):
         """tick#10: the store saves at the first checkpoint, then every save fails: state.json never moves past them."""
         from chitragupta import agent, store
+        self.pin("12:00")
         self.session("s1")
         real, n = store.Store.save, [0]
 
@@ -149,6 +154,7 @@ class StoreBeforeState(TickCase):
     def test_a_store_that_keeps_failing_does_not_extract_every_tick(self):
         """tick#1: one ticket file that can't be written: the model is not called again on every tick."""
         from chitragupta import agent, common, store
+        self.pin("12:00")
         self.session("s1")
         real = common.write_json
 
@@ -349,6 +355,7 @@ class TickBudgetSteps(TickCase):
 
     def test_model_steps_wait_once_the_budget_is_used(self):
         from chitragupta import agent
+        self.pin("12:00")
         a = agent.Agent()
         a.deadline = 0
         with mock.patch.object(a.features, "curate_and_generate") as cur, mock.patch.object(a.jobs, "tick") as jobs, \
@@ -356,7 +363,7 @@ class TickBudgetSteps(TickCase):
             a.tick()
         cur.assert_not_called()
         jobs.assert_not_called()
-        jwl.assert_called_once()  # the evening message never waits
+        jwl.assert_called_once()  # the worklog's step never waits
 
     def test_the_second_day_of_a_session_waits(self):
         from chitragupta import agent, common

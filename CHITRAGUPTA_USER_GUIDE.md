@@ -336,7 +336,9 @@ copy (`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli …`).
   `branches` step incl. release tracking) → `profile` → `activity` → `artifacts` → `curate` → `pathcheck` →
   `close_days` → `worklog` (20:00 message) → `jobs` (nightly backup if configured; Jira/database MCP jobs) → `save` →
   (if not paused) `dbingest` → `companion` → `evidence_graph` → `health` → `render` → `commit` → `push` (if due) →
-  `prune`.
+  `prune`. When a worklog message is due (20:00 has passed, a `resend:`, a correction), it goes first: `ingest` →
+  commits and `inbox.md` → `worklog`, then the rest. A run already going sends it when its current step ends
+  ([details](docs/scheduling.md#when-the-evening-message-goes-out)).
 - **Skips:** `skipped-busy` if another run holds the lock (e.g. `/cg:check`), `skipped-upgrade` during an upgrade.
 - **What changes:** the whole data home; the data-home Git repo is committed; daily notes pushed every 30 min if
   `github_remote` is set and the repo is private.
@@ -360,8 +362,8 @@ copy (`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli …`).
 ### 4.7 Evening Jira worklog and `/cg:log`
 
 - **Problem:** fill in Jira time entries without doing it by hand.
-- **Trigger:** automatic at the first tick at or after 20:00 (`jira_worklog.send_at`); change it with
-  `/cg:log <what>` or by asking in plain words (recall skill).
+- **Trigger:** automatic at the first tick at or after 20:00 (`jira_worklog.send_at`), before that tick's slow steps;
+  change it with `/cg:log <what>` or by asking in plain words (recall skill).
 - **Prerequisites:** none to compose it; Slack connected (`setup add-slack`, `setup slack-user`) to receive the DM; Jira
   MCP (`mcp.jira.enabled`) to subtract time already logged in Jira.
 - **What happens:** `/cg:log` asks Claude to turn your words into **one** directive (`time: 2026-11-20 18:30 1h
@@ -380,6 +382,9 @@ copy (`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli …`).
 - **Verify:** `cli log` prints the added line; after a tick `/cg:today` shows it.
 - **If wrong:** "Not added" means the line failed the grammar; ambiguous requests should make Claude ask. Relative
   dates are resolved by Claude against `cli log --today`.
+- **If no message comes:** nothing is sent while the computer sleeps; the first tick after it wakes sends it. A failed
+  send is tried again after 5, 15, 60 and 240 minutes, and Health warns from the third failure on. `resend: <day>`
+  sends it without waiting.
 
 ### 4.8 Timesheet
 

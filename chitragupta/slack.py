@@ -17,6 +17,7 @@ import os
 import re
 
 from . import common
+from . import extract
 from . import mcpjobs
 from .safety import claude as builder, commands
 
@@ -148,7 +149,7 @@ def _run(cfg, task, allowed, mode, timeout=180, disallowed=None, profile="slack-
                    sender_dir())
         return res
     rc, so, se = commands.run(_args(cfg, task, allowed, mode, disallowed=disallowed, profile=profile, mcp_config=path),
-                              "claude", cwd=_cwd(mode), input_text="", timeout=timeout, cfg=cfg,
+                              "claude", cwd=_cwd(mode), input_text="", timeout=extract.cap(timeout), cfg=cfg,
                               env_extra=dict(common.INTERNAL_ENV, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", **env))
     res = mcpjobs.parse_stream(so)
     res["rc"], res["stderr"] = rc, (se or "")[-400:]
@@ -204,7 +205,7 @@ def send(cfg, text, health):
         return {"ok": False, "error": "send crashed: %r" % e}
     calls = [c for c in res["calls"] if c["name"] == tool]
     tokens = {"in": res["input_tokens"], "out": res["output_tokens"], "cost": round(res["cost"], 4)}
-    if not calls:  # the model wrote the call as text instead of calling: one retry, firmer
+    if not calls and extract.room():  # the model wrote the call as text instead of calling: one retry, firmer
         res = _run(cfg, "Make the tool call now (a real tool call, not text). " + task, [tool], mode,
                    disallowed=_others(cfg, [tool]))
         calls = [c for c in res["calls"] if c["name"] == tool]

@@ -49,13 +49,16 @@ from .safety.log import Blocked  # noqa: E402
 LOCK_STALE_S = 30 * 60
 TICK_BUDGET_S = 15 * 60  # one tick's model work (extraction, day close, MCP jobs) stops starting new work after this;
 # the rest waits for the next tick
-HARD_LIMIT_S = 20 * 60 - 90  # Task Scheduler and systemd stop a run at 20 minutes: an extraction call starts only when
-# its whole timeout still fits before this (hard_limited)
+SCHEDULER_LIMIT_S = 20 * 60  # Task Scheduler and systemd stop a run after this (install.py, scheduler.py)
+HARD_LIMIT_S = SCHEDULER_LIMIT_S - 90  # an extraction call starts only when its whole timeout still fits before this
+# (hard_limited), and a message only when there is time to send it
 PR_READS_S = 5 * 60  # branch tracking asks for no more branches' PRs one by one this long into a run ...
 BRANCH_BUDGET_S = 8 * 60  # ... and starts no more ticket checks after this, so the rest of the run (up to about 10
-# minutes with model work) still fits before the scheduler's stop; the tickets left over come first in the next run
+# minutes with model work) still fits before the scheduler's stop; the tickets left over come first in the next run.
+# A message that becomes due meanwhile ends both at once (message_first)
 BRANCH_SAVE_S = 60  # the ticket checks are saved this often, so a run stopped midway loses a minute's work, not all of it
 INBOX_RETRIES = 3  # an inbox line that fails this often is given up (health jira_worklog.invalid_inbox)
+MESSAGE_ROUNDS = 3  # how often one run stops its slow steps to send what is due (message_first)
 LOCK_RETRY_S = (0.01, 0.02, 0.04, 0.08, 0.1)  # waits while Windows refuses a lock file it is still deleting
 LOCK_WAIT_S = 300  # how long CLI commands that change state wait for a running tick
 LOCK_POLL_S = 10
@@ -368,6 +371,8 @@ class SessionReferences:
 
 class Agent:
     lock = None  # the agent lock this run holds, checked and refreshed at each step and save (owned)
+    began = None  # when a scheduled run's process started (time.monotonic(), set by main): the scheduler's 20 minutes go
+    # on from there, also when the computer sleeps for a while before the first line runs. None: the run counts from now
 
     def __init__(self, force=False):
         """Raises when config.json, state.json or health.json can't be read: a run that took them for empty would file
@@ -387,9 +392,14 @@ class Agent:
         self.git_events = []  # post-tool hook events, for branch tracking (git commands, PR links)
         self.git_force = set()  # tickets whose branch picture must be recomputed (manual inbox decisions)
         self.features = featmod.Features(self)
-        self.started = time.monotonic()
+        self.started = time.monotonic() if self.began is None else self.began
         self.deadline = self.started + TICK_BUDGET_S  # the tick's time budget (time_up)
-        self.hard_deadline = time.monotonic() + HARD_LIMIT_S if hard_limited() else float("inf")  # (no_time_for)
+        self.hard_deadline = self.started + HARD_LIMIT_S if hard_limited() else float("inf")  # (no_time_for)
+        # a message that is due goes before the slow steps (message_first)
+        self.message_rounds = 0  # how often this run did that
+        self.message_off = False  # one is being sent right now, or that failed in this run: none counts as due then
+        self.message_left = False  # one is due that this run has too little time left for
+        self.inbox_failed = set()  # inbox.md lines that failed in this run: once a run counts towards INBOX_RETRIES
         self.ran_model = False  # this run extracted: a store save that works now clears health.store_failed
         self.save_error = ""
         self.store_failed = False  # the store could not be saved: state.json keeps the offsets it had (save_state)
@@ -802,10 +812,11 @@ class Agent:
         since = (now - le).total_seconds() / 60 if le else 999
         return s.get("ended") or idle >= trig.get("idle_minutes", 10) or since >= trig.get("max_interval_minutes", 20)
 
-    def run_extractions(self, only_day=None, any_size=False):
+    def run_extractions(self, only_day=None, any_size=False, between=None):
         """Extract the sessions that are due, oldest first, within the tick's time budget (time_up), with a checkpoint
         after each one (store, then state.json and health), so a run stopped later loses at most the session it was
-        in. Sessions left when the budget is used wait for the next tick."""
+        in. Sessions left when the budget is used wait for the next tick. `between`: called after each session; when
+        it answers True the rest waits too (message_first)."""
         if self.model_on_hold():  # day close and evening sends also call this outside the main tick's guard
             return
         now = common.now()
@@ -822,12 +833,17 @@ class Agent:
             if self.time_up():
                 self.deferred("extraction of the remaining sessions")
                 break
+            if not extract.room():
+                self.deferred("extraction of the remaining sessions", "a message goes out now")
+                break
             ok = self.extract_session(sid, s)
             self.checkpoint()
             if self.store_failed:  # nothing more until the knowledge base can be saved (save_store)
                 break
             gb = common.parse_ts(self.state.get("global_backoff_until"))
             if ok is False and gb and gb > common.now():  # a limit just hit, not one that is long over
+                break
+            if between and between():
                 break
 
     def time_up(self):
@@ -850,8 +866,8 @@ class Agent:
         """This run started more than `seconds` ago."""
         return time.monotonic() - getattr(self, "started", time.monotonic()) >= seconds
 
-    def deferred(self, what):
-        common.log("agent", "tick time budget used: %s left for the next run" % what)
+    def deferred(self, what, why="tick time budget used"):
+        common.log("agent", "%s: %s left for the next run" % (why, what))
 
     def save_store(self):
         """Write the store. -> False (logged) when it can't be written, or a record this run needed could not be read;
@@ -900,8 +916,9 @@ class Agent:
 
     def extract_session(self, sid, s):
         """Extract a session's unread events, one work day at a time; each day that succeeds is marked extracted at
-        once. -> True (done), False (failed: retried later with backoff) or None (the tick's time budget ran out
-        between days or chunks: the rest waits, and a day stopped midway resumes after the chunks it finished)."""
+        once. -> True (done), False (failed: retried later with backoff) or None (the tick's time budget, or the time
+        for the message's preparation, ran out: the rest waits, and a day stopped midway resumes after the chunks it
+        finished)."""
         by_day, keys = {}, {}
         for key, f in sorted(s["files"].items()):
             if f["read"] > f["extracted"]:
@@ -947,7 +964,7 @@ class Agent:
             try:
                 chunks = extract.build_digests(all_evs, meta, cands, already)
                 for n, chunk in enumerate(chunks):
-                    if self.no_time_for(timeout) or (n and self.time_up()):
+                    if self.no_time_for(extract.cap(timeout)) or not extract.room() or (n and self.time_up()):
                         if not n:  # nothing of this day was run: it waits whole
                             self.deferred("extraction of session %s from %s" % (sid[:8], day))
                             return None
@@ -983,6 +1000,9 @@ class Agent:
             except LockLost:
                 raise
             except Exception as e:  # never let one session wedge the agent
+                if isinstance(e, extract.ExtractError) and extract.over():  # cut short for a message: no failure of it
+                    self.deferred("extraction of session %s on %s" % (sid[:8], day), "a message goes out now")
+                    return None
                 if not isinstance(e, extract.ExtractError):
                     common.log("agent", traceback.format_exc())
                 then = self._extraction_failed(sid, s, day, evs, ctx, e, chunks, n)
@@ -1163,7 +1183,20 @@ class Agent:
         return best[1] if best else None
 
     def run_sources(self):
-        """Commits, Bruno requests, SQL scripts and inbox.md lines, then branches. Each item is applied on its own
+        """The local sources (scan_sources), then branches, which can take minutes."""
+        self.scan_sources()
+        if self.message_first(scan=False):
+            return
+        # branches, commits and PRs per ticket; after the inbox, so manual links / abandons apply at once
+        try:
+            self._timed("branches",self.run_branches)
+        except LockLost:  # another run owns the data now: this one ends here
+            raise
+        except Exception:
+            common.log("agent", "branch tracking failed: " + traceback.format_exc())
+
+    def scan_sources(self):
+        """New commits, Bruno requests, SQL scripts and inbox.md lines: local and quick. Each item is applied on its own
         (_each): one that fails is logged and skipped, and the rest of the tick goes on."""
         cfg, st = self.cfg, self.state
         # commits
@@ -1188,12 +1221,10 @@ class Agent:
             return scanned
         read = self._each("inbox", "inbox", scan, lambda it: self._inbox_line(it[0]))
         if read is not None:  # a line that failed stays unread and is offered again, up to INBOX_RETRIES times
-            sources.mark_inbox_read(st, read)
+            self._inbox_applied(read)
             done = {h for _l, h, _n in read}
-            for h in list(tries):
-                if h in done:
-                    tries.pop(h, None)
-            for it in [it for it in scanned if it[1] not in done]:
+            for it in [it for it in scanned if it[1] not in done and it[1] not in self.inbox_failed]:
+                self.inbox_failed.add(it[1])
                 tries[it[1]] = int(tries.get(it[1]) or 0) + 1
                 if tries[it[1]] >= INBOX_RETRIES:
                     sources.mark_inbox_read(st, [it])
@@ -1202,13 +1233,19 @@ class Agent:
         if not tries:
             st.pop("inbox_retries", None)
 
-        # branches, commits and PRs per ticket; after the inbox, so manual links / abandons apply at once
-        try:
-            self._timed("branches",self.run_branches)
-        except LockLost:  # another run owns the data now: this one ends here
-            raise
-        except Exception:
-            common.log("agent", "branch tracking failed: " + traceback.format_exc())
+    def _resend_lines(self):
+        """New resend: lines of inbox.md make their days due before anything slow. The other new lines are read right
+        before the message goes out (message_first), or in the sources step."""
+        read = self._each("inbox", "inbox", lambda: sources.scan_inbox(
+            self.cfg, self.state, only=lambda n: sources.INBOX_RESEND.match(n["text"]), defer=True),
+            lambda it: self._inbox_line(it[0]))
+        self._inbox_applied(read)  # one that failed is met again, and counted, in scan_sources
+
+    def _inbox_applied(self, read):
+        """These lines are read, and no longer counted as failing (inbox_retries)."""
+        sources.mark_inbox_read(self.state, read)
+        for _line, h, _n in read or []:
+            (self.state.get("inbox_retries") or {}).pop(h, None)
 
     def _each(self, name, label, scan, fn):
         """fn(item) for each item scan() returns. An item that fails (or the scan itself) is logged and skipped, so
@@ -1373,12 +1410,16 @@ class Agent:
             self.git_force.add(d["ticket"])  # a mapping change reaches every ticket: each is re-resolved every tick
         return True
 
+    def _tracker(self):
+        return gittrack.Tracker(self.cfg, self.state, self.store, health=self.health, alive=self.owned,
+                                active_ticket=lambda ts: self.active_ticket_within(ts, 2 * 3600),
+                                late=lambda: self.past(PR_READS_S) or self.message_due())
+
     def run_branches(self):
         cfg, st = self.cfg, self.state
         since_map = st.setdefault("branch_activity_since", {})
         baseline = st.setdefault("branch_baseline", {})
-        tr = gittrack.Tracker(cfg, st, self.store, active_ticket=lambda ts: self.active_ticket_within(ts, 2 * 3600),
-                              health=self.health, late=lambda: self.past(PR_READS_S), alive=self.owned)
+        tr = self._tracker()
         for ev in self.git_events:
             tr.add_session_event(ev)
         self.git_events = []
@@ -1423,7 +1464,7 @@ class Agent:
         rel_keys = set()
         if release.enabled(cfg):  # release tracking: resolve each ticket's release branch first, so the check uses it
             rel_keys = release.candidates(self.store, cfg) | due | self.git_force
-            due |= release.refresh(self.store, rx, cfg, rel_keys, phase="resolve") & set(linked)
+            due |= release.refresh(self.store, rx, cfg, rel_keys, phase="resolve", give_way=self.message_due) & set(linked)
         replaced = gittrack.replaced_names(cfg, rx)  # folder names two checkouts share now: old entries, never updated
         kept = {}
         for t in storemod.Store.all_ticket_ids() if replaced else []:
@@ -1443,6 +1484,9 @@ class Agent:
             if i and self.past(BRANCH_BUDGET_S):
                 self.deferred("the branch checks of %d tickets" % (len(todo) - i))
                 break
+            if i and self.message_due():
+                self.deferred("the branch checks of %d tickets" % (len(todo) - i), "a message is due")
+                break
             if time.monotonic() - saved >= BRANCH_SAVE_S:
                 self._branches_left(todo[i:])
                 tr.save_answers(rx)
@@ -1457,7 +1501,7 @@ class Agent:
             i = len(todo)
         self._branches_left(todo[i:])
         if rel_keys:
-            release.refresh(self.store, rx, cfg, rel_keys, phase="evaluate")
+            release.refresh(self.store, rx, cfg, rel_keys, phase="evaluate", give_way=self.message_due)
         tr.save_answers(rx)
         self.git_force = set()
 
@@ -1791,6 +1835,70 @@ class Agent:
             except OSError:
                 continue
 
+    # ------------------------------------------------------------------ a message that is due goes first
+    def message_due(self):
+        """A message is due (JiraWorklog.message_due), and this run neither sends it right now nor failed at it."""
+        if self.message_off or self.message_rounds >= MESSAGE_ROUNDS:
+            return False
+        try:
+            return self.jwl.message_due()
+        except Exception:  # an unreadable day: the worklog step meets it again and says so in health
+            self.message_off = True
+            common.log("agent", "whether a message is due could not be read: " + traceback.format_exc())
+            return False
+
+    def message_first(self, scan=True):
+        """Called between the steps that can take minutes: a message that is due (the evening one, a resend: line, a
+        correction, a failed send's next try) goes out now, with the commits and inbox lines there are (`scan`), and
+        what the later steps find about a day already sent follows as its correction. -> True when this run has too
+        little time left for it before the scheduler's stop: its slow steps end here, and the next run begins with the
+        message."""
+        while not self.message_left and self.message_due():
+            if self.jwl.no_time():
+                self.message_left = True
+                self.deferred("it and the slow steps still to do", "a message is due, and this run is nearly over")
+                break
+            self.message_rounds += 1
+            self.message_off = True  # until it went through (_worklog)
+            if scan:
+                try:
+                    self._timed("sources", self.scan_sources)
+                except LockLost:
+                    raise
+                except Exception:  # the message goes out without them; the sources step meets the error again
+                    common.log("agent", "commits and inbox lines could not be read: " + traceback.format_exc())
+            self._guarded("worklog", "jira worklog", self._send_due)
+        return self.message_left
+
+    def _send_due(self):
+        # The inbox lines just applied are marked as read before anything is sent: a run stopped after that would
+        # otherwise leave a resend: line to be applied, and sent, a second time.
+        self.save_cfg()
+        self._guarded("git_events", "saving git events", self._keep_for_branches)
+        self.checkpoint()
+        self._worklog()
+        self.checkpoint()  # the day's page gets the message, whatever ends this run
+
+    def _worklog(self):
+        """The worklog's step. While it runs no message counts as due, nor for the rest of the run when it fails."""
+        self.message_off = True
+        self.jwl.tick()
+        self.message_off = False
+
+    def _keep_for_branches(self):
+        """What this run holds for a branch step it may not reach, kept for the next one: the git commands and PR links
+        of its hook events, and your branch decisions from inbox.md (first in state.json's queue)."""
+        if self.git_events:
+            tr = self._tracker()
+            for ev in self.git_events:
+                tr.add_session_event(ev)
+            tr.flush_session_events()
+            self.git_events = []
+        if self.git_force:
+            left = self.state.get("branches_left") if isinstance(self.state.get("branches_left"), dict) else {}
+            self.git_force |= set(left.get("force") or [])
+            self._branches_left(sorted(self.git_force) + [t for t in left.get("tickets") or [] if t not in self.git_force])
+
     # ------------------------------------------------------------------ main
     def _timed(self, name, fn, *args, **kwargs):
         self.owned()  # no step starts on data another run has taken over
@@ -1818,6 +1926,36 @@ class Agent:
             errs[name] = {"at": common.now_iso(), "label": label, "error": tb.strip().splitlines()[-1][:200]}
             return None
 
+    def _new_work(self, hold):
+        """The steps that read and write up new work. Several can take minutes: a message that is due never waits for
+        more than one of them, and when it needs what is left of this run, the others wait (message_first). What they
+        have to do is on record, so the next run does it."""
+        self._timed("sources", self._resend_lines)
+        if self.message_first():
+            return
+        if not hold:
+            if _mod("release").enabled(self.cfg):  # once an hour, ahead of the long steps that could use up the run
+                if self._guarded("personal_releases", "personal release sync",
+                                 lambda: _mod("personalrelease").sync(self)):
+                    self.checkpoint()
+                if self.message_first():
+                    return
+            self._timed("extractions",self.run_extractions, between=self.message_first)
+        self._guarded("fallbacks", "pending summaries", self.refresh_fallbacks)
+        self._timed("sources",self.run_sources)
+        if self.message_first():
+            return
+        self._guarded("profile", "profile", lambda: _mod("profile").tick(self.store, self.cfg, self.state))  # identity changes, context line
+        self._guarded("activity", "activity", lambda: _mod("activity").tick(self.store, self.cfg, self.state))  # your commits and PRs (progress)
+        if self.message_first():
+            return
+        if configstore.on(self.cfg, "artifacts.enabled"):  # off: queued files wait until it's back on
+            self._guarded("artifacts", "artifacts", self.features.process_artifacts)
+        if self.time_up() or hold:  # model work: the next run does it
+            self.deferred("curate and generate")
+        else:
+            self._guarded("curate", "curate and generate", self.features.curate_and_generate, self.force, self.message_due)
+
     def tick(self):
         self.steps = {}
         h = self.health
@@ -1832,29 +1970,17 @@ class Agent:
                           % common.hhmm((self.health.get("store_failed") or {}).get("next")))
         if not paused:
             self._timed("ingest",self.ingest)
-            if not hold:
-                if _mod("release").enabled(self.cfg):
-                    if self._guarded("personal_releases", "personal release sync",
-                                     lambda: _mod("personalrelease").sync(self)):
-                        self.checkpoint()
-                self._timed("extractions",self.run_extractions)
-            self._guarded("fallbacks", "pending summaries", self.refresh_fallbacks)
-            self._timed("sources",self.run_sources)
-            self._guarded("profile", "profile", lambda: _mod("profile").tick(self.store, self.cfg, self.state))  # identity changes, context line
-            self._guarded("activity", "activity", lambda: _mod("activity").tick(self.store, self.cfg, self.state))  # your commits and PRs (progress)
-            if configstore.on(self.cfg, "artifacts.enabled"):  # off: queued files wait until it's back on
-                self._guarded("artifacts", "artifacts", self.features.process_artifacts)
-            if self.time_up() or hold:  # model work: the next run does it
-                self.deferred("curate and generate")
-            else:
-                self._guarded("curate", "curate and generate", self.features.curate_and_generate, self.force)
+            self._new_work(hold)
             self._guarded("pathcheck", "pathcheck", lambda: _mod("pathcheck").run(self.store, self.cfg))  # model-mentioned file paths checked against git (read-only)
-            self._guarded("close_days", "day close", self.close_days)
-            self._guarded("worklog", "jira worklog", self.jwl.tick)  # the evening message never waits for the budget
-            if self.time_up() or hold:
-                self.deferred("MCP jobs")
-            else:
-                self._guarded("jobs", "mcp jobs", self.jobs.tick)
+            if not self.message_first():
+                self._guarded("close_days", "day close", self.close_days)
+                self._guarded("worklog", "jira worklog", self._worklog)  # also what an earlier message left pending; never waits for the budget
+                if self.time_up() or hold:
+                    self.deferred("MCP jobs")
+                else:
+                    self._guarded("jobs", "mcp jobs", self.jobs.tick, self.message_due)
+                self.message_first()
+            self._guarded("git_events", "saving git events", self._keep_for_branches)
         self.save_cfg()
         if not self._timed("save",self.save_store):
             raise RuntimeError("the knowledge base could not be saved (%s)" % self.save_error)
@@ -2264,8 +2390,16 @@ def _main(argv):
         from . import companionjobs
         return companionjobs.agent_main(argv[1:])
     if cmd == "tick":
-        rc = cmd_tick(force="--force" in argv)
-        if "--from-task" in argv:  # the scheduled task (logon + every 5 min) also keeps the dashboard up
+        scheduled = "--from-task" in argv
+        if scheduled:
+            age = commands.process_age()  # past the scheduler's limit it tells nothing: the clock was set, or the computer
+            # slept for hours, which that limit doesn't count. The run counts from now then
+            Agent.began = time.monotonic() - (age if age < SCHEDULER_LIMIT_S else 0)
+        try:
+            rc = cmd_tick(force="--force" in argv)
+        finally:
+            Agent.began = None
+        if scheduled:  # the scheduled task (logon + every 5 min) also keeps the dashboard up
             ensure_dashboard()
         return rc
     if cmd == "loop":

@@ -179,8 +179,9 @@ def _harden_git_host(server, s):
 # --------------------------------------------------------------------------- the call
 
 class JobError(Exception):
-    def __init__(self, msg, skip=False, transient=False, code=""):
+    def __init__(self, msg, skip=False, transient=False, code="", cut=False):
         super().__init__(msg)
+        self.cut = cut  # stopped, or not started, to keep a time limit (extract.until): the server may be fine
         self.code = code  # Jira answered, and what it said rules the ticket out: "key", "source", "owner", "status"
         self.skip = skip  # offline / signed out / over budget: skip quietly
         self.transient = transient  # a server still connecting ("pending") when the job started: worth a later retry
@@ -448,10 +449,12 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
                          disallowed=writes, mcp_config=cfg_path, json_schema=schema, output="stream-json",
                          max_turns=max_turns, cfg=cfg)
     m = health.setdefault("mcp", {})
+    if not extract.room():
+        raise JobError("no time left to run it now", skip=True, transient=True, cut=True)
     t0 = time.time()
     common.ensure_dir(common.wl("sandbox"))
-    rc, so, se = commands.run(args, "claude", cwd=common.wl("sandbox"), input_text=stdin_text or "", timeout=timeout,
-                              env_extra=env_extra, cfg=cfg)
+    rc, so, se = commands.run(args, "claude", cwd=common.wl("sandbox"), input_text=stdin_text or "",
+                              timeout=extract.cap(timeout), env_extra=env_extra, cfg=cfg)
     res = parse_stream(so, worklog_check=job in ("jira-worklog-check", "jira-worklog-post"))
     # Budget: a unit only when the run made at least one MCP tool call; empty runs are counted apart (budget_left).
     ck = ("manual_calls" if manual else "calls") if res["calls"] else ("manual_empty" if manual else "empty")
@@ -500,8 +503,10 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
         ex.calls = len(res["calls"])  # skipped after the run: a call it made may have reached the server (jirapost)
         raise ex
     if rc != 0 and not res["out"]:
-        job_error(health, job, "claude rc=%s" % rc)
-        raise JobError("claude rc=%s: %s" % (rc, (se or so)[-300:].strip()))
+        cut = rc == 124 and extract.over()
+        if not cut:
+            job_error(health, job, "claude rc=%s" % rc)
+        raise JobError("claude rc=%s: %s" % (rc, (se or so)[-300:].strip()), transient=cut, cut=cut)
     m.setdefault("job_errors", {}).pop(job, None)
     for c in res["calls"]:
         if c.get("is_error") and ("read-only guard" in str(c.get("result")) or "safety guard" in str(c.get("result"))):
@@ -1021,7 +1026,8 @@ def jira_worklog_tickets(cfg, health, keys=(), priority=()):
         res = run("jira-worklog-tickets", {srv: tools}, [mcp_tool(srv, t) for t in tools], _writes(srv, cfg), task,
                   DONE_SCHEMA, cfg, health, max_turns=len(tools) + 2, timeout=300)
     except JobError as e:
-        fail(e)
+        if not e.cut:  # else it says nothing about Jira: the record stays as it was
+            fail(e)
         raise
     if _agent_lock() != lock:
         raise fail("another run took over while Jira was read; this result was not saved")

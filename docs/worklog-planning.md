@@ -93,6 +93,7 @@ the other jobs can't use it up. **Refresh from Jira** on the Worklog page runs t
 all these limits. It checks the selected day's tickets first and flags missing histories or an incomplete search.
 Before the evening message, a read runs if there is newer work or a ticket still waiting for a status change.
 It uses the evening reserve outside `refresh_minutes` and `reads_per_day`, leaving room for the facts call and its retry.
+It never holds the message up for long ([time limits](scheduling.md#when-the-evening-message-goes-out)).
 If the message still has time waiting for a move, the background job checks again after the work day ends, within its
 normal limits. A later read that settles pending time can send one "Corrected update" within `late_days`.
 The record is `data/jira/_worklog/tickets.json` (account ids only). Hooks stay offline and fast: they record nothing new.

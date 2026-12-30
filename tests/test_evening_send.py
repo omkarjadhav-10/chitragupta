@@ -30,19 +30,19 @@ class SendSchedule(AgentCase):
         self.assertEqual(len(self.sent), 1)
         self.assertIn("ABC-2", self.sent[0])
         self.assertEqual(jiraworklog.load_sheet(D)["status"], "sent")
-        sh = jiraworklog.load_sheet("2026-10-15")  # counted like a failed send: tried again at most 4 times in all
+        sh = jiraworklog.load_sheet("2026-10-15")  # counted and tried again like a failed send: 5 times in all
         self.assertEqual((sh["status"], sh["attempts"]), ("failed", 1))
         self.assertIn("hour must be in 0..23", sh["last_error"])
         warnings = [a.health["jira_worklog"].get("send_warning")]
-        for k in range(5):
-            self.clock(D, 20, 10 + 5 * k)
+        for day, hh, mm in ((D, 20, 10), (D, 20, 25), (D, 21, 25), ("2026-10-17", 1, 25), ("2026-10-17", 9, 0)):
+            self.clock(day, hh, mm)
             a = self.agent()
             a.jwl.build = build
             a.jwl.tick()
             warnings.append(a.health["jira_worklog"].get("send_warning"))
-        self.assertEqual(jiraworklog.load_sheet("2026-10-15")["attempts"], 4)
-        self.assertIn("2026-10-15: the message could not be composed", warnings[3])
-        self.assertEqual(warnings[4:], [None, None])  # given up after 4 tries: no more attempts
+        self.assertEqual(jiraworklog.load_sheet("2026-10-15")["attempts"], 5)
+        self.assertIn("2026-10-15: the message could not be composed", warnings[4])
+        self.assertIsNone(warnings[5])  # given up after 5 tries: no more attempts
         self.assertEqual(len(self.sent), 1)
 
     def test_a_hand_typed_bad_start_still_sends(self):
@@ -190,13 +190,15 @@ class SendSchedule(AgentCase):
             try:
                 a.jwl.tick()
             except SystemExit:
-                warn = a.health["jira_worklog"].get("send_warning") or warn
+                pass
+            warn = a.health["jira_worklog"].get("send_warning") or warn
         self.assertEqual(len(handed), 5)
         sh = jiraworklog.load_sheet(D)
-        self.assertEqual((sh["status"], sh["attempts"]), ("composed", 4))
+        self.assertEqual((sh["status"], sh["attempts"]), ("failed", 5))
         self.assertEqual([v["why"] for v in sh["versions"]], ["first", "retry", "retry", "retry", "retry"])
         self.assertNotIn(D, [d for d, _ in self.agent().jwl.due_days()])
         self.assertIn("may not have been sent", warn)
+        self.assertIn("it was the last try", warn)
 
     def test_a_request_whose_compose_keeps_failing_is_dropped_after_four_tries(self):
         """evening#5: a resend: that can't be composed is tried 4 times, then dropped; the sent day is left alone."""
@@ -208,8 +210,8 @@ class SendSchedule(AgentCase):
         self.clock(D, 21, 0)
         self.agent().jwl.handle_inbox({"text": "resend: " + D})
         tries = []
-        for k in range(5):
-            self.clock(D, 21, 5 + 5 * k)
+        for k, (hh, mm) in enumerate(((21, 5), (21, 10), (21, 25), (22, 25), (22, 30))):
+            self.clock(D, hh, mm)
             a = self.agent()
             real = a.jwl.build
 

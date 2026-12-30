@@ -756,7 +756,10 @@ class Jobs(ReleaseCase):
                 health = {}
                 state = {}
             jobs = kbjobs.KBJobs(A())
-            self.assertEqual(jobs.release_jobs({}, limit=2), 2)
+            jobs.give_way = lambda: True  # a message is due: one job, then it goes out
+            self.assertEqual(jobs.release_jobs({}, limit=2), 1)
+            jobs.give_way = lambda: False
+            self.assertEqual(jobs.release_jobs({}, limit=2), 1)
             self.assertEqual(calls, ["scope", "versions:ABC"])
             self.assertEqual(jobs.release_jobs({}, limit=2), 0)  # both fresh: nothing is due
         finally:
