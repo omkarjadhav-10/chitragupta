@@ -180,8 +180,7 @@ class SendSchedule(AgentCase):
         """evening#5: the first send and each retry are killed after Slack got the text: 4 retries, then none."""
         from chitragupta import jiraworklog
         self.raw(D, "ABC-1", 11, 0, n=20)
-        handed, undo = self._stop_sends()
-        self.addCleanup(undo)
+        handed, _ = self._stop_sends()  # no addCleanup(undo): it runs after tearDown and would leave setUp's sender
         warn = None
         for k in range(12):  # 20:05 .. 22:50, every 15 minutes
             mins = 5 + 15 * k
