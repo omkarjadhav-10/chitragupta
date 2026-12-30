@@ -576,8 +576,20 @@ DETAIL_SECTIONS = ("findings", "queries", "tables", "apis", "files", "notes", "r
 
 def releases(month=None, cfg=None):
     """The monthly release overview (release.month_overview): read-only, computed from the stored records."""
-    from .. import release
-    return release.month_overview(month or None, cfg)
+    from .. import gitcmd, release
+    from . import assignments
+    cfg = cfg if cfg is not None else common.load_config()
+    now = common.now()
+    ov = release.month_overview(month or None, cfg, now, workspace=True)
+    if ov["enabled"] and release.settings(cfg)["scope"]["assigned"]:
+        # Catch assigned issues with no fix version and no local work yet. Import still goes through
+        # the planner's second assignee check. Never create a ticket just by opening this page.
+        active = assignments.view(cfg, now)
+        listed = set(ov["locations"]) | {r["key"] for r in ov["unresolved"] + ov["choices"]}
+        ov["unplanned"] = [r for r in active["current"] if not r["linked"] and r["key"] not in listed
+                           and not release._excluded({}, cfg, r["status"]) and not gitcmd.ignored(cfg, r["key"])]
+        ov["generation"] = active["generation"]
+    return ov
 
 
 def ticket_detail(key, section):
@@ -1825,6 +1837,16 @@ def home(view="", cfg=None, now=None):
     out = {"day": _today(cfg, now), "status": status, "title": title,
            "next_actions": {**na, "actions": actions}, "tickets": alerts, "away": away}
     if not view:
+        if not na["day_off"] and releases_enabled(cfg):
+            from .. import personalrelease
+            gaps = personalrelease.alerts(cfg, now)
+            if gaps:
+                out["commit_due"] = gaps
+            urgent = [t["key"] for t in ctx.tickets() if t["ownership"].get("current")
+                      and any(m["kind"] in ("task", "deadline") and m["severity"] == "alert"
+                              for m in t["reminders"])]
+            if urgent:
+                out["release_due"] = {"count": len(urgent), "tickets": urgent[:5]}
         try:
             hint = debugging.latest(cfg, now)
             if hint:

@@ -1833,6 +1833,10 @@ class Agent:
         if not paused:
             self._timed("ingest",self.ingest)
             if not hold:
+                if _mod("release").enabled(self.cfg):
+                    if self._guarded("personal_releases", "personal release sync",
+                                     lambda: _mod("personalrelease").sync(self)):
+                        self.checkpoint()
                 self._timed("extractions",self.run_extractions)
             self._guarded("fallbacks", "pending summaries", self.refresh_fallbacks)
             self._timed("sources",self.run_sources)

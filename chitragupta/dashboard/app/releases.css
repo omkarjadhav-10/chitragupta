@@ -1,0 +1,132 @@
+/* Release board. Scope component rules to this route, since lazy styles stay mounted. */
+.releases-desk { max-width: 1240px; }
+.releases-desk .pagehead { align-items: center; margin-bottom: 22px; }
+.releases-desk :is(input, select, button) { min-width: 0; max-width: 100%; }
+.releases-desk :is(.relrow, .relgroup, .rw-summary, .rw-enable) { overflow-wrap: anywhere; }
+.rw-line, .rw-tools, .rw-top, .rw-enable, .rw-open, .rw-eyebrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.rw-enable, .rw-blank { padding: 24px; margin-bottom: 20px; border: 1px solid var(--rule); border-radius: var(--r-card); background: var(--surface); }
+.rw-enable { align-items: flex-start; border-left: 4px solid var(--accent); gap: 18px; }
+.rw-enable > div { flex: 1 1 260px; }
+.rw-enable p { max-width: 76ch; margin: 8px 0 16px; }
+.rw-summary { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-pane); }
+.rw-top { justify-content: space-between; gap: 20px; padding: 24px 28px; border-radius: var(--r-pane) var(--r-pane) 0 0;
+  background: linear-gradient(106deg, var(--accent-soft), transparent 72%), linear-gradient(300deg, var(--info-soft), transparent 70%); }
+.rw-top > div:first-child { flex: 1 1 300px; min-width: 0; }
+.rw-top .rw-eyebrow { margin: 0; color: var(--accent-ink); font: 600 12px var(--sans); letter-spacing: .11em; text-transform: uppercase; gap: 8px; }
+.rw-top h2 { font: 500 clamp(24px, 3vw, 34px)/1.22 var(--serif); margin: 8px 0; }
+.rw-top .rw-line { font-size: 14px; color: var(--ink-2); gap: 8px; }
+.rw-switch { flex: 0 1 340px; min-width: 0; display: grid; justify-items: end; gap: 6px; }
+.rw-switch select { width: 100%; text-overflow: ellipsis; }
+.rw-metrics { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); padding: 8px; gap: 4px; }
+.rw-metrics button { text-align: left; padding: 12px 16px; border: 1px solid transparent; color: var(--ink-2);
+  border-radius: 10px; background: transparent; font: 500 var(--fs-s) var(--sans); cursor: pointer; }
+.rw-metrics button:hover { background: var(--sunk); }
+.rw-metrics button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); }
+.rw-metrics span { display: flex; align-items: center; gap: 8px; }
+.rw-metrics strong { font: 500 27px var(--sans); font-variant-numeric: tabular-nums; }
+.rw-metrics button:last-child .ic, .rw-good { color: var(--ok); }
+.rw-metrics button:nth-child(2) .ic, .rw-bad { color: var(--bad); }
+.rw-metrics button:nth-child(3) .ic, .rw-warn { color: var(--warn); }
+.rw-metrics button:nth-child(4) .ic { color: var(--info); }
+.rw-tools { margin: 22px 0 8px; gap: 10px 20px; font-size: 14px; }
+.rw-tools a { text-decoration: none; }
+.rw-search { position: relative; flex: 1 1 240px; max-width: 440px; margin-right: auto; }
+.rw-search .ic { position: absolute; top: 50%; transform: translateY(-50%); left: 12px; color: var(--ink-3); }
+.rw-search input[type=search] { padding-left: 38px; width: 100%; }
+.releases-desk .relscope { margin-bottom: 28px; font-size: 13px; }
+.releases-desk .relgroup { margin-bottom: 22px; }
+.releases-desk .relgroup > .sec-head { align-items: center; justify-content: space-between; padding-bottom: 14px; }
+.releases-desk .relrow { scroll-margin-top: 90px; padding: 18px 0 12px; }
+.rw-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(380px,38%) 120px; align-items: center; gap: 16px; }
+.rw-row > .status { justify-self: end; }
+.rw-title .rw-line { font-size: 13px; margin-bottom: 5px; }
+.rw-title h3 { margin: 0; font-size: 15px; }
+.rw-title > strong { font-weight: 500; }
+.rw-jira { color: var(--ink-2); background: var(--sunk); padding: 2px 8px; border-radius: var(--r-row); }
+.rw-stages { display: grid; grid-template-columns: repeat(4,1fr); gap: 6px; font-size: 14px; font-weight: 500; }
+.rw-stages small { display: block; color: var(--ink-3); font-size: 12px; margin-bottom: 5px; }
+.rw-detail > summary, .releases-desk .attn > summary { display: flex; align-items: center; gap: 12px; cursor: pointer; list-style: none; }
+.rw-detail > summary { justify-content: space-between; min-height: 36px; font-size: 14px; color: var(--ink-2); margin-top: 4px; }
+.rw-detail > summary > span:first-child { overflow-wrap: anywhere; }
+.rw-open { color: var(--accent-ink); font-weight: 600; gap: 6px; flex: none; }
+.rw-detail > summary:hover .rw-open { text-decoration: underline; }
+.rw-detail[open] > summary .ic, .releases-desk .attn[open] > summary .ic { transform: rotate(180deg); }
+.releases-desk .attn > summary { background: var(--sunk); padding: 14px 18px; border-radius: 10px; }
+.releases-desk .attn > summary h2 { font: 500 17px var(--sans); margin: 0; }
+.releases-desk .attn > summary span { margin-left: auto; font-weight: 600; }
+.rw-body, .rw-form fieldset { border: 0; min-width: 0; margin: 0; padding: 0; }
+.rw-body { margin-top: 12px; font-size: 14px; }
+.rw-body .btn { white-space: normal; min-height: 34px; }
+.rw-body .btn[aria-pressed=true] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+.rw-body :is(input, select) { font-size: 14px; }
+.rw-body :is(h4, p) { margin: 0; }
+.rw-body h4 { display: flex; align-items: center; gap: 8px; font: 600 17px var(--sans); }
+.rw-body h4 span { margin-left: auto; color: var(--ink-3); font: 500 13px var(--sans); }
+.rw-columns, .releases-desk .relrepos { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,400px),1fr)); gap: 14px; }
+.rw-panel, .releases-desk .relrepo-b { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 18px; display: grid; align-content: start; min-width: 0; grid-template-columns: minmax(0,1fr); gap: 14px; }
+.rw-panel > .btn { justify-self: start; }
+.rw-panel p, .rw-target p { color: var(--ink-2); }
+.rw-panel p.rw-warn { color: var(--warn); }
+.rw-panel .uatfacts { gap: 8px; }
+.rw-panel .uatfacts > span { display: block; width: 100%; }
+.rw-body .rw-line { gap: 6px 10px; }
+.rw-body .rw-line > strong { overflow-wrap: anywhere; }
+.rw-form { display: grid; gap: 12px; padding: 12px; background: var(--sunk); border-radius: 8px; grid-template-columns: minmax(0,1fr); }
+.rw-form input[type=text], .rw-line select { flex: 1 1 170px; }
+.rw-form legend { margin-bottom: 8px; }
+.rw-sign, .rw-item { border-top: 1px solid var(--rule); padding-top: 12px; display: grid; gap: 8px; grid-template-columns: minmax(0,1fr); }
+.rw-sign .btn, .rw-item > .btn { justify-self: start; }
+.rw-item .rw-line > button { margin-left: auto; }
+.rw-run { border-left: 2px solid var(--rule); padding-left: 12px; }
+.rw-runlist { margin-top: 10px; border: 1px solid var(--rule); border-radius: var(--r-control); background: var(--surface); padding: 10px 16px; font-size: 14px; }
+.rw-runlist summary { font-weight: 500; color: var(--accent-ink); cursor: pointer; }
+.rw-runlist .rw-line { margin-top: 10px; }
+.rw-runlist select { max-width: min(240px, 100%); }
+.rw-job { padding: 8px 0; border-top: 1px solid var(--rule); font-size: 14px; }
+.rw-job strong { flex: 1 1 160px; }
+.rw-section { margin-top: 20px; justify-content: space-between; }
+.rw-target summary { cursor: pointer; color: var(--accent-ink); }
+.releases-desk .relrepo-b .rb-stages li { grid-template-columns: 4.6em minmax(0, 1fr); }
+.rw-target :is(p, .rw-line) { margin-top: 8px; }
+.rw-counts { padding: 14px 24px; color: var(--ink-2); font-size: 14px; border-bottom: 1px solid var(--rule); gap: 8px 20px; }
+.rw-alerts { margin: -10px 0 22px; padding: 12px 16px; background: var(--sunk); border-left: 3px solid var(--warn);
+  border-radius: var(--r-row); font-size: 14px; }
+.rw-alerts a { font-weight: 500; }
+.rw-by { color: var(--accent-ink); }
+.rw-commits { margin: 12px 0; padding: 0 14px 4px; font-size: 13px; border: 1px solid var(--rule); border-radius: var(--r-row); }
+.rw-repo { padding: 10px 0; }
+.rw-repo code, .rw-commit code { white-space: normal; overflow-wrap: anywhere; }
+.rw-commit code { color: var(--accent-ink); font-weight: 600; margin-right: 4px; }
+.rw-local { color: var(--warn); font-weight: 600; margin-right: 4px; }
+.rw-gap > .rw-bad { font-weight: 600; }
+.rw-commit { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, minmax(82px, 12%)); padding: 7px 0; gap: 6px; border-top: 1px solid var(--rule); }
+.rw-commit:nth-child(2) { color: var(--ink-3); }
+.rw-body > .small { margin-top: 14px; }
+@media (max-width: 900px) {
+  .rw-row { grid-template-columns: minmax(0,1fr) auto; gap: 12px; }
+  .rw-stages { grid-row: 2; grid-column: 1/-1; }
+  .rw-metrics button { padding: 10px 8px; }
+  .rw-metrics span { flex-direction: column; align-items: flex-start; gap: 4px; }
+  .rw-switch { flex: 1 1 240px; }
+}
+@media (max-width: 640px) {
+  .rw-top, .rw-panel, .releases-desk .relrepo-b { padding: 14px; }
+  .rw-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 3px; }
+  .rw-metrics button { display: flex; align-items: center; justify-content: space-between; font-size: 13px; gap: 4px; }
+  .rw-metrics button:first-child { grid-column: 1/-1; }
+  .rw-metrics span { flex-direction: row; align-items: center; }
+  .rw-metrics strong { font-size: 19px; }
+  .rw-stages { font-size: 13px; }
+  .rw-tools { gap: 8px; }
+  .rw-search { max-width: none; flex-basis: 100%; }
+  .rw-commit { grid-template-columns: repeat(3,1fr); }
+  .rw-commit > :first-child { grid-column: 1/-1; }
+  .rw-commit:nth-child(2) strong { display: none; }
+  .rw-row { align-items: start; }
+  .rw-open { font-size: 13px; }
+}
+@media (max-width: 380px) {
+  .rw-metrics .ic { display: none; }
+  .rw-stages { grid-template-columns: 1fr 1fr; }
+  .rw-tools > label:not(.rw-search) { width: 100%; }
+}

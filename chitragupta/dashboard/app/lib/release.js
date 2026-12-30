@@ -205,6 +205,7 @@ export function ReleasePlan({ plan, brief, k }) {
   const hist = (plan.uat || {}).history || [];
   return html`<section class="relplan" id="release-plan" tabindex="-1" aria-labelledby="rp-title">
     <div class="sec-head"><h2 id="rp-title">Release plan</h2><${ReadyStatus} ready=${rd.ready} /><span class="grow"></span>
+      ${!EXPORT ? html`<a class="btn" href=${'#/releases?ticket=' + encodeURIComponent(k)}>Release checklist</a>` : null}
       ${(brief || []).length && !EXPORT ? html`<${CopyButton} text=${brief.join('\n')} label="Copy as text" what="the release plan" />` : null}</div>
     <dl class="kv relkv">
       <dt>Release</dt><dd>${sel ? html`<strong>${sel.name}</strong> · ${sel.planned_date ? 'planned ' + fmtDay(sel.planned_date) : 'planned date unknown'}${sel.date_source ? html` <span class="muted">(${sel.date_source})</span>` : null}`

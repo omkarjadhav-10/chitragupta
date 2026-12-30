@@ -9,6 +9,42 @@ from ..safety import paths
 from .writes import action, record_action
 
 
+@action("release-work", cap=4096)
+def release_work(body):
+    """One local decision at a time, serialized with the tick. Never start a fetch or an MCP job."""
+    from .. import agent, release, releasework, store
+    key = body.get("key")
+    if not isinstance(key, str) or not store.TICKET_RX.fullmatch(key):
+        record_action("release-work", False)
+        return 422, {"error": "Choose a ticket."}
+    lock, saved = agent.Lock(), False
+    try:
+        if not lock.acquire_wait(2):
+            return 409, {"error": "A background check is running. Try again shortly."}
+        cfg, now = common.load_config(), common.now()
+        if not release.enabled(cfg):
+            return 409, {"error": "Enable release tracking first."}
+        records = store.Store()
+        row, heads = release.month_overview(cfg=cfg, now=now, workspace=True, only_key=key)
+        if not row:
+            return 404, {"error": "Ticket outside the current release list."}
+        if row["token"] != body.get("token"):
+            return 409, {"error": "This ticket changed. Refresh and check its latest details."}
+        result = releasework.change(records, key, body, row, heads, cfg, now)
+        if not lock.held():
+            return 409, {"error": "Another run took over. Refresh and try again."}
+        records.save()
+        saved = True
+        return 200, result
+    except ValueError as exc:
+        return 422, {"error": str(exc)}
+    except (agent.LockUnavailable, common.Unreadable, OSError):
+        return 409, {"error": "Could not save the ticket safely. Check Health and retry."}
+    finally:
+        lock.release()
+        record_action("release-work", saved, key)
+
+
 @action("capture-pause", cap=256)
 def capture_pause(body):
     p = common.wl("PAUSED")

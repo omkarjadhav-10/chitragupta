@@ -17,7 +17,8 @@ export function actionTarget(a) {
   if (a.url && a.url.indexOf('#/') === 0) return { href: a.url, verb: VERB[a.kind] || 'Open', external: false };
   if (isHttp(a.url)) return { href: a.url, verb: VERB[a.kind] || 'Open', external: true };
   if (a.ticket) {
-    const branches = a.kind === 'release' || a.kind === 'delivery';
+    if (a.kind === 'release') return { href: '#/releases?ticket=' + encodeURIComponent(a.ticket), verb: VERB.release, external: false };
+    const branches = a.kind === 'delivery';
     return { href: '#/tickets/' + encodeURIComponent(a.ticket) + (branches ? '?tab=branches' : ''), verb: branches ? VERB[a.kind] : 'Open ' + a.ticket, external: false };
   }
   return null;

@@ -8,9 +8,74 @@ Release tracking answers five questions per ticket, with the evidence behind eac
 4. Are the ticket's changes in the release branch, in QA and, when UAT is required, in UAT?
 5. Which of my tickets are scheduled this month, and what is still missing?
 
-It builds on [branch tracking](branch-tracking.md): the same branches, PRs and delivery check, pinned to the branch that ships the ticket's Jira release. There are no model calls and nothing is ever changed in a repository, Git host or Jira. Branch names and commands it shows are suggestions for you to review and run yourself.
+It builds on [branch tracking](branch-tracking.md): the same branches, PRs and delivery check, pinned to the branch that ships the ticket's Jira release. The scheduled agent uses the existing read-only Jira jobs and can fetch remote-tracking refs. Your working tree, Git host and Jira issues stay unchanged. Branch names and commands it shows are suggestions for you to review and run yourself.
 
 It is off until you turn it on: `"releases": {"enabled": true}` in `<home>/.worklog/config.json`, or **Track releases** on the dashboard's Settings page (group *Releases & UAT*).
+
+## My tickets and commits
+
+![Personal release counts and missing commits on sample tickets](images/dashboard-release-gaps.png)
+
+Releases opens at the next scheduled month. The version picker separates your assignments from your
+contributions. A ticket assigned elsewhere appears as **My commits only** when you authored code for
+that release. You can inspect those changes without taking over the ticket or its checklist.
+**Assigned to me** hides contributions. The release total counts a distinct patch once per repository,
+even across clones. A change missing from both Release and UAT contributes one gap to that ticket.
+Each destination also has a separate count. Only missing changes appear in the commit list and copied checklist.
+Delivered commits still count toward the personal total. Unverified checks are counted separately and
+cannot trigger a missing-commit reminder. Search by ticket, missing commit hash, subject, branch or repository.
+
+The first eligible background run each hour checks non-merge commits from the last 90 days in watched
+repositories with release branches. Configure the Jira account and every Git author email in **Profile**.
+The check requires a ticket key in the subject or a development branch name. It checks unreleased Jira
+versions for your assignments and for exact keys from your own changes. Jira refreshes every 12 hours
+by default and when new keys appear, subject to the existing daily budget and source availability.
+An incomplete search retains the last good result. Check the Git and Jira timestamps above the list.
+
+A pinned or mapped shipping branch takes precedence. A unique exact date match can be used to compare
+commits while the release plan still awaits confirmation. Check the displayed branch names. **Local only**
+means the change was found on a local branch outside the remote-tracking history. Check whether earlier
+local work has been superseded before promoting it. An unavailable or stale comparison shows **Unknown**.
+Today links to outstanding changes on workdays. The Releases reminder stays visible across months.
+Branch membership alone does not establish deployment or UAT acceptance.
+
+### Reviewed replacements
+
+A rewrite may change the commit message, patch and ticket number. After comparing the actual changes,
+a local review can associate a discarded version with one or more delivered replacements. The agent
+validates the full Git object IDs, developer and repository before saving the decision in
+`.worklog/release-replacements.json`. It applies only while all replacements have verified release
+evidence. If a replacement is missing from UAT, the reminder points to that version. Identical
+subjects alone cannot suppress a warning.
+
+## Working through a release
+
+1. Open **Releases** and choose **Enable release tracking**. Check the Jira search status and your confirmed
+   account under **Profile**. **Refresh view** rereads local evidence. The scheduled run refreshes integrations.
+2. Use the release picker to see a single version or a whole month. **Assigned to me** narrows the list to
+   confirmed assignments. Review **Overdue**, **Release date unresolved** and unplanned tickets below the list.
+   A ticket from the Jira release search can be tracked before you start coding. For an active assignment without
+   a record, **Add to planner** uses the existing background ownership check.
+3. Choose **Review** on a ticket. Select the fix version if there are several. If Jira supplies no date, enter
+   a local one. A later scheduled Jira version takes precedence. Choose **Set target branches** per repository.
+   Only fetched names are offered. Confirm the shipping branch even for a QA-only strategy.
+   Wait for the background check or use `/cg:check ABC-1001`. Review individual commits across release, QA and UAT.
+4. Choose whether UAT is required or leave it to Jira. Add each script and task in execution order. Select
+   every environment it needs and optionally set an earlier reminder date. Suggested SQL filenames come from
+   ticket files, artifacts and saved scripts. Review these suggestions before adding them. Confirm the list is
+   complete, including when no scripts are needed.
+5. Open **Work by environment** to check all visible tickets together. Verify any shared scripts with your team
+   before running them. Perform work through your normal deployment process. **Record run** saves a timestamp
+   and an optional short reference. Each environment is independent. **Undo** reopens a check. Never paste SQL,
+   credentials or database results here. Chitragupta cannot execute a script or verify a manual run.
+6. Confirm UAT deployment for the current changes, then acceptance after UAT work is complete. **Ready** also
+   requires every listed environment check, including production if selected. Use **Copy checklist** for a
+   handoff of the filtered tickets. A change to the scheduled release, targets or ticket patches requires
+   another review. Earlier confirmations remain visible for rechecking until replaced.
+
+The background check raises reminders for delivery gaps, pending UAT work when the changes reach the branch,
+due tasks and incomplete releases within three days or already overdue. Today links to urgent checks on current
+tickets on working days. No external notification is sent by the board.
 
 ## Separate facts
 
@@ -145,7 +210,7 @@ Before development it names the base and the PR target; during development it fl
 
 `/cg:branches` with no key (or `/cg:branches 2026-12`), `list_tickets(release="2026-12")` in recall, and the dashboard's **Releases** page show your tickets grouped by the planned release date of the month (default: this month in your profile's time zone and `day_starts_at` boundary, the same day My progress shows), with **Overdue** (planned before today, not ready; listed when you look at the current month or a later one, so late work stays in sight while planning ahead) and **Release date unresolved**. Each ticket keeps its per-repository detail; a ticket is *ready* only when every affected repository has every required stage present on fresh refs, its release branches are confirmed, and UAT is settled (required UAT also needs deployment and acceptance evidence for the changes in UAT now). A *Ready* computed longer ago than `releases.stale_hours` is shown as not ready, with "refresh with /cg:check", until a refresh confirms it again.
 
-On the dashboard, what needs attention comes first (Overdue, then Release date unresolved), then each release of the month. A ticket is one compact row: the repositories still pending and their first unfinished stage, UAT and flags in a line, and one next action. Its repositories (one stacked block each: release branch, Release / QA / UAT with their PRs, flags and the repository's next step), reminders, why it is yours and freshness open on request; ready tickets fold into a closed group. The page states whether the Jira scope search was complete, partial (and how far it got) or failed, and that nothing is treated as gone meanwhile. On a ticket, the release plan says the release once, then per repository the development base, development PR target, Release, QA and UAT and the next step; blockers are listed once, and the evidence (branches, PRs, how the base was found) and provenance (who chose the release, its history, earlier UAT evidence, freshness) open on request.
+The dashboard shows the selected release first. Open a ticket to see per-repository evidence, reminders, ownership and freshness. A partial or failed search keeps earlier tickets visible.
 
 "My tickets" (`releases.scope`): assigned to one of your confirmed Jira accounts, a development branch named for the ticket with your commits, or Claude Code work you did on it. An assignee answer is kept with the accounts it was compared with: after you change or remove a Jira account, an answer recorded for the old one is *unknown* until Jira is read again, never "assigned to you". Authoring a shared integration PR never makes a ticket yours. Tickets in `branching.ignore_tickets`, placeholders, keys Jira says don't exist and tickets in `releases.jira.exclude_statuses` (cancelled and the like) are left out.
 
@@ -201,6 +266,7 @@ uat-accepted: <TICKET>
 |---|---|
 | `data/tickets/<KEY>.json` → `release` | Releases, selection, history, per-repo branch resolution, dev branches, PRs per destination, shared PRs, stages, flags, next step, freshness; UAT facts, reminders, readiness |
 | `data/tickets/<KEY>.json` → `release_override` | Your per-ticket choices |
+| `data/tickets/<KEY>.json` → `release_work` | Optional checklist, review, per-environment confirmations and up to 80 removed entries |
 | `data/jira/_releases/scope.json` | The scope search: release facts per issue (with `seen_at`, `stale`), the accounts it was checked against (`binding`), `complete`, `total`, `collected`, the pass in progress (`cycle`), `rejected` counts, `removed`, `error` / `failed_at` |
 | `data/jira/_versions/<PROJECT>.json` | Versions catalog with previous names |
 
@@ -209,6 +275,6 @@ The record is additive: existing data needs no migration, and switching tracking
 ## Limits
 
 - Where a branch was originally created can't be proven from ancestry; only a recorded start (command or reflog) is judged.
-- Deployment and acceptance are known only through the Jira statuses you list.
+- Deployment and acceptance use configured Jira evidence or explicit confirmation for the current changes.
 - With PR data from merge commits only, open, draft and closed PRs are invisible; QA and release steps are worded accordingly.
 - Suggestions from branch-name dates are hints; a holiday-shifted release always needs your mapping.

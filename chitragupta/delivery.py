@@ -56,11 +56,20 @@ def resolve_targets(r, strat, branches, prs, pins=None):
     bases = r.conf["bases"]
     pins = pins or {}
     out = []
-    for role in strat["targets"]:
+    roles = list(strat["targets"])
+    # A confirmed shipping branch still needs checking on tickets whose strategy only tracks QA.
+    if pins.get("release") and "release" not in roles:
+        roles.insert(0, "release")
+    for role in roles:
         if role == "release" and pins.get("release"):
             ref = r.ref_for(pins["release"])
             out.append({"role": role, "name": pins["release"], "refs": [ref] if ref else [], "pinned": True,
                         "how": "the Jira release's branch" if ref else "release branch %s not found" % pins["release"]})
+            continue
+        if role == "uat" and pins.get("uat"):
+            ref = r.ref_for(pins["uat"])
+            out.append({"role": role, "name": pins["uat"], "refs": [ref] if ref else [],
+                        "how": "UAT required (release tracking)" if ref else "UAT branch %s not found" % pins["uat"]})
             continue
         if not gt.is_pattern_role(bases, role):
             refs = r.base_refs(role)
@@ -664,7 +673,7 @@ def sig_of(r, key, tk, cfg):
                        r.data.meta.get("manual"), gt.settings(cfg), r.conf, gt.ALGO]
                       + ([shared] if shared else [])
                       + ([{"delivery": dh.ALGO}] if bases else [])  # without targets there is no verdict to redo
-                      + ([pins_for(tk, r.name)] if pins_for(tk, r.name) else []), sort_keys=True, default=str)
+                      + ([{"targets": 2}, pins_for(tk, r.name)] if pins_for(tk, r.name) else []), sort_keys=True, default=str)
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:16]
 
 

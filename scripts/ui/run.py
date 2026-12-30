@@ -94,6 +94,9 @@ def main(argv):
     add_v2_fixtures(home, days)
     add_release_fixtures(home, days)
     add_progress_fixtures(home, days)
+    if os.environ.get("CG_UI_FOCUS") == "releases":
+        from tests.test_personal_releases import snapshot
+        snapshot(demo=True)
     budget_fixture(days, fixed)
     insights_fixture(days)
     sys.path.insert(0, HERE)
