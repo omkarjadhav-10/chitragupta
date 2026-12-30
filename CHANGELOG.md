@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- Open [Engineering insights](docs/dashboard.md#engineering-insights) to find recurring bugs, frequently
+  changed files and folders, and repeated investigations. Choose a date range and open a match to see
+  the supporting tickets. Each ticket counts once per pattern.
 - Personalize your [developer profile](docs/progress.md#personalize-claude-code) with your role, tech stack,
   current focus and working style. Preview and copy the summary for Claude Code or turn it off at session start.
   The same summary is available from `cli profile context`.

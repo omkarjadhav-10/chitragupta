@@ -109,6 +109,23 @@ Set `CG_UI_FOCUS=profile` for the profile walkthrough. It checks masking, tag ed
 review and copy, a settings save and undo, drafts, repository filtering and all four profile sections on
 320–1440 px screens. Use `--shots notes/local-tests/profile-ui` for the synthetic profile screenshots.
 
+Set `CG_UI_FOCUS=insights` for the Engineering insights walkthrough, including keyboard access, date filters,
+file and folder views, links to evidence, narrow screens and recovery after a profile access change.
+
+### Engineering insights benchmark
+
+[Engineering insights](dashboard.md#engineering-insights) loads on demand through `dashboard/insights.py`.
+It checks personal scope and projects one fingerprint per ticket and pattern into an in-memory SQLite index.
+The primary key supports grouped counts and latest ticket examples. The four report windows share this
+index. A refresh checks file metadata and updates changed sources. Only selected tickets supply display
+labels. Test with `tests.test_insights`, the `insights` browser case and `scripts/benchmark_insights.py`.
+
+Run `python scripts/benchmark_insights.py` for 1,000 and 10,000 synthetic tickets. Each has an error, a question,
+a sent query and two changed files, including one unique path. The script checks the counts and reports the first
+backend read, median of ten repeat reads, SQLite page allocation and compact JSON size. The index size excludes
+Python file metadata, cached reports, temporary objects and browser memory. The first read builds the index.
+Repeat reads still check file metadata so edits, removals and profile changes take effect.
+
 ### Debugging lookup benchmark
 
 Run `python scripts/benchmark_debugging.py` for 1,000 and 10,000 synthetic tickets. It reports the initial search index build time separately, then times diagnostic parsing, a fresh read-only SQLite connection, candidate selection, personal scope checks, ranking and redaction. Each case checks the answer and reports the first lookup, median and p95 over 100 subsequent runs. Process startup, hook capture and browser rendering are outside the measurement.
