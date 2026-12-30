@@ -1175,8 +1175,8 @@ function ResumeTab({ d, changes, moreChanges, act, busy, goTab, form, setForm, d
       <p class="small">${d.delivery.release ? 'Release: ' + d.delivery.release + '. ' : ''}${d.delivery.guidance}. <a href=${d.links.delivery}>Open delivery details</a></p>
       ${d.delivery.reminders.length ? html`<ul class="small">${d.delivery.reminders.map((r, i) => html`<li key=${i}><strong>${r.label}</strong>: ${r.text}</li>`)}</ul>` : null}
       ${db && db.available ? html`<p class="small">${db.operation_label} · ${db.environment} · last evidenced: ${db.last_evidenced_step || 'none'} · gap: ${db.largest_gap || 'none'}</p>
-        <p class="small"><a href=${db.links.flow || '#/db'}>Open the flow</a>${db.links.evidence ? html` · <a href=${db.links.evidence}>Evidence</a> · <a href=${db.links.journey}>Record journey</a>` : null}</p>`
-        : html`<p class="small muted">${db ? db.reason : 'No database flow or investigation selected'}. <a href="#/db">Open the database workspace</a></p>`}</section>
+        <p class="small"><a href=${db.links.flow || '#/knowledge?tab=db'}>Open the flow</a>${db.links.evidence ? html` · <a href=${db.links.evidence}>Evidence</a> · <a href=${db.links.journey}>Record journey</a>` : null}</p>`
+        : html`<p class="small muted">${db ? db.reason : 'No database flow or investigation selected'}. <a href="#/knowledge?tab=db">Open Knowledge · Database</a></p>`}</section>
   </div>`;
 }
 

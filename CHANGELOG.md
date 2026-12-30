@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Knowledge → Database](docs/database.md#the-workspace) replaces the separate database page.
+  Search recorded tables and flow starting points together, copy saved SQL, check readers and writers,
+  and browse saved flows and investigations. Browsing uses local data and no AI tokens.
+  Existing database bookmarks and the **g b** shortcut still work.
+
 - Open [Engineering insights](docs/dashboard.md#engineering-insights) to find recurring bugs, frequently
   changed files and folders, and repeated investigations. Choose a date range and open a match to see
   the supporting tickets. Each ticket counts once per pattern.

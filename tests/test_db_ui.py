@@ -179,4 +179,4 @@ class PageContracts(unittest.TestCase):
         for path in re.findall(r"'(/api/db/[a-z]+)", js):
             self.assertIn(path, ("/api/db/table", "/api/db/resolve", "/api/db/plan", "/api/db/job", "/api/db/investigation",
                                  "/api/db/investigations", "/api/db/handoff", "/api/db/context", "/api/db/passport",
-                                 "/api/db/flow", "/api/db/workspace", "/api/db/impact", "/api/db/compare"), path)
+                                 "/api/db/flows", "/api/db/graph", "/api/db/flow", "/api/db/workspace", "/api/db/impact", "/api/db/compare"), path)

@@ -80,7 +80,7 @@ def add(home):
     dbfixture.write_ticket(home, key=TICKET, flow=qualify(FLOW), relations=[])
     tk = os.path.join(home, "data", "tickets", TICKET + ".json")
     t = common.read_json(tk, {})
-    t.update({"id": TICKET, "title": "Cancelling an order refunds it", "status": "In Progress"})
+    t.update({"id": TICKET, "title": "Cancelling an order refunds it", "title_source": "user", "status": "In Progress"})
     common.write_json(tk, t)
     cfg = sc.cfg()
     dbingest.run(cfg)

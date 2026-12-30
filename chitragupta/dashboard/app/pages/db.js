@@ -1,20 +1,11 @@
-// Database investigation: one workspace over the cached database-flow records (no query on any view). A start
-// (ticket, operation, symbol, file or table) resolves to visible candidates; a flow shows as an ordered step list with
-// basis labels, gaps and next evidence, an on-request graph of the same edges (with an equivalent keyboard table), and
-// a detail panel with citations. Tabs: Explain flow · Record journey (key form -> reviewed trace plan -> explicit run
-// through the protected db-* actions; one job poller that stops at a terminal state; per-step observations, notes and
-// the local handoff draft; key values live in component state and request bodies only, never in the URL) ·
-// Evidence (passports, sources, applicability, unresolved claims). The table rail and #/db/<table> pages of the DB map
-// stay: one table's columns, sampled links (observed in a QA sample, never "verified"), readers and writers, tickets
-// and saved queries, with a 1–2 hop neighbourhood diagram whose text alternative is a table.
+// Knowledge → Database. Browse recorded tables, SQL and saved investigations locally. A record
+// journey can contact the database only after plan review and an explicit protected action.
 import { useEffect, useMemo, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
-import { useApi, setParams, href, fmtDay, fmtTs, plural, api, runAction, toast } from '../lib/core.js';
-import { Icon, Status, Empty, Load, PageHead, TicketLink, DataTable, Diagram, Scroll, CodeBlock, Tabs, TabPanel, Dialog, Chip, CopyButton } from '../lib/ui.js';
-import { Desk, pageKeys } from '../lib/shell.js';
+import { useApi, setParams, go, href, fmtDay, fmtTs, plural, api, runAction, toast } from '../lib/core.js';
+import { Icon, Status, Empty, Load, TicketLink, DataTable, Diagram, Scroll, CodeBlock, Tabs, TabPanel, Dialog, Chip, CopyButton } from '../lib/ui.js';
 import { EnvBar, FocusHeader, ContextActions, objRef, LiveRegion, announce } from '../lib/dbx.js';
 
-function same(a, b) { return a === b || a.endsWith('.' + b) || b.endsWith('.' + a); }
 function short(k) { return String(k || '').split('.').slice(-1)[0]; }
 function col(ref) { return short(ref); }
 // One pass to Mermaid entity codes (cut first, so no code is split); labels render as plain SVG text (strict, no HTML).
@@ -23,36 +14,32 @@ function lbl(s) { return '"' + String(s).replace(/[\u0000-\u001f\u007f]/g, ' ').
 const ARROW = { sample_matched: ' ==>|', sample_partial: ' -->|', sample_weak: ' -.->|', not_sampled: ' -.->|' };
 
 function graphSource(nodes, edges, focus) {
-  const ids = {};
-  const id = (k) => { const hit = Object.keys(ids).find((x) => same(x, k)); if (hit) return ids[hit]; ids[k] = 'n' + Object.keys(ids).length; return ids[k]; };
-  if (focus) id(focus);
-  nodes.forEach(id);
+  const ids = new Map(nodes.map((key, index) => [key, 'n' + index]));
   const lines = ['flowchart LR'];
-  Object.keys(ids).forEach((k) => lines.push('  ' + ids[k] + '[' + lbl(k) + ']'));
-  edges.forEach((e) => lines.push('  ' + id(e.from) + (ARROW[e.status] || ARROW.not_sampled) + lbl(col(e.from_col) + ' → ' + col(e.to_col)) + '| ' + id(e.to)));
-  if (focus) lines.push('  style ' + ids[Object.keys(ids).find((x) => same(x, focus))] + ' stroke-width:3px');
+  ids.forEach((id, k) => lines.push('  ' + id + '[' + lbl(k) + ']'));
+  edges.forEach((e) => lines.push('  ' + ids.get(e.from) + (ARROW[e.status] || ARROW.not_sampled) + lbl(col(e.from_col) + ' → ' + col(e.to_col)) + '| ' + ids.get(e.to)));
+  if (focus) lines.push('  style ' + ids.get(focus) + ' stroke-width:3px');
   return lines.join('\n');
 }
 
 function LinkStatus({ l }) {
   const kind = { sample_matched: 'ok', sample_partial: 'warn' }[l.status] || 'off';
-  const word = l.ratio != null ? 'Sample matched ' + Math.round(l.ratio * 100) + '%' : 'Not sampled';
+  const word = l.ratio != null ? l.label : 'Not sampled';
   return html`<${Status} kind=${kind}>${word}</${Status}>`;
 }
 
-function TableRef({ k, keys }) {
-  const hit = keys.find((x) => same(x, k));
-  return hit ? html`<a class="mono small wrapname" title=${k} href=${href('db', hit)}>${k}</a>` : html`<span class="mono small wrapname" title=${k}>${k}</span>`;
+function TableRef({ k }) {
+  return html`<a class="mono small wrapname" title=${k} href=${dbHref({ table: k })}>${k}</a>`;
 }
 
-function LinksTable({ links, keys, focus }) {
+function LinksTable({ links, focus }) {
   if (!links.length) return html`<${Empty} title="No links recorded for this table yet" icon="db">Links appear when the QA link map samples them or when a session or code shows two tables joined.</${Empty}>`;
   return html`<${Scroll} label="Links"><table><caption class="sr">Links of ${focus}</caption>
     <thead><tr><th scope="col">From</th><th scope="col">To</th><th scope="col">QA sample</th><th scope="col">Tickets</th><th scope="col" class="hide-sm">Evidence</th></tr></thead>
     <tbody>${links.map((l, i) => html`<tr key=${i}>
-      <td><${TableRef} k=${l.from} keys=${keys} /><div class="muted small mono">${col(l.from_col)}</div></td>
-      <td><${TableRef} k=${l.to} keys=${keys} /><div class="muted small mono">${col(l.to_col)}</div></td>
-      <td><${LinkStatus} l=${l} /><div class="muted small">${l.label || ''} · ${l.basis_label || ''}</div></td>
+      <td><${TableRef} k=${l.from} /><div class="muted small mono">${col(l.from_col)}</div></td>
+      <td><${TableRef} k=${l.to} /><div class="muted small mono">${col(l.to_col)}</div></td>
+      <td><${LinkStatus} l=${l} /><div class="muted small">${l.kind} · ${l.basis_label}</div></td>
       <td>${(l.tickets || []).map((k) => html`<${TicketLink} key=${k} k=${k} /> `)}</td><td class="hide-sm small">${l.evidence || ''}</td></tr>`)}</tbody></table></${Scroll}>`;
 }
 
@@ -63,39 +50,70 @@ const COLS = [
   { id: 'null', label: 'Nullable', hideSm: true, render: (c) => (c.nullable == null ? '—' : c.nullable ? 'yes' : 'no') },
 ];
 
-function TablePanel({ k, hops, keys }) {
-  const res = useApi('/api/db/table?key=' + encodeURIComponent(k) + (hops === 2 ? '&hops=2' : ''));
-  return html`<${Load} res=${res} lines=${8}>${(t) => html`
-    <div class="sec-head"><h2 class="mono wrapname" title=${t.key}>${t.name}</h2><span class="muted small">${t.database} › ${t.schema}</span><span class="grow"></span>
-      <a class="btn quiet" href=${href('db')}><${Icon} name="left" size=${15} />Database investigation</a></div>
-    ${t.purpose ? html`<p class="lede">${t.purpose} <span class="muted small">(Unconfirmed meaning: a session summary, not a citation)</span></p>` : null}
-    <dl class="kv" style="margin-bottom:16px">
-      ${t.connection ? html`<dt>Schema card</dt><dd>${t.connection}${t.fetched_at ? ', read ' + fmtDay(String(t.fetched_at).slice(0, 10), true) : ''}</dd>` : null}
-      ${t.key_columns.length ? html`<dt>Key columns</dt><dd>${t.key_columns.map((c) => html`<code key=${c}>${c}</code> `)}</dd>` : null}
-      ${t.tickets.length ? html`<dt>Tickets</dt><dd>${t.tickets.map((x) => html`<${TicketLink} key=${x} k=${x} /> `)}</dd>` : null}
-    </dl>
-    <div class="sec-head"><h3>Neighbourhood</h3><span class="grow"></span>
-      <div role="group" aria-label="How far to draw" class="seg">${[1, 2].map((n) => html`<button key=${n} type="button" aria-pressed=${hops === n ? 'true' : 'false'}
-        onClick=${() => setParams({ hops: n === 2 ? '2' : '' })}>${n === 1 ? 'Direct links' : 'Two hops'}</button>`)}</div></div>
-    ${t.graph.edges.length ? html`<${Diagram} code=${graphSource(t.graph.nodes, t.graph.edges, t.key)} label=${'Links around ' + t.key}
-        alt=${html`<${LinksTable} links=${t.graph.edges} keys=${keys} focus=${t.key} />`} />
-      <p class="muted small">Thick arrow: a QA sample matched 80% or more of its values · plain: 30% or more · dotted: weak or not sampled. A sample is observed evidence, not a declared constraint.</p>`
-      : html`<p class="muted">No links to draw.</p>`}
-    <h3 style="margin:16px 0 8px">Links</h3><${LinksTable} links=${t.links} keys=${keys} focus=${t.key} />
-    <h3 style="margin:16px 0 8px">Columns</h3>
-    ${t.columns.length ? html`<${DataTable} columns=${COLS} rows=${t.columns} rowKey=${(c) => c.name} caption=${'Columns of ' + t.key} />`
-      : html`<${Empty} title="No schema card for this table" icon="db">Columns appear after the database MCP describes the table.</${Empty}>`}
-    <h3 style="margin:16px 0 8px">Who reads and writes it</h3>
-    ${t.writers.writes.length || t.writers.reads.length ? html`<${Scroll} label="Readers and writers"><table><caption class="sr">Readers and writers of ${t.key}</caption>
-      <thead><tr><th scope="col">Component</th><th scope="col">Does</th><th scope="col">Column</th><th scope="col">Tickets</th></tr></thead>
-      <tbody>${t.writers.writes.map((w, i) => html`<tr key=${'w' + i}><td class="mono small">${w.component || '—'}</td><td>writes${w.change ? ' (' + w.change + ')' : ''}</td><td class="mono small">${w.column || '—'}</td><td>${w.tickets.map((x) => html`<${TicketLink} key=${x} k=${x} /> `)}</td></tr>`)}
-        ${t.writers.reads.map((w, i) => html`<tr key=${'r' + i}><td class="mono small">${w.component || '—'}</td><td>reads</td><td>—</td><td>${w.tickets.map((x) => html`<${TicketLink} key=${x} k=${x} /> `)}</td></tr>`)}</tbody></table></${Scroll}>`
-      : html`<p class="muted">No code seen reading or writing it yet. Static analysis may miss dynamic SQL.</p>`}
-    <h3 style="margin:16px 0 8px">Saved queries</h3>
-    ${t.queries.length ? t.queries.map((q) => html`<div key=${q.ticket + q.id} style="margin-bottom:12px"><p class="small"><${TicketLink} k=${q.ticket} />
-        ${q.purpose ? ' · ' + q.purpose : ''}${q.date ? html`<span class="muted"> · ${fmtDay(q.date, true)}</span>` : null}</p>
-        <${CodeBlock} code=${q.text} label=${q.dialect || 'sql'} what="the query" /></div>`)
-      : html`<p class="muted">No saved queries use this table.</p>`}`}</${Load}>`;
+function dbHref(params) {
+  return href('knowledge', '', { tab: 'db', ...params });
+}
+
+function QueryList({ table }) {
+  return html`<section class="db-library-section">
+    <h3>Saved queries <span class="muted small">${table.query_count}</span></h3>
+    ${table.query_count > table.queries.length ? html`<p class="small muted">Showing the ${table.queries.length} most recent queries.</p>` : null}
+    ${table.queries.map((q, i) => html`<details class="db-query" key=${q.ticket + q.id} open=${i === 0}>
+      <summary><strong>${q.purpose || q.dialect || 'SQL query'}</strong> · ${q.ticket}${q.date ? ' · ' + fmtDay(q.date, true) : ''}</summary>
+      <p class="small"><a href=${href('tickets', q.ticket, { tab: 'evidence', open: 'queries', item: 'q-' + q.id })}>Open query in ${q.ticket}</a></p>
+      <${CodeBlock} code=${q.text} label=${q.dialect || 'SQL'} what="the query" />
+    </details>`)}
+  </section>`;
+}
+
+function Readers({ writers }) {
+  const rows = [...writers.writes.map(w => ({ ...w, action: 'Writes' })), ...writers.reads.map(r => ({ ...r, action: 'Reads' }))];
+  return html`<section class="db-library-section db-access"><h3>Who reads and writes it</h3>
+    <${Scroll} label="Readers and writers"><table><caption class="sr">Readers and writers</caption>
+      <thead><tr><th scope="col">Component</th><th scope="col">Access</th><th scope="col">Column</th><th scope="col">Tickets</th></tr></thead>
+      <tbody>${rows.map((r, i) => html`<tr key=${i}><td class="mono small wrapname">${r.component || '—'}</td>
+        <td>${r.action}${r.change ? ' (' + r.change + ')' : ''}</td><td class="mono small">${r.column || '—'}</td>
+        <td>${r.tickets.map(k => html`<${TicketLink} key=${k} k=${k} /> `)}</td></tr>`)}</tbody>
+    </table></${Scroll}>
+  </section>`;
+}
+
+function Neighbourhood({ t, hops, show, setShow }) {
+  return html`<section class="db-library-section">
+    <div class="sec-head"><h3>Table links</h3><span class="grow"></span>
+      <button type="button" class="btn" aria-expanded=${show} onClick=${() => { if (show && hops === 2) setParams({ hops: '' }); setShow(!show); }}>${show ? 'Hide diagram' : 'Show diagram'}</button>
+    </div>
+    ${show ? html`<div role="group" aria-label="How far to draw" class="seg">${[1, 2].map(n => html`
+      <button key=${n} type="button" aria-pressed=${hops === n} onClick=${() => setParams({ hops: n === 2 ? '2' : '' })}>${n === 1 ? 'Direct links' : 'Two hops'}</button>`)}</div>
+      <${Diagram} code=${graphSource(t.graph.nodes, t.graph.edges, t.key)} label=${'Links around ' + t.key}
+        alt=${html`<${LinksTable} links=${t.graph.edges} focus=${t.key} />`} />
+      <p class="muted small">Thick arrows indicate at least 80% of a QA sample matched. Plain arrows indicate 30% or more. Dotted links are weak or unsampled. Samples do not establish constraints.</p>` : null}
+    <${LinksTable} links=${t.links} focus=${t.key} />
+  </section>`;
+}
+
+function TablePanel({ p }) {
+  const hops = p.hops === '2' ? 2 : 1;
+  const [show, setShow] = useState(hops === 2);
+  const res = useApi('/api/db/table?key=' + encodeURIComponent(p.table) + (hops === 2 ? '&hops=2' : ''));
+  if (res.error?.status === 404) return html`<p>This table is unavailable or needs a schema name.
+    <a href=${dbHref({ q: p.table, kind: 'table' })}>Find matching tables</a></p>`;
+  return html`<${Load} res=${res} lines=${8}>${t => html`<div class="db-detail">
+    <div class="sec-head"><h2 class="mono wrapname">${t.key}</h2>
+      <span class="muted small">${[t.database === '?' ? '' : t.database, t.last_seen && 'Last seen ' + fmtDay(t.last_seen, true)].filter(Boolean).join(' · ')}</span><span class="grow"></span>
+      <a class="btn" href=${dbHref({ q: t.key, kind: 'table' })}>Find related flows</a></div>
+    ${t.purpose ? html`<p>${t.purpose} <span class="muted small">(Session summary)</span></p>` : null}
+    ${t.tickets.length ? html`<div class="dbx-actions"><strong>Tickets</strong>${t.tickets.map(x => html`<${TicketLink} key=${x} k=${x} />`)}</div>` : null}
+    ${t.writers.writes.length || t.writers.reads.length ? html`<${Readers} writers=${t.writers} />` : null}
+    ${t.queries.length ? html`<${QueryList} table=${t} />` : null}
+    ${t.links.length ? html`<${Neighbourhood} t=${t} hops=${hops} show=${show} setShow=${setShow} />` : null}
+    ${t.key_columns.length || t.columns.length ? html`<section class="db-library-section"><h3>Columns</h3>
+      ${t.connection ? html`<p class="muted small">${t.connection}${t.fetched_at ? ', read ' + fmtDay(String(t.fetched_at).slice(0, 10), true) : ''}</p>` : null}
+      ${t.key_columns.length ? html`<div class="dbx-actions">Key columns ${t.key_columns.map(c => html`<code key=${c}>${c}</code>`)}</div>` : null}
+      ${t.columns.length ? html`<${DataTable} columns=${COLS} rows=${t.columns} rowKey=${c => c.name} caption=${'Columns of ' + t.key} />` : null}
+    </section>` : null}
+    <p class="muted small">Only recorded evidence is shown. Dynamic SQL and other accesses may be missing.</p>
+  </div>`}</${Load}>`;
 }
 
 // ------------------------------------------------------------------ the investigation workspace
@@ -112,8 +130,10 @@ function States({ states }) {
     <span>${s.text !== s.title ? String(s.text).replace(/[.]$/, '') + '. ' : ''}<strong>Next:</strong> ${s.next}</span></details></li>`)}</ul>`;
 }
 
-function ScopeDialog({ open, onClose, ws }) {
+function ScopeDialog({ open, onClose, ws, states }) {
   return html`<${Dialog} open=${open} title="Environment and scope" onClose=${onClose}>
+    <p class="small dbx-cov">${ws.coverage_line}</p>
+    <${States} states=${states} />
     <p>Views read only the approved scope: connections with an explicit environment that the safety guard allows. ${ws.scope_note}</p>
     ${ws.connections.length ? html`<${Scroll} label="Approved connections"><table><caption class="sr">Approved connections</caption>
       <thead><tr><th scope="col">Connection</th><th scope="col">Environment</th><th scope="col">Engine</th><th scope="col">Schemas</th><th scope="col">Access</th></tr></thead>
@@ -122,29 +142,128 @@ function ScopeDialog({ open, onClose, ws }) {
       : html`<p class="muted">No connection is approved.</p>`}
     ${ws.blocked.length ? html`<h3>Not in scope</h3><ul>${ws.blocked.map((b) => html`<li key=${b.id}><span class="mono">${b.id}</span>: ${b.reason}</li>`)}</ul>` : null}
     <p class="muted small">Scope comes from ${ws.scope_provenance}. Repositories: ${ws.repos.join(', ') || 'none selected'}.</p>
-    <p><a class="btn" href=${href('settings')}>Open settings</a></p></${Dialog}>`;
+    <p><a class="btn" href=${href('settings', '', { group: 'connections' })}>Open settings</a></p></${Dialog}>`;
 }
 
-function StartForm({ p }) {
+function Candidates({ p, matched }) {
+  const res = useApi('/api/db/resolve?q=' + encodeURIComponent(p.q) + (p.kind ? '&kind=' + p.kind : ''), { live: false });
+  const pick = c => go(dbHref({ start: c.kind === 'ticket' ? 'ticket:' + c.key : 'node:' + c.id }));
+  return html`<${Load} res=${res} lines=${2}>${r => r.items.length ? html`<section class="dbx-cands" aria-live="polite">
+    <h3>Start a flow</h3>
+    ${r.page.total > 1 ? html`<p class="small muted">${plural(r.page.total, 'candidate')} · pick one (nothing is chosen for you).</p>` : null}
+    <ul class="rlist">${r.items.map(c => html`<li key=${c.id || c.key}>
+      <button type="button" class="btn quiet wrapname" title=${c.label} onClick=${() => pick(c)}>
+        <span class="mono">${c.label}</span> <span class="muted small">${c.detail || ''}</span></button></li>`)}</ul>
+    ${r.more_available ? html`<p>Showing the first ${r.items.length}. Narrow your search for more precise results.</p>` : null}
+    </section>` : html`<p class="small muted" role="status">${matched ? 'No matching flow start. Recorded tables are available below.' : 'No matching flow start. Try a ticket key, table or API path.'}</p>`}</${Load}>`;
+}
+
+function TableList({ rows, total, links }) {
+  const [limit, setLimit] = useState(8);
+  return html`<section class="db-library-section">
+    <div class="sec-head"><h3>Tables <span class="small muted">${rows.length === total ? total : rows.length + ' of ' + total}</span></h3>
+      <span class="grow"></span>${links ? html`<a class="small" href=${dbHref({ view: 'map' })}>View relationship map</a>` : null}</div>
+    ${rows.length ? html`<ul class="db-list">${rows.slice(0, limit).map(t => html`<li key=${t.key}>
+      <a href=${dbHref({ table: t.key })}>
+        <span><strong class="mono">${t.key}</strong>${t.db ? html`<small>${t.db}</small>` : null}</span>
+        <span class="db-stats">
+          ${t.queries ? html`<b>${plural(t.queries, 'query', 'queries')}</b>` : null}
+          ${t.accesses ? html`<span>${plural(t.accesses, 'code reference')}</span>` : null}
+          ${t.links ? html`<span>${plural(t.links, 'link')}</span>` : null}
+          ${t.columns ? html`<span>Columns</span>` : null}
+        </span>
+      </a></li>`)}</ul>` : html`<p class="muted">${total ? 'No matching tables.' : 'No tables recorded yet. Tables appear as you work on tickets.'}</p>`}
+    ${rows.length > limit ? html`<button type="button" class="btn quiet" onClick=${() => setLimit(limit + 30)}>Show more tables (${limit} of ${rows.length})</button>` : null}
+  </section>`;
+}
+
+function FlowRows({ items }) {
+  return html`<ul class="db-list">${items.map(x => html`<li key=${x.id}>
+    <a href=${dbHref({ flow: x.id })}><span><strong>${x.title || x.id}</strong>
+      <small>${[x.environment, x.updated_at && fmtDay(x.updated_at.slice(0, 10), true)].filter(Boolean).join(' · ')}</small></span>
+      <span class="db-stats">${x.stale ? 'May be stale' : ''} ${x.version ? 'v' + x.version : ''}</span></a></li>`)}</ul>`;
+}
+
+function Saved({ p }) {
+  const investigations = p.kind === 'investigations';
+  const [history, setHistory] = useState([]);
+  const cursor = history.at(-1) || '';
+  const res = useApi((investigations ? '/api/db/investigations?' : '/api/db/flows?') +
+    new URLSearchParams({ q: p.q || '', cursor }), { live: false });
+  return html`<section class="db-library-section">
+    <div class="sec-head"><h3>${investigations ? 'My investigations' : 'Saved flows'}</h3>
+      <span class="grow"></span><a href=${dbHref()}>All tables</a></div>
+    <${Load} res=${res} lines=${4}>${r => html`
+      ${r.items.length ? html`<div class="dbx-actions">
+        <span class="small muted" role="status">${r.page.offset + 1}–${r.page.offset + r.items.length} of ${r.page.total}</span>
+        ${history.length ? html`<button type="button" class="btn" onClick=${() => setHistory(history.slice(0, -1))}>Previous</button>` : null}
+        ${r.cursor ? html`<button type="button" class="btn" onClick=${() => setHistory([...history, r.cursor])}>Next</button>` : null}
+      </div>` : html`<p class="muted">${p.q ? 'No matches. Try a shorter name or ticket key.' : 'Nothing saved here yet.'}</p>`}
+      ${investigations ? html`<ul class="db-list">${r.items.map(x => html`<li key=${x.id}>
+        <a href=${dbHref({ investigation: x.id })}><span><strong>${x.objective || x.flow || x.id}</strong>
+          <small>${[x.ticket, x.flow, x.environment].filter(Boolean).join(' · ')}</small></span>
+          <span class="db-stats">${x.last_state}</span></a></li>`)}</ul>` : html`<${FlowRows} items=${r.items} />`}
+    `}</${Load}>
+  </section>`;
+}
+
+function Library({ p, ws }) {
   const [text, setText] = useState(p.q || '');
-  const [kind, setKind] = useState(p.kind || '');
-  const mounted = useRef(false);  // follow later URL changes only: what you type right after the page opens is kept
-  useEffect(() => { if (!mounted.current) { mounted.current = true; return; } setText(p.q || ''); setKind(p.kind || ''); }, [p.q, p.kind]);
-  const res = useApi(p.q ? '/api/db/resolve?q=' + encodeURIComponent(p.q) + (p.kind ? '&kind=' + p.kind : '') : null, { live: false });
-  const pick = (c) => setParams(c.kind === 'ticket' ? { start: 'ticket:' + c.key, flow: '', q: '', tab: '' } : { start: 'node:' + c.id, flow: '', q: '', tab: '' });
-  return html`<form class="dbx-start" role="search" onSubmit=${(e) => { e.preventDefault(); setParams({ q: text.trim(), kind }); }}>
-      <label for="dbx-q">Find a ticket, API, symbol, file or table</label>
-      <div class="dbx-row"><input id="dbx-q" type="search" value=${text} onInput=${(e) => setText(e.currentTarget.value)} placeholder="ABC-1001, POST /orders, shop.orders" autocomplete="off" />
-      <label class="sr" for="dbx-kind">Kind</label>
-      <select id="dbx-kind" value=${kind} onChange=${(e) => setKind(e.currentTarget.value)}>
-        <option value="">Any</option><option value="ticket">Ticket</option><option value="api">API operation</option>
-        <option value="symbol">Code symbol or file</option><option value="table">Table</option><option value="text">Words</option></select>
-      <button type="submit" class="btn primary">Find</button></div></form>
-    ${p.q ? html`<${Load} res=${res} lines=${2}>${(r) => html`<div class="dbx-cands" aria-live="polite">
-      <${States} states=${r.states} />
-      ${r.items.length ? html`<p class="small muted">${r.data.state === 'resolved' ? 'One match:' : plural(r.page.total, 'candidate') + ': pick one (nothing is chosen for you).'}</p>
-        <ul class="rlist">${r.items.map((c) => html`<li key=${c.id || c.key}><button type="button" class="btn quiet wrapname" title=${c.label} onClick=${() => pick(c)}>
-          <span class="mono">${c.label}</span> <span class="muted small">${c.detail || ''}</span></button></li>`)}</ul>` : html`<p class="muted">${r.data.reason || 'Nothing recorded matches.'}</p>`}</div>`}</${Load}>` : null}`;
+  const kind = ['table', 'ticket', 'api', 'symbol', 'text', 'flows', 'investigations'].includes(p.kind) ? p.kind : '';
+  useEffect(() => setText(p.q || ''), [p.q]);
+  const saved = kind === 'flows' || kind === 'investigations';
+  const tables = kind === '' || kind === 'table' || kind === 'text';
+  const res = useApi(tables ? '/api/db?view=library' : null);
+  const all = useMemo(() => {
+    if (!res.data) return [];
+    return res.data.databases.flatMap(db => db.schemas.flatMap(sc => sc.tables.map(t =>
+      ({ ...t, db: db.name === '?' || db.name === 'Seen in code or sessions' ? '' : db.name }))))
+      .sort((a, b) => b.queries - a.queries || b.accesses - a.accesses || b.links - a.links || a.key.localeCompare(b.key));
+  }, [res.data]);
+  const q = text.trim();
+  const term = q.toLowerCase();
+  const rows = !q ? all : all.filter(t => [t.key, t.db, t.label, t.purpose].some(v => v && v.toLowerCase().includes(term)))
+    .sort((a, b) => Number(b.key === term) - Number(a.key === term));
+  const submitted = p.q === q;
+  const label = saved ? kind === 'flows' ? 'Find a saved flow by name or ticket' : 'Find an investigation by objective, flow, ticket or notes'
+    : 'Find a table, ticket, API, symbol or file';
+  const changeKind = e => {
+    const next = e.currentTarget.value;
+    setParams({ q, kind: next });
+  };
+  return html`<div class="dbx db-library">
+    <form class="dbx-start" role="search" onSubmit=${e => { e.preventDefault(); setParams({ q, kind }); }}>
+      <label for="dbx-q">${label}</label>
+      <div class="dbx-row"><input id="dbx-q" type="search" value=${text} maxLength="200" onInput=${e => setText(e.currentTarget.value)}
+        placeholder=${saved ? 'Name or ticket key' : 'shop.orders, ABC-1001, POST /orders'} autocomplete="off" />
+        <label class="sr" for="dbx-kind">Kind</label>
+        <select id="dbx-kind" value=${kind} onChange=${changeKind}>
+          <option value="">All types</option><option value="table">Table</option><option value="ticket">Ticket</option>
+          <option value="api">API operation</option><option value="symbol">Code symbol or file</option><option value="text">Words</option>
+          <option value="flows">Saved flows</option><option value="investigations">My investigations</option>
+        </select>
+        <button type="submit" class="btn primary">Find</button>
+      </div>
+    </form>
+    ${saved ? html`<${Saved} key=${kind + (p.q || '')} p=${p} />` : html`
+      ${submitted && q ? html`<${Candidates} key=${kind + q} p=${p} matched=${tables && rows.length > 0} />` : null}
+      <div class=${tables ? 'db-library-grid' : ''}>
+        ${tables ? html`<${Load} res=${res} lines=${5}>${m => html`<${TableList} key=${q} rows=${rows} total=${all.length} links=${m.counts.links} />`}</${Load}>` : null}
+        <${Load} res=${ws} lines=${3}>${({ data: w }) => html`<section class="db-library-section">
+          <div class="sec-head"><h3>Saved flows <span class="muted small">${w.flow_count}</span></h3>
+            <span class="grow"></span><a class="small" href=${dbHref({ kind: 'flows', q })}>${q ? 'Search flows' : 'View all'}</a></div>
+          ${w.flows.length ? html`<${FlowRows} items=${w.flows.slice(0, 6)} />` : html`<p class="muted">Search for a ticket or API to explore its recorded flow.</p>`}
+          <p><a href=${dbHref({ kind: 'investigations' })}>My investigations</a></p>
+        </section>`}</${Load}>
+      </div>`}
+  </div>`;
+}
+
+function RelationshipMap() {
+  const res = useApi('/api/db/graph');
+  return html`<${Load} res=${res}>${({ graph }) => html`<h2>Table relationships</h2>
+    <${Diagram} code=${graphSource(graph.nodes, graph.edges)} label="Map of linked tables"
+      alt=${html`<${LinksTable} links=${graph.edges} focus="all tables" />`} />`}</${Load}>`;
 }
 
 // A step's place: its stage within its group (main path, a separate path restarting at 1, or unordered). Steps that
@@ -405,7 +524,7 @@ function PlanReview({ plan, onRun, busy }) {
       <dt>Transport</dt><dd>${d.transport_disclosure}</dd>
       <dt>Fingerprint</dt><dd class="mono small">${d.fingerprint}</dd></dl>
     ${d.runnable ? html`<p><button type="button" class="btn primary" disabled=${busy} onClick=${() => onRun(plan)}>${busy ? 'Starting…' : 'Run trace'}</button>
-        <span class="muted small"> Runs exactly this plan (${plural(d.queries_planned, 'read')}); a changed plan needs a new review.</span></p>`
+        <span class="muted small"> Uses AI tokens for ${plural(d.queries_planned, 'planned read')}. Changes require a new review.</span></p>`
       : html`<p class="muted">${d.key_kept ? 'Nothing in this plan can be queried; see each step.' : 'The key is no longer kept: review the plan again with the key.'}</p>`}</section>`;
 }
 
@@ -544,7 +663,7 @@ function RecordJourney({ f, p, formFocus }) {
   };
   const list = mine.data ? mine.data.items.filter((x) => (x.flow_id ? x.flow_id === f.id : x.flow === f.data.title)) : [];
   return html`<div>
-    <p class="lede">Trace one record through this flow: review a bounded plan, then run it explicitly. Opening, refreshing or polling never reads the database.</p>
+    <p class="lede">Review a plan for one record. Only Run trace contacts the database and may use AI tokens.</p>
     ${ctx.data && ctx.data.data.database_context ? html`<div class="dbx-focus" aria-live="polite"><p><strong>Last observed:</strong> ${ctx.data.data.database_context.last_evidenced_step || 'nothing yet'}</p>
       <p><strong>Unresolved:</strong> ${ctx.data.data.database_context.largest_gap || 'none recorded'}</p><p><strong>Next:</strong> ${ctx.data.data.database_context.next_action || '—'}</p></div>` : null}
     ${list.length ? html`<label for="dbx-inv">Your investigations of this flow</label> <select id="dbx-inv" value=${iid} onChange=${(e) => setIid(e.currentTarget.value)}>
@@ -607,9 +726,9 @@ function FlowPanel({ p, conns }) {
   const [sel, setSel] = useState('');
   const [formFocus, setFormFocus] = useState(0);  // "Review trace plan" from the focus header moves focus to the form
   useEffect(() => setSel(''), [path]);
-  const tab = TABS.some((t) => t.id === p.tab) ? p.tab : 'explain';
+  const tab = TABS.some((t) => t.id === p.view) ? p.view : 'explain';
   const setTab = (t) => {
-    setParams({ tab: t === 'explain' ? '' : t });
+    setParams({ view: t === 'explain' ? '' : t });
     if (t === 'journey') setFormFocus((n) => n + 1);
     else setTimeout(() => { const el = document.getElementById('dbx-tab-' + t); if (el) el.focus(); }, 0);
   };
@@ -624,44 +743,27 @@ function FlowPanel({ p, conns }) {
     </${TabPanel}></div>`}</${Load}>`;
 }
 
-function Workspace({ p, w }) {
-  return html`<div class="dbx">
-    <${States} states=${w.states} />
-    <${StartForm} p=${p} />
-    ${w.data.flows.length ? html`<details class="dbx-saved"><summary>Saved flows (${w.data.flows.length})</summary><ul class="rlist">
-      ${w.data.flows.map((x) => html`<li key=${x.id}><button type="button" class="btn quiet wrapname" onClick=${() => setParams({ flow: x.id, start: '', tab: '' })}>${x.title} <span class="muted small">v${x.version}${x.stale ? ' · may be stale' : ''}</span></button></li>`)}</ul></details>` : null}
-    <${FlowPanel} p=${p} conns=${w.data.connections.concat(w.data.blocked.map((b) => ({ id: b.id, env: '', blocked: b.reason })))} /></div>`;
-}
-
-export function DbPage({ route }) {
-  const res = useApi('/api/db');
+export function Database({ p }) {
   const ws = useApi('/api/db/workspace');
   const [scopeOpen, setScopeOpen] = useState(false);
-  const p = route.params;
-  const hops = p.hops === '2' ? 2 : 1;
-  const [tq, setTq] = useState('');
-  useEffect(() => { document.title = (route.arg ? route.arg + ' · ' : '') + 'Database investigation · Chitragupta'; pageKeys.set({}); }, [route.arg]);
-  const m = res.data;
-  const keys = useMemo(() => (m ? m.databases.flatMap((d) => d.schemas.flatMap((s) => s.tables.map((t) => t.key))) : []), [m]);
-  const q = tq.trim().toLowerCase();
-  const rail = m ? html`<div class="rail-tools"><label class="sr" for="db-q">Find a table</label>
-      <input id="db-q" type="search" placeholder="Find a table" value=${tq} onInput=${(e) => setTq(e.currentTarget.value)} autocomplete="off" /></div>
-    ${m.databases.map((d) => {
-      const schemas = d.schemas.map((s) => ({ name: s.name, tables: s.tables.filter((t) => !q || (d.name + ' ' + t.key).toLowerCase().indexOf(q) >= 0) })).filter((s) => s.tables.length);
-      if (!schemas.length) return null;
-      return html`<details class="dbgroup" key=${d.name} open><summary><${Icon} name="db" size=${15} />${d.name}</summary>
-        ${schemas.map((s) => html`<div key=${s.name}><p class="dbschema mono">${s.name}</p><ul class="rlist">${s.tables.map((t) => html`<li key=${t.key}>
-          <a href=${href('db', t.key)} title=${t.key} aria-current=${route.arg === t.key ? 'page' : null}><span class="sw" style=${{ background: t.sample_matched ? 'var(--ok)' : 'var(--rule)' }}></span>
-            <span><span class="k mono">${t.name}</span><span class="t">${t.columns ? 'columns known' : 'no schema card'}</span></span>
-            <span class="m" title=${t.sample_matched + ' of ' + t.links + ' links matched in a QA sample'}>${t.links ? t.sample_matched + '/' + t.links : ''}</span></a></li>`)}</ul></div>`)}</details>`;
-    })}` : null;
-  // the environment label and the coverage / freshness line stay on every database view (workspace and table pages)
-  return html`<${Desk} rail=${rail} railLabel="Tables">
-    <${PageHead} title="Database investigation" sub=${m ? plural(m.counts.tables, 'table') + ' · ' + plural(m.counts.links, 'link') + ' in the DB map' : ''} />
+  const detail = p.table || p.flow || p.start || p.investigation || p.view === 'map';
+  const focus = useRef(null);
+  useEffect(() => {
+    if (detail && focus.current) focus.current.focus();
+  }, [detail]);
+  return html`<div class="dbx dbx-top">
     <${LiveRegion} />
-    <div class="dbx dbx-top"><${Load} res=${ws} lines=${2}>${(w) => html`<${EnvBar} ws=${w} onChange=${() => setScopeOpen(true)} />
-      <${ScopeDialog} open=${scopeOpen} onClose=${() => setScopeOpen(false)} ws=${w.data} />
-      ${route.arg ? null : html`<${Workspace} p=${p} w=${w} />`}`}</${Load}>
-      ${route.arg ? html`<${TablePanel} key=${route.arg} k=${route.arg} hops=${hops} keys=${keys} />` : null}</div>
-  </${Desk}>`;
+    <div class="db-library-top" ref=${focus} tabindex="-1">
+      ${detail ? html`<a href=${dbHref()}><${Icon} name="left" size=${15} /> Database</a>`
+        : html`<span class="muted small">Browsing saved data uses no AI tokens and runs no live queries.</span>`}
+      ${ws.data ? html`<${EnvBar} ws=${ws.data} onChange=${() => setScopeOpen(true)} />
+        <${ScopeDialog} open=${scopeOpen} onClose=${() => setScopeOpen(false)} ws=${ws.data.data} states=${ws.data.states} />` : null}
+    </div>
+    ${p.table ? html`<${TablePanel} key=${p.table} p=${p} />`
+      : p.investigation ? html`<${Investigation} key=${p.investigation} iid=${p.investigation} />`
+      : p.view === 'map' ? html`<${RelationshipMap} />`
+      : p.flow || p.start ? html`<${Load} res=${ws} lines=${3}>${w => html`
+        <${FlowPanel} key=${p.flow || p.start} p=${p} conns=${w.data.connections.concat(w.data.blocked.map(b => ({ id: b.id, env: '', blocked: b.reason })))} />`}</${Load}>`
+      : html`<${Library} p=${p} ws=${ws} />`}
+  </div>`;
 }

@@ -85,14 +85,14 @@ It fails on a serious or critical axe violation (WCAG 2.2 AA; axe-core is vendor
 
 The same run merges the database scenario of `tests/dbfixture.py` into that home (`scripts/ui/dbhome.py`: two qa
 connections, a second permitted environment, a blocked one, a denied one, a delayed refund, a saved flow and
-investigation) and `scripts/ui/dbcheck.js` first runs the seven database walkthroughs (discover one table, explain one
+investigation) and `scripts/ui/dbcheck.js` first runs the eight database walkthroughs (browse Knowledge → Database, discover one table, explain one
 operation, trace a record across two databases, inspect a missing downstream observation, analyze a column change,
 compare two permitted environments, revoke a connection and a profile) at 390, 768, 900, 1280 and 1440 px in light and
 dark, then a keyboard-only pass of Explain flow and Record journey. The trace runs in the server process through the
 fake database MCP: `mcpjobs.run` is a tripwire, so no model, provider or real database is ever reached. Besides the
 checks above it fails on any transport, model or process call while rendering (counted in `<home>/ui-db-calls.json`),
 a request URL carrying the record key, a lost input after an error or a refresh, and revoked data that is still
-reachable (views, search, detail by ID, the DB map rail).
+reachable (views, search, detail by ID, the database library).
 
 ```
 python scripts/ui/run.py --db-only --shots notes/local-tests/db-review-assets/dashboard   # only the database walkthroughs

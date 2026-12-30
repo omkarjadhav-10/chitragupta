@@ -1,5 +1,55 @@
-/* Database workspace: focus header, contextual actions, impact / comparison panels (pages/db.js, lib/dbx.js).
-   A separate stylesheet so standalone ticket exports, which stub the database page, don't carry it. */
+/* Loaded with the Database tab in Knowledge. */
+.db-library-grid, .db-detail { display: grid; gap: var(--s5); min-width: 0; }
+.db-library-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--s2); }
+.db-library-top > a { display: inline-flex; align-items: center; gap: var(--s1); }
+.db-library-top:focus { outline: none; }
+.db-library-grid { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); column-gap: var(--s7); align-items: start; }
+.db-library-section { min-width: 0; overflow-wrap: anywhere; }
+.db-library-section h3 { margin: 0; }
+.db-library-section .sec-head { min-height: 36px; margin-bottom: var(--s2); }
+.db-library .dbx-start { background: var(--surface); padding: var(--s4); border: 1px solid var(--rule); border-radius: var(--r-card); gap: var(--s2); }
+.db-library .dbx-start label { font-weight: 600; }
+.db-library .dbx-row > * { max-width: 100%; }
+.db-list { list-style: none; padding: 0; margin: 0 0 var(--s2); }
+.db-list li, .db-query { border-top: 1px solid var(--rule); }
+.db-list a { display: flex; justify-content: space-between; gap: var(--s2); align-items: center; flex-wrap: wrap;
+  padding: var(--s3) var(--s2); color: var(--ink); text-decoration: none; border-radius: var(--r-row); }
+.db-list a:hover, .db-query summary:hover { background: var(--sunk); }
+.db-list a:hover strong { color: var(--accent-ink); text-decoration: underline; }
+.db-list a > span { min-width: 0; max-width: 100%; }
+.db-list small { display: block; color: var(--ink-3); margin-top: 2px; }
+.db-stats { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; color: var(--ink-2); font-size: var(--fs-s); }
+.db-stats b { background: var(--accent-soft); color: var(--accent-ink); padding: 2px 7px; border-radius: var(--r-row); }
+.db-access td:first-child { min-width: 13em; }
+.db-access td:nth-child(2) { min-width: 9em; }
+.db-query { margin-top: var(--s2); }
+.db-query summary { cursor: pointer; padding: var(--s3) var(--s2); color: var(--ink-2); }
+.db-query p { margin: 0 0 var(--s2); }
+.db-query p a, .db-library-section .sec-head a, .db-library-section > p a, .db-library-top > a {
+  display: inline-flex; align-items: center; min-height: 28px;
+}
+.db-detail .sec-head h2.mono { font-size: 21px; font-weight: 600; }
+.db-library-section h3 { display: flex; align-items: baseline; gap: var(--s2); }
+.db-library-section h3 > span { font-weight: 400; }
+.db-library-section > h3 + .scroll { margin-top: var(--s2); }
+.db-detail > * { min-width: 0; }
+.db-detail .sec-head h2 { min-width: 0; }
+@media (max-width: 600px) {
+  .db-access table, .db-access tbody { display: block; }
+  .db-access thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .db-access tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s1) var(--s2);
+    border-top: 1px solid var(--rule); padding: var(--s3) 0; }
+  .db-access tbody td:nth-child(n) { padding: 0; border: 0; min-width: 0; }
+  .db-access td:first-child { grid-column: 1 / -1; font-weight: 600; }
+  .db-access td:nth-child(2), .db-access td:nth-child(3) { grid-column: 1; font-size: var(--fs-s); }
+  .db-access td:nth-child(3)::before { content: "Column "; color: var(--ink-3); }
+  .db-access td:last-child { grid-column: 2; grid-row: 2 / 4; max-width: 10em; }
+}
+@media (max-width: 860px) {
+  .db-library-grid { grid-template-columns: minmax(0, 1fr); }
+  .db-library .dbx-row select { flex: 1; min-width: 0; }
+  .db-library .dbx-row input { flex-basis: 100%; }
+}
 .dbx-cov { overflow-wrap: anywhere; min-width: 0; }
 .dbx-focus { border: 1px solid var(--rule); border-left: 3px solid var(--accent); border-radius: var(--r-card); padding: var(--s3) var(--s4); display: grid; gap: var(--s1); min-width: 0; }
 .dbx-focus p { margin: 0; overflow-wrap: anywhere; }

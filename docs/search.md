@@ -14,8 +14,8 @@ One full-text index over your data home answers the dashboard's Search page and 
 | `branch` | branch linked to the ticket: name, repo, parent, status, commit subjects | the Branches & PRs tab | `tickets/<KEY>/README.md` |
 | `pr` | pull request: number, title, source → target, state | the Branches & PRs tab | `tickets/<KEY>/README.md` |
 | `api` | API in the catalog: method, path, host, purpose, fields; and each endpoint trace of a ticket: method and path, handler, host, repo and the tables it touches | Knowledge → APIs (a trace: Knowledge → Connections) | `knowledge/apis.md` (a trace: the ticket's JSON) |
-| `table` | table: name, database, purpose, columns (from the QA schema cards) | Knowledge → DB map | `knowledge/db-tables.md` |
-| `dblink` | DB link: a catalog relation, or a link in the QA link map | Knowledge → DB map | `knowledge/db-map.md` |
+| `table` | table: name, database, purpose, columns (from the QA schema cards) | Knowledge → Database | `knowledge/db-tables.md` |
+| `dblink` | DB link: a catalog relation, or a link in the QA link map | Knowledge → Database | `knowledge/db-map.md` |
 | `integration` | integration: system, artifact, notes | Knowledge → Integrations | `knowledge/integrations.md` |
 | `day` | daily file | `#/day/<date>` (opens the Worklog's day view) | `daily/<yyyy>/<mm>/<date>.md` |
 | `dbobject` | database object you may see: qualified name, kind, connection, environment, column names and types | Database (a flow from it) | `data/db/graph/nodes.json` |

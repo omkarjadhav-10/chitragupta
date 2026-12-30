@@ -277,9 +277,10 @@ function Notes({ t }) {
     ${files.length ? html`<details class="more" id="code-files"><summary>Code files touched (${files.length})</summary><ul class="findings">${files.map((f, i) => html`<li key=${i} class="mono small">${f.path || f.file || JSON.stringify(f)}${f.changed ? html` <span class="muted">${f.change === 'edited, not committed' ? f.change : 'changed'}</span>` : null}</li>`)}</ul></details>` : null}
     ${unverified.length ? html`<details class="more"><summary>Unverified paths (${unverified.length})</summary><p class="muted small">Named in the notes but not found in the repo: not edited in a session, not in a commit.</p><ul class="findings">${unverified.map((f, i) => html`<li key=${i} class="mono small">${f.path || ''}</li>`)}</ul></details>` : null}`;
 }
-function DbFlow({ df }) {
-  if (!df.markdown) return html`<${Empty} title="No DB flow traced yet" icon="db">Ask Claude to map this ticket's DB flow, or run /cg:trace for a QA worked example.</${Empty}>`;
-  return html`${df.qa_trace ? html`<p class="small muted">QA worked example from ${df.qa_trace.env || 'QA'}${df.qa_trace.fetched_at ? ', fetched ' + fmtTs(df.qa_trace.fetched_at) : ''}.</p>` : null}<${Markdown} text=${df.markdown} />`;
+function DbFlow({ df, ticket }) {
+  if (!df.markdown) return html`<${Empty} title="No DB flow recorded yet" icon="db">Saved database activity will appear here.</${Empty}>`;
+  return html`${EXPORT ? null : html`<p><a href=${href('knowledge', '', { tab: 'db', start: 'ticket:' + ticket })}>Explore this flow in Knowledge</a></p>`}
+    ${df.qa_trace ? html`<p class="small muted">QA worked example from ${df.qa_trace.env || 'QA'}${df.qa_trace.fetched_at ? ', fetched ' + fmtTs(df.qa_trace.fetched_at) : ''}.</p>` : null}<${Markdown} text=${df.markdown} />`;
 }
 
 // ------------------------------------------------------------------ one ticket: three tabs
@@ -398,7 +399,7 @@ function EvidenceTab({ t, fold, jump, graph, task }) {
   const epic = t.epic ? html`<${Empty} title=${t.epic_note} icon="info">Open a child ticket from the Overview for its DB flow, requests and queries.</${Empty}>` : null;
   const body = {
     requests: () => (t.epic ? epic : html`<${Requests} rq=${t.requests} />`),
-    dbflow: () => (t.epic ? epic : html`<${DbFlow} df=${t.dbflow} />`),
+    dbflow: () => (t.epic ? epic : html`<${DbFlow} df=${t.dbflow} ticket=${t.key} />`),
     queries: () => (t.epic ? epic : html`<${Queries} qs=${t.queries} t=${t} />`),
     artifacts: () => html`<${Artifacts} list=${t.artifacts} />`,
     timeline: () => html`<${Timeline} days=${t.timeline} />`,

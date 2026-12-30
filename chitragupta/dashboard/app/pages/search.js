@@ -1,7 +1,7 @@
 // Search: everything in the worklog — tickets, findings, queries, requests, artifacts, branches, PRs, APIs, tables, DB
 // links, integrations and daily files — grouped by type, with the matching words highlighted, narrowed by ticket, repo
 // and dates (kept in the address). Up and Down move between results. Before a query it offers Browse links (Knowledge,
-// Database investigations, Team notes); Back from a result focuses that result again.
+// Evidence, Team notes); Back from a result focuses that result again.
 import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { api, setParams, fmtDay, plural } from '../lib/core.js';
@@ -26,17 +26,16 @@ function Filters({ p }) {
       ${field('from', 'From', 'date')}${field('to', 'To', 'date')}</div>` : null}</div>`;
 }
 
-// Browse before you type: the catalogs, the database investigations and the team's notes, each with its own page, so
+// Browse before you type: the catalogs, the evidence graph and the team's notes, each with its own page, so
 // none needs its name known first. Plain links (no request): the first view of Search stays one page load.
 const BROWSE = [
   { id: 'knowledge', title: 'Knowledge', icon: 'knowledge', links: [
     ['#/knowledge', 'Ask about your work', 'How services work and which tables they use across your tickets'],
-    ['#/knowledge?tab=db', 'Tables and links', 'The DB map of every table your investigations touched'],
+    ['#/knowledge?tab=db', 'Database', 'Tables, saved SQL, readers, writers and investigations'],
     ['#/knowledge?tab=apis', 'APIs', 'Endpoints seen in your requests and code'],
     ['#/knowledge?tab=integrations', 'Integrations', 'Systems your tickets talked to'],
     ['#/knowledge?tab=connections', 'Connections', 'One-hop links between endpoints, handlers and tables']] },
-  { id: 'db', title: 'Database investigations', icon: 'db', links: [
-    ['#/db', 'Investigation workspace', 'Explain a flow, follow a record, read the evidence; with saved flows and your investigations'],
+  { id: 'evidence', title: 'Evidence', icon: 'branch', links: [
     ['#/graph', 'Evidence graph', 'Requirements traced to plans, code, tests and releases']] },
   { id: 'team', title: 'Team notes', icon: 'chat', links: [
     ['#/team', 'Shared notes', 'Bundles you and your teammates shared; share a ticket from its Actions menu']] },

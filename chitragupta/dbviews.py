@@ -393,8 +393,9 @@ def flow_view(ctx, fid=None, start=None, env=None, cursor=None, cfg=None):
     return e
 
 
-def flows_list(ctx, cursor=None, cfg=None):
+def flows_list(ctx, cursor=None, cfg=None, q=None, ticket_title=None):
     from . import dbimpact
+    q = " ".join(str(q or "").split()).casefold()[:200]
     snap = snapshot()
     vis = dbflows.Visible(ctx, cfg=cfg)
     rev = dbstore.sources_revision()
@@ -407,7 +408,15 @@ def flows_list(ctx, cursor=None, cfg=None):
         if any(c not in ctx.connections for c in cur.get("connections") or []):
             continue  # a connection it names is no longer approved: the flow is not listed
         st = rec.get("start") or {}
-        items.append({"id": rec["id"], "title": cur.get("title"), "start": {"kind": st.get("kind"),
+        # Only the dashboard requests ticket titles. Resolve them after visibility and scope checks.
+        title = cur.get("title")
+        if ticket_title and st.get("kind") == "ticket":
+            summary = ticket_title(st["key"])
+            if summary and summary != title:
+                title = "%s · %s" % (st["key"], summary[:160])
+        if q and q not in " ".join(str(x or "") for x in (title, st.get("key"))).casefold():
+            continue
+        items.append({"id": rec["id"], "title": title, "start": {"kind": st.get("kind"),
                                                                              "key": st.get("key"), "id": st.get("id")},
                       "version": cur.get("version"), "environment": cur.get("environment"),
                       "scope_line": cur.get("scope_line"), "built_at": cur.get("built_at"),
@@ -418,7 +427,7 @@ def flows_list(ctx, cursor=None, cfg=None):
     states = [_state("stale_flow", "%d saved flow(s) may be stale" % len(stale))] if stale else []
     e = envelope(ctx, "flows", None, data={"count": len(items)}, states=states,
                  state=states[0]["id"] if states else "ok", snap=snap)
-    return paged(ctx, e, "flows", "all", items, cursor, snap)
+    return paged(ctx, e, "flows", "all:" + q if q else "all", items, cursor, snap)
 
 
 def resolve(ctx, text, kind=None, cursor=None, cfg=None):
@@ -438,7 +447,7 @@ def resolve(ctx, text, kind=None, cursor=None, cfg=None):
     return paged(ctx, e, "resolve", "%s:%s" % (kind or "", name), r["candidates"], cursor, snap)
 
 
-def workspace_summary(ctx, cfg=None, health=None):
+def workspace_summary(ctx, cfg=None, health=None, ticket_title=None):
     """The workspace header: environment label, connections and their states, coverage / freshness line, and every
     required state that applies now with its next step."""
     from . import dbconnector, mcpjobs
@@ -485,7 +494,7 @@ def workspace_summary(ctx, cfg=None, health=None):
     if srv and ((health.get("mcp") or {}).get("offline") or {}).get(srv):
         states.append(_state("disconnected_source", "The database MCP was unreachable at %s" %
                              str(health["mcp"]["offline"][srv])[:16]))
-    fl = flows_list(ctx, cfg=cfg)
+    fl = flows_list(ctx, cfg=cfg, ticket_title=ticket_title)
     if fl["states"]:
         states += fl["states"]
     envs = sorted({e["env"] for e in ctx.connections.values()})
@@ -501,7 +510,7 @@ def workspace_summary(ctx, cfg=None, health=None):
             "blocked": [{"id": c, "reason": why} for c, why in sorted(sc["blocked"].items())],
             "repos": [os.path.basename(str(r).rstrip("/\\")) for r in sc["repo_roots"].values()],
             "scope_provenance": sc["provenance"], "coverage_line": line, "server_configured": bool(srv),
-            "identity": bool(ctx.principal_id), "flows": fl["items"][:10],
+            "identity": bool(ctx.principal_id), "flow_count": fl["data"]["count"], "flows": fl["items"][:10],
             "scope_note": "Scope is edited in /cg:setup or the config file (mcp.database.scope); the dashboard shows it."}
     return envelope(ctx, "workspace", None, data=data, environment=data["environment"], states=states,
                     capabilities=_caps_for(sorted(ctx.connections)),

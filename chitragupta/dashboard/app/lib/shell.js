@@ -34,7 +34,6 @@ export const NAV = [
   { id: 'progress', label: 'My progress', icon: 'progress', key: 'p' },
   { id: 'timesheet', label: 'Timesheet', icon: 'timesheet', key: 's' },
   { id: 'knowledge', label: 'Knowledge', icon: 'knowledge', key: 'n' },
-  { id: 'db', label: 'Database', icon: 'db', key: 'b' },
   { id: 'companion', label: 'Companion', icon: 'tickets', key: 'c' },
   { id: 'ticket-map', label: 'My ticket map', icon: 'branch', key: 'a' },
   { id: 'graph', label: 'Evidence graph', icon: 'branch', key: 'v' },

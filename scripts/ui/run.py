@@ -10,7 +10,7 @@ free port, and runs scripts/ui/check.js: every page in light and dark (axe, cons
 The Evidence Graph scenario (scripts/ui/graphhome.py) builds the graph of the synthetic tickets and check.js walks the
 graph page (390 and 900 px, light and dark, keyboard, every state).
 The database scenario (scripts/ui/dbhome.py, from tests/dbfixture.py) is merged into the same home and
-scripts/ui/dbcheck.js runs the seven database walkthroughs at 390/768/900/1280/1440 px in light and dark plus a
+scripts/ui/dbcheck.js runs the eight database walkthroughs at 390/768/900/1280/1440 px in light and dark plus a
 keyboard pass; its trace runs through the fake database MCP in this process (mcpjobs.run is a tripwire). --db-only
 runs only those; --no-db leaves the scenario out.
 Needs Node and, once, `npm ci` in scripts/ui (playwright-core, which drives the installed Chrome or Edge; nothing is
