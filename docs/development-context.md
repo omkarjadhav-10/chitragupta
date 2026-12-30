@@ -14,6 +14,16 @@ The `cg` Claude Code plugin produces daily notes, ticket histories, reusable req
 
 Slack, Jira, database MCPs, and Git hosts are optional integrations. The core works without them. Evening worklogs are composed locally and optionally sent as a Slack DM to the user. Jira access remains read-only with one exception: when `mcp.jira.worklog_post` is on, `/cg:worklog-post <day> <hash>`, typed by the user, adds the reviewed draft's worklog entries (`jirapost.py`; the typed-command gate in `safety/approval.py`, one pinned `jira_add_worklog` job per entry under the `jira-worklog-post` guard profile, a posted ledger against double posts).
 
+[Local worklogs](worklog-planning.md#local-worklog) replay the durable hook and transcript events,
+Git checkout history, day records and calendar in `localworklog.py`. The dashboard and `cli worklog local`
+read that projection without creating a draft. The shared timeline accepts exact-worktree HEAD moves
+only where earlier branch evidence supports them. `worklogrefresh` includes measured branch candidates
+in its existing scoped read queue. Jira evidence annotates local rows after branch decisions. Keep local
+rows out of the sender, posting hash and posted ledger. The v2 disposable timeline cache retains the last
+hook confirmation internally. An old cache is ignored and rebuilt from raw files. The refresh revision
+is recomputed and attribution rules v7 require a fresh review for changed draft time. No canonical
+records, credentials or past receipts are migrated.
+
 ## How It Works
 
 The Releases board reads a scoped monthly projection from `release.month_overview(workspace=True)`.

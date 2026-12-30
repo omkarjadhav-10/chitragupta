@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Local worklogs](docs/worklog-planning.md#local-worklog) now show measured time by ticket while
+  Jira is unavailable. Day view and `cli worklog local` replay saved branches, checkouts, commits and
+  manual decisions. Background reads verify matches separately. Ambiguous branches require review
+  and repeated pending intervals no longer inflate the held total. Review drafts again before posting.
+
 - [Releases](docs/releases.md) now groups tickets by version, shows individual commits and tracks
   UAT deployment, acceptance and script runs per environment. Today links to urgent checks.
   Confirmed shipping branches are checked even on tickets with a QA-only strategy.

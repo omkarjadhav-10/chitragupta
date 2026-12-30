@@ -37,7 +37,7 @@ import os
 
 from . import common
 
-V = 1
+V = 2
 _NEVER_ASKED = _dt.datetime.fromtimestamp(0, _dt.timezone.utc)
 BATCH = 40          # tickets one read asks the changelog for (jiraevidence.MAX_KEYS)
 RESERVED = 8        # of them kept for older waits while the tickets of your work alone would fill the batch
@@ -101,7 +101,7 @@ def _inputs(agent, day, cal, comments, base):
         bruno = [(t, _listing(os.path.join(root, t))) for t in sorted(os.listdir(root))] if os.path.isdir(root) else []
     return digest([base, [_listing(p, lambda fn: fn.endswith(".jsonl")) for p in (
         common.wl("raw", prev), common.wl("raw", day), common.wl("raw", day, "time"))],
-        [(c.get("sha"), c.get("date"), c.get("ticket")) for c in dd.get("commits") or []],
+        [(c.get("sha"), c.get("date"), c.get("ticket"), c.get("subject")) for c in dd.get("commits") or []],
         [(b.get("path"), b.get("ts"), b.get("ticket")) for b in _dict(dd.get("outside")).get("bruno") or []],
         _dict(cal.get("active")).get(day), _dict(cal.get("time")).get(day), comments, bruno])
 
@@ -122,14 +122,28 @@ def day_work(jwl, day, cal=None, comments=None):
         last, until = max(last or at, at), max(until or iv["end"], iv["end"])
         seen(iv.get("observed"), at)
         seen(iv.get("explicit"), at)
+        if iv["kind"] == "commit":
+            for key in iv.get("refs") or []:
+                seen(key, at)
+    # A continuation can still observe the old ticket after a checkout. Ask about
+    # the measured branch too, without spending a read on a navigation-only turn.
+    from . import localworklog as H
+    for key, part in H.worked_branches(ivs, ctls, jwl.cfg, H.cached_links(jwl.cfg)):
+        seen(key, max(part["start"], part["end"] - tail))
     for c in comments or []:  # yours, as the evening facts keep them: each has the time before it
         at = _ts(c.get("time"))
         if at and c.get("ticket"):
             last, until = max(last or at, at), max(until or at, at)
             seen(c["ticket"], at)
+    for entry in _dict(cal.get("time")).get(day) or []:
+        if isinstance(entry, dict) and entry.get("ticket"):
+            when = entry.get("start")
+            seen(entry["ticket"], common.workday_instant(day, when, jwl.cfg) if T.hhmm_ok(when)
+                 else common.day_bounds(day, jwl.cfg)[0])
     for p in W.picks(cal, day, jwl.cfg):
         seen(p["ticket"], p["at"])
-    return {"rev": digest([V, L.signature(ivs, ctls), _dict(cal.get("active")).get(day), _dict(cal.get("time")).get(day),
+    return {"rev": digest([V, L.signature(ivs, ctls), sorted(tickets),
+                           _dict(cal.get("active")).get(day), _dict(cal.get("time")).get(day),
                            [(c.get("ticket"), c.get("time")) for c in comments or []]]),
             "last": last and _iso(last), "until": until and _iso(until),
             "tickets": {k: _iso(t) for k, t in sorted(tickets.items())}}
@@ -139,7 +153,15 @@ def work(agent, days):
     """{day: day_work()} for `days`. A day whose inputs are unchanged since an earlier tick is not read again."""
     from . import __version__, jiraworklog as J
     kept = _dict(agent.state.get("worklog_work"))
-    cal, base = J.load_cal(), [V, __version__, digest(agent.cfg)]
+    # Late checkout evidence and link/unlink decisions invalidate the work cursor even
+    # when there are no new prompts. Provider data is never part of this revision.
+    from . import gittrack
+    git_inputs = []
+    for name in gittrack.all_repo_names():
+        meta = _dict(common.read_json(gittrack.gdir(name, "repo.json"), {}))
+        git_inputs.append((name, meta.get("path"), meta.get("identity_unknown"), meta.get("manual"),
+                           _listing(gittrack.gdir(name), lambda f: f == "events.jsonl")))
+    cal, base = J.load_cal(), [V, __version__, digest(agent.cfg), digest(git_inputs)]
     out = {}
     for day in days:
         comments = _dict(J.evening_cache(day).get("facts")).get("comments") or []

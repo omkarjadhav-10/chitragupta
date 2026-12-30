@@ -436,6 +436,8 @@ class JiraWorklog:
         if self._snap is not None:
             yield self._snap
             return
+        # A new request may see new raw events and HEAD history, even on the same agent.
+        self._iv_memo, self._ctl_memo = {}, {}
         self._snap = {"days": {}, "folders": {}, "resolvers": {}, "decided": {}, "listed": {}, "stored": stored,
                       "new": {} if stored and keep else None}
         try:
@@ -562,16 +564,23 @@ class JiraWorklog:
         until = min(until or end, end)
         pm = _dt.timedelta(minutes=self.ts["point_minutes"])
         turns, ctls = self._timeline(day)
-        self.__dict__.setdefault("_ctl_memo", {})[window] = [c for c in ctls if c["at"] < until]
+        from . import localworklog
+        cache = self._snap.setdefault("checkouts", {}) if self._snap else {}
+        moves = localworklog.with_checkouts(turns, ctls, self.cfg, start, until, cache)
+        self.__dict__.setdefault("_ctl_memo", {})[window] = moves
         iv = [dict(i) for i in turns]
 
-        def before(ts, t, kind):
-            if ts and t:
+        def before(ts, t, kind, conflicts=()):
+            if ts and (t or conflicts):
                 iv.append({"kind": kind, "start": ts - pm, "end": ts, "observed": t, "explicit": t, "ctx": None,
-                           "session": None, "branch": "", "repo": "", "intent": kind, "refs": []})
+                           "session": None, "branch": "", "repo": "", "intent": kind, "refs": list(conflicts)})
         dd = self.store.day(day) if day in self.store.days or self._there(day_path(day)) else {}
         for c in dd.get("commits") or []:
-            before(common.parse_ts(c.get("date")), c.get("ticket"), "commit")
+            # The scanner stores one key. A saved subject can still reveal that the
+            # commit concerned multiple tickets. Keep its window once for review.
+            keys = common.find_tickets(c.get("subject"), self.cfg.get("ticket_prefixes"))
+            conflict = keys if len(keys) > 1 and c.get("ticket") in keys else ()
+            before(common.parse_ts(c.get("date")), None if conflict else c.get("ticket"), "commit", conflict)
         for b in (dd.get("outside") or {}).get("bruno") or []:
             before(common.parse_ts(b.get("ts")), b.get("ticket"), "bruno")
         broot = common.hp("bruno")
@@ -721,6 +730,32 @@ class JiraWorklog:
         res.update(on=True, mode=m, why=why, blocks=blocks, held=held)
         return res
 
+    def local_worklog(self, day, until):
+        """Offline ledger. Reuse the timeline and carry limits, keep the provider decision separate."""
+        from . import localworklog as H
+        cal = self.calendar()
+        ivs = self.intervals(day, until)
+        contexts = {i["ctx"] for i in ivs if i.get("ctx")}
+        link = H.cached_links(self.cfg)
+        try:
+            attr = self.attribution(day, until)
+            mode = attr["mode"]
+            ev = self._attr_inputs()[0] if mode != "off" else None
+            official = attr["intervals"] if attr["on"] else ()
+        except Exception:  # a broken provider cache cannot hide the local timeline
+            mode, ev, official = "unknown", None, ()
+
+        def earlier(d, _until, ctx, pair, previous):
+            final = {}
+            H.resolve(d, self.cfg, *pair, cal, carried={ctx: previous} if previous else {},
+                      final=final, contexts=(ctx,), link=link)
+            return {"final": final, "seen": [ctx]}
+
+        carried = self._replay(day, contexts, cal, earlier)
+        rows = H.resolve(day, self.cfg, ivs, self.controls(day, until), cal, carried=carried,
+                         official=official, mode=mode, ev=ev, link=link)
+        return H.summary(rows, self.manual_for(day, cal), day, self.cfg, ev, mode)
+
     def _resolve(self, day, until, ivs, ctls, carried):
         """worklogattr.Resolver.resolve() of a day's rows, folder by folder (a folder's decision never depends on
         another's), so what an earlier day already worked out for the carry-over is used again."""
@@ -763,6 +798,9 @@ class JiraWorklog:
                           work=lambda: (self.intervals(day), self.controls(day)))
 
     def _carried(self, day, contexts, cal):
+        return self._replay(day, contexts, cal, self._decided)
+
+    def _replay(self, day, contexts, cal, decide):
         """Replay only the requested contexts, oldest day first. Yesterday's final selection depends on which
         earlier picks are still inside today's window, so a day's selection is only used again for the same selection
         carried into it (_decided)."""
@@ -794,7 +832,7 @@ class JiraWorklog:
             try:
                 picked = bool((cal.get("active") or {}).get(d))
                 for ctx in contexts if picked else by:  # a day without a pick says nothing about its other folders
-                    got = self._decided(d, None, ctx, by.get(ctx) or ((), ()), carried.get(ctx))
+                    got = decide(d, None, ctx, by.get(ctx) or ((), ()), carried.get(ctx))
                     final.update(got["final"])
                     seen.update(got["seen"])
             except Exception:  # noqa: don't carry a stale selection past a failed resolution
@@ -1750,6 +1788,16 @@ def preview_view(res, ts):
             "gross": {k: int(v) for k, v in (res.get("gross") or {}).items()} if measured else {}}
 
 
+def local_days(days):
+    """Reconstruct from retained events and cached evidence without drafting, sending or posting."""
+    from . import agent as agentmod
+    a = agentmod.Agent()
+    now = common.now()
+    today = common.workday(now, a.cfg)
+    with a.jwl.snapshot():
+        return {d: a.jwl.local_worklog(d, now if d == today else None) for d in days}
+
+
 def previews(days, stored=True, keep=False):
     """preview() of each day in `days` from one Agent, without the delivery check (a draft has none): the inputs every
     day shares (the Jira record, the PR index, the earlier days' carry-over) are read and resolved once for the range.
@@ -1767,11 +1815,18 @@ def preview(day, with_blocks=False):
     any process at any time. -> preview_view() (+ "blocks", the raw activity blocks, when with_blocks)."""
     from . import agent as agentmod
     a = agentmod.Agent()
-    res = a.jwl.preview(day)
-    out = preview_view(res, a.jwl.ts)
-    if with_blocks:
-        out["blocks"] = res.get("blocks") or []
-    return out
+    with a.jwl.snapshot():
+        res = a.jwl.preview(day)
+        out = preview_view(res, a.jwl.ts)
+        if with_blocks:
+            # The dashboard shares the preview's snapshot. Local assignments are
+            # never inputs to composing, editing or approving a Jira worklog.
+            out["blocks"] = res.get("blocks") or []
+            try:
+                out["local_worklog"] = a.jwl.local_worklog(day, res["until"])
+            except Exception:  # preserve the Jira preview if a local record is damaged
+                out["local_worklog"] = {"entries": [], "error": "Local worklog unavailable. Check the activity files."}
+        return out
 
 
 def _held(lock):

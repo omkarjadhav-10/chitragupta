@@ -29,10 +29,10 @@ import time
 from . import common
 from .safety import paths
 
-V = 1  # raise it when the rows change their form; a change of the code that makes them is noticed by itself (_code)
+V = 2  # raise it when the rows change their form; a change of the code that makes them is noticed by itself (_code)
 KEEP = 45  # days
 MAX_BYTES = 4 * 1024 * 1024  # a day with more rows than this is read from its raw files
-TIMES = ("start", "end", "asked", "worked", "at")  # the fields that are instants
+TIMES = ("start", "end", "asked", "worked", "at", "last_seen")  # the fields that are instants
 _NAME = re.compile(r"\d{4}-\d{2}-\d{2}\.jsonl")
 _KEY = re.compile(r"[A-Za-z][A-Za-z0-9]{1,9}-\d+")
 _CODE = []

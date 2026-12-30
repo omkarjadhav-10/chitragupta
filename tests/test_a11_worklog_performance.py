@@ -485,9 +485,11 @@ class AC05RecoveryAndPosting(Speed):
         with open(self.entry_path(), "rb") as f:
             good = f.read()
         head, _, body = good.partition(b"\n")
+        version = json.loads(head)["v"]
+        older = json.dumps(dict(json.loads(head), v=version - 1)).encode() + b"\n" + body
         cases = {"empty": b"", "half": good[:len(good) // 2], "no body": head, "text": b"not json\n[]", "a list": b"[]\n[]",
-                 "older": good.replace(b'"v": 1', b'"v": 0'), "other rows": head + b"\n" + body.replace(b"main", b"qain"),
-                 "no fields": json.dumps({"v": 1}).encode() + b"\n" + body}
+                 "older": older, "other rows": head + b"\n" + body.replace(b"main", b"qain"),
+                 "no fields": json.dumps({"v": version}).encode() + b"\n" + body}
         for name, data in cases.items():
             with self.subTest(name):
                 self.assertNotEqual(data, good)

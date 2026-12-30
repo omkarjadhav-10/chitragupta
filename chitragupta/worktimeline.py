@@ -91,17 +91,25 @@ def controls(evs, start, until):
     hooked = {}  # session -> its hook rows' instants, for sessions that have transcript rows too
     for sid in {e.get("session_id") for e in rows if e.get("source") == "transcript"}:
         hooked[sid] = [e["_at"] for e in rows if e.get("session_id") == sid and e.get("source") != "transcript"]
-    out, on = [], {}
+    out, on, latest = [], {}, {}
     for e in rows:
         at, sid, ctx = e["_at"], e.get("session_id"), _context(e)
-        if not start <= at < until or (e.get("event") != "user-prompt" and e.get("branch") == on.get(ctx)):
+        if not start <= at < until:
+            continue
+        # Preserve a later confirmation of the same branch. A stale or contradictory
+        # reflog move must never override it when the timeline is replayed.
+        if ctx in latest and e.get("branch") == on[ctx] and e.get("source") != "transcript" and (
+                e.get("repo_root") == latest[ctx]["repo"]):
+            latest[ctx]["last_seen"] = at
+        if e.get("event") != "user-prompt" and e.get("branch") == on.get(ctx):
             continue
         branch = _branch_of(at, e, hooked)
         row = {"at": at, "ctx": ctx, "session": sid, "seq": e["_seq"], "source": e.get("source"),
                "repo": e.get("repo_root") or "", "from": None, "branch": branch, "ticket": None, "intent": None,
-               "measured": not e.get("_nav") and e.get("event") not in NO_TURN}
+               "last_seen": at, "measured": not e.get("_nav") and e.get("event") not in NO_TURN}
         if branch and on.get(ctx) != branch and row["repo"] and _in_ctx(row):
             out.append(dict(row, **{"kind": "branch", "from": on.get(ctx)}))
+            latest[ctx] = out[-1]
             on[ctx] = branch
         own, intent = e.get("_own"), e.get("_intent")
         # a key in a prompt that only moved between branches may be a branch name: only a switch counts there

@@ -690,7 +690,12 @@ def _preview(day, cfg):
         out = jiraworklog.preview(day, with_blocks=True)
         return out, out.pop("blocks", None) or []
     except Exception as e:  # noqa: BLE001
-        return {"kind": "error", "reason": "preview unavailable: %s" % (str(e) or e.__class__.__name__)[:200], "entries": []}, []
+        out = {"kind": "error", "reason": "preview unavailable: %s" % (str(e) or e.__class__.__name__)[:200], "entries": []}
+        try:
+            out["local_worklog"] = jiraworklog.local_days([day])[day]
+        except Exception:
+            out["local_worklog"] = {"error": "Local worklog unavailable. Check the activity files.", "entries": []}
+        return out, []
 
 
 def _lanes(blocks):
@@ -790,7 +795,14 @@ def _day_view(day, cfg, preview=True):
     inbox = [r for r in other if r["minutes"] > 0]
     raw = sum(r["minutes"] for r in inbox)
     att = pv.get("attribution") or {}
-    if att.get("on") and att.get("intervals"):
+    local = pv.get("local_worklog") or {}
+    if local.get("entries") and (att.get("on") or any(r["ticket"] or r["candidates"] for r in local["entries"])):
+        # A pending provider read cannot make already attributed local time unassigned.
+        inbox = [{"group": "Choose between " + ", ".join(r["candidates"]) if r["candidates"]
+                  else "Activity without a ticket", "minutes": r["minutes"],
+                  "hint": r.get("hint")}
+                 for r in local["entries"] if not r["ticket"]]
+    elif att.get("on") and att.get("intervals"):
         inbox = [{"group": h["reason"], "minutes": h["minutes"], "hint": h.get("hint")}
                  for h in att.get("held") or [] if not h.get("ticket") and h.get("minutes")]
     elif "unassigned" in pv and pv["unassigned"] != raw:
@@ -801,7 +813,7 @@ def _day_view(day, cfg, preview=True):
     out["unassigned_minutes"] = sum(r["minutes"] for r in inbox)
     if not out["total_minutes"] and not rows and not raw:
         # Raw events can arrive before the first day rollup. Do not double count when it arrives.
-        out["total_minutes"] = sum(l["minutes"] for l in out["lanes"]) + sum(
+        out["total_minutes"] = local.get("minutes") or sum(l["minutes"] for l in out["lanes"]) + sum(
             h.get("minutes", 0) for h in att.get("held") or [])
     kind = pv.get("day_kind")
     if not kind:

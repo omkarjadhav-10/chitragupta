@@ -78,7 +78,7 @@ from . import common
 from . import worklogpolicy as P
 from . import worklogstart as S
 
-RULES_V = 6
+RULES_V = 7
 DEFAULTS = {"enabled": True, "dev_statuses": ["In Development"], "completed_statuses": ["Development Completed"],
             "refresh_minutes": 60, "reads_per_day": 6, "carry_days": 3}
 INSPECTED_LINE = "Compared a related implementation on another branch."
@@ -182,7 +182,7 @@ class Reason(str):
 # yours (NEEDS_YOU). Any other code (and a held row) is kept out as decided.
 SETTLES = ("jira_read", "jira_partial", "jira_missing", "history", "assignee",
            "pr_wait", "pr_stale", "pr_other_day", "pr_author", "pr_repo")
-NEEDS_YOU = ("choose", "named", "not_yours_named", "not_moved", "pr_partial", "pr_link", "pr_day", "branch_unverified",
+NEEDS_YOU = ("choose", "commit_conflict", "named", "not_yours_named", "not_moved", "pr_partial", "pr_link", "pr_day", "branch_unverified",
              "created", "blocked")
 
 
@@ -932,6 +932,14 @@ class Resolver:
                 return self._left(iv, sel, kind, detail)
             sel = None  # it left development (or you): the branch, then the rest decide
         if bt and iv.get("intent") != "reference":
+            from .localworklog import branch_keys
+            branch, repo = iv.get("branch"), iv.get("repo")
+            keys = branch_keys(branch, repo, self.cfg)
+            linked = self.link(branch, repo) if self.link and len(keys) > 1 else None
+            if len(keys) > 1 and not (linked and linked[1] == "manual"):
+                return _row(iv, None, "pending", Reason(
+                    "the branch names several tickets: choose the active one", "choose",
+                    candidates=keys, day=self.day, folder=pick_folder(iv))), sel
             kind, detail = self._state(bt, t0, t1)
             if kind == "dev":
                 if not sel or sel["ticket"] != bt:
@@ -1153,6 +1161,9 @@ class Resolver:
         x = iv.get("explicit")
         intent = iv.get("intent")
         if iv.get("kind") != "turn":  # a commit, run or comment: its own ticket or nothing (no context to fall to)
+            if iv.get("kind") == "commit" and len(iv.get("refs") or []) > 1:
+                return _row(iv, None, "pending", Reason(
+                    "a commit names several tickets, review the recorded window", "commit_conflict")), sel
             if not x:
                 return _row(iv, None, "held", Reason("no ticket", "no_ticket")), sel
             kind, detail = self._state(x, t0, t1)
@@ -1311,9 +1322,16 @@ def summarize(rows, idle_minutes):
     minutes summed and its earliest time. -> (blocks, not_in_jira [{"state", "ticket", "minutes", "reason", "code",
     "group" (you | settles | kept), "since" (HH:MM), "hint" (the line that settles it, ready to paste, or None)}])."""
     from . import timesheet as T
-    keyed = []
+    # Keep one share per pending identity, even for repeated timestamps and
+    # overlapping point windows. A second copy must neither dilute allocated
+    # time nor charge the same union twice to the held group.
+    keyed, pending = [], {}
     for r in rows:
-        k = r["ticket"] if r["state"] == "allocated" else "~%s~%s" % (r["state"], r.get("id"))
+        if r["state"] == "allocated":
+            k = r["ticket"]
+        else:
+            ident = (r.get("id"), r["state"], r.get("ticket"), r.get("code"), r.get("reason"))
+            k = pending.setdefault(ident, "~%d" % len(pending))
         keyed.append((r["start"], r["end"], k))
     mins = T.union_minutes(keyed)
     blocks = [b for b in T.interval_blocks(keyed, idle_minutes) if not str(b["ticket"]).startswith("~")]
@@ -1327,7 +1345,7 @@ def summarize(rows, idle_minutes):
                     b.setdefault("inspected", []).append((r["start"], r["end"], list(r.get("inspect_of") or [])))
                 break
     groups = {}
-    for r in rows:
+    for r, (_, _, share) in zip(rows, keyed):
         if r["state"] == "allocated":
             continue
         code = r.get("code")
@@ -1335,7 +1353,7 @@ def summarize(rows, idle_minutes):
         k = (r["state"], code or "", r.get("ticket") or "", folder or "", "" if code else r["reason"])
         g = groups.setdefault(k, {"rows": [], "minutes": 0.0})
         g["rows"].append(r)
-        g["minutes"] += mins.get("~%s~%s" % (r["state"], r.get("id")), 0.0)
+        g["minutes"] += mins.pop(share, 0.0)
     out = []
     for (state, code, ticket, _f, _r), g in groups.items():
         if g["minutes"] < 1:
