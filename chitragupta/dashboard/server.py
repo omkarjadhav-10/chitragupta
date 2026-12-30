@@ -36,6 +36,7 @@ Routes
   /api/graph?view=summary|trace|changes&ticket=&requirement=&workflow=&since=&cursor=&basis=&history=&privacy=
                          the Evidence Graph (graphviews): 403 with "revoke" outside the profile, 400 on bad input
   /api/status            health page data
+  /api/insights          recurring bugs, modified modules and repeated investigations, ?days=7|30|90|all
   /api/context-budget    internal model usage and estimated retrieval savings, ?days=1|7|30
   /api/changes           {"cursor"} — moves when any file the page reads changes
   /api/shutdown?token=T  stops the server (token from the user folder; used by `dashboard stop` / ensure)
@@ -487,6 +488,17 @@ class Handler(BaseHTTPRequestHandler):
             if view not in ("", "tickets", "actions"):
                 return self.send_json({"error": "unknown home view"}, 400)
             return self.send_json(api.home(view, cfg))
+        if path == "/api/insights":
+            from . import insights
+            days = q("days", "30")
+            if days not in insights.PERIODS or len(qs.get("days", [])) > 1:
+                return self.send_json({"error": "Choose 7, 30, 90 or all days."}, 400)
+            try:
+                return self.send_json(insights.report(cfg, days))
+            except PermissionError:
+                return self.send_json({"error": "Ticket access changed. Reload the page."}, 403)
+            except OSError:
+                return self.send_json({"error": "Could not read the local ticket history."}, 503)
         if path == "/api/context-budget":
             from . import context
             if q("days", "7") not in ("1", "7", "30") or len(qs.get("days", [])) > 1:

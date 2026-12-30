@@ -28,6 +28,7 @@ async function stubAssignments(page) { await serveList(page, () => savedList());
 const moveCursor = (page, value) => page.evaluate(async v => (await import('/app/lib/core.js')).cursor.set(v), value);
 
 const cases = {
+  insights: require('./insights.js'),
   async contextBudget(browser, base, check, shots) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     const errors = [], requests = [];
@@ -1996,7 +1997,7 @@ const cases = {
         await ready(page);
         check(decodeURIComponent(new URL(page.url()).hash).startsWith(to), 'bookmark ' + from + ' lands on ' + to);
       }
-      const keys = { t: 'today', k: 'tickets', w: 'worklog', r: 'releases', y: 'history', p: 'progress', n: 'knowledge', b: 'db', c: 'companion', v: 'graph', f: 'search', m: 'team', h: 'health', i: 'profile', u: 'setup', e: 'settings' };
+      const keys = { t: 'today', k: 'tickets', w: 'worklog', r: 'releases', y: 'history', p: 'progress', n: 'knowledge', b: 'db', c: 'companion', v: 'graph', d: 'insights', f: 'search', m: 'team', h: 'health', i: 'profile', u: 'setup', e: 'settings' };
       const missed = [];
       for (const [k, name] of Object.entries(keys)) {
         await page.locator('#page-title').focus().catch(() => null);

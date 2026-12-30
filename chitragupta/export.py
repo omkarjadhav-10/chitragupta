@@ -227,14 +227,16 @@ _ABS_IMPORT = re.compile(r"""(\bfrom\s*|\bimport\s*\(?\s*)(['"])(/(?:app|vendor)
 # An export only ever shows the ticket page: these modules become stubs that keep their exported names (main.js
 # imports them) and render nothing; the ones only stubbed pages import are left out.
 _STUBBED = {"/app/pages/" + p + ".js" for p in ("today", "worklog", "timesheet", "knowledge", "db", "team", "search", "health",
-                                               "context-budget", "setup", "settings", "releases", "profile", "progress", "history",
+                                               "context-budget", "insights", "setup", "settings", "releases", "profile", "progress", "history",
                                                "companion", "graph", "ticketlist", "ticket-map")} | \
     {"/app/lib/share.js", "/app/lib/ticket-sky.js"}
 _EXPORTED = re.compile(r"^export\s+(?:function|const|let)\s+(\w+)", re.M)
 
 
 def _stub(src):
-    return "".join("export function %s() { return null; }\n" % n for n in _EXPORTED.findall(src))
+    # Preserve named imports without carrying a function declaration per unused dashboard control.
+    names = _EXPORTED.findall(src)
+    return "export const " + ",".join(name + "=()=>null" for name in names) + ";" if names else ""
 
 
 def app_modules():

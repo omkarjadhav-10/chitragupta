@@ -330,6 +330,7 @@ class TestExport(Base):
         # Companion are stubbed), still far smaller than Mermaid (about 3 MB).
         self.assertNotIn(".tk-sky canvas", html)
         self.assertNotIn("/api/context-budget", html)
+        self.assertNotIn("/api/insights", html)
         self.assertLess(len(html), 470000)
         self.assertIsNone(export.export_ticket("ABC-4242", "full"))
         with self.assertRaises(ValueError):
