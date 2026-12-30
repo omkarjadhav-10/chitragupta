@@ -226,6 +226,9 @@ tasks is as slow as before.
 
 ## Browser page: tabs, deep links and recovery
 
+When you open a task from the planner, focus moves to its heading. Press **Tab** to reach **Overview**,
+then **Right Arrow** to open **Plan**. The arrow keys move focus and selection together.
+
 The task tabs are **Overview**, **Plan**, **Review**, **Evidence** and **Handoff** (internal `view` names `resume`,
 `plan`, `review`, `verify`, `handoff`). `#/companion?w=<w_…>&view=<name>[&section=…]` opens that tab and places and
 focuses the section; an address without `view` opens Overview, so older links keep working. While a task or the

@@ -13,7 +13,7 @@
 // Plan & verify tab as TicketTask, driven by that route's params (#/tickets/<KEY>?tab=plan&w=…&view=…&section=…).
 // Unsaved drafts and forms are also kept for this browser tab in sessionStorage (with the profile generation they
 // were typed under), so they survive a reload; a revocation or a profile change clears them.
-import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
+import { useEffect, useLayoutEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { api, useApi, runAction, copyText, useStore, route, setParams, fmtTs, plural } from '../lib/core.js';
 import { PageHead, Status, Tabs, TabPanel, Empty, Skeleton } from '../lib/ui.js';
@@ -259,7 +259,7 @@ function Updates({ params, get, act, busy, revoke, refreshSeq, onBack }) {
     walk(0, seek);
   }, [scope, status, refreshSeq, seekId]);
   useEffect(() => () => { seq.current += 1; }, []);
-  useEffect(() => {  // a linked alert: focus its row once; otherwise land on the heading
+  useLayoutEffect(() => {  // focus the linked alert or heading before the pager can receive input
     if (!data) return;
     if (hl && focused.current !== hl) {
       const row = document.querySelector('[data-alert="' + (window.CSS && CSS.escape ? CSS.escape(hl) : hl) + '"]');
@@ -1764,7 +1764,8 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
     return () => window.removeEventListener('pagehide', keep);
   }, []);
   const restored = useRef(false);
-  useEffect(() => {
+  // Decide whether to restore the previous position before the initial task focus below.
+  useLayoutEffect(() => {
     if (restored.current || !d || d.workflow !== wid) return;
     restored.current = true;
     const v = readStore(VIEW_STORE);
@@ -1787,7 +1788,8 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
     if (!h.hasAttribute('tabindex')) h.setAttribute('tabindex', '-1');
     h.scrollIntoView({ block: 'start' }); h.focus({ preventScroll: true });
   }
-  useEffect(() => {
+  // Land before paint so the heading cannot take focus back from the task tabs.
+  useLayoutEffect(() => {
     if (updates) return;
     if (!wid) { landForm(); return; }
     if (!d || d.workflow !== wid) return;

@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Companion](docs/companion.md#browser-page-tabs-deep-links-and-recovery) keeps keyboard focus on the task tab
+  or Updates control you choose as the view opens.
 - The [Companion CLI](docs/companion.md#storage-and-recovery) now writes UTF-8 output on Windows so scripts can
   read task summaries and verification labels even when the system uses a legacy code page.
 - The [Tickets list](docs/dashboard-navigation.md) now follows the planner’s next step and opens the relevant part of the task.
