@@ -111,3 +111,34 @@ class HookLauncher(support.Isolated, unittest.TestCase):
         self.assertTrue(checks["hook launcher"]["ok"])
         self.assertNotIn("py -3", checks)
         self.assertNotIn("py -3", setup.render_template('py -3 "{{LAUNCHER}}" cli today'))
+
+    @unittest.skipIf(os.name == "nt", "POSIX Claude Code executable")
+    def test_setup_saves_claude_from_path_for_background_runs(self):
+        exe = Path(self.user_dir) / "custom bin" / "claude"
+        exe.parent.mkdir()
+        exe.touch(mode=0o755)
+        with mock.patch.dict(os.environ, HOME=self.user_dir, PATH=os.path.relpath(exe.parent)):
+            self.assertIsNone(setup._claude_exe({}))
+        with mock.patch.dict(os.environ, HOME=self.user_dir, PATH=str(exe.parent)):
+            self.assertEqual(setup._claude_exe({}), [str(exe)])
+            cfg = setup.merged_config({}, self.home)
+        self.assertEqual(cfg["paths"]["claude"], str(exe))
+        with mock.patch.dict(os.environ, HOME=self.user_dir, PATH=""):
+            self.assertEqual(setup._claude_exe(cfg), [str(exe)])
+
+    @unittest.skipIf(os.name == "nt", "POSIX Claude Code executable")
+    def test_setup_detects_native_claude_and_respects_a_configured_path(self):
+        native = Path(self.user_dir) / ".local" / "bin" / "claude"
+        native.parent.mkdir(parents=True)
+        version = Path(self.user_dir) / "2.1.295"
+        version.touch(mode=0o644)
+        native.symlink_to(version)
+        custom = Path(self.user_dir) / "other" / "claude"
+        custom.parent.mkdir()
+        custom.touch(mode=0o755)
+        with mock.patch.dict(os.environ, HOME=self.user_dir, PATH=""):
+            self.assertIsNone(setup._claude_exe({}))
+            version.chmod(0o755)
+            self.assertEqual(setup._claude_exe({}), [str(native)])
+            cfg = {"paths": {"claude": str(custom)}}
+            self.assertEqual(setup._claude_exe(cfg), [str(custom)])

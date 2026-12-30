@@ -1,22 +1,10 @@
 # Chitragupta
 
-Named for Chitragupta, who keeps the record of every deed. `cg` is short for Chitragupta.
+**Chitragupta** (`cg`) is a Claude Code plugin that turns your coding sessions into a searchable worklog on your computer. It writes daily notes, drafts standup updates and groups findings, queries and test results by ticket.
 
-Chitragupta is a Claude Code plugin that writes your worklog for you. Hooks record what happens in your Claude Code sessions. A background task turns those records into:
+Suppose you spent yesterday investigating a checkout timeout. Today, ask Claude *“What caused the timeout on ABC-1001, and which tests did we run?”* Claude can look up the recorded findings, or you can open the ticket in the local dashboard.
 
-- a **daily note** with a summary, a standup draft and a section for each ticket
-- **ticket notes** with findings, root causes, queries, the APIs you called, saved requests you can replay, a DB-flow map and the files you produced
-- a [**smart debugging assistant**](docs/debugging.md) that finds similar historical errors, root causes and applied fixes in Claude Code and on Today, with QA and test evidence where available
-- a local **knowledge base** of tables, APIs, integrations and branches
-- **branch tracking** per ticket: its branches and their parents, the PRs, and whether every commit reached every branch your branching strategy requires, with warnings on the ticket page, at session start, while you work and at 20:00 (see [docs/branch-tracking.md](docs/branch-tracking.md))
-- **release tracking** (opt-in): the Jira release each ticket ships in, the release branch to start from and target in each repo it touches, whether its changes reached release, QA and required UAT, UAT reminders, a planning brief at session start and a monthly Releases overview (see [docs/releases.md](docs/releases.md))
-- a **developer profile** that decides which commits, PRs and tickets are yours (confirmed identities only, never a display name or a guess) and a **My progress** view: today's authored commits, committed changes, PRs raised and merged, a calendar, personal records, weekly wins, a short reflection and next steps, with zero kept apart from unknown (see [docs/progress.md](docs/progress.md))
-- a **Companion** for deliberate task work: a Daily Planner of your tickets, requirement baselines from Jira with their gaps named, immutable plan versions (written by you or drafted by Claude on request), an exact approved plan handed to your own Claude session as text to paste (Chitragupta never runs it), and resume / verify from recorded evidence after a restart, with coverage, progress and verification kept apart (see [docs/companion.md](docs/companion.md))
-- an **evening Jira-worklog summary** (8 h laid out as Jira entries), sent to you on Slack at 20:00 if Slack is connected
-- a **dashboard** on `127.0.0.1`: today (with the exact 20:00 message), any past day, tickets, timesheet, knowledge, search, team notes and settings, with a command palette, live updates and keyboard shortcuts
-- a read-only **MCP server**, so Claude asks the worklog through 14 tools (`search`, `get_ticket`, `get_day`, `get_timesheet`, `get_branch_status`, `get_db_table`, `get_db_flow`, `get_db_investigation`, `get_db_impact`, `get_db_comparison`, `list_tickets`, `get_alerts`, `get_progress`, `get_graph`) instead of reading files; about 200 tokens per session with tool search (see [docs/mcp.md](docs/mcp.md))
-
-The engine uses only the Python standard library. Plugin hooks and [background jobs](docs/scheduling.md) have launchers for Windows, macOS and Linux. Slack, Jira and a database MCP are optional. Daily notes stay local unless you configure a private GitHub remote. Companion can also send a Jira ticket and the selected plan or mapped evidence to Google for an opt-in [Gemini review](docs/companion.md#gemini-decision-1).
+[Install](#install) · [Verify setup](#verify-setup) · [Dashboard](#dashboard) · [Commands](#commands) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting) · [Uninstall](#uninstall)
 
 ### Use another coding assistant
 
@@ -26,103 +14,182 @@ send versioned JSON Lines or use the read-only MCP server for lookups. Claude Co
 
 ## Install
 
-You need Claude Code, Python 3.10+ and Git. Use `python3` or `python` on macOS and Linux. On Windows install Git Bash and the `py` launcher.
+You can start without Jira, Slack, a database or a ticket number. Claude Code installs the plugin directly from GitHub. The Python runtime uses only the standard library.
 
-```
+### 1. Check your tools
+
+Open PowerShell on Windows or a terminal on macOS or Linux. Run the checks below. If a command is missing, install the linked tool and open a new terminal.
+
+| Tool | Check in your terminal |
+| --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/quickstart) 2.1.295 or newer for the built-in safety checks | `claude --version` |
+| [Git](https://git-scm.com/install/) (on Windows, install [Git for Windows](https://gitforwindows.org/) with Git Bash) | `git --version` |
+| [Python](https://www.python.org/downloads/) 3.10 or newer | Windows · `py -3 --version`<br>macOS or Linux · `python3 --version` |
+
+On macOS and Linux, `python` also works if `python3` is absent. For automatic notes, Windows uses Task Scheduler and macOS uses launchd. Linux needs a systemd user session or a running cron service with `crontab`.
+
+### 2. Install the plugin in your terminal
+
+```sh
 claude plugin install cg --marketplace omkarjadhav-10/chitragupta
 ```
 
-This one-command form needs Claude Code 2.1.292 or later. On an older version, run:
+Run `claude plugin list`. Look for **`cg@chitragupta`** with status **enabled**.
 
-```
+<details>
+<summary>Other ways to install</summary>
+
+To add the marketplace and install the plugin separately, run these two commands in your terminal.
+
+```sh
 claude plugin marketplace add omkarjadhav-10/chitragupta
 claude plugin install cg@chitragupta
 ```
 
-Inside a session (Claude Code 2.1.275 or later) you can use `/plugin install cg --marketplace omkarjadhav-10/chitragupta`. If the repository is private, the install uses the git credentials you already have.
+If you already have Claude Code open, you can instead type `/plugin install cg --marketplace omkarjadhav-10/chitragupta` there. Start a new session after installing.
 
-Then open a new session and run **`/cg:setup`**. Until setup has run, Chitragupta records nothing; each session shows one line: *Chitragupta isn't set up yet — run /cg:setup to finish.*
+</details>
 
-Setup asks where to keep the data home (default `%USERPROFILE%\Chitragupta`). It detects your ticket prefixes, repos and Bruno collections, then installs the background task. Finally it offers to connect Slack, Jira and a database MCP. See [docs/install.md](docs/install.md).
+### 3. Finish setup in Claude Code
 
-## Commands
+Open a terminal in a Git project you work on. Run `claude` and sign in if prompted. **Type commands that start with `/` inside Claude Code.** Recording starts only after you finish setup.
 
-| Command | What it does |
-|---|---|
-| `/cg:today [YYYY-MM-DD]` | Time per ticket so far today, plus a preview of tonight's Jira-worklog message (nothing is sent) |
-| `/cg:share <KEY> [sections] [--level team\|public]` | Share picked sections of a ticket with your team as a redacted bundle (preview first; written only when the scan passes); `--notes` lists your team's shared notes. See [docs/sharing.md](docs/sharing.md) |
-| `/cg:ticket <KEY> [--brief] [--export [--mode team\|shareable]]` | Everything recorded for a ticket: summary, root causes, time, saved requests, DB flow, artifacts, branches, file paths; `--brief` writes the ticket's brief now (one model call, none when nothing changed); `--export` saves the whole page as one HTML file |
-| `/cg:branches <KEY>` | The ticket's release plan, branches, PRs, delivery check per target and alerts; without a key (or with `YYYY-MM`) the monthly release overview |
-| `/cg:check [KEY]` | Fetch the watched repos and refresh branches, PRs and the delivery check now |
-| `/cg:branch link\|unlink\|abandon\|restore\|strategy …` | Fix branch tracking by hand: a wrong link, an abandoned branch, a repo's or ticket's strategy; `release-map`, `release-pick`, `release-branch`, `release-repos` and `uat` record release decisions |
-| `/cg:timesheet [week\|month] [date] [csv]` | Hours per ticket by day (week) or by ISO week (month), with leave and holidays; optional CSV |
-| `/cg:progress [today\|week\|month\|records\|wins] [date]` | Your authored commits, committed changes, PRs raised and merged and completed tickets, with unknown kept apart from zero; records and weekly wins; `reflect "…"` saves a short note on what moved forward. See [docs/progress.md](docs/progress.md) |
-| `/cg:trace <KEY>` | The ticket's DB flow (tables and columns it changes, before → after) and its QA worked example; it can fetch a fresh example if a database MCP is connected |
-| `/cg:db table\|flow\|impact\|compare\|investigation\|plan <target>` | Navigate the cached database-flow evidence: a table's passport, a business flow, the impact of a change, a comparison of two permitted environments or snapshots, your investigations, or a trace plan to review; a live trace runs only when you explicitly ask |
-| `/cg:search <words> [--rebuild]` | Search everything recorded (tickets, findings, queries, requests, branches, PRs, tables, APIs, DB links, daily notes) with filters by type, ticket, repo and date; shows the file to read for each result |
-| `/cg:log task: call Review the refund flow` | Save a [task without a Jira ticket](docs/worklog-planning.md#unassigned-work). Use `message` for a request received in writing. |
-| `/cg:log <what>` | Change the evening worklog: extra time or a meeting, leave, a half day, a holiday, a working weekend day, or resend a day |
-| `/cg:worklog [day \| --from A --to B]` | Review a day's Jira worklog draft (one entry per ticket, with its hash) and edit an entry's time, start or comment. Nothing is sent |
-| `/cg:worklog-post <day> <hash>` | Add the reviewed draft's entries to Jira as worklogs: Chitragupta's one Jira write, off until you turn it on in `/cg:setup`, and only when you type this command with the draft's hash. See [docs/worklog-planning.md](docs/worklog-planning.md#posting-reviewed-worklogs-to-jira) |
-| `/cg:plan [KEY]` | The Daily Planner as text: your tasks by stage with why each is suggested; planning, approval and handoff happen on the dashboard's Companion page. See [docs/companion.md](docs/companion.md) |
-| `/cg:resume [KEY]` | Where a task stopped: its stage, evidenced progress, changes since your last review and the one next action. Reads only; it doesn't resume capture (that's `/cg:pause resume`) and never starts work |
-| `/cg:graph <KEY> [requirement]` | A ticket's Evidence Graph: each Jira requirement traced to its plan steps, code, tests and runs, PRs and release evidence, with plan coverage, implementation and verification kept apart, what changed and the one next action. Reads cached records only. See [docs/evidence-graph.md](docs/evidence-graph.md) |
-| `/cg:pause [resume\|status]` | Pause or resume capture |
-| `/cg:dashboard [day DATE \| ticket KEY \| page]` | Open the local dashboard in your browser, starting it first if needed |
-| `/cg:setup` | Set up, repair or upgrade (safe to re-run; never changes recorded data) |
-| `/cg:doctor` | Check hooks, the background tick, runtime, scheduled task, recall skill, CLAUDE.md block, Slack/Jira/database MCP and recent errors. It only diagnoses and never changes anything. |
+```text
+/cg:setup
+```
 
-You type the `/cg:` commands yourself; Claude never runs them on its own. Setup also installs a **recall skill** (`chitragupta`) that Claude does use on its own. Ask it things like "what did I find on ABC-1001?", "standup for yesterday" or "I was on leave Friday", and it answers from the worklog or adds the right line to `inbox.md`.
+For a first install, you can use the choices below. Background summaries can use Claude tokens even if you skip all optional connections. [See what gets recorded](#privacy).
+
+| Setup asks about | What to choose |
+| --- | --- |
+| Data home | Accept `%USERPROFILE%\Chitragupta` on Windows or `~/Chitragupta` on macOS and Linux. This folder holds your notes and settings. |
+| Ticket prefixes | For a ticket like `ABC-1001`, enter `ABC`. Leave this empty if you work without tickets. |
+| Repositories and Bruno collections | Confirm the projects you want to watch for Git activity. Skip Bruno if you don’t use it to test APIs. |
+| Scheduled job | Choose **yes**. It processes captured sessions every five minutes. |
+| GitHub remote and integrations | Leave the remote blank and skip [optional connections](#optional-connections). You can add them later. |
+| Developer profile | Confirm only your own accounts and Git email addresses, or skip this for now. |
+
+Setup installs a background copy of Chitragupta in `~/.chitragupta` and a recall skill in `~/.claude/skills/chitragupta`. It backs up an existing `~/.claude/CLAUDE.md` before adding instructions for Claude.
+
+## Verify setup
+
+Type `/exit` in Claude Code, then run `claude` again in your project so the recall skill loads.
+
+1. Run `/cg:doctor`. Look for **Safety** marked **enforced**. An empty worklog and disconnected optional services are normal on a new install.
+2. Run `/cg:dashboard`. Your browser should open **Today** at `http://127.0.0.1:7419/` by default.
+3. Ask Claude a regular project question, such as *“Where does this project handle timeouts?”* If you use tickets, include the key in your prompt or branch name.
+4. After the next background run, usually within five minutes, run `/cg:today`. You should see an estimate of your time. Your daily note is in `daily/YYYY/MM/YYYY-MM-DD.md` inside the data home. If it’s still empty, [check the background job](#troubleshooting).
+
+**Working without a ticket?** Try `/cg:log task: call Review the refund flow`. The request appears immediately in [Today → Task inbox](docs/images/dashboard-work-inbox.png). Saving a request adds no time and sends nothing to Jira. [Learn about unassigned work](docs/worklog-planning.md#unassigned-work).
 
 ## Dashboard
 
-Run `/cg:dashboard`, use the **Chitragupta** shortcut setup adds to the Start menu, or install it as an app from Chrome or Edge.
+![Today with a suggested release review for a sample checkout timeout](docs/images/dashboard-today.png)
 
-![The Today page with synthetic data](docs/images/dashboard-today.png)
+**Today** suggests what to work on next. **Tickets** brings together the plan, changes and evidence for each task. **Worklog** lets you review estimated time by day, week or month and export a CSV.
 
-- **Today**: time against the day's target, the day lane by lane per ticket, delivery alerts, and tonight's Jira entries with a copy button per field
-- **Tickets**: filter and sort every ticket; each ticket has tabs for its findings, Branches & PRs, DB flow, saved requests (copy as curl), queries, artifacts, timeline and notes, and exports as one HTML file
-- **Timesheet**: a month calendar against your targets, leave and holidays marked, weekly bars, hours per ticket and a CSV export
-- **Knowledge**: [Database](docs/database.md) for saved SQL, code references, table links and investigations, plus APIs and integrations
-- **Search** across everything, **Health**, a **Setup** checklist, and **Settings** for appearance
+Use **Ctrl+K** or **⌘K** to find a ticket or page. Press **?** for shortcuts. The [dashboard tour](docs/dashboard-navigation.md) shows how to explore the [ticket map](docs/dashboard.md#my-ticket-map), [recurring bugs](docs/dashboard.md#engineering-insights) and [token usage](docs/dashboard.md#context-budget).
 
-<kbd>Ctrl</kbd> <kbd>K</kbd> opens a command palette from anywhere and <kbd>?</kbd> lists the keyboard shortcuts. The page updates live, works offline, is checked against WCAG 2.2 AA in both themes, and listens only on `127.0.0.1`. See [docs/dashboard.md](docs/dashboard.md).
+## Commands
 
-## What Chitragupta will never do
+Type these in Claude Code. Replace `ABC-1001` with a ticket you’ve worked on.
 
-Chitragupta only reads your work. It never edits a codebase, never runs a git command that changes history or branches in a work repo, never creates, approves, comments on, merges or closes a PR, never changes a branch, pipeline, Azure resource or Jira issue, and never writes to a database (one `SELECT` at a time, on QA). Its one Slack action is a DM to you. Its one Jira action, off until you turn it on, is adding the worklog entries you reviewed, only when you type `/cg:worklog-post` with the draft's hash. It writes only to its own folders, never to Claude Code's settings.
+| Task | Command |
+| --- | --- |
+| Review today’s activity and preview the evening update | `/cg:today` |
+| Find an earlier investigation | `/cg:search checkout timeout` |
+| Read a ticket’s findings, requests and fixes | `/cg:ticket ABC-1001` |
+| See where a planned task stopped | `/cg:resume ABC-1001` |
+| Review a week of estimated hours | `/cg:timesheet week` |
+| Check a Jira draft before posting | `/cg:worklog` |
+| Pause recording, check its state or start it again | `/cg:pause`, `/cg:pause status`, `/cg:pause resume` |
 
-This is enforced in code, not just promised: one safety layer checks every process, file write, query and tool call against an allowlist, fails closed, logs every block to `security.log` (shown on Health and by `/cg:doctor`), and has no off switch. Your own sessions are never affected outside a `/cg:` command. See [docs/safety.md](docs/safety.md).
+You can also ask *“Draft my standup from yesterday’s work”* or *“Which tickets touched the orders table?”* Claude can search your notes through the [read-only worklog tools](docs/mcp.md).
+
+<details>
+<summary>More commands for planning, debugging, delivery and sharing</summary>
+
+| Command | What it does |
+| --- | --- |
+| `/cg:plan` | Show the [daily planner](docs/companion.md) and suggested next steps. |
+| `/cg:graph ABC-1001` | Trace [requirements to code, tests and releases](docs/evidence-graph.md). |
+| `/cg:progress week` | Review [your commits, pull requests and completed tickets](docs/progress.md). |
+| `/cg:branches ABC-1001` | Check [branches and pull requests](docs/branch-tracking.md). Omit the key for the [release overview](docs/releases.md). |
+| `/cg:check ABC-1001` | Refresh delivery checks for the ticket. |
+| `/cg:branch link <repo> <branch> ABC-1001` | Link a branch to a ticket in the worklog. |
+| `/cg:trace ABC-1001` | Review the ticket’s database changes and available QA examples. |
+| `/cg:db table shop.orders` | Inspect [saved database evidence](docs/database.md) for a table. |
+| `/cg:ticket ABC-1001 --export` | Save the ticket as a single HTML file. |
+| `/cg:share ABC-1001` | Preview a [redacted bundle](docs/sharing.md) before sharing it. |
+| `/cg:log 1h on ABC-1001 at 10:00: team meeting` | Add a meeting to the local draft. |
+| `/cg:dashboard health` | Open diagnostics in the browser. |
+| `/cg:setup` | Reconfigure or repair the installation while keeping recorded work. |
+
+</details>
+
+## Optional connections
+
+Run `/cg:setup` again when you’re ready to connect a service.
+
+- **[Jira](docs/install.md#connecting-jira-optional)** uses `mcp-atlassian` to read ticket details and time already logged. Posting is off by default. To add entries, enable posting, review the draft with `/cg:worklog` and type `/cg:worklog-post <day> <hash>` yourself using the [reviewed draft’s hash](docs/worklog-planning.md#posting-reviewed-worklogs-to-jira).
+- **[Slack](docs/install.md#connecting-slack-optional)** sends the evening worklog to you as a direct message, by default at 20:00.
+- **[Database](docs/install.md#connecting-a-database-mcp-optional)** adds schema details and read-only QA examples through a database server that supports the Model Context Protocol (MCP).
+- **[Private GitHub repository](docs/privacy.md#what-is-pushed)** syncs redacted daily notes and supporting Git files. Raw session events, ticket folders and configuration stay out of the sync.
 
 ## Privacy
 
-- **Local by default.** Raw events, ticket notes, the knowledge base and the config never leave the machine.
-- **What can be pushed.** If you set a GitHub remote, only `daily/**`, `README.md`, `.gitignore` and `.gitattributes` are pushed. They go only after a check confirms the repository is private, and only after a public redaction pass.
-- **Masking.** Secrets and personal data are masked when captured, before any model call and before any commit.
-- **Model calls.** These run as `claude -p` with no built-in tools, nothing pre-approved but the job's read tools, and a fail-closed guard on every tool call. MCP jobs are read-only: only `SELECT`-style reads on QA connections. The one exception is the worklog post job, whose guard allows only the one `jira_add_worklog` call you approved.
-- **Your work repos are only read.** Branch tracking runs hardened read-only git through the safety layer; its only network calls are `git fetch` into remote-tracking refs (never pruning) and your Git host's own CLI (`gh`, `glab`, `az`) with its own sign-in.
-- **Known limit.** Names written in free text are not reliably masked. Review the daily notes before you push them anywhere shared.
+- **Control what gets recorded.** Chitragupta saves redacted prompts, tool inputs and Claude replies locally. It can also read recent Claude Code transcripts to recover missed events. Capture can include projects outside the watched Git repositories. Add an empty `.worklog-ignore` file to exclude a folder and its subfolders, or [limit capture to specific paths](docs/configuration.md#core).
+- **Check what reaches a model.** Background jobs can send redacted excerpts to Claude through `claude -p`. Notes recalled into a chat become part of that conversation. Optional [Gemini reviews](docs/companion.md#gemini-decision-1) send selected task information to Google.
+- **Check repository access.** Chitragupta can fetch remote branch updates. It leaves your source files, working branch and pull requests unchanged.
+- **Review notes before sharing.** Masking can miss names in free text. Keep your data home private.
 
-Details are in [docs/privacy.md](docs/privacy.md).
+Read the [privacy guide](docs/privacy.md) and [safety rules](docs/safety.md) for the full details.
+
+## Troubleshooting
+
+| Symptom | What to try |
+| --- | --- |
+| `/cg:setup` is missing | Run `/plugin` in Claude Code, enable `cg` and start a fresh session. |
+| `claude` or Python is missing | Repeat the [version checks](#1-check-your-tools) in a new terminal. On Windows, check that Git Bash and the `py` launcher are installed. |
+| Setup can’t find Claude Code | On macOS or Linux run `command -v claude`. On Windows use `where.exe claude`. Check the [executable path](docs/install.md#the-claude-path-the-scheduled-task-needs) and rerun `/cg:setup`. |
+| Linux reports no scheduler | Sign in to a session with a systemd user manager, or install and start your distribution’s cron service. Confirm that `command -v crontab` prints a path if you use cron. |
+| Activity is missing after five minutes | Check `/cg:pause status`. If paused, run `/cg:pause resume`. Otherwise, check for a `.worklog-ignore` file and run `/cg:doctor`. If the [background job](docs/scheduling.md) is missing, rerun `/cg:setup` and choose **yes** for the job. |
+| The browser doesn’t open | Paste the address printed by `/cg:dashboard` into your browser on the same computer. If the port is busy, check [dashboard settings](docs/dashboard.md#configuration). |
+
+For a support request, use **Copy diagnostics** on the dashboard’s **Setup** or **Health** page. [See what the report contains](docs/first-task.md#a-bug-report-without-private-data).
+
+## Update
+
+Run `claude plugin update cg@chitragupta` in your terminal. Start a new Claude Code session, run `/cg:setup` to refresh the runtime and recall skill, then restart Claude Code.
 
 ## Uninstall
 
-Stop the dashboard, then remove Chitragupta's pieces outside the data home. Run these in PowerShell:
+Close your Claude Code sessions. Run the block for your system in a terminal. **Your notes, tickets, settings and backups are kept.**
 
-```
+**Windows PowerShell**
+
+```powershell
 py -3 "$env:USERPROFILE\.chitragupta\runtime\run.py" dashboard stop
 py -3 "$env:USERPROFILE\.chitragupta\runtime\run.py" uninstall
 claude plugin uninstall cg@chitragupta
 ```
 
-`uninstall` removes the `Chitragupta` scheduled task, the dashboard shortcut, the stable runtime, the data home's git pre-commit hook (it calls that runtime), the recall skill and the CLAUDE.md block (backed up first), plus the home pointer. **It keeps all your data**: daily notes, tickets, the knowledge base, config and the data home's git repo, plus share targets and clones and the backup zips.
+**macOS or Linux**
+
+```sh
+python3 "$HOME/.chitragupta/runtime/run.py" dashboard stop
+python3 "$HOME/.chitragupta/runtime/run.py" uninstall
+claude plugin uninstall cg@chitragupta
+```
+
+If you used `python` in step 1, use it in place of `python3` here. If you never ran setup, only the final command is needed.
 
 ## Docs
 
-What is not finished or not verified yet is in the [roadmap](docs/roadmap.md) and in each feature doc's limits section.
-
-[Learn the codebase](docs/learning-guide.md#follow-a-captured-event) · [Install](docs/install.md) · [Configuration](docs/configuration.md) · [Branch tracking](docs/branch-tracking.md) · [Release tracking](docs/releases.md) · [Safety](docs/safety.md) · [Privacy and data](docs/privacy.md) · [Dashboard](docs/dashboard.md) · [Database investigation](docs/database.md) · [Companion](docs/companion.md) · [What a completion says](docs/verification-scope.md) · [Plans for one session](docs/session-plans.md) · [Evidence Graph](docs/evidence-graph.md) · [Dashboard design](docs/design.md) · [MCP server](docs/mcp.md) · [Search](docs/search.md) · [Sharing](docs/sharing.md) · [Scheduling](docs/scheduling.md) · [Architecture](docs/architecture.md) · [Development](docs/development.md) · [Roadmap](docs/roadmap.md) · [Changelog](CHANGELOG.md)
+- **Get started** · [Installation](docs/install.md) · [Your first task](docs/first-task.md) · [Configuration](docs/configuration.md) · [Dashboard](docs/dashboard.md)
+- **Explore your work** · [Search](docs/search.md) · [Smart debugging](docs/debugging.md) · [Session plans](docs/session-plans.md) · [Verification](docs/verification-scope.md)
+- **Contribute** · [Learning guide](docs/learning-guide.md) · [Architecture](docs/architecture.md) · [Design](docs/design.md) · [Development](docs/development.md) · [Roadmap](docs/roadmap.md) · [Changelog](CHANGELOG.md)
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

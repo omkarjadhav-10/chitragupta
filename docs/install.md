@@ -2,8 +2,8 @@
 
 ## Requirements
 
-- Windows with Git Bash, macOS or Linux. See [hook and scheduler checks](scheduling.md#check-the-plugin-hooks) before relying on automatic capture.
-- Claude Code: 2.1.292+ for the one-command install, 2.1.275+ for the in-session form
+- Windows with Git Bash, macOS or Linux. On Linux, use a systemd user session or a running cron service with `crontab`. See [hook and scheduler checks](scheduling.md#check-the-plugin-hooks).
+- [Claude Code](https://code.claude.com/docs/en/quickstart) 2.1.295 or newer for Chitragupta’s safety checks. Check with `claude --version`.
 - Python 3.10+ on `PATH`. The launcher looks for `python3` and then `python` on macOS and Linux. On Windows install the `py` launcher and check `py -3 --version`.
 - Git
 
@@ -13,7 +13,7 @@
 claude plugin install cg --marketplace omkarjadhav-10/chitragupta
 ```
 
-On Claude Code older than 2.1.292, run the two-step form instead:
+The [one-command installer](https://code.claude.com/docs/en/plugins/install#add-and-install-from-your-shell) requires Claude Code 2.1.292 or newer. You can also install in two steps. Both methods need 2.1.295 or newer for the safety checks to pass.
 
 ```
 claude plugin marketplace add omkarjadhav-10/chitragupta
@@ -22,7 +22,7 @@ claude plugin install cg@chitragupta
 
 Inside a session (2.1.275+), use `/plugin install cg --marketplace omkarjadhav-10/chitragupta`.
 
-A private repository installs with the git credentials you already have (Git Credential Manager, `gh`, or SSH). Nothing prompts.
+Run `claude plugin list` in your terminal and check that `cg@chitragupta` is enabled.
 
 ## First run
 
@@ -35,7 +35,7 @@ No events are recorded and nothing is written. Run **`/cg:setup`**.
 ### What `/cg:setup` checks and detects
 
 - **Requirements.** Setup checks Python 3.10+, Git, the scheduler, Claude Code and the platform’s Python command. It reports any missing prerequisites.
-- **Data home.** It shows the current one if set, otherwise suggests `%USERPROFILE%\Chitragupta`. Data already in the folder you pick is kept.
+- **Data home.** Setup offers the existing folder or defaults to `%USERPROFILE%\Chitragupta` on Windows and `~/Chitragupta` on macOS and Linux. It keeps data already in that folder.
 - **Ticket prefixes, repos and Bruno collections.** It finds these in the folders your recent Claude Code sessions ran in: the repos, their branch names (`feature/ABC-1001-…` gives prefix `ABC`) and any `bruno.json` collections. You confirm the list or change it.
 - **MCP servers.** It shows Slack, Jira and a database MCP as connected, signed out, unreachable, missing or unsupported. An unreachable or signed-out server keeps the check's short error text and time (`error`, `error_at` in `.worklog\cache\mcp-status.json`; caches from older versions say `offline`, read as unreachable), and doctor adds what the last background job saw.
 
@@ -45,7 +45,8 @@ No events are recorded and nothing is written. Run **`/cg:setup`**.
 2. Your ticket prefixes (for example `ABC, OPS`).
 3. The repos to watch and the Bruno collections to read.
 4. An optional GitHub remote for the daily notes. It must be a **private** repository (see [privacy.md](privacy.md)).
-5. Whether to register the `Chitragupta` scheduled task. It runs the background tick at logon and every 5 minutes.
+5. Whether to register the [background job](scheduling.md). Choose yes for automatic processing every five minutes.
+6. If you use Jira, which [pull request rule](worklog-planning.md#the-pull-request-rule) should apply to your draft worklogs.
 
 ### What it installs
 
@@ -61,7 +62,17 @@ Setup is idempotent: re-running it repairs or upgrades an install and never chan
 
 ## The `claude` path the scheduled task needs
 
-The background tick runs from Task Scheduler. It has no shell, so it can't see the per-session `PATH` of the terminal you work in. Setup records a `claude.exe` the task can always reach in `paths.claude`. It looks in this order:
+The background job can have a shorter `PATH` than your terminal. Setup saves the executable in `paths.claude` in the data home’s `.worklog/config.json`. An existing path takes priority if the file is still there.
+
+### macOS and Linux
+
+Setup looks for an executable named `claude` in the absolute directories on your `PATH`, then in `~/.local/bin`. It keeps the launcher path even if the launcher is a symbolic link to a versioned binary.
+
+If the Claude Code check fails, run `command -v claude` and `claude --version` in a new terminal. Start Claude Code from that terminal and rerun `/cg:setup`. If you moved the executable and the old one still exists, update `paths.claude` to the full path of the launcher you use. Run `/cg:doctor` to confirm the change.
+
+### Windows
+
+Setup looks for `claude.exe` in the following order.
 
 1. `paths.claude` in config, if that file still exists. Setup replaces a recorded path that has disappeared, for example after Claude Code updated itself in place.
 2. The native install: `%USERPROFILE%\.local\bin\claude.exe` (from `claude install`).
