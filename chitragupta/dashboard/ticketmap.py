@@ -29,6 +29,7 @@ context); "outside" tickets are never on it, and the tracking start does not hid
               "in your worklog"   none of those: it is in your worklog, which is what you covered."""
 from collections import defaultdict
 from itertools import combinations
+import hashlib
 import math
 import os
 import re
@@ -39,6 +40,7 @@ from . import api
 BASIS = ("assigned at Done", "assigned now", "was assigned", "your work", "included", "in your worklog")
 STAGES = ("done", "in_release", "in_progress", "not_started", "unknown")
 DAY_KINDS = ("completed", "reached status", "last worked")
+PAIR_LIMIT = 8  # Larger sets of tickets share one resource node instead of pairwise links.
 
 # stage_of's status-name rules, checked in this order (lower-cased name, word boundaries). Generic workflow words only.
 _NOT_STARTED_FIRST = re.compile(r"\bready for (development|dev)\b|\bselected for development\b")
@@ -420,24 +422,28 @@ def _counts(nodes, why):
 
 
 def ticket_map(cfg):
-    """{"nodes", "edges", "account", "counts", "hint"?, "empty"?}: every visible ticket of your worklog (module
-    docstring), linked by Jira issue links and shared endpoints / tables."""
+    """Visible tickets, pairwise edges and groups of tickets sharing a common endpoint or table.
+
+    Only tickets contribute to counts. A group's key identifies the exact resource across filters and refreshes
+    without putting the service, path or database name in the address.
+    """
     policy = profile.Policy(cfg)
-    result = {"nodes": [], "edges": [], "account": bool(policy.jira_account())}
+    result = {"nodes": [], "edges": [], "groups": [], "account": bool(policy.jira_account())}
     records = api._ticket_records()
     scope = api.scope_index(cfg, records)
     visible = {k: r for k, r in records.items() if scope[k]["visible"] and scope[k]["basis"] != "context"}
     why = {}
     placed = _placements(cfg, policy, visible, why)
-    pairs, signals = defaultdict(set), defaultdict(set)
+    pairs, signals = defaultdict(set), defaultdict(list)
     for key in sorted(placed):
         tk = visible[key]
         result["nodes"].append(dict({"key": key, "title": store.display_title(tk) or tk.get("title_hint") or "",
                                      "minutes": api._ticket_minutes(tk),
                                      "summary": str(tk.get("tldr") or "")[:500], "notes": _findings(tk)},
                                     **placed[key]))
-        for signal in _signals(tk):
-            signals[signal].add(key)
+        # Visit each signal once per ticket. The outer loop already gives us sorted, distinct member keys.
+        for signal in set(_signals(tk)):
+            signals[signal].append(key)
         card = _card(key)
         if card is None:
             continue
@@ -456,9 +462,14 @@ def ticket_map(cfg):
                 label = (link.get("type") or {}).get(label_key) or "is linked to"
                 pairs[a, b].add(("Jira link", "%s %s %s" % (a, label, b)))
     for signal, keys in signals.items():
-        if 2 <= len(keys) <= 8:  # ubiquitous infrastructure would produce an all-to-all clique
-            for pair in combinations(sorted(keys), 2):
+        if len(keys) > PAIR_LIMIT:
+            kind, text = signal
+            group_key = hashlib.sha256((kind + "\0" + text).encode()).hexdigest()[:16]
+            result["groups"].append({"key": group_key, "kind": kind, "text": text, "tickets": keys})
+        elif len(keys) >= 2:
+            for pair in combinations(keys, 2):
                 pairs[pair].add(signal)
+    result["groups"].sort(key=lambda g: (g["kind"], g["text"]))
     result["edges"] = [{"a": a, "b": b, "reasons": [{"kind": k, "text": t} for k, t in sorted(reasons)]}
                        for (a, b), reasons in sorted(pairs.items())]
     result["counts"] = _counts(result["nodes"], why)

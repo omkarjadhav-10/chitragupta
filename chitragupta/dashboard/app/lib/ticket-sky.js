@@ -1,13 +1,13 @@
-// The same lens as the map, cropped to a shallow masthead. One static painting
+// A shallow illustrated masthead. One static painting
 // per mount, independent of search, live data or the number of tickets.
 import { useEffect, useRef } from '/vendor/hooks.module.js';
 import { html } from './html.js';
-import { drawSky } from './singularity.js';
+import { drawMasthead } from './singularity.js';
 
 export function TicketSky() {
   const sky = useRef(null);
   useEffect(() => {
-    drawSky(sky.current, 900, 360, false);
+    drawMasthead(sky.current);
   }, []);
   return html`<div class="tk-sky" aria-hidden="true"><div>
     <canvas ref=${sky}></canvas>
