@@ -3,16 +3,13 @@ import hashlib
 import json
 import os
 import re
-import stat
 from contextlib import closing
 
-from . import common
+from . import common, hookrecall
 from .safety import paths
 
 PER_TERM = 48
 CANDIDATES = 12
-MAX_RECORD = 2 * 1024 * 1024
-READ_BUDGET = 4 * 1024 * 1024
 RESULTS = 3
 REPEAT_S = 300
 DISPLAY_S = 3600
@@ -53,42 +50,13 @@ def _candidates(query, current):
     return sorted(keys, key=lambda k: (weights[k], days[k], k), reverse=True)[:CANDIDATES]
 
 
-def _records(keys, cfg):
-    """Only load shortlisted records. The worklog's own profile policy still decides visibility."""
-    from . import profile, store
-    policy = profile.Policy(cfg)
-    budget = READ_BUDGET
-    for key in keys:
-        if not isinstance(key, str) or not store.TICKET_RX.fullmatch(key):
-            continue
-        try:
-            path = store.ticket_path(key)
-            info = os.stat(path, follow_symlinks=False)
-            size = info.st_size
-            if not stat.S_ISREG(info.st_mode) or size > min(MAX_RECORD, budget):
-                continue
-            with open(path, "rb") as f:
-                data = f.read(size + 1)
-            budget -= len(data)
-            if len(data) != size:
-                continue
-            tk = json.loads(data)
-            if not isinstance(tk, dict) or tk.get("id", key) != key:
-                continue
-            # Context-only parents don't establish a personal bug history.
-            if policy.ticket_scope(key, tk)["visible"]:
-                yield key, tk
-        except (OSError, TypeError, ValueError, AttributeError, RecursionError):
-            continue
-
-
 def lookup(query, cfg, current=None, repo=None):
     from . import bugmatch
     ranked = []
     candidates = _candidates(query, current)
     if not candidates:
         return []
-    for key, tk in _records(candidates, cfg):
+    for key, tk in hookrecall.visible_records(candidates, cfg):
         try:
             result = bugmatch.match(tk, key, query, cfg, repo)
         except (TypeError, ValueError, AttributeError, KeyError):
@@ -149,7 +117,7 @@ def latest(cfg, now):
             if isinstance(r, dict) and isinstance(r.get("key"), str) and isinstance(r.get("ref"), str)
             and isinstance(r.get("reason"), str) and len(r["reason"]) <= 50}
     rows = []
-    for key, tk in _records(refs, cfg):
+    for key, tk in hookrecall.visible_records(refs, cfg):
         row = bugmatch.recall(tk, key, refs[key]["ref"], cfg)
         if row:
             rows.append(dict(row, reason=refs[key]["reason"]))

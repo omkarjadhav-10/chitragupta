@@ -218,13 +218,14 @@ def calls_from_event(ev, ticket):
     if not cmd or not apicalls.is_http_command(cmd):
         return []
     oc = (p.get("outcome") or {}).get("http") or {}
-    reqs = apicalls.parse_command(cmd, ev.get("cwd"), oc.get("files") or {})
+    assistant = common.session_assistant(ev.get("session_id"))
+    reqs = apicalls.parse_command(cmd, ev.get("cwd"), oc.get("files") or {}, read_files=assistant == "claude")
     sts = oc.get("statuses") or []
     out = []
     for i, r in enumerate(reqs):
         st = sts[i] if len(sts) == len(reqs) else (sts[-1] if len(reqs) == 1 and sts else None)
         out.append(new_call(ticket=ticket, at=ev.get("ts") or "", session=(ev.get("session_id") or "")[:8],
-                            source="claude_session", method=r["method"], url=r["url"], headers=r["headers"],
+                            source=assistant + "_session", method=r["method"], url=r["url"], headers=r["headers"],
                             body=r["body"], form=r["form"], basic=r["basic"], cookie=r["cookie"], status=st, statuses=sts,
                             response_keys=oc.get("response_keys") if len(reqs) == 1 else None,
                             token_path=oc.get("token_path") if len(reqs) == 1 else None,
@@ -262,6 +263,8 @@ def annotate_from_extraction(store, t, items, ctx):
     calls only the extractor saw (Bruno, text, http files)."""
     tk = store.ticket(t)
     calls = tk.setdefault("api_calls", {})
+    session_source = common.session_assistant(ctx.get("session")) + "_session"
+    sources = (session_source, "transcript") if session_source == "claude_session" else (session_source,)
     n = 0
     for a in items or []:
         method = (a.get("method") or "GET").upper()
@@ -269,7 +272,7 @@ def annotate_from_extraction(store, t, items, ctx):
         if not shape and not a.get("url"):
             continue
         cands = [c for c in calls.values() if c["method"] == method and apicalls.path_shape(c["url"]) == shape
-                 and c.get("source") in ("claude_session", "transcript")]
+                 and c.get("source") in sources]
         akeys = _body_keys(a.get("body"))
 
         def score(c):
@@ -307,8 +310,11 @@ def annotate_from_extraction(store, t, items, ctx):
             if body is not None and not isinstance(body, str):
                 body = json.dumps(body, ensure_ascii=False)
             st = a.get("status") if isinstance(a.get("status"), int) else None
+            source = a.get("source")
+            if not source or source == "claude_session":  # legacy extraction schema's session category
+                source = session_source
             c = new_call(ticket=t, at=_at(ctx, a.get("at")), session=ctx.get("session", "")[:8],
-                         source=a.get("source") or "claude_session", method=method, url=a.get("url") or "",
+                         source=source, method=method, url=a.get("url") or "",
                          headers=hdrs, body=body, status=st, outcome=a.get("outcome") or "unknown",
                          response_keys=a.get("response_keys") or None, executed=bool(st) or a.get("source") == "bruno",
                          evidence=a.get("evidence") or "", **ann)

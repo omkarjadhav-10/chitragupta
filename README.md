@@ -18,6 +18,12 @@ Chitragupta is a Claude Code plugin that writes your worklog for you. Hooks reco
 
 The engine uses only the Python standard library. Plugin hooks and [background jobs](docs/scheduling.md) have launchers for Windows, macOS and Linux. Slack, Jira and a database MCP are optional. Daily notes stay local unless you configure a private GitHub remote. Companion can also send a Jira ticket and the selected plan or mapped evidence to Google for an opt-in [Gemini review](docs/companion.md#gemini-decision-1).
 
+### Use another coding assistant
+
+[Connect Codex, Gemini CLI or a custom editor](docs/assistants.md) to the same worklog.
+Opt-in hooks capture work and recall the current ticket across assistants. Other clients can
+send versioned JSON Lines or use the read-only MCP server for lookups. Claude Code needs no changes.
+
 ## Install
 
 You need Claude Code, Python 3.10+ and Git. Use `python3` or `python` on macOS and Linux. On Windows install Git Bash and the `py` launcher.
