@@ -110,6 +110,9 @@ def environment(cfg=None):
         d = "%s (%s)" % (d, exe[-1])
         if extract.unstable(exe[-1]):
             ok, d = False, d + " — this path only exists in the current shell; the scheduled task can't use it"
+    elif os.name != "nt":
+        ok, d = False, ("claude executable not found on PATH or in ~/.local/bin. Check `command -v claude` "
+                        "or set paths.claude in %s" % common.wl("config.json"))
     else:
         ok, d = False, ("claude executable not found where the scheduled task can reach it. Fix one of: "
                         "run `claude install` (native, %%USERPROFILE%%\\.local\\bin), repair the npm global copy, "

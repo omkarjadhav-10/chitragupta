@@ -51,11 +51,19 @@ def unstable(p):
 
 
 def resolve_claude(cfg=None):
-    """A real executable (never a .cmd shim): configured path, native claude.exe, or None."""
+    """Find Claude Code for setup and background jobs, preferring a configured executable."""
     cfg = cfg or common.load_config()
     p = (cfg.get("paths") or {}).get("claude")
     if p and os.path.isfile(p) and not p.lower().endswith((".cmd", ".bat")):
         return [p]
+    if os.name != "nt":
+        # Save a path that still works from the scheduler's working directory. Keep the
+        # launcher symlink intact so a native update can change the version it points to.
+        dirs = [d for d in os.get_exec_path() if os.path.isabs(d)]
+        dirs.append(os.path.expanduser("~/.local/bin"))
+        exe = shutil.which("claude", path=os.pathsep.join(dirs))
+        if exe:
+            return [exe]
     for c in claude_candidates():
         if os.path.isfile(c):
             return [c]

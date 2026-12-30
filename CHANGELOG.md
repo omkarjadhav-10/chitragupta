@@ -48,6 +48,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Separate session event handling, Jira worklog response checks and MCP configuration from the workers that use them.
 
 - Route capture, Bash commands and the `/cg:` guard through `bin/cg-hook` on macOS, Linux and Windows. Setup checks the local Python launcher. Windows users need Git Bash and the Python launcher. [Check the hooks](docs/scheduling.md#check-the-plugin-hooks)
+- [Setup](docs/install.md#macos-and-linux) now finds `claude` on the macOS and Linux `PATH` or in `~/.local/bin` and saves its path for background jobs. The [README](README.md#install) walks through installation, verification and troubleshooting on all three platforms.
 
 - Bring the Singularity sky and status colors to Tickets and individual tickets. Tickets now opens with the newest recorded tickets first and offers status filters and time sorting. Open a ticket to jump to its map position, recent workdays or full timeline.
 
