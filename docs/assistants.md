@@ -130,5 +130,7 @@ including its newline. Send just the relevant fields for large tool results.
 Send each live event once, in order. Chitragupta derives time, branch and
 ticket locally, hashes the assistant and session ID together, and never
 imports a foreign transcript. Pause, excluded folders and `.worklog-ignore`
-apply to capture and automatic recall. Time-only folders retain the normal
-minimal time records. A running stream rechecks scope and pause per event.
+apply to capture and automatic recall. In time-only folders, hooks keep
+minimal time records and never save prompt text or return ticket context.
+On Windows this covers both short and expanded paths to the data home.
+A running stream rechecks scope and pause per event.

@@ -53,6 +53,21 @@ def _label(value):
     return redact(value) if isinstance(value, str) and re.fullmatch(r"[\w./+-]{1,100}", value) else None
 
 
+def _capture_mode(path, real, cfg):
+    """Both the supplied directory and its destination must allow capture."""
+    mode = common.capture_mode(path, cfg)
+    if not mode:
+        return None
+    resolved = common.capture_mode(real, cfg) if real != path else mode
+    if not resolved:
+        return None
+    # Windows realpath expands 8.3 names. Compare the destination with the expanded
+    # data home too, even when the client already sent the long path.
+    if common.path_within(real, os.path.realpath(common.home())):
+        return "time"
+    return mode if mode == resolved else None
+
+
 def _file(tool, path, cwd, cfg):
     if not isinstance(path, str) or not path.strip() or len(path) > 4096 or "\x00" in path:
         return
@@ -60,13 +75,15 @@ def _file(tool, path, cwd, cfg):
     # A tool can work in a different folder. Never queue an artifact from an ignored tree.
     root = common.find_repo_root(cwd) or cwd
     try:
-        if os.path.commonpath([root, path]) != root or common.capture_mode(os.path.dirname(path), cfg) != "full":
+        if os.path.commonpath([root, path]) != root:
             return
         real = os.path.realpath(path)
         if real != path:
             base = os.path.realpath(root)
-            if os.path.commonpath([base, real]) != base or common.capture_mode(os.path.dirname(real), cfg) != "full":
+            if os.path.commonpath([base, real]) != base:
                 return
+        if _capture_mode(os.path.dirname(path), os.path.dirname(real), cfg) != "full":
+            return
     except ValueError:  # different drives on Windows
         return
     yield {"tool_name": tool, "tool_input": {"file_path": path}}
@@ -136,9 +153,8 @@ def capture(data, cfg, record):
             or not isinstance(cwd, str) or len(cwd) > 4096 or not os.path.isabs(cwd) or not os.path.isdir(cwd)):
         return ""
     cwd = os.path.abspath(cwd)
-    real = os.path.realpath(cwd)
-    mode = common.capture_mode(cwd, cfg)
-    if not mode or (real != cwd and mode != common.capture_mode(real, cfg)):
+    mode = _capture_mode(cwd, os.path.realpath(cwd), cfg)
+    if not mode:
         return ""
     # Short references display the first eight characters. Hash the pair before appending the label.
     session = hashlib.sha256((assistant + "\0" + sid).encode()).hexdigest()[:32] + "-cg-" + assistant

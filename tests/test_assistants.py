@@ -206,6 +206,34 @@ class AssistantHooks(AttrCase):
         self.assertEqual((row["event"], row["source"]), ("post-tool", "time-only"))
         self.assertNotIn("private", str(row))
 
+    def test_short_and_expanded_data_home_paths_are_time_only(self):
+        # Windows runners use an 8.3 temp path. Exercise the same distinction on other hosts.
+        short, expanded = self.home, os.path.realpath(self.home)
+        if common.norm_path(short) == common.norm_path(expanded):
+            short = os.path.join(self.work, "DATAHO~1")
+            try:
+                os.symlink(expanded, short, target_is_directory=True)
+            except OSError:
+                self.skipTest("no short path or directory symlink support")
+        env = self.child_env(CHITRAGUPTA_HOME=short)
+        self.cache()
+        for cwd in (short, expanded):
+            self.assertEqual(self.call("codex", "UserPromptSubmit", env=env, cwd=cwd, prompt="ABC-1001 private"), [{}])
+        rows = self.rows()
+        self.assertEqual([(r["source"], r["ticket"]) for r in rows], [("time-only", KEY)] * 2)
+        self.assertNotIn("private", str(rows))
+        self.assertFalse(os.path.exists(contextbudget.folder()))
+
+        # An edit from outside the data home must not queue a file inside it.
+        self.call("gemini", "AfterTool", env=env, cwd=os.path.dirname(expanded), tool_name="write_file",
+                  tool_input={"file_path": os.path.join(expanded, ".worklog", "private.md")})
+        self.assertEqual(self.rows(), rows)
+
+        # Resolving the data home must never override an exclusion on the destination.
+        support.write_config(self.home, {"capture_scope": {"exclude_paths": [expanded]}})
+        self.call("gemini", "BeforeAgent", env=env, cwd=short, prompt="private")
+        self.assertEqual(self.rows(), rows)
+
     def test_open_stream_rechecks_pause_capture_scope_and_masking(self):
         raw = json.dumps(self.wire("user-prompt", prompt="Review ABC-1001 sampleword")).encode()
 
