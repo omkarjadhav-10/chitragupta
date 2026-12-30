@@ -2205,7 +2205,7 @@ const cases = {
     'Motion: Reduce in Settings stills transitions and the loading shimmer');
     await mm.close();
   },
-  async releases(browser, base, check) {
+  async releases(browser, base, check, shots) {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     try {
       const page = await ctx.newPage();
@@ -2217,12 +2217,75 @@ const cases = {
         'Releases lists the month\'s release, then Overdue and Release date unresolved');
       const row = page.locator('article.relrow', { has: page.locator('h3 a', { hasText: 'ABC-1001' }) });
       check(await row.locator('.status.ok').count() === 0 && (await row.innerText()).includes('In progress'), 'a ticket that isn\'t ready never shows Ready');
-      check(/Pending: service-ui Release missing/.test(await row.innerText()), 'the compact row names the pending repository and stage');
+      const personal = ov.personal_sync.checked;
+      if (personal) {
+        check((await row.innerText()).includes('abc000001'), 'my missing SHA is visible before opening a review');
+        check(!(await row.innerText()).includes('aaa000003') && (await page.locator('.rw-counts').innerText()).includes('My commits · 3'),
+          'delivered commits still count without appearing in the missing list');
+        if (shots) {
+          await page.setViewportSize({ width: 1280, height: 1240 });
+          await page.screenshot({ path: require('path').join(shots, 'release-gaps.png') });
+          await page.setViewportSize({ width: 1280, height: 900 });
+        }
+        const other = page.locator('article.relrow').filter({ hasText: 'ABC-1006' });
+        check((await other.innerText()).includes('def000002') && !(await other.locator('details').count()),
+          'personal work assigned elsewhere is visible without editing controls');
+        await page.getByLabel('Assigned to me').check();
+        check(!(await other.count()), 'assigned filter excludes contributions');
+        await page.getByLabel('Assigned to me').uncheck();
+      } else check(/Pending: service-ui Release missing/.test(await row.innerText()), 'the compact row names the pending repository and stage');
+      const gaps = page.getByRole('button', { name: 'Commit gaps ' + (personal ? 2 : 0) });
+      await gaps.click({ timeout: 4000 });
+      check((await row.isVisible()) === !!personal && await page.locator('article.relrow').filter({ hasText: 'ABC-1005' }).count() === 0,
+        'Commit gaps requires the developer’s own missing changes');
+      await gaps.click();
       await row.locator('summary').first().click();
+      await row.locator('.relrepo-b').first().waitFor();
       const cells = await row.locator('.relrepo-b').allInnerTexts();
       check(cells.length === 2 && /✓ present/.test(cells[0]) && /✗ missing/.test(cells[1]), 'one finished repo keeps the other repo\'s own state, in symbols and words');
-      check(heads[0] === 'Overdue', 'what needs attention (overdue) comes before the month\'s releases');
-      check((await page.locator('article.relrow', { has: page.locator('h3 a', { hasText: 'ABC-1005' }) }).innerText()).includes('Not started'), 'a scope-only ticket shows as not started');
+      check(heads[0] === ov.groups[0].release, 'the selected release comes before the historical backlog');
+      for (const width of [320, 390, 768, 1440]) {
+        await page.setViewportSize({ width, height: 970 });
+        check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Release review fits ' + width);
+        if (shots && [390, 1440].includes(width)) await page.screenshot({ path: require('path').join(shots, 'release-board-' + width + '.png'), fullPage: true });
+      }
+      await row.getByRole('button', { name: 'Add script or task' }).click();
+      await row.getByLabel('Script or task name').fill('backfill.sql');
+      await row.getByLabel('UAT', { exact: true }).check();
+      await row.getByLabel('Production', { exact: true }).check();
+      await row.getByRole('button', { name: 'Add to checklist' }).click();
+      await row.getByText('backfill.sql', { exact: true }).waitFor();
+      await row.getByRole('button', { name: 'Record run' }).first().click();
+      await row.getByRole('button', { name: 'Confirm UAT run' }).click();
+      await row.getByText('1/2 checks', { exact: true }).waitFor();
+      await page.reload();
+      await row.locator('summary').first().click();
+      await row.locator('.rw-run').first().waitFor();
+      check(await row.locator('.rw-run').count() === 2 && /Pending/.test(await row.locator('.rw-run').last().innerText()),
+        'saved UAT confirmation leaves production pending after reload');
+      await page.locator('.rw-runlist summary').click();
+      await page.getByLabel('Filter checklist by environment').selectOption('Production');
+      check(await page.locator('.rw-runlist .rw-job').count() === 1 &&
+        (await page.locator('.rw-runlist').innerText()).includes('1 of 1 pending'), 'production checklist across visible tickets');
+      await row.getByRole('button', { name: 'Undo' }).click();
+      await row.getByText('0/2 checks', { exact: true }).waitFor();
+      await row.getByRole('button', { name: 'Remove', exact: true }).click();
+      await row.getByRole('button', { name: 'Remove from checklist' }).click();
+      await row.getByText('0/0 checks', { exact: true }).waitFor();
+      await page.goto(base + '?theme=light#/releases?ticket=ABC-1001');
+      await row.getByRole('button', { name: 'Add script or task' }).waitFor();
+      check(await row.locator('details.rw-detail[open]').count() === 1, 'a reminder link opens the correct review');
+      for (const width of [390, 1440]) {
+        await page.setViewportSize({ width, height: 970 });
+        check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Light release review fits ' + width);
+        if (shots) await page.screenshot({ path: require('path').join(shots, 'release-board-light-' + width + '.png'), fullPage: true });
+      }
+      await page.getByLabel('Find a release ticket').fill('1005');
+      check(await row.count() === 0, 'ticket search narrows the release');
+      await page.getByLabel('Find a release ticket').fill('');
+      const scopeOnly = page.locator('article.relrow', { has: page.locator('h3', { hasText: 'ABC-1005' }) });
+      check((await scopeOnly.innerText()).includes('Not started') && !(await scopeOnly.locator('h3 a').count()),
+        'a scope-only ticket offers planning without a link to a nonexistent workspace');
       const month = ov.month;
       await page.getByRole('button', { name: /^Previous month/ }).click();
       await page.waitForFunction((m) => /month=\d{4}-\d{2}/.test(location.hash) && !location.hash.includes(m), month);

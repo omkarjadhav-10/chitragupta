@@ -16,6 +16,16 @@ Slack, Jira, database MCPs, and Git hosts are optional integrations. The core wo
 
 ## How It Works
 
+The Releases board reads a scoped monthly projection from `release.month_overview(workspace=True)`.
+`releasework.py` projects the private checklist, computes readiness and reminders on each evaluation,
+and validates decisions under the agent lock via the dashboard's `release-work` action. Keep confirmation
+records local and independent of Git, Jira and deployment evidence.
+The guarded early agent step in `personalrelease.py` binds the private commit cache to the profile
+and Jira source. Keep contribution rows read-only, separate from the assigned-ticket projection, and
+count explicit authorship only. Use `personalrelease.record_reviews` under the agent lock for
+reviewed replacements. The old and new IDs must be from the same repository. The dashboard receives
+only actionable commit rows and aggregate counts. See [Release tracking](releases.md).
+
 1. Fast hooks capture redacted session events without network or model calls.
 2. A scheduled background tick normally runs every five minutes, also ingesting eligible transcripts, commits, requests, SQL scripts, and manual notes.
 3. Constrained `claude -p` calls extract structured findings. Code validates results, merges stable identifiers, and renders documents while preserving personal notes. Extraction failures have a deterministic fallback.

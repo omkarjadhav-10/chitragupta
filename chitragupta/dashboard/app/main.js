@@ -14,7 +14,7 @@ const HistoryPage = lazyPage(() => import('./pages/history.js'), 'HistoryPage');
 const ProfilePage = lazyPage(() => import('./pages/profile.js'), 'ProfilePage', ['profile']);
 const TicketPage = lazyPage(() => import('./pages/tickets.js'), 'TicketPage', EXPORT ? [] : ['ticket-sky', 'tickets']);
 const TicketsPage = lazyPage(() => import('./pages/ticketlist.js'), 'TicketsPage', ['ticket-sky', 'tickets']);
-const ReleasesPage = lazyPage(() => import('./pages/releases.js'), 'ReleasesPage');
+const ReleasesPage = lazyPage(() => import('./pages/releases.js'), 'ReleasesPage', ['releases']);
 const WorklogPage = lazyPage(() => import('./pages/worklog.js'), 'WorklogPage', ['worklog']);
 const KnowledgePage = lazyPage(() => import('./pages/knowledge.js'), 'KnowledgePage', ['knowledge']);
 const Database = lazyPage(() => import('./pages/db.js'), 'Database', ['db']);

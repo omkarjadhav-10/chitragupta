@@ -498,6 +498,15 @@ def jira_facts(key, cfg):
         out.update(source="scope", fetched_at=sc_iss.get("seen_at") or sc_at)
         if sc.get("binding") != _me(cfg).jira_binding():
             out["assignee_me"] = None  # compared with other Jira accounts than the ones confirmed now: unknown
+    if enabled(cfg) and _me(cfg).jira_ids():
+        from . import personalrelease
+        snapshot = personalrelease.read(cfg)
+        item = (snapshot.get("issues") or {}).get(key)
+        if (item and item.get("assignee_me") is True and
+                (snapshot.get("jira_at") or "") > (out.get("fetched_at") or "")):
+            out.update({k: item[k] for k in SCOPE_FACTS if k in item})
+            out.update(source="scope", fetched_at=snapshot["jira_at"], assignee_binding=_me(cfg).jira_binding())
+            return out
     out["error"] = rec.get("error") if out["source"] == "card" else (sc.get("error") if out["source"] == "scope" else
                                                                      rec.get("error") or None)
     out["assignee_binding"] = _me(cfg).jira_binding() if out["assignee_me"] is not None else ""
@@ -637,6 +646,7 @@ def apply_directive(d, store, cfg, now_iso=None):
         _set(ov, "pick", d["release"])
     elif d["kind"] == "release-branch":
         b = ov.setdefault("branches", {})
+        (ov.get("branch_versions") or {}).pop(_match_repo(cfg, d["repo"]), None)
         if d["branch"]:
             b[_match_repo(cfg, d["repo"])] = d["branch"]
         else:
@@ -1132,7 +1142,7 @@ def _observed(tk, name, view):
     return out
 
 
-def resolve(store, key, views, cfg, now=None, sib=None):
+def resolve(store, key, views, cfg, now=None, sib=None, *, deciding=False):
     """Phase 1 (before the delivery check): the ticket's releases, the one that counts, the affected repos and each
     repo's release branch. Writes tk['release'] (keeps the evaluation of the last run until phase 2 replaces it)
     and tk['release']['pins'] = {repo: {release, uat}} for delivery.compute. -> True when the pins changed."""
@@ -1163,7 +1173,21 @@ def resolve(store, key, views, cfg, now=None, sib=None):
             if od and _date(od):
                 v["planned_date"], v["date_source"] = _date(od), "set by you"
     else:
-        rels = old.get("releases") if old.get("releases") is not None else None  # keep what we knew; marked unknown
+        rels = copy.deepcopy(old.get("releases"))  # keep what we knew; marked unknown
+        if rels:
+            rels = [v for v in rels if not v.get("local")]
+            for v in rels:
+                if v.get("date_source") == "set by you" and not (ov.get("dates") or {}).get(v["key"]):
+                    v.update(planned_date=None, date_source="")
+    # A local plan fills a missing date only. A newly assigned Jira version takes priority.
+    local = _date(ov.get("local_date"))
+    if local and not rels and not ov.get("local_for"):
+        rels = [{"key": "local:" + local, "local": True, "name": "Release " + local,
+                 "planned_date": local, "date_source": "set by you"}]
+    elif local:
+        for v in rels or []:
+            if v["key"] == ov.get("local_for") and not v.get("planned_date"):
+                v.update(planned_date=local, date_source="set by you")
     sel, how = select(rels or [], ov) if rels is not None else (None, {"how": "unknown", "missing": "the ticket's fix "
                                                                      "versions haven't been read from Jira yet"})
     hist = list(old.get("history") or [])
@@ -1177,21 +1201,35 @@ def resolve(store, key, views, cfg, now=None, sib=None):
                      "to": [v.get("name") for v in rels or []]})
         hist = hist[-MAX_HISTORY:]
     affected, cands = affected_repos(tk, cfg, ov, key, views)
+    if deciding and old.get("repos"):
+        # A dashboard decision has no live Repo objects. Keep the last evaluated set until the tick checks it.
+        affected = {n: (e.get("affected") or {}).get("how") or "previous check"
+                    for n, e in old["repos"].items() if not e.get("candidate")}
+        cands = [n for n, e in old["repos"].items() if e.get("candidate")]
     repos = {}
     pins = {}
     b = gitcmd.settings(cfg)
     for name in list(affected) + cands:
         view = views.get(name) or RepoView(name, cfg, meta=_meta(name))
-        br = resolve_branch(sel, view, cfg, ov, _observed(tk, name, view), _siblings(sib, sel, key, view))
+        branch_choice = (ov.get("branch_versions") or {}).get(name)
+        choices = ov if not branch_choice or branch_choice == (sel or {}).get("key") else dict(ov, branches={})
+        br = resolve_branch(sel, view, cfg, choices, _observed(tk, name, view), _siblings(sib, sel, key, view))
         oldr = (old.get("repos") or {}).get(name) or {}
         strat_name = _strategy_name(cfg, key, tk, name)
         strat = b["strategies"].get(strat_name) if strat_name else None
         uat = _uat_conf(cfg, name, strat)
+        if deciding and not uat and (oldr.get("uat_conf") or {}).get("source") != "set by you":
+            uat = oldr.get("uat_conf")
+        if (ov.get("uat_targets") or {}).get(name):
+            uat = {"branch": ov["uat_targets"][name], "promotion": {"kind": "unspecified"}, "source": "set by you"}
         repos[name] = dict(oldr, affected=affected.get(name) and {"how": affected[name]}, candidate=name not in affected,
                            branch=br, strategy=strat_name, uat_conf=uat, freshness=_freshness(view, cfg, now))
         if name in affected:
             pins[name] = {"release": pinned(br), "uat": None}
     req = uat_requirement(facts, ov, cfg)
+    prior = (old.get("uat") or {}).get("requirement") or {}
+    if deciding and not facts.get("source") and not ov.get("uat") and prior and prior.get("source") != "set by you":
+        req = prior
     for name, p in pins.items():
         u = repos[name]["uat_conf"]
         if req["state"] == "required" and u and u.get("branch"):
@@ -1201,7 +1239,10 @@ def resolve(store, key, views, cfg, now=None, sib=None):
                history=hist, uat=dict(old.get("uat") or {}, requirement=req), repos=repos, pins=pins,
                assignee_me=facts.get("assignee_me"), assignee_binding=facts.get("assignee_binding") or "",
                summary=facts.get("summary") or old.get("summary") or "")
-    changed_pins = old.get("pins") != pins
+    if deciding and not facts.get("source") and old.get("v"):
+        for field in ("jira", "assignee_me", "assignee_binding"):
+            new[field] = old.get(field)
+    changed_pins = old.get("pins") != pins or bool(old.get("pending_check"))
     if _strip(old) != _strip(new):
         tk["release"] = new
         store.touch_ticket(key)
@@ -1606,6 +1647,8 @@ def evaluate(store, key, rx, cfg, now=None):
         stages = {"release": stage(x, "release", fresh, rb), "qa": stage(x, "qa", fresh)}
         if req["state"] == "required" and (e.get("uat_conf") or {}).get("branch"):
             stages["uat"] = stage(x, "uat", fresh)
+            if stages["uat"].get("target") != e["uat_conf"]["branch"]:
+                stages["uat"] = {"state": "unknown", "detail": "Waiting for the configured UAT target to be checked"}
         elif req["state"] == "not_required":
             stages["uat"] = {"state": "not_applicable", "detail": "UAT not required (%s)" % req.get("source")}
         elif req["state"] == "required":
@@ -1693,8 +1736,10 @@ def evaluate(store, key, rx, cfg, now=None):
             uniq.append(r)
     rel["reminders"] = uniq
     rel["flags"] = all_flags
-    rel["readiness"] = readiness(rel)
+    rel.pop("pending_check", None)
     rel["computed_at"] = now.isoformat(timespec="seconds")
+    from . import releasework
+    releasework.refresh(tk, rel, cfg, now)
     if _strip(rel) == before:
         return False
     tk["release"] = rel
@@ -1946,7 +1991,7 @@ def mine(tk, cfg, scope_issue=None, key=None):
     return False, ""
 
 
-def month_overview(month=None, cfg=None, now=None, store=None):
+def month_overview(month=None, cfg=None, now=None, store=None, *, workspace=False, only_key=None):
     """My tickets by planned release date for one month (YYYY-MM, default: this month in the configured day
     boundary), plus overdue tickets and tickets whose release date is unresolved, each with per-repo state."""
     from . import profile
@@ -1962,7 +2007,15 @@ def month_overview(month=None, cfg=None, now=None, store=None):
     bound = bool(pol.jira_ids()) and sc.get("binding") == pol.jira_binding()
     issues = (sc.get("issues") or {}) if bound else {}  # rows compared with other accounts say nothing about you
     groups, overdue, unresolved = {}, [], []
-    keys = set(Store.all_ticket_ids()) | set(issues)
+    keys = {only_key} if only_key else set(Store.all_ticket_ids()) | set(issues)
+    heads, choices, schedule, locations = {}, [], {}, {}
+    personal, snapshot, alerts = {}, {}, {}
+    if workspace:
+        from . import personalrelease, releasework
+        snapshot = personalrelease.read(cfg)
+        personal = personalrelease.visible(snapshot, cfg, now)
+        if not only_key:
+            keys.update(personal)
     stale_h = settings(cfg)["stale_hours"]
     for t in sorted(keys):
         if common.is_placeholder(t) or gitcmd.ignored(cfg, t):
@@ -1971,15 +2024,58 @@ def month_overview(month=None, cfg=None, now=None, store=None):
               common.read_json(common.hp("data", "tickets", t + ".json"), {})) or {}
         iss = issues.get(t)
         rel = tk.get("release") if isinstance(tk.get("release"), dict) and tk["release"].get("v") else None
-        if tk.get("jira_missing") or _excluded(tk, cfg, (iss or {}).get("status")):
+        evidence = personal.get(t)
+        if evidence:
+            iss = evidence
+        if (tk.get("jira_missing") and not evidence) or _excluded({} if evidence else tk, cfg, (iss or {}).get("status")):
             continue
-        # in the scope search: yours only when Jira assigns it to one of your confirmed accounts (rechecked when the
-        # row was stored, and bound to the accounts confirmed now); a signed-in account is never taken as yours
-        assigned = bool(iss) and iss.get("assignee_me") is True
-        ok, why = mine(tk, cfg, {"assigned_scope": assigned}, key=t)
-        if not ok:
-            continue
-        row = _row(t, tk, rel, iss, why, today)
+        assigned = bool(iss) and iss.get("assignee_me") is True and pol.project_in_scope(t)
+        if evidence and not assigned:
+            # A contribution grants no access to the assignee's plan, worklog or write actions.
+            if only_key:
+                return None, heads
+            tk, rel, why = {}, None, "your commits"
+        elif evidence:
+            why = "assigned to you"
+        else:
+            if not assigned and not pol.ticket_scope(t, tk)["visible"]:
+                continue
+            ok, why = mine(tk, cfg, {"assigned_scope": assigned}, key=t)
+            if not ok or (workspace and why != "assigned to you" and pol.ticket_state(t, tk)[0] not in ("included", "assigned")):
+                continue
+            if workspace and why != "assigned to you":
+                if assigned or pol.ticket_state(t, tk)[0] == "assigned":
+                    why = "assigned to you"
+                else:
+                    # Keep manually included work available for planning, outside the developer's totals.
+                    row = _row(t, tk, rel, iss or {"summary": tk.get("title")}, why, today)
+                    row = current_readiness(row, now, stale_h)
+                    releasework.decorate(row, tk, rel or {}, cfg, now, today, heads)
+                    personalrelease.attach(row, None)
+                    choices.append(row)
+                    continue
+            if workspace and snapshot.get("jira_at") and why == "assigned to you":
+                # A complete, newer unreleased search supersedes old scope membership for upcoming dates.
+                checked = max((iss or {}).get("seen_at") or sc.get("fetched_at") or "",
+                              pol.ticket_ownership(t, tk)["checked_at"] or "",
+                              ((rel or {}).get("jira") or {}).get("fetched_at") or "")
+                selected = releasework.selected(rel or {}) or {}
+                date = selected.get("planned_date") or (_row(t, {}, None, iss, why, today) or {}).get("planned_date")
+                if date and date >= today and snapshot["jira_at"] >= checked:
+                    continue
+        row = _row(t, tk, rel, iss if assigned or evidence else None, why, today)
+        if evidence and rel:
+            version, _ = select(evidence["versions"], tk.get("release_override") or {})
+            if ((version or {}).get("key") != rel.get("selected") or
+                    version and version.get("release_date") and version["release_date"] != row["planned_date"]):
+                # A Jira move invalidates the prior release's readiness and targets immediately.
+                row = _row(t, tk, None, iss, why, today)
+                rel = None
+                row["missing"] = ["Check the updated Jira release"]
+        if workspace and row is None and tk:
+            # Offer an explicit start even before the first scheduled pass, without fabricating a Jira version.
+            row = _row(t, tk, None, {"summary": tk.get("title")}, why, today)
+            row["manual"] = True
         if row is not None:
             row = current_readiness(row, now, stale_h)
             if iss and iss.get("stale"):
@@ -1987,13 +2083,43 @@ def month_overview(month=None, cfg=None, now=None, store=None):
         if row is None:
             continue
         pd = row["planned_date"]
+        version = (rel or {}).get("selected") or ""
+        if not version and iss and len(iss.get("versions") or []) == 1:
+            version = rel_key(enrich(iss["versions"])[0])
+        if workspace:
+            row["status"] = ((evidence or {}).get("status") or row["jira"].get("status") or (iss or {}).get("status")
+                             or (tk.get("jira") or {}).get("status") or tk.get("status") or "")
+            row["title"] = row["title"] or (rel or {}).get("summary") or tk.get("title_hint") or ""
+            commits = (evidence or {}).get("commits") or []
+            gaps = sum(bool(c["missing"]) for c in commits)
+            if gaps:
+                alerts[t] = gaps
+            if pd and not row["unresolved"]:
+                locations[t] = pd[:7]
+                slot = schedule.setdefault((pd, version), {"date": pd, "name": row["release"], "id": version, "count": 0})
+                slot["count"] += 1
+                slot["assigned"] = slot.get("assigned", 0) + int(why == "assigned to you")
+                slot["commits"] = slot.get("commits", 0) + len(commits)
+                slot["gaps"] = slot.get("gaps", 0) + gaps
+                if pd[:7] != month and not (pd < today and month >= today[:7]) and not only_key:
+                    continue
+            releasework.decorate(row, tk, rel or {}, cfg, now, today, heads)
+            personalrelease.attach(row, evidence)
+            if row.get("manual"):
+                choices.append(row)
+                continue
+            row["overdue"] = bool(pd and pd < today and not row["ready"] and (not row["contributor"] or gaps))
+            if only_key:
+                return row, heads
         if row["unresolved"]:
             unresolved.append(row)
         elif pd[:7] == month:
-            g = groups.setdefault(row["release"], {"release": row["release"], "planned_date": pd, "tickets": []})
+            g = groups.setdefault((pd, version), {"id": version, "release": row["release"], "planned_date": pd, "tickets": []})
             g["tickets"].append(row)
         elif pd < today and not row["ready"] and month >= today[:7]:
             overdue.append(row)
+    if only_key:
+        return (choices[0] if choices else None), heads
     jql, why_not = scope_query(cfg)
     out = {"month": month, "today": today, "groups": sorted(groups.values(), key=lambda g: (g["planned_date"], g["release"])),
            "overdue": sorted(overdue, key=lambda r: r["planned_date"]), "unresolved": unresolved,
@@ -2007,6 +2133,11 @@ def month_overview(month=None, cfg=None, now=None, store=None):
            "enabled": enabled(cfg)}
     for g in out["groups"]:
         g["tickets"].sort(key=lambda r: (r["ready"], r["key"]))
+    if workspace:
+        out["personal_sync"] = {k: snapshot.get(k) for k in ("checked", "jira_at", "warning", "failures")}
+        out["personal_sync"]["alerts"] = alerts
+        out.update(heads=heads, choices=choices, schedule=[schedule[k] for k in sorted(schedule)], locations=locations,
+                   environments=list(releasework.ENVIRONMENTS))
     return out
 
 

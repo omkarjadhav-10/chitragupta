@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Releases](docs/releases.md) now groups tickets by version, shows individual commits and tracks
+  UAT deployment, acceptance and script runs per environment. Today links to urgent checks.
+  Confirmed shipping branches are checked even on tickets with a QA-only strategy.
+  Scheduled checks compare your own changes to Release and UAT. Missing commits remain visible
+  after reassignment, with separate counts for your Jira assignments and contributions.
+  Only confirmed gaps appear in commit lists and reminders. Reviewed replacements prevent
+  superseded drafts from appearing alongside the changes that replaced them.
+
 - [Connect Codex, Gemini CLI or another coding assistant](docs/assistants.md) to capture work
   and recall ticket context across sessions. The opt-in adapters share a bounded JSON Lines
   format and keep session IDs separate. Short and expanded Windows paths to the data home
