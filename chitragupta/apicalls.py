@@ -119,7 +119,7 @@ _CURL_ARG = {"-X", "--request", "-H", "--header", "-d", "--data", "--data-raw", 
              "--retry", "-K", "--config", "--resolve", "--oauth2-bearer", "-E", "--form-string", "-D", "--dump-header"}
 
 
-def parse_curl(tokens, cwd=None, files=None):
+def parse_curl(tokens, cwd=None, files=None, *, read_files=True):
     req = {"tool": "curl", "method": None, "url": "", "headers": [], "body": None, "form": [], "basic": None,
            "cookie": False, "write_out": None, "get": False, "body_file": None}
     i, data = 1, []
@@ -157,7 +157,7 @@ def parse_curl(tokens, cwd=None, files=None):
             if val.startswith("@") and t != "--data-raw":
                 req["body_file"] = val[1:]
                 content = (files or {}).get(val[1:])
-                if content is None:
+                if content is None and read_files:
                     content = _read_file(val[1:], cwd)
                 data.append(content if content is not None else "")
             else:
@@ -249,7 +249,7 @@ def parse_powershell(cmd):
     return req if req["url"] else None
 
 
-def parse_command(cmd, cwd=None, files=None):
+def parse_command(cmd, cwd=None, files=None, *, read_files=True):
     """All HTTP requests found in one shell command, in order."""
     out = []
     if re.search(r"(?i)\b(Invoke-RestMethod|Invoke-WebRequest)\b", cmd or ""):
@@ -283,7 +283,7 @@ def parse_command(cmd, cwd=None, files=None):
             continue
         head = os.path.basename(seg[0]).lower()
         if head in ("curl", "curl.exe"):
-            r = parse_curl(seg, cwd, files)
+            r = parse_curl(seg, cwd, files, read_files=read_files)
             if r:
                 out.append(r)
         elif head in ("http", "https") and len(seg) > 1:

@@ -203,8 +203,11 @@ class Features:
                 if artmod.excluded(it.get("path"), self.cfg):  # queued before its folder was ignored
                     del q[key]
                     continue
+                sid = it.get("session") or ""
+                assistant = common.session_assistant(sid)
                 if not it.get("ticket"):
-                    self._unfiled(it["day"], it["path"], "Claude Code session " + (it.get("session") or "")[:8])
+                    label = "Claude Code" if assistant == "claude" else assistant
+                    self._unfiled(it["day"], it["path"], label + " session " + sid[:8])
                     del q[key]
                     continue
                 if it.get("repo") and artmod.tracked_before(self.cfg, it["repo"], it["path"], it.get("session_start")):
@@ -215,7 +218,7 @@ class Features:
                     del q[key]
                     continue
                 pp = purposes.get(os.path.basename(it["path"].replace("\\", "/")).lower())
-                rec = c.file(it["ticket"], it["path"], it["day"], "claude_session", it.get("session") or "",
+                rec = c.file(it["ticket"], it["path"], it["day"], assistant + "_session", sid,
                              content=it.get("content"), purpose=pp[1] if pp and pp[0] == it["ticket"] else "")
                 if rec:
                     self._new_artifact_note(it["day"], it["ticket"], rec)
@@ -376,7 +379,9 @@ class Features:
                 del known[key]
                 continue
             if os.path.isfile(key):
-                rec = self.collector.file(info["ticket"], key, common.workday(common.now(), self.cfg), "claude_session")
+                old = self.collector.rec(info["ticket"], common.stable_id(common.norm_path(key))) or {}
+                source = common.session_assistant(old.get("session")) + "_session"
+                rec = self.collector.file(info["ticket"], key, common.workday(common.now(), self.cfg), source)
                 if rec and rec.get("last") == common.workday(common.now(), self.cfg) and rec.get("versions", 1) > 1 and \
                         rec.get("sha") != info.get("sha"):
                     info["sha"] = rec.get("sha")

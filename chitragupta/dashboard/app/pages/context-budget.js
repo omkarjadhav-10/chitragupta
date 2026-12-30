@@ -16,7 +16,7 @@ const labels = {
   'jira-worklog-check': 'Jira worklog check', 'jira-worklog-post': 'Jira worklog post',
   'database-schema': 'Database schema', 'database-trace': 'Database trace', 'database-linkmap': 'Database links',
   'database-discovery': 'Database discovery', 'db-trace': 'Row trace', 'git-host-prs': 'Pull requests',
-  session_start: 'Session start', debug: 'Similar bugs', knowledge: 'Knowledge search',
+  session_start: 'Session start', ticket_recall: 'Ticket recall', debug: 'Similar bugs', knowledge: 'Knowledge search',
 };
 const label = op => labels[op] || (op.startsWith('cli_') ? '/cg:' + op.slice(4) : op);
 const num = n => n == null ? '—' : n.toLocaleString();

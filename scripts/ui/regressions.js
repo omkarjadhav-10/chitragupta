@@ -125,6 +125,7 @@ const cases = {
       check(model.includes('45,012') && saved.includes('25,830'), 'model totals and estimated savings are separate');
       check((await page.locator('.cb-table').first().innerText()).includes('Jira ticket'), 'reconciled jobs show their operation');
       check((await page.locator('.cb-table').last().innerText()).includes('get_graph'), 'a call without a comparison is visible');
+      check((await page.locator('.cb-table').last().innerText()).includes('Ticket recall'), 'automatic ticket recall is labelled');
       if (shots) {
         require('fs').mkdirSync(shots, { recursive: true });
         await page.screenshot({ path: require('path').join(shots, 'context-budget.png'), fullPage: true });

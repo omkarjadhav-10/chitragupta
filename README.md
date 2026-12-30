@@ -6,6 +6,12 @@ Suppose you spent yesterday investigating a checkout timeout. Today, ask Claude 
 
 [Install](#install) · [Verify setup](#verify-setup) · [Dashboard](#dashboard) · [Commands](#commands) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting) · [Uninstall](#uninstall)
 
+### Use another coding assistant
+
+[Connect Codex, Gemini CLI or a custom editor](docs/assistants.md) to the same worklog.
+Opt-in hooks capture work and recall the current ticket across assistants. Other clients can
+send versioned JSON Lines or use the read-only MCP server for lookups. Claude Code needs no changes.
+
 ## Install
 
 You can start without Jira, Slack, a database or a ticket number. Claude Code installs the plugin directly from GitHub. The Python runtime uses only the standard library.
