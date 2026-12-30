@@ -155,13 +155,23 @@ export function useApi(path, opts) {
 }
 
 // ------------------------------------------------------------------ routing (hash URLs)
-export const PAGES = ['today', 'tickets', 'timesheet', 'worklog', 'knowledge', 'search', 'health', 'setup', 'settings', 'day', 'db', 'team', 'releases', 'progress', 'profile', 'history', 'companion', 'graph', 'ticket-map', 'insights', 'context-budget'];
+export const PAGES = ['today', 'tickets', 'timesheet', 'worklog', 'knowledge', 'search', 'health', 'setup', 'settings', 'day', 'team', 'releases', 'progress', 'profile', 'history', 'companion', 'graph', 'ticket-map', 'insights', 'context-budget'];
 // Earlier addresses keep working: #/day/YYYY-MM-DD is the Worklog's day view for that date and #/timesheet its month
 // (or week) view, with every parameter kept. legacyHash() gives the address they now live at, or '' when it is current.
 export function legacyHash(hash) {
   const raw = (hash == null ? location.hash : hash).replace(/^#\/?/, '');
   const qi = raw.indexOf('?');
   const parts = (qi >= 0 ? raw.slice(0, qi) : raw).split('/').filter(Boolean);
+  // Saved investigation links used tab for the inner view. Knowledge owns tab now.
+  if (parts[0] === 'db') {
+    const p = new URLSearchParams(qi >= 0 ? raw.slice(qi + 1) : '');
+    const out = new URLSearchParams({ tab: 'db' });
+    if (parts[1]) {
+      try { out.set('table', decodeURIComponent(parts[1])); } catch { out.set('table', parts[1]); }
+    }
+    p.forEach((v, k) => out.set(k === 'tab' ? 'view' : k, v));
+    return '#/knowledge?' + out;
+  }
   if (parts[0] !== 'day' && parts[0] !== 'timesheet') return '';
   const params = new URLSearchParams(qi >= 0 ? raw.slice(qi + 1) : '');
   const out = new URLSearchParams();

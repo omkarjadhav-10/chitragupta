@@ -27,17 +27,32 @@ confirmed into one canonical graph under `data/db/`. `cli db ingest` does the sa
 
 ## The workspace
 
-Open **Database** in the dashboard (`#/db`). Every database view, including the older one-table pages
-(`#/db/<schema.table>`), keeps a header with:
+Open **Knowledge → Database** or press **g** then **b**. The address is `#/knowledge?tab=db`.
+Old `#/db` bookmarks, including table, flow and record journey links, open here. Browsing uses
+local records and costs no AI tokens.
 
-- the **environment label** of the approved scope (`QA`, or `DEV/QA` when two environments are approved) and
-  **Change**, which explains the scope (approved and blocked connections with their reason, repositories, where the
-  scope comes from). Editing the scope happens in `/cg:setup` or the config file, never in the workspace;
-- a **coverage and freshness line**: connections, objects described, saved flows and when the graph was last ingested.
+![Tables and saved flows in Knowledge using synthetic data](images/dashboard-database.png)
 
-Below it are the states that apply now, each with its next step, and a start box. A ticket, API operation, code
-symbol or file, table or words resolve to the candidates you may see. Several matches stay candidates: nothing is
-chosen for you. A flow then opens in three views.
+See [table details on a phone](images/dashboard-database-phone.png) for an example of readers, writers and saved SQL.
+
+1. **Find a table.** Start typing a name or purpose. Tables with saved SQL and code references
+   appear first. Choose a table to see its tickets, readers, writers and up to 30 recent queries.
+   **Copy** copies the complete saved text of one query. Open its ticket for the original context.
+   **Show diagram** draws direct links or two hops. **View relationship map** on the list shows
+   linked tables across the approved scope.
+2. **Follow an operation.** Press **Find** to look for a flow starting at a ticket, API, symbol,
+   file or table. A table can have useful saved queries even when it has no matching flow.
+   If several objects match, select the environment and object you intended. On a ticket, use
+   **Evidence → DB flow → Explore this flow in Knowledge**.
+3. **Resume work.** Choose a recent flow or **View all** to search and page through saved flows.
+   **My investigations** searches your own objectives, flows, tickets and notes.
+4. **Check coverage.** The environment label and **Scope and coverage** show approved connections,
+   blocked connections and their reasons, repository scope, saved flow count and metadata freshness.
+   See **Settings → Connections and capture → Connection status → Database coverage** for missing
+   metadata and suggested next steps. Edit the scope through `/cg:setup` or the config file.
+
+Each flow has **Explain flow**, **Record journey** and **Evidence** views. Reviewing a plan is
+local. Choosing **Run trace** explicitly invokes the database MCP through a model and can use tokens.
 
 ### States and their next step
 
@@ -122,7 +137,7 @@ visible side by side. A citation whose file changed since it was recorded is mar
   changes the policy generation (a connection listed in `data/db/revocations.json` is treated the same). Every view
   recomputes on the next request: the connection's steps leave saved flows (*N step(s) of this saved flow are outside
   your access now*), its passports and investigations answer 404 like records that never existed, search drops them,
-  the DB map rail no longer lists its tables, and a running job sees the mismatch before its next phase and ends
+  the Database tab drops its schema cards and sampled links, and a running job sees the mismatch before its next phase and ends
   *revoked* without publishing. Changing your identity hides your investigations the same way.
 - Access freshness: `mcp.database.authorization_max_age_days` (default 7). Older evidence says *access last confirmed
   <date>*, never "verified access".

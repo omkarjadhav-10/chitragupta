@@ -562,7 +562,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(settings.describe())
         if path == "/api/db":
             from . import dbmap
-            return self.send_json(dbmap.tree())
+            return self.send_json(dbmap.tree(library=q("view") == "library"))
         if path == "/api/db/graph":
             from . import dbmap
             return self.send_json(dbmap.graph())

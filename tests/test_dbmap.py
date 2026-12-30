@@ -61,6 +61,35 @@ class DbMapData(td.Base):
         self.assertEqual(t["counts"], {"tables": 5, "links": 4, "sample_matched": 1})
         self.assertEqual(t["linkmap"]["env"], "qa")
 
+    def test_library_counts_only_eligible_queries_and_opens_full_sql(self):
+        from chitragupta.dashboard import dbmap
+        path = common.hp("data", "tickets", td.TICKET + ".json")
+        tk = common.read_json(path)
+        sql = "SELECT " + ", ".join("col_%d" % i for i in range(80)) + " FROM shop.orders"
+        tk["queries"]["q1"].update(text=sql, tables=["shop.orders", "orders"])
+        for flag in ({"sent": False}, {"archived": True}, {"review": True}, {"confidence": "hypothesis"}):
+            tk["queries"][str(flag)] = dict(tk["queries"]["q1"], **flag)
+        td._w(path, tk)
+        library = dbmap.tree(library=True)
+        rows = {t["key"]: t for d in library["databases"] for s in d["schemas"] for t in s["tables"]}
+        self.assertNotIn("SELECT", json.dumps(library))
+        self.assertEqual(rows["shop.orders"]["queries"], 1)
+        self.assertEqual(rows["shop.orders"]["accesses"], 2)
+        self.assertEqual(rows["billing.invoices"]["queries"], 1)
+        self.assertFalse(rows["billing.invoices"]["columns"])
+        self.assertEqual(dbmap.table("shop.orders")["queries"][0]["text"], sql)
+
+    def test_library_does_not_borrow_an_ambiguous_table(self):
+        from chitragupta.dashboard import dbmap
+        path = common.hp("data", "catalog.json")
+        cat = common.read_json(path)
+        cat["tables"]["archive.orders"] = {"name": "archive.orders"}
+        cat["db_relations"]["r3"] = {"from": "archive.orders.id", "to": "orders.id"}
+        td._w(path, cat)
+        self.assertIsNone(dbmap.table("orders"))
+        self.assertNotIn("archive.orders", dbmap.table("shop.orders")["graph"]["nodes"])
+        self.assertFalse(dbmap.table("archive.orders")["queries"])
+
     def test_table_panel(self):
         from chitragupta.dashboard import dbmap
         d = dbmap.table("shop.orders")

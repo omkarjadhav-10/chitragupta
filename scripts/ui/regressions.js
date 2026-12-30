@@ -29,6 +29,81 @@ const moveCursor = (page, value) => page.evaluate(async v => (await import('/app
 
 const cases = {
   insights: require('./insights.js'),
+  async databaseLibrary(browser, base, check) {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    const errors = [], writes = [], calls = [];
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('request', r => {
+      if (r.method() !== 'GET') writes.push(r.method());
+      if (r.url().includes('/api/db/')) calls.push(new URL(r.url()).pathname);
+    });
+    try {
+      const sql = 'SELECT ' + Array.from({ length: 90 }, (_, i) => `field_${i}`).join(', ') + ' FROM shop.orders';
+      await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: {
+        writeText: async text => { window.copiedSQL = text; },
+      } }));
+      await page.route('**/api/db/table?key=shop.orders*', async route => {
+        const data = await (await route.fetch()).json();
+        data.queries[0].text = sql;
+        await route.fulfill({ json: data });
+      });
+      await page.goto(base + '#/knowledge');
+      await page.locator('.more-pages').click();
+      const menu = page.locator('#more-pages');
+      check(await menu.locator('a[href="#/knowledge"]').count() === 1 && !await menu.locator('a[href="#/db"]').count(),
+        'More contains Knowledge without a standalone Database page');
+      await page.locator('.more-pages').click();
+      // Type as soon as the lazy tab mounts, before its first paint or any saved data arrives.
+      await page.evaluate(() => {
+        const observer = new MutationObserver(() => {
+          const field = document.getElementById('dbx-q');
+          if (!field) return;
+          observer.disconnect();
+          field.value = 'shop.orders';
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+      });
+      await page.getByRole('tab', { name: 'Database', exact: true }).click();
+      const orders = page.locator('.db-list a', { hasText: 'shop.orders' });
+      await orders.waitFor();
+      check(await page.inputValue('#dbx-q') === 'shop.orders', 'database search keeps input entered while the tab opens');
+      await orders.click();
+      await page.locator('.db-query .copy').first().click();
+      check(await page.evaluate(() => window.copiedSQL) === sql, 'Copy uses the complete saved SQL past 400 characters');
+      await page.getByRole('link', { name: 'Open query in ABC-1001' }).click();
+      await page.locator('#f-queries[open] #q-q1').waitFor();
+      check(page.url().includes('item=q-q1'), 'a saved query opens its exact ticket evidence');
+      await page.goto(base + '#/tickets/ABC-1001?tab=dbflow');
+      await page.getByRole('link', { name: 'Explore this flow in Knowledge' }).click();
+      await page.locator('#dbx-tab-explain').waitFor();
+      check(page.url().includes('tab=db&start=ticket%3AABC-1001'), 'ticket DB flow opens in Knowledge');
+      await page.goto(base + '#/settings?group=connections');
+      await page.getByText('Database coverage', { exact: true }).click();
+      await page.getByRole('link', { name: 'Browse saved database evidence' }).click();
+      await page.getByRole('link', { name: 'View relationship map' }).click();
+      await page.locator('.diagram-view svg').waitFor();
+      check(calls.includes('/api/db/graph'), 'Settings links to the database library and its cached relationship map');
+      await page.route('**/api/db/flows?*', route => {
+        const p = new URL(route.request().url()).searchParams;
+        const second = !!p.get('cursor'), q = p.get('q');
+        const offset = second ? 50 : 0, count = second || q ? 1 : 50;
+        const items = Array.from({ length: count }, (_, i) => ({ id: 'f_' + (offset + i), title: 'Flow ' + (q || offset + i + 1) }));
+        return route.fulfill({ json: { items, cursor: second || q ? null : 'more',
+          page: { offset, count, total: q ? 1 : 51 } } });
+      });
+      await page.goto(base + '#/knowledge?tab=db&kind=flows');
+      await page.getByRole('button', { name: 'Next', exact: true }).click();
+      await page.getByText('Flow 51', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Previous', exact: true }).click();
+      await page.getByText('Flow 1', { exact: true }).waitFor();
+      await page.fill('#dbx-q', '51');
+      await page.press('#dbx-q', 'Enter');
+      await page.getByText('Flow 51', { exact: true }).waitFor();
+      check(await page.locator('.db-list li').count() === 1, 'search covers saved flows beyond the first page');
+      check(!writes.length && !errors.length, 'browsing and copying issue no writes or page errors ' + errors.join(' '));
+    } finally { await page.close(); }
+  },
   async contextBudget(browser, base, check, shots) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     const errors = [], requests = [];
@@ -129,9 +204,9 @@ const cases = {
       await box.press('Enter');
       await page.getByText(/No matching ticket evidence/).waitFor();
       check(!await page.locator('.kn-facts').count(), 'an unanswered question clears previous evidence');
-      await page.getByRole('tab', { name: /DB map/ }).click();
-      await page.locator('#kn-q').waitFor({ state: 'attached' });
-      check(true, 'DB map is still available');
+      await page.getByRole('tab', { name: 'Database' }).click();
+      await page.locator('#dbx-q').waitFor({ state: 'attached' });
+      check(true, 'Database opens in Knowledge');
     } finally { await page.close(); }
   },
   async debugging(browser, base, check) {
@@ -162,6 +237,8 @@ const cases = {
       await panel.waitFor({ timeout: 4000 });
       check((await panel.innerText()).includes('Ticket passed QA') && (await panel.innerText()).includes('<b>two</b>')
         && !await panel.locator('b').count(), 'Today shows historical evidence as plain text');
+      // The debugging panel mounts before its route stylesheet finishes loading.
+      await page.waitForFunction(() => document.querySelector('link[href="/app/debugging.css"]')?.sheet != null);
       check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'long exceptions fit on mobile');
       await panel.getByRole('button', { name: 'Next similar bug' }).press('Enter');
       check((await panel.innerText()).includes('No applied fix recorded.') && !await panel.locator('.status.ok').count(),
@@ -1099,11 +1176,14 @@ const cases = {
       await page.goto(base + '#/graph?ticket=ABC-1002');
       await page.locator('.kn-map').waitFor();
       check(await page.locator('.kn-origin h3').innerText() === 'ABC-1002', 'a ticket without criteria shows its recorded connections');
+      // Database uses the scoped table endpoint. The customer relation exists with and without
+      // the QA hierarchy. Python's test_dbmap covers rejection of ambiguous bare names.
       await page.goto(base + '#/knowledge?tab=db&table=shop.orders');
+      await page.getByRole('button', { name: 'Show diagram' }).click();
       await page.locator('.diagram-view svg').waitFor();
       const diagram = await page.locator('.diagram-view svg').textContent();
-      check(diagram.includes('shop.orders') && diagram.includes('shop.items') && !diagram.includes('archive.orders'),
-        'column-qualified relations render the owning tables without joining an ambiguous short name');
+      check(diagram.includes('shop.orders') && diagram.includes('customers') && !diagram.includes('archive.orders'),
+        'the scoped diagram links orders to customers without pulling in the other catalog schema');
       await page.route('**/api/graph?view=summary*', route => route.fulfill({ json: { graph: { state: 'not_built' } } }));
       await page.goto(base + '#/graph?ticket=ABC-1002');
       await page.locator('.egx-not_built .kn-map').waitFor();
@@ -1969,12 +2049,12 @@ const cases = {
       const browse = page.locator('section.browse');
       await browse.waitFor();
       const heads = await browse.locator('h3').allInnerTexts();
-      check(['Knowledge', 'Database investigations', 'Team notes'].every((h) => heads.some((x) => x.trim() === h)), 'empty Search offers Knowledge, Database investigations and Team notes');
+      check(['Knowledge', 'Evidence', 'Team notes'].every((h) => heads.some((x) => x.trim() === h)), 'empty Search offers Knowledge, Evidence and Team notes');
       const hrefs = await browse.locator('a').evaluateAll((as) => as.map((a) => a.getAttribute('href')));
-      check(['#/knowledge', '#/knowledge?tab=apis', '#/db', '#/team'].every((h) => hrefs.includes(h)), 'browse links open the catalog, the investigation workspace and the team notes');
+      check(['#/knowledge', '#/knowledge?tab=apis', '#/knowledge?tab=db', '#/team'].every((h) => hrefs.includes(h)), 'browse links open the catalog, the investigation workspace and the team notes');
       check(!searched.length, 'an empty Search makes no search request');
-      await browse.getByRole('link', { name: /Investigation workspace/ }).click();
-      await page.waitForFunction(() => location.hash.startsWith('#/db'));
+      await browse.getByRole('link', { name: 'Database', exact: true }).click();
+      await page.waitForFunction(() => location.hash.startsWith('#/knowledge?tab=db'));
       check(true, 'a browse link opens the database investigation workspace');
       await page.goBack();
       await page.waitForFunction(() => location.hash.startsWith('#/search'));
@@ -2062,7 +2142,7 @@ const cases = {
         await ready(page);
         check(decodeURIComponent(new URL(page.url()).hash).startsWith(to), 'bookmark ' + from + ' lands on ' + to);
       }
-      const keys = { t: 'today', k: 'tickets', w: 'worklog', r: 'releases', y: 'history', p: 'progress', n: 'knowledge', b: 'db', c: 'companion', v: 'graph', d: 'insights', f: 'search', m: 'team', h: 'health', i: 'profile', u: 'setup', e: 'settings' };
+      const keys = { t: 'today', k: 'tickets', w: 'worklog', r: 'releases', y: 'history', p: 'progress', n: 'knowledge', b: 'knowledge?tab=db', c: 'companion', v: 'graph', d: 'insights', f: 'search', m: 'team', h: 'health', i: 'profile', u: 'setup', e: 'settings' };
       const missed = [];
       for (const [k, name] of Object.entries(keys)) {
         await page.locator('#page-title').focus().catch(() => null);

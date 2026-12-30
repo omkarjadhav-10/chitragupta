@@ -1,12 +1,12 @@
 // Ask across personal tickets. Load the full catalog only on its own tabs.
-import { useEffect, useMemo, useState } from '/vendor/hooks.module.js';
+import { useEffect, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, setParams, fmtDay, plural, go, href } from '../lib/core.js';
-import { Icon, Status, Empty, Load, PageHead, TicketLink, Chip, Tabs, TabPanel, DataTable, Diagram, Scroll } from '../lib/ui.js';
+import { Icon, Empty, Load, PageHead, TicketLink, Tabs, TabPanel, DataTable } from '../lib/ui.js';
 import { Connections } from './connections.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
-const TABS = [{ id: 'ask', label: 'Ask' }, { id: 'db', label: 'DB map' }, { id: 'apis', label: 'APIs' }, { id: 'integrations', label: 'Integrations' },
+const TABS = [{ id: 'ask', label: 'Ask' }, { id: 'db', label: 'Database' }, { id: 'apis', label: 'APIs' }, { id: 'integrations', label: 'Integrations' },
   { id: 'connections', label: 'Connections' }];
 
 function AnswerRow({ row }) {
@@ -18,7 +18,7 @@ function AnswerRow({ row }) {
       ${row.query ? html`<span>Table also named in sent SQL</span>` : null}</div>
     <div class="kn-statement">${row.text ? html`<span>${row.text}</span>` : null}
       ${row.operation ? html`<span class="kn-operation">${row.operation}</span>` : null}
-      ${row.db || null}${row.table ? html`<a class="mono" href=${href('db', row.table)}>${row.table}</a>` : null}</div>
+      ${row.db || null}${row.table ? html`<a class="mono" href=${href('knowledge', '', { tab: 'db', table: row.table })}>${row.table}</a>` : null}</div>
     ${row.cite ? html`<div class="small muted">${row.cite}</div>` : null}
     <div class="kn-links">${row.tickets.map(k => html`<a key=${k} class="tkey" href=${href('tickets', k, { tab })}>${k}</a>`)}
       ${row.count > row.tickets.length ? '+' + (row.count - row.tickets.length) + ' more' : null}</div>
@@ -58,7 +58,7 @@ function ServiceGuide({ guide, sections }) {
           ${s.trigger && s.trigger !== flow.steps[i - 1]?.trigger ? html`<div class="mono small muted">${s.trigger}</div>` : null}
           <div class="kn-chain"><strong>${s.actor}</strong>${s.via.map(x => html` → <span class="mono small">${x}</span>`)}
             → <span class="kn-operation">${s.operation.toUpperCase()}</span> ${s.db || null}
-            <a class="mono" href=${href('db', s.table)}>${s.table}</a></div>
+            <a class="mono" href=${href('knowledge', '', { tab: 'db', table: s.table })}>${s.table}</a></div>
           <details><summary class=${s.check === 'Source changed' ? 'kn-changed' : ''}>${s.check}</summary>
             ${s.cite || 'No line citation saved.'} <${Citation} ticket=${flow.ticket} /></details>
         </li>`)}</ol>
@@ -69,7 +69,7 @@ function ServiceGuide({ guide, sections }) {
     ${guide.tables.length ? html`<h3>Tables and collections</h3>
       <p class="small muted">Operations come from saved paths. A query confirms the table name only. File checks cover cited local files.</p>
       <ul class="kn-tables">${guide.tables.map(t => html`<li>
-        <a href=${href('db', t.name)} class="mono">${t.db} ${t.name}</a>
+        <a href=${href('knowledge', '', { tab: 'db', table: t.name })} class="mono">${t.db} ${t.name}</a>
         <span class="kn-operation">${t.operations.join(' · ')}</span>
         <div class="kn-links">
           ${t.changed.length ? html`<span class="kn-changed">Source changed</span>` : null}
@@ -172,66 +172,6 @@ function Ask({ question }) {
   </div>`;
 }
 
-function short(name) { return String(name || '').split('.').slice(-1)[0]; }
-// Relation ends can name a table or a column. Only resolve a short table name when it is unique.
-function tableResolver(tables) {
-  const full = new Map(), bare = new Map();
-  for (const t of tables) {
-    const key = t.name.toLowerCase(), alias = short(key);
-    full.set(key, t.name);
-    bare.set(alias, bare.has(alias) && bare.get(alias) !== t.name ? null : t.name);
-  }
-  return ref => {
-    const key = ref.toLowerCase(), dot = key.lastIndexOf('.');
-    const owner = dot >= 0 ? key.slice(0, dot) : '';
-    return full.get(key) || full.get(owner) || bare.get(owner) || bare.get(key) || ref;
-  };
-}
-function lbl(s) { return '"' + String(s).replace(/"/g, '#quot;') + '"'; }
-function mapSource(tables, rels, focus) {
-  const names = [];
-  const id = (n) => { let i = names.findIndex((x) => x === n); if (i < 0) { names.push(n); i = names.length - 1; } return 'n' + i; };
-  const lines = ['flowchart LR'];
-  const resolve = tableResolver(tables);
-  if (focus) id(focus);
-  else tables.forEach((t) => id(t.name));
-  rels.forEach((r) => { lines.push('  ' + id(resolve(r.from)) + (r.sample_matched ? ' -->|' : ' -.->|') + lbl(r.kind || 'link') + '| ' + id(resolve(r.to))); });
-  names.forEach((n, i) => lines.splice(1 + i, 0, '  n' + i + '[' + lbl(n) + ']'));
-  if (focus) lines.push('  style n0 stroke-width:3px');
-  return lines.join('\n');
-}
-
-function RelTable({ rels, focus }) {
-  if (!rels.length) return html`<${Empty} title="No links recorded for this table yet" icon="db" />`;
-  return html`<${Scroll} label="Links"><table><caption class="sr">Links of ${focus || 'all tables'}</caption>
-    <thead><tr><th scope="col">From</th><th scope="col">To</th><th scope="col">Kind</th><th scope="col">Checked</th><th scope="col" class="hide-sm">Evidence</th><th scope="col">Tickets</th></tr></thead>
-    <tbody>${rels.map((r, i) => html`<tr key=${i}><td class="mono small">${r.from}</td><td class="mono small">${r.to}</td><td>${r.kind || '—'}</td>
-      <td>${r.sample_matched ? html`<${Status} kind="ok">${r.sample.label}</${Status}><div class="muted small">${r.sample.basis_label}</div>` : html`<${Status} kind="off">Not sampled</${Status}>`}</td>
-      <td class="hide-sm small">${r.evidence || ''}</td><td>${(r.tickets || []).map((k) => html`<${TicketLink} key=${k} k=${k} /> `)}</td></tr>`)}</tbody></table></${Scroll}>`;
-}
-
-function DbTab({ k, table }) {
-  const t = table ? k.tables.find((x) => x.name === table) : null;
-  if (!k.tables.length) return html`<${Empty} title="No tables recorded yet" icon="db">Tables, columns and links appear as you investigate with the database MCP or read schema code.</${Empty}>`;
-  const matched = k.relations.filter((r) => r.sample_matched).length;
-  if (!t) {
-    return html`<p class="small muted">${plural(k.relations.length, 'link')} · ${matched} matched in a QA sample${k.linkmap ? ' (' + (k.linkmap.env || 'QA') + (k.linkmap.fetched_at ? ', ' + fmtDay(String(k.linkmap.fetched_at).slice(0, 10), true) : '') + ')' : ''}. <a href="#/db">Open database investigation</a></p>
-      <${Diagram} code=${mapSource(k.tables, k.relations, null)} label="Map of all tables" alt=${html`<${RelTable} rels=${k.relations} />`} />`;
-  }
-  const resolve = tableResolver(k.tables);
-  const rels = k.relations.filter((r) => resolve(r.from) === t.name || resolve(r.to) === t.name);
-  return html`<div class="sec-head"><h2>${t.name}</h2><span class="muted small">${t.db || ''}</span><span class="grow"></span><a class="btn quiet" href=${'#/db/' + encodeURIComponent(t.name.toLowerCase())}><${Icon} name="db" size=${15} />In the DB map</a><button type="button" class="btn quiet" onClick=${() => setParams({ table: '' })}><${Icon} name="left" size=${15} />Whole map</button></div>
-    ${t.purpose ? html`<p class="lede">${t.purpose}</p>` : null}
-    <dl class="kv" style="margin-bottom:16px">
-      ${(t.key_columns || []).length ? html`<dt>Key columns</dt><dd>${t.key_columns.map((c) => html`<code key=${c}>${c}</code> `)}</dd>` : null}
-      ${(t.columns || []).length ? html`<dt>Columns</dt><dd><div class="chips">${t.columns.map((c) => html`<${Chip} key=${c}>${c}</${Chip}>`)}</div></dd>` : null}
-      ${(t.tickets || []).length ? html`<dt>Tickets</dt><dd>${t.tickets.map((x) => html`<${TicketLink} key=${x} k=${x} /> `)}</dd>` : null}
-      ${t.last_seen ? html`<dt>Last seen</dt><dd>${fmtDay(t.last_seen, true)}</dd>` : null}
-    </dl>
-    ${rels.length ? html`<${Diagram} code=${mapSource(k.tables, rels, t.name)} label=${'Links of ' + t.name} alt=${html`<${RelTable} rels=${rels} focus=${t.name} />`} />` : null}
-    <h3 style="margin:8px 0">Links</h3><${RelTable} rels=${rels} focus=${t.name} />`;
-}
-
 function ApisTab({ k, p }) {
   const [method, setMethod] = useState('');
   const [dir, setDir] = useState('');
@@ -266,33 +206,23 @@ function IntegrationsTab({ k }) {
     <p>${(x.tickets || []).map((t) => html`<${TicketLink} key=${t} k=${t} /> `)}</p></details>`)}</div>`;
 }
 
-export function KnowledgePage({ route }) {
+export function KnowledgePage({ route, Database }) {
   const p = route.params;
   const tab = TABS.some(t => t.id === p.tab) ? p.tab : p.table ? 'db' : 'ask';
-  const res = useApi(tab === 'ask' ? null : '/api/knowledge');
-  const [tq, setTq] = useState('');
+  const catalog = tab !== 'ask' && tab !== 'db';
+  const res = useApi(catalog ? '/api/knowledge' : null);
   useEffect(() => { document.title = 'Knowledge · Chitragupta'; pageKeys.set({}); }, []);
-  const k = res.data;
-  const tables = useMemo(() => (k ? k.tables.slice().sort((a, b) => a.name.localeCompare(b.name)) : []), [k]);
-  const resolve = useMemo(() => tableResolver(tables), [tables]);
-  const rail = tab === 'db' && k ? html`<div class="rail-tools"><label class="sr" for="kn-q">Find a table</label>
-      <input id="kn-q" type="search" placeholder="Find a table" value=${tq} onInput=${(e) => setTq(e.currentTarget.value)} autocomplete="off" /></div>
-    <ul class="rlist">${tables.filter((t) => !tq || (t.name + ' ' + (t.db || '') + ' ' + (t.purpose || '')).toLowerCase().indexOf(tq.toLowerCase()) >= 0).map((t) => {
-      const n = k.relations.filter((r) => resolve(r.from) === t.name || resolve(r.to) === t.name);
-      const v = n.filter((r) => r.sample_matched).length;
-      return html`<li key=${t.name}><a href=${'#/knowledge?tab=db&table=' + encodeURIComponent(t.name)} aria-current=${p.table === t.name ? 'page' : null}
-        onClick=${(e) => { e.preventDefault(); setParams({ table: t.name }); }}><span class="sw" style=${{ background: v ? 'var(--ok)' : 'var(--rule)' }}></span>
-        <span><span class="k" style="font-weight:500">${t.name}</span><span class="t">${t.db || ''}</span></span><span class="m" title=${v + ' of ' + n.length + ' links matched in a QA sample'}>${n.length ? v + '/' + n.length : ''}</span></a></li>`;
-    })}</ul>` : null;
-  return html`<${Desk} rail=${rail} railLabel="Tables">
+  const k = catalog && res.data;
+  const tabs = k ? TABS.map(t => ({ ...t, count: t.id === 'apis' ? k.apis.length : t.id === 'integrations' ? k.integrations.length : null })) : TABS;
+  return html`<${Desk}>
     <${PageHead} title="Knowledge"><a class="btn" href="#/ticket-map">My ticket map</a></${PageHead}>
-      <${Tabs} tabs=${k ? TABS.map((t) => Object.assign({}, t, { count: t.id === 'db' ? k.tables.length : t.id === 'apis' ? k.apis.length : t.id === 'integrations' ? k.integrations.length : null })) : TABS} active=${tab}
-        onChange=${(id) => setParams({ tab: id, q: '', table: '', node: '' })} label="Knowledge sections" idBase="kn" />
-      <${TabPanel} idBase="kn" active=${tab}>
-        ${tab === 'ask' ? html`<${Ask} key=${p.q || ''} question=${p.q || ''} />` : html`<${Load} res=${res} lines=${8}>${(k) => html`
-        ${tab === 'db' ? html`<${DbTab} k=${k} table=${p.table} />` : tab === 'apis' ? html`<${ApisTab} k=${k} p=${p} />` : tab === 'integrations' ? html`<${IntegrationsTab} k=${k} />`
-          : html`<${Connections} catalog=${k} id=${p.node} />`}
-        `}</${Load}>`}
-      </${TabPanel}>
+    <${Tabs} tabs=${tabs} active=${tab} onChange=${id => setParams({ ...Object.fromEntries(Object.keys(p).map(key => [key, ''])), tab: id })}
+      label="Knowledge sections" idBase="kn" />
+    <${TabPanel} idBase="kn" active=${tab}>
+      ${tab === 'ask' ? html`<${Ask} key=${p.q || ''} question=${p.q || ''} />`
+        : tab === 'db' ? html`<${Database} inline=${true} p=${p} />`
+        : html`<${Load} res=${res} lines=${8}>${(data) => tab === 'apis' ? html`<${ApisTab} k=${data} p=${p} />`
+          : tab === 'integrations' ? html`<${IntegrationsTab} k=${data} />` : html`<${Connections} catalog=${data} id=${p.node} />`}</${Load}>`}
+    </${TabPanel}>
   </${Desk}>`;
 }

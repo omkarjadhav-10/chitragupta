@@ -18,7 +18,7 @@ import collections
 import os
 
 from .. import common, dbrefs
-from .api import read_json_cached, _listdir, TICKET_RE
+from .api import read_json_cached, _listdir
 
 NO_SCHEMA = "(no schema)"
 UNPLACED = "Seen in code or sessions"
@@ -157,10 +157,14 @@ def _links(cat, res, names, lm=None):
     return [row for rows in out.values() for row in rows]
 
 
-def tree():
+def tree(library=False):
     """{"databases": [{"name", "schemas": [{"name", "tables": [{"key","name","links","sample_matched","columns"}]}]}],
     "linkmap": {...} | None, "counts": {tables, links, sample_matched}}"""
-    return _tree(*_load())
+    data = _load()
+    result = _tree(*data)
+    if library:
+        _library_counts(result, data[0], data[4])
+    return result
 
 
 def _tree(cat, lm, res, cards, names, links):
@@ -170,16 +174,17 @@ def _tree(cat, lm, res, cards, names, links):
         for t in h.get("tables") or []:
             place.setdefault(_key("%s.%s" % (sc, t)), (db, sc, str(t)))
     for k, (conn, card) in cards.items():
-        if names.table(k) and names.table(k) not in place:
-            sc, _, t = k.rpartition(".")
-            place[k] = (conn, sc or NO_SCHEMA, t)
+        resolved = names.table(k)
+        if resolved and resolved not in place:
+            sc, _, t = resolved.rpartition(".")
+            place[resolved] = (conn, sc or NO_SCHEMA, t)
     seen = collections.defaultdict(set)
     for db, sc, _ in place.values():
         seen[sc.lower()].add(db)
     home = {sc: next(iter(d)) for sc, d in seen.items() if len(d) == 1}  # schema -> the one database it was seen in
     for name, t in (cat.get("tables") or {}).items():
-        k = _key(t.get("name") or name)
-        if not names.table(k) or names.table(k) in place:
+        k = names.table(t.get("name") or name)
+        if not k or k in place:
             continue
         sc, _, tn = k.rpartition(".")
         # the catalog's own db label is free text from sessions; a schema we already placed decides the database
@@ -207,21 +212,46 @@ def graph():
     return {"graph": {"nodes": sorted({n for l in links for n in (l["from"], l["to"])}), "edges": links, "hops": None}}
 
 
-def _queries(k, names):
+def _visible_queries(names):
+    """Share the ticket snapshot, scope and eligibility rules for counts and saved SQL."""
     from . import api
-    scope = api.scope_index()
-    out = []
-    d = common.hp("data", "tickets")
-    for fn in _listdir(d):
-        key = fn[:-5]
-        if not fn.endswith(".json") or not TICKET_RE.match(key) or not scope.get(key, {}).get("visible"):
+    records = api._ticket_records()
+    scope = api.scope_index(records=records)
+    for key, tk in records.items():
+        if not scope.get(key, {}).get("visible"):
             continue
-        tk = read_json_cached(os.path.join(d, fn)) or {}
         for qid, q in (tk.get("queries") or {}).items():
-            if dbrefs.eligible(q) and q.get("sent") is not False and any(names.table(t) == k for t in q.get("tables") or []):
-                out.append({"ticket": key, "id": qid, "purpose": q.get("purpose") or "", "dialect": q.get("dialect") or "",
-                            "date": q.get("date") or "", "text": str(q.get("text") or "")[:400]})
-    return sorted(out, key=lambda q: q["date"], reverse=True)[:30]
+            if dbrefs.eligible(q) and q.get("sent") is not False:
+                yield key, qid, q, {names.table(t) for t in q.get("tables") or []} - {""}
+
+
+def _library_counts(tree, cat, names):
+    """One pass over visible tickets for the whole list. Leave query text on the detail page."""
+    counts = collections.Counter()
+    for _, _, _, tables in _visible_queries(names):
+        counts.update(tables)
+    components = collections.Counter()
+    for key, row in (cat.get("db_writers") or {}).items():
+        components[names.table(row.get("table") or key)] += len(row.get("reads") or {}) + len(row.get("writes") or {})
+    catalog = {}
+    for key, row in (cat.get("tables") or {}).items():
+        catalog.setdefault(names.table(row.get("name") or key), row)
+    for db in tree["databases"]:
+        for schema in db["schemas"]:
+            for table in schema["tables"]:
+                k = table["key"]
+                row = catalog.get(k, {})
+                table.update(queries=counts[k], accesses=components[k], purpose=str(row.get("purpose") or "")[:240],
+                             label=row.get("name") or k)
+
+
+def _queries(k, names):
+    out = []
+    for key, qid, q, tables in _visible_queries(names):
+        if k in tables:
+            out.append({"ticket": key, "id": qid, "purpose": q.get("purpose") or "", "dialect": q.get("dialect") or "",
+                        "date": q.get("date") or "", "text": str(q.get("text") or "")})
+    return sorted(out, key=lambda q: q["date"], reverse=True)
 
 
 def table(key, hops=1):
@@ -263,10 +293,12 @@ def table(key, hops=1):
     for e in edges:
         nodes.update([e["from"], e["to"]])
     tickets = sorted(set(ct.get("tickets") or []) | {x for l in mine for x in l["tickets"]})
+    queries = _queries(k, names)
     return {"key": k, "database": found[0], "schema": found[1], "name": found[2]["name"], "purpose": ct.get("purpose") or "",
             "connection": card[0] if card else None, "fetched_at": card[1].get("fetched_at") if card else None,
             "columns": columns, "key_columns": ct.get("key_columns") or [], "links": mine, "writers": writers,
-            "tickets": tickets, "queries": _queries(k, names), "graph": {"nodes": sorted(nodes), "edges": edges, "hops": hops}}
+            "tickets": tickets, "queries": queries[:30], "query_count": len(queries), "last_seen": ct.get("last_seen") or "",
+            "graph": {"nodes": sorted(nodes), "edges": edges, "hops": hops}}
 
 
 # --------------------------------------------------------------------------- database investigation (database flow D1)
@@ -296,15 +328,16 @@ def view(path, q, cfg=None):
     ingestion, nothing written). `q(name)` reads a query parameter. Bad arguments and cursors answer 400, an unknown
     or hidden record 404 (the same answer: a record you may not see is not confirmed to exist)."""
     from .. import dbaccess, dbflows, dbtrace, dbviews
+    from . import api
     try:
         ctx = dbaccess.AccessContext(cfg)
         cur = q("cursor")[:4096] or None
         if path == "/api/db/workspace":
-            return 200, dbviews.workspace_summary(ctx, cfg)
+            return 200, dbviews.workspace_summary(ctx, cfg, ticket_title=api._title)
         if path == "/api/db/passport":
             return 200, dbviews.table_view(ctx, q("id")[:200], env=q("env")[:20] or None, cursor=cur, cfg=cfg)
         if path == "/api/db/flows":
-            return 200, dbviews.flows_list(ctx, cursor=cur, cfg=cfg)
+            return 200, dbviews.flows_list(ctx, cursor=cur, cfg=cfg, q=q("q")[:200], ticket_title=api._title)
         if path == "/api/db/flow":
             if q("id"):
                 return 200, dbviews.flow_view(ctx, fid=q("id")[:64], cursor=cur, cfg=cfg)

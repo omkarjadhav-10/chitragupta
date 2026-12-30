@@ -324,7 +324,7 @@ export function Investigate({ ticket, publication, counts = {} }) {
   </div>
   <${Projection} path=${graphPath('catalog',ticket)} publication=${publication}>${d => d.total ? html`
     <details class="more"><summary>Database relationships (${d.total})</summary>
-      <p>Related tickets share the same authorized database object. Confirm the evidence in the database workspace.</p>
+      <p>Related tickets share the same authorized database object. Review the evidence in <a href=${href('knowledge', '', { tab: 'db', start: 'ticket:' + ticket })}>Knowledge → Database</a>.</p>
       ${d.items.map(i => html`<div class="egx-cite"><strong>${i.object} · ${i.environment}</strong>
         <div>${i.neighbor} · ${i.kind} · ${i.basis}</div>
         ${i.tickets.map(t => html`<a class="btn quiet" href=${href('graph','',{ticket:t})}>${t}</a>`)}
