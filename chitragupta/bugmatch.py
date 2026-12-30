@@ -131,7 +131,7 @@ def similarity(query, symptom):
     return 2 * len(shared), "%d matching message terms" % len(shared)
 
 
-def _display(value):
+def display_text(value):
     # Redact before shortening. In particular, don't cut a credential mid-token.
     clean = redact(str(value or ""), mode="public")
     clean = re.sub(r"(?i)\b(?:https?|file)://\S+", "[link]", clean)
@@ -215,6 +215,6 @@ def _evidence(tk, key, items, text, source, cfg):
     qa = bool(fix and brief.qa_verified(store.jira_status(tk), cfg))
     rerun = bool(fix and not qa and _rerun(tk, fix))
     date = str(tk.get("last") or source.get("date") or "")[:10]
-    return {"key": key, "symptom": _display(text), "cause": _display(cause_text),
-            "confidence": confidence, "fix": _display(_text(fix)), "qa": qa, "rerun": rerun,
+    return {"key": key, "symptom": display_text(text), "cause": display_text(cause_text),
+            "confidence": confidence, "fix": display_text(_text(fix)), "qa": qa, "rerun": rerun,
             "date": date if re.fullmatch(r"\d{4}-\d\d-\d\d", date) else ""}

@@ -29,6 +29,31 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+def insights_fixture(days):
+    """Existing synthetic tickets with shared symptoms, files and query shapes."""
+    import datetime as dt
+    from chitragupta import common, store
+    earlier = (dt.date.fromisoformat(days["day"]) - dt.timedelta(days=12)).isoformat()
+    for i, day in enumerate((days["day"], days["yday"], earlier), 2):
+        path = store.ticket_path("ABC-100%d" % i)
+        tk = common.read_json(path)
+        items = tk.setdefault("items", {})
+        retry = common.stable_id(tk["id"], "error", "TimeoutError on payment retry")
+        items[retry] = {"id": retry, "kind": "error", "title": "TimeoutError on payment retry", "date": day}
+        if i == 4:
+            items["double"] = {"id": "double", "kind": "root_cause", "title": "Discount applied twice", "date": day}
+        if i != 2:
+            items["balance"] = {"id": "balance", "kind": "question", "title": "Where is the refund balance calculated?", "date": day}
+        files = tk.setdefault("files", {})
+        for file in (["src/PaymentClient.java", "src/OrderService.java"] if i == 2 else ["src/PaymentClient.java"]):
+            files[file] = {"repo": "shop-api", "path": file, "changed": True, "verified": True, "last": day}
+        text = "SELECT state FROM shop.payments WHERE order_id = %d" % i
+        qid = store.query_id(tk["id"], text)
+        tk.setdefault("queries", {})[qid] = {"id": qid, "sent": True, "date": day, "kind": "read", "text": text,
+                                          "tables": ["shop.payments"], "purpose": "Check payment state after a retry"}
+        common.write_json(path, tk)
+
+
 def budget_fixture(days, clock):
     from chitragupta import common, contextbudget, modelbudget
     health = common.read_json(common.wl("health.json"))
@@ -70,6 +95,7 @@ def main(argv):
     add_release_fixtures(home, days)
     add_progress_fixtures(home, days)
     budget_fixture(days, fixed)
+    insights_fixture(days)
     sys.path.insert(0, HERE)
     import graphhome  # the Evidence Graph scenario: cached cards, then one graphstore.sync
     graph = graphhome.add(home)

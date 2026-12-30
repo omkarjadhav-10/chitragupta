@@ -21,7 +21,7 @@ Press **c** on Today to copy the current Jira message even with the preview clos
 
 ### When Active tickets is checked
 
-One background check runs every three hours, right after the reads your worklog needs. It uses one read of the daily MCP budget and never the three kept for the evening. The first line of the panel says when Jira was checked and when it can be checked next.
+One background check runs every three hours, right after the reads your worklog needs. It uses one read of the daily MCP budget and never those kept for your worklog: three for the evening and, with Jira-aware attribution on, up to three more for your tickets' status during the day. The first line of the panel says when Jira was checked and when it can be checked next.
 
 | The panel says | Meaning |
 |---|---|
@@ -72,6 +72,8 @@ In **Worklog**, use **Day**, **Week** or **Month** to change the period. The day
 **My progress** starts with the day's numbers. Expand an item for active tickets, milestones or source coverage. **History** opens with weekly wins. Open **Personal records** to compare days.
 
 ## Explore evidence
+
+Open [Engineering insights](dashboard.md#engineering-insights) to find bugs, changed files and investigations that recur across your tickets. Choose a date range, then expand a pattern to open the evidence. If only folders recur, the page selects **Folders** automatically.
 
 Choose a requirement in **Evidence graph** to see its trace. **What changed** loads the journal. A shared requirement link opens its trace directly. **Ticket map** has a key for stage symbols and connections. **Knowledge** includes a searchable index, expandable request fields and integration notes. **Database investigation** keeps scope and coverage visible while you choose a starting point or a saved flow.
 

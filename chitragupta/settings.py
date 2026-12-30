@@ -239,7 +239,8 @@ STATIC = [
     _i("share.author", "Your name on shared notes", "Shown as \"by\" on your bundles; Team notes uses it to tell yours "
        "apart.", "name", "share", default_value=""),
     _i("dashboard.preview_buttons", "Preview buttons", "Allow Active tickets to check Jira and show the worklog "
-       "refresh and exact preview buttons. Each check uses one call within the daily MCP budget.", "bool", "dashboard", default_value=True),
+       "refresh and exact preview buttons. Refresh from Jira counts apart, like every run you ask for; the others use "
+       "one call each within the daily MCP budget.", "bool", "dashboard", default_value=True),
     _i("dashboard.autostart", "Start the dashboard automatically", "From the scheduled task and session start.", "bool",
        "dashboard"),
     # shown, never editable here

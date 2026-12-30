@@ -68,16 +68,19 @@ With Jira-aware attribution on, the background run reads your tickets in one rea
 - work after the last complete read: measured turns, a commit, a Bruno run or a Jira comment of yours. A commit alone counts, also one this run has just found. A touched file, `git status` or a branch listing doesn't. At most every `attribution.refresh_minutes`.
 - a ticket of your work that Jira was not asked about yet, or a history not asked for yet (more than 40 tickets take several reads). A history is asked for 10 minutes after the last read.
 - your accounts, projects, Jira server or statuses changed: at once.
+- a ticket is still waiting for a move into development before the evening message. When sent time is still waiting for that move, a regular read checks again after the work day ends, even without a new session.
 
 One read asks for the histories of at most 40 tickets: those you worked on first, then those never read, then the oldest; with more than that they take turns.
 
 **A ticket whose history Jira leaves out** is asked for again after 10 minutes and after an hour, then not before the next work day unless another read is due anyway. At most two reads a day are made for that alone, and never the day's last one. Its time stays pending with the reason.
 
-The limits are `attribution.reads_per_day` and the daily MCP budget, with the evening's part kept. Right before the evening message one more read may run from that part. The message never waits for a read that can't run. `health.json` `jira_worklog.jira_read` says what the read is waiting for: `state` (`idle`, `waiting`, `blocked`, `read`, `failed`), `reason`, `next_at`, the last attempt, the last good read, whether the last search was complete, and the tickets left out.
+The limits are `attribution.reads_per_day` and the daily MCP budget, with the evening's part kept. Half of the rest of that budget is kept for these reads (3 of the default 10 calls), so other jobs can't use it up. When only those are left, they are spread over the time until the evening message. Right before the evening message one more read may run from the evening's part. The message never waits for a read that can't run. `health.json` `jira_worklog.jira_read` says what the read is waiting for: `state` (`idle`, `waiting`, `blocked`, `read`, `failed`), `reason`, `next_at`, the last attempt, the last good read, whether the last search was complete, and the tickets left out.
+
+To read now, press **Refresh from Jira** on the Worklog page or run `agent worklog-show --jira`. It reads the selected day's tickets first, then the comments and worklogs for both observed and assigned work, outside these limits. If Jira omits a history or returns an incomplete search, the preview keeps the usable results and tells you what is missing. Over 40 tickets on the selected day, the next refresh gives priority to those left out. The other Jira jobs carry on, and the next background read comes after `attribution.refresh_minutes` as usual.
 
 ## Corrections after the message
 
-When a Jira read, a PR of yours or a branch link arrives after the evening message and gives at least 5 minutes that it left pending to a ticket, the day gets one "Corrected update", 15 minutes later (`correction_debounce_minutes`), up to `late_days` back. No extra read of your tickets is needed for it. Work done after the message doesn't count towards it. Time that ends up kept out for good (no PR was opened that day) sends nothing. There is at most one such update a day:
+When a Jira read, a PR of yours or a branch link arrives after the evening message and gives at least 5 minutes that it left pending to a ticket, the day gets one "Corrected update", 15 minutes later (`correction_debounce_minutes`), up to `late_days` back. Work done after the message doesn't count towards it. Time that ends up kept out for good (no PR was opened that day) sends nothing. There is at most one such update a day:
 
 - a `resend:` or a `time:` line of yours in the meantime takes its place;
 - if the evidence is gone again before it is sent, nothing is sent;

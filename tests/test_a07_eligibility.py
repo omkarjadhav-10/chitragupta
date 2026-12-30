@@ -308,9 +308,9 @@ class AC02JiraEvidence(a02.Reader):
         self.turn("s1", 10, 0, 30, BRANCH)
         self.turn("s2", 15, 0, 30, BRANCH)
         self.clock(D, 16, 0)
-        self.read([A], [a02.issue(A)], [a02.history(A, a02.moved(12, 0, "To Do", DEV))])
+        self.read([A], [a02.issue(A, "In Review")], [a02.history(A, a02.moved(12, 0, DEV, "In Review"))])
         self.clock(D, 20, 0)
-        self.read([A], [a02.issue(A)], [])
+        self.read([A], [a02.issue(A, "In Review")], [])
         self.assertEqual(self.minutes(), {A: 30})
         self.assertEqual(self.pending(), [("held", "status_other", 30)])
 

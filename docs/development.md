@@ -109,6 +109,23 @@ Set `CG_UI_FOCUS=profile` for the profile walkthrough. It checks masking, tag ed
 review and copy, a settings save and undo, drafts, repository filtering and all four profile sections on
 320–1440 px screens. Use `--shots notes/local-tests/profile-ui` for the synthetic profile screenshots.
 
+Set `CG_UI_FOCUS=insights` for the Engineering insights walkthrough, including keyboard access, date filters,
+file and folder views, links to evidence, narrow screens and recovery after a profile access change.
+
+### Engineering insights benchmark
+
+[Engineering insights](dashboard.md#engineering-insights) loads on demand through `dashboard/insights.py`.
+It checks personal scope and projects one fingerprint per ticket and pattern into an in-memory SQLite index.
+The primary key supports grouped counts and latest ticket examples. The four report windows share this
+index. A refresh checks file metadata and updates changed sources. Only selected tickets supply display
+labels. Test with `tests.test_insights`, the `insights` browser case and `scripts/benchmark_insights.py`.
+
+Run `python scripts/benchmark_insights.py` for 1,000 and 10,000 synthetic tickets. Each has an error, a question,
+a sent query and two changed files, including one unique path. The script checks the counts and reports the first
+backend read, median of ten repeat reads, SQLite page allocation and compact JSON size. The index size excludes
+Python file metadata, cached reports, temporary objects and browser memory. The first read builds the index.
+Repeat reads still check file metadata so edits, removals and profile changes take effect.
+
 ### Debugging lookup benchmark
 
 Run `python scripts/benchmark_debugging.py` for 1,000 and 10,000 synthetic tickets. It reports the initial search index build time separately, then times diagnostic parsing, a fresh read-only SQLite connection, candidate selection, personal scope checks, ranking and redaction. Each case checks the answer and reports the first lookup, median and p95 over 100 subsequent runs. Process startup, hook capture and browser rendering are outside the measurement.
@@ -174,7 +191,7 @@ coordinator directly with a stand-in host for focus moves and late replies. `tes
 covers the selection-scoped next action, the suggestion, the paged `attention` read, the browser guard
 (`safety/browser.py`) and `companion_open_workspace` with the dashboard lifecycle and the launcher stubbed. The
 browser check (`python scripts/ui/companion.py notes/local-tests/companion-redesign`) also lands every `view` and
-`section` deep link and pages a 50-alert Updates fixture. The ticket's embedded Plan & verify tab, the three ticket tabs, the earlier `?tab=` addresses, the Actions menu, the list's Back behaviour and Today's task rows are walked by the `workspace` and `todayTask` cases of `scripts/ui/regressions.js` (`CG_UI_FOCUS=workspace python scripts/ui/run.py --no-db` runs one case alone). Search's browse links and Back, Ctrl+K and Cmd+K, the Settings sections and the repairs beside failing connections, bookmarks and every <kbd>g</kbd> shortcut, cold first-view request counts, 320 / 390 / 768 / 1440 px and 200% zoom, and reduced motion are walked by the `discovery` case. The `quickFind` case delivers the ticket lookups by hand: a late answer for the empty box, Enter before the answer, and typing on after it. The Worklog's Day, Week and Month views are walked by the `worklogViews` case: the entry columns, copies that match the selected date (button, <kbd>c</kbd> and the palette), tracked time against the draft and *Compare activity and entries*, stale Jira, a failed send, a missing timeline, a day with zero entries, the switcher's position, the week's and month's own CSV, the review marks, History's links, the lazy per-ticket fold and 320 / 390 / 768 / 1440 px widths.
+`section` deep link and pages a 50-alert Updates fixture. The ticket's embedded Plan & verify tab, the three ticket tabs, the earlier `?tab=` addresses, the Actions menu, the list's Back behaviour and Today's task rows are walked by the `workspace` and `todayTask` cases of `scripts/ui/regressions.js` (`CG_UI_FOCUS=workspace python scripts/ui/run.py --no-db` runs one case alone). Search's browse links and Back, Ctrl+K and Cmd+K, the Settings sections and the repairs beside failing connections, bookmarks and every <kbd>g</kbd> shortcut, cold first-view request counts, 320 / 390 / 768 / 1440 px and 200% zoom, and reduced motion are walked by the `discovery` case. The `quickFind` case delivers the ticket lookups by hand: a late answer for the empty box, Enter before the answer, and typing on after it. The Worklog's Day, Week and Month views are walked by the `worklogViews` case: the entry columns, copies that match the selected date (button, <kbd>c</kbd> and the palette), tracked time against the draft and *Compare activity and entries*, stale Jira, a failed send, a missing timeline, a day with zero entries, a day whose ticket has to be moved, the switcher's position, the week's and month's own CSV, the review marks, History's links, the lazy per-ticket fold and 320 / 390 / 768 / 1440 px widths.
 
 ### Evidence Graph
 

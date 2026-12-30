@@ -910,13 +910,17 @@ def _active_report(d, cfg):
             out("Note: this line names no folder, so it applies to every worktree and session of %s (%s); in a "
                 "worktree on your own ticket's branch that branch still decides. For one worktree only, run /cg:log "
                 "there or add ` in <folder>`." % (day, common.truncate(", ".join(places), 200)))
-        kind, detail = W.Evidence(cfg).state(d["ticket"], at, at)
+        ev = W.Evidence(cfg)
+        kind, detail = ev.state(d["ticket"], at, at)
         if kind in ("dev", "completed") and worklogpolicy.needs_pr(W.settings(cfg)["pr_policy"], kind):
             out("Note: %s was %s at %s, so its time counts only with a PR of yours for it opened that day."
                 % (d["ticket"], detail, common.hhmm(at)))
         elif kind == "other":
-            out("Note: %s was %s at %s, not In Development, so its time is kept out of the Jira entries."
-                % (d["ticket"], detail, common.hhmm(at)))
+            m = ev.moves(d["ticket"])
+            past = not m or m["reached"] and m["reached"] <= at
+            out("Note: %s was %s at %s, not In Development, so its time counts only if you move it %sto In Development "
+                "that same day%s." % (d["ticket"], detail, common.hhmm(at), "back " if past else "",
+                                      "" if past else " or have a commit or PR of yours for it that day"))
         elif kind in ("not-mine", "outside"):
             out("Note: %s at %s, so this pick doesn't count." % (detail, common.hhmm(at)))
         wait = {id(r) for r in here if r.get("state") == "pending" and r.get("code") in ("choose", "named")}

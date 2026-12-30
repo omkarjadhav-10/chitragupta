@@ -592,7 +592,7 @@ def _jira_state(key, cfg, card):
         "how": res.get("how"), "detail": cv.safe(res.get("reason"), 400),
         "candidates": sorted({c["server"] for c in res.get("candidates") or [] if c.get("compatible")})[:10],
         "enabled": bool(d.get("enabled")), "cards": bool(configstore.on(cfg, "mcp.jira.cards")),
-        "budget_left": left, "reserve": kbjobs.EVENING_RESERVE, "queue": queue, "backoff": backoff,
+        "budget_left": left, "reserve": kbjobs.reserve(cfg, today), "queue": queue, "backoff": backoff,
         "job": {"at": job.get("at"), "rc": job.get("rc"), "calls": job.get("calls")} if job else None,
         "job_error": job_error, "server_state": server_state, "last_ok": d.get("last_ok"),
         "observations": sorted(observations, key=lambda o: str(o["at"] or ""), reverse=True)[:5],
@@ -628,7 +628,7 @@ def _fetch_action(key, jira):
         return "server_offline", "the Jira server %s was %s at %s (%s): fix it in Claude Code (/mcp), then %s" % (
             jira["server"], s["state"], s["at"], s["error"], cmd)
     if jira["budget_left"] is not None and jira["budget_left"] <= jira["reserve"]:
-        return "budget", "today's MCP job budget is used up (%d left, %d kept for the evening worklog): the card is " \
+        return "budget", "today's MCP job budget is used up (%d left, %d kept for the worklog): the card is " \
                          "fetched on a later work day while %s is still active, or %s" % (
                              jira["budget_left"], jira["reserve"], key, cmd)
     q = jira["queue"]

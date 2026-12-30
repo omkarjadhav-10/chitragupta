@@ -28,6 +28,7 @@ async function stubAssignments(page) { await serveList(page, () => savedList());
 const moveCursor = (page, value) => page.evaluate(async v => (await import('/app/lib/core.js')).cursor.set(v), value);
 
 const cases = {
+  insights: require('./insights.js'),
   async contextBudget(browser, base, check, shots) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     const errors = [], requests = [];
@@ -1358,6 +1359,26 @@ const cases = {
       await page.locator('.day-total').waitFor();
       check((await page.locator('.day-total').innerText()).includes('On leave. No daily target.') && !(await page.locator('.day-total').innerText()).includes('of 8h'),
         'a leave day has no invented target');
+      const note = 'Not in the Jira entries (1h): Needs you: 1h on ABC-1001 from 10:00 (ABC-1001 was To Do: move it to In Development the same day, or commit to it, and this time counts).';
+      variant = { ...variant, day_kind: 'workday', total_minutes: 80, target_minutes: 480, jira_on: true, preview_buttons: true,
+        unassigned: [{ group: 'shop · main', minutes: 20 }], unassigned_minutes: 20,
+        worklog_preview: { kind: 'message', entries: [], unassigned: 20, note, attribution: { on: true, held: [{ state: 'pending', code: 'not_moved', ticket: 'ABC-1001', minutes: 60 }] } } };
+      await page.reload();
+      await page.getByRole('button', { name: 'Refresh from Jira' }).waitFor();
+      check((await page.locator('.worklog-ledger').innerText()).includes(note), 'a day without entries names the ticket to move, also beside unassigned work');
+      const wait = 'Waiting for a Jira read after the last one at 10:56.';
+      variant = { ...variant, worklog_preview: { kind: 'message', entries: [], note: wait,
+        attribution: { on: true, held: [{ state: 'pending', code: 'jira_read', ticket: null, minutes: 80 }] } } };
+      await page.reload();
+      const refresh = page.getByRole('button', { name: 'Refresh from Jira' });
+      await refresh.waitFor();
+      check((await page.locator('.worklog-ledger').innerText()).includes(wait), 'a pending Jira read is explained even before a ticket is known');
+      const warning = 'Jira did not verify the history of ABC-1001';
+      await page.route('**/api/actions/worklog-refresh', (r) => r.fulfill({ json: { ok: false, skipped: warning } }));
+      await refresh.click();
+      const toast = page.locator('.toast').filter({ hasText: warning });
+      await toast.waitFor();
+      check((await toast.innerText()).trim() === warning + '.', 'a partial refresh tells you which history is missing');
       const other = [{ group: 'shop · main', minutes: 90 }];
       variant = { ...variant, day_kind: 'workday', total_minutes: 90, target_minutes: 480, other,
         unassigned: other, unassigned_minutes: 90, worklog_preview: { kind: 'message', entries: [], unassigned: 90 } };
@@ -1976,7 +1997,7 @@ const cases = {
         await ready(page);
         check(decodeURIComponent(new URL(page.url()).hash).startsWith(to), 'bookmark ' + from + ' lands on ' + to);
       }
-      const keys = { t: 'today', k: 'tickets', w: 'worklog', r: 'releases', y: 'history', p: 'progress', n: 'knowledge', b: 'db', c: 'companion', v: 'graph', f: 'search', m: 'team', h: 'health', i: 'profile', u: 'setup', e: 'settings' };
+      const keys = { t: 'today', k: 'tickets', w: 'worklog', r: 'releases', y: 'history', p: 'progress', n: 'knowledge', b: 'db', c: 'companion', v: 'graph', d: 'insights', f: 'search', m: 'team', h: 'health', i: 'profile', u: 'setup', e: 'settings' };
       const missed = [];
       for (const [k, name] of Object.entries(keys)) {
         await page.locator('#page-title').focus().catch(() => null);

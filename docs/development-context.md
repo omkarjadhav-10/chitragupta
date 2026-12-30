@@ -329,6 +329,22 @@ that may have reached Slack is never sent again by itself. `Lock.acquire` tells 
 from one that can't be written (`LockUnavailable`, tick outcome `lock-unavailable`), and `_guarded` lets `LockLost` end
 the run. Tests: `tests/test_a08_background_work.py`; the contract: [changes/A08.md](changes/A08.md).
 
+Unreleased (late status and kept reads): `worklogstart.py` is pure and says, per ticket and work day, from when your time
+counts although the ticket's status came later (`starts`: `since`, `proofs`, `open`). `Resolver._state` and `_dev` read a
+proven stretch as In Development, `_not_dev` is the only place that holds or parks time on a ticket in another status
+(`status_other`, `not_moved`), and `_eligible` writes the proof into the reason. The starts come from the whole day's rows
+(`Resolver(work=...)`), never from a build's window, and leave Jira comments out, because only some builds have them. Time
+without a proof is pending until the ticket's history was read past the day's end: only pending time makes `check_settled`
+correct a sent day. A late start cannot select a ticket in an unrelated worktree. Commit and PR proof must fall on the same work day
+and precede the first development or completed status. A changed rule changes `RULES_V` (6). `kbjobs.reserve` is what every job but the attribution read
+leaves in the daily budget: `EVENING_RESERVE` plus `status_reads_kept`; a new job or a "can it run" text uses it, never
+`EVENING_RESERVE`. `worklogrefresh.plan(spread=...)` spaces the last kept reads until the evening message.
+`_waiting_for_move` checks for pending moves before sending and after the work day ends, even without new activity.
+`_select` gives the requested day priority and `refresh_warning` reports incomplete reads without discarding good rows.
+`mcpjobs.asked_for()` marks this thread's jobs as asked for, counted in `manual_calls` like the CLI's `MCP_MANUAL`; never
+set that variable in the dashboard, whose threads share it. `jiraworklog.refresh_facts` runs its reads inside it. Tests:
+`tests/test_late_status.py`, `KeptReads` in `tests/test_a08_background_work.py`.
+
 <!-- A09 --> Unreleased (planner reads): `companionviews._Read` collects one answer's ticket records, scope index and
 authorized tasks once; `_cards` reuses a card only when every input object is the same one, and `companionplanning.arrange`
 orders them per answer. The module caches hold file content, never a permission, and drop what the current profile no

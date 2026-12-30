@@ -14,6 +14,7 @@ Work revision (work, day_work)
 Due (plan): any of
   scope_changed, not_read, incomplete   no complete search counts under the settings now
   work, new_ticket                      work after the last complete search; a ticket of your work never asked for
+  late_move                             time still waiting for a move at send time or after the work day ends
   history                               a ticket whose changelog was not asked for yet
   behind                                a ticket of yours verified less far than the last search, its work or yours
   retry                                 a ticket Jira's changelog answer left out: 10 minutes later, then an hour later,
@@ -21,6 +22,8 @@ Due (plan): any of
                                         for that alone, and never the day's last one
   upgrade                               a record of an earlier version
 Every limit stays with the caller's settings: refresh_minutes, reads_per_day, the daily MCP budget and its reserve.
+Once only the reads kept for this are left of that budget (kbjobs.status_reads_kept), a read that only follows new work
+(work, behind) waits longer, so that they reach until the evening message instead of being used up by noon.
 
 Order (batch): tickets of your work with a missing history, then other missing histories, then the oldest coverage; in
 a group the one asked for longest ago comes first. `asked` {KEY: time} is the rotation cursor, bound to the record's
@@ -35,6 +38,7 @@ import os
 from . import common
 
 V = 1
+_NEVER_ASKED = _dt.datetime.fromtimestamp(0, _dt.timezone.utc)
 BATCH = 40          # tickets one read asks the changelog for (jiraevidence.MAX_KEYS)
 RESERVED = 8        # of them kept for older waits while the tickets of your work alone would fill the batch
 ASK_S = 600         # after a read, before the next one for histories it did not ask for
@@ -52,6 +56,8 @@ WHY = {
     "behind": "an older status history",
     "retry": "a status history Jira's answer left out",
     "upgrade": "the saved Jira read is from an earlier version",
+    "asked": "you asked for it",
+    "late_move": "work waiting for a move into development",
 }
 
 
@@ -207,11 +213,14 @@ def groups(cands, tickets, through, asked):
     for k in cands:
         t, w = through.get(k), tickets.get(k)
         (worked if w and (t is None or t < w) else missing if t is None else rest).append(k)
-    old = _dt.datetime.fromtimestamp(0, _dt.timezone.utc)
 
     def turn(k):
-        return _ts(asked.get(k)) or old, len(k), k
+        return _rotation(k, asked)
     return sorted(worked, key=turn), sorted(missing, key=turn), sorted(rest, key=lambda k: (through[k],) + turn(k))
+
+
+def _rotation(key, asked):
+    return _ts(asked.get(key)) or _NEVER_ASKED, len(key), key
 
 
 def _days(agent, today):
@@ -229,16 +238,47 @@ def _days(agent, today):
 
 # --------------------------------------------------------------------------- is a read due
 
-def plan(agent, today, st, pre_send=False):
+def _waiting_for_move(agent, wk, today, now, pre_send, through):
+    """A status can change after the last session. Recheck pending time before sending and once the day is over,
+    even if no new work arrives. Only replay a day with possibly stale evidence, within the correction window."""
+    from . import jiraworklog as J, worklogpolicy as P
+    first, _ = agent.jwl.late_window(today)
+    waiting = set()
+    for day, row in wk.items():
+        if day < first or not row.get("last"):
+            continue
+        if day == today:
+            if not pre_send or now < agent.jwl.send_time(day):
+                continue
+            checkpoint = now
+        else:
+            checkpoint = P.day_end(day, agent.cfg)
+            if now < checkpoint:
+                continue
+        stale = {k for k in row["tickets"] if through.get(k) and through[k] < checkpoint}
+        if not stale or (day != today and not J.load_sheet(day).get("pending_minutes")):
+            continue
+        held = agent.jwl.attribution(day, until=now if day == today else None)["held"]
+        waiting.update(h["ticket"] for h in held if h["code"] == "not_moved" and h["ticket"] in stale)
+    return waiting
+
+
+def plan(agent, today, st, pre_send=False, spread=0, asked=None):
     """Whether the attribution read is due now -> {"due", "code", "codes", "reason", "next_at" (when it is, if not now),
     "retry_only", "priority", "keys", "revision", "cursor"}. `pre_send`: right before the evening message, outside
-    refresh_minutes and reads_per_day; its work is measured up to now, a turn's reading time included."""
+    refresh_minutes and reads_per_day; its work is measured up to now, a turn's reading time included. `spread`: how
+    many reads the budget still has for this today, to divide the time until the evening message by; 0: more than that.
+    `asked`: the day you want refreshed: now, whatever is due (a ticket you just moved shows in no record yet), with that
+    day's tickets first."""
     from . import jiraevidence as E, profile, worklogattr as W
     cfg, now, s = agent.cfg, common.now(), W.settings(agent.cfg)
     rec = common.read_json(W.tickets_path(), {})
     rec = rec if isinstance(rec, dict) else {}
     snap = E.load(cfg, rec)
-    cur, wk = cursor(st, rec, snap, cfg), work(agent, _days(agent, today))
+    days = _days(agent, today)
+    if asked and asked not in days:
+        days.append(asked)
+    cur, wk = cursor(st, rec, snap, cfg), work(agent, days)
     pol = profile.Policy(cfg)
     tickets = {}
     for row in wk.values():
@@ -262,10 +302,12 @@ def plan(agent, today, st, pre_send=False):
     done = int(_dict(rec.get("reads")).get(today) or 0) - int(_dict(cur.get("pre_send")).get(today) or 0)
     left = s["reads_per_day"] - done
     last_try, every = _ts(cur.get("at")), _dt.timedelta(minutes=s["refresh_minutes"])
+    calm = max(every, (agent.jwl.send_time(today) - last_try) / (spread + 1)) if spread and last_try else every
     due = []  # (from when, code)
 
     def after(gap):
         return now if pre_send or not last_try else last_try + gap
+    waiting = _waiting_for_move(agent, wk, today, now, pre_send, through) if read_at and not asked else set()
     if read_at is None:
         due.append((after(every), snap.reason or "incomplete"))
     else:
@@ -274,7 +316,9 @@ def plan(agent, today, st, pre_send=False):
         if end and pre_send:
             end = min(end, now) - _dt.timedelta(minutes=1)  # less than a minute never shows as time waiting
         if end and end > read_at:
-            due.append((after(every), "work"))
+            due.append((after(calm), "work"))
+        if waiting.difference(cur["waits"]):
+            due.append((after(every), "late_move"))
         if any(k not in issues and k not in cur["asked"] for k in tickets):
             due.append((after(every), "new_ticket"))
         if snap.legacy and not pre_send:
@@ -285,7 +329,7 @@ def plan(agent, today, st, pre_send=False):
             t, w = through[k], tickets.get(k)
             if k in cur["waits"]:
                 need = w or (end if k in mine else None)
-                if t is None or need and t < min(need, read_at):
+                if k in waiting or t is None or need and t < min(need, read_at):
                     at = _ts(cur["waits"][k]["next"]) or now
                     if not pre_send:
                         at = max(at, after(_dt.timedelta(seconds=ASK_S)))
@@ -295,7 +339,7 @@ def plan(agent, today, st, pre_send=False):
             elif t is None or w and t < min(w, read_at):
                 due.append((after(_dt.timedelta(seconds=ASK_S)), "history"))
             elif k in mine and end and t < min(end, read_at):
-                due.append((after(every), "behind"))
+                due.append((after(calm), "behind"))
     codes = list(dict.fromkeys(c for at, c in sorted(due, key=lambda d: d[0]) if at <= now))
     out = {"due": bool(codes), "code": codes[0] if codes else None, "codes": codes, "next_at": None,
            "retry_only": codes == ["retry"], "priority": [], "keys": [], "cursor": cur,
@@ -308,13 +352,41 @@ def plan(agent, today, st, pre_send=False):
     elif due:
         at, code = min(due, key=lambda d: d[0])
         out.update(code=code, next_at=_iso(at), reason=WHY[code])
+    if asked:
+        out.update(due=True, retry_only=False, next_at=None, code=codes[0] if codes else "asked",
+                   reason="; ".join(WHY[c] for c in ["asked"] + codes))
+        out["requested"] = sorted(set(wk[asked]["tickets"]).intersection(tickets))
     if out["due"]:
-        out["priority"], out["keys"] = _select(cands, tickets, through, cur["asked"])
+        out["priority"], out["keys"] = _select(cands, tickets, through, cur["asked"], out.get("requested", waiting))
     return out
 
 
-def _select(cands, tickets, through, asked):
-    return batch(*groups(cands, tickets, through, asked))
+def _select(cands, tickets, through, asked, preferred=()):
+    """Put the requested day's tickets ahead of unrelated missing histories. Within that day rotate oldest first."""
+    preferred = set(preferred)
+    front = sorted(preferred, key=lambda k: _rotation(k, asked))[:BATCH]
+    left = BATCH - len(front)
+    if not left:
+        return front, []
+    rest = groups((k for k in cands if k not in preferred), tickets, through, asked)
+    priority, keys = batch(*rest, limit=left, reserved=min(RESERVED, left))
+    return front + priority, keys
+
+
+def refresh_warning(plan, rec):
+    """A usable search can still be partial or omit the requested day's histories."""
+    warnings = []
+    if _dict(rec.get("coverage")).get("state") != "complete":
+        warnings.append("the Jira search was incomplete")
+    hist = _dict(rec.get("histories"))
+    requested = set(plan.get("requested") or ())
+    missing = requested.intersection(hist.get("requested") or ()).difference(hist.get("verified") or ())
+    if missing:
+        warnings.append("Jira did not verify the history of %s" % common.truncate(", ".join(sorted(missing)), 120))
+    if requested.difference(hist.get("requested") or ()):
+        warnings.append("this read covers %d of %d tickets. The next refresh prioritizes the rest" %
+                        (BATCH, len(requested)))
+    return ". ".join(warnings)
 
 
 def status(cur, rec, **now):
