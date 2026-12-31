@@ -28,6 +28,7 @@ async function stubAssignments(page) { await serveList(page, () => savedList());
 const moveCursor = (page, value) => page.evaluate(async v => (await import('/app/lib/core.js')).cursor.set(v), value);
 
 const cases = {
+  jiraReview: require('./jira-review.js'),
   pbc: require('./pbc.js'),
   insights: require('./insights.js'),
   async databaseLibrary(browser, base, check) {

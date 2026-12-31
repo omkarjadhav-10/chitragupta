@@ -12,6 +12,7 @@ import { html } from '../lib/html.js';
 import { useApi, fmtMin, fmtDay, fmtTs, parseTs, mins, pad, addDays, slotFor, copyText, toast, plural, go, isoDay, runAction, href, monthName, setParams } from '../lib/core.js';
 import { Icon, Status, CopyButton, Empty, Load, PageHead, TicketLink, Scroll, Dialog, Scene } from '../lib/ui.js';
 import { TaskInbox } from '../lib/work-inbox.js';
+import { JiraReview } from '../lib/jira-review.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 import { SAVED_WORD, Alerts, ownersOf, dayAlerts, worklogOf } from './today.js';
 import { TimesheetMonth, TimesheetWeek, MarkDay, monthOf, weekStart, isoWeek, shiftMonth } from './timesheet.js';
@@ -105,7 +106,7 @@ function DeliveryState({ w, isToday }) {
   if (useSaved) return savedState;
   let draft = null;
   if (entries.length && pv.kind === 'message') {
-    draft = isToday ? html`<${Status} kind="wait">Draft · sends at ${pv.send_at || '20:00'}</${Status}>`
+    draft = isToday ? html`<${Status} kind="wait">Slack draft · sends at ${pv.send_at || '20:00'}</${Status}>`
       : html`<${Status} kind="off">Draft · ${saved ? 'not sent as shown' : 'never composed or sent'}</${Status}>`;
   }
   return html`${draft}${savedState}`;
@@ -220,12 +221,17 @@ function Entries({ d, isToday, timelineGone, onReload, onCompare, taskCount }) {
   const { useSaved, saved, pv, entries, text, total } = w;
   const [copied, setCopied] = useState(null);
   const [review, setReview] = useState(false);
+  const [posting, setPosting] = useState(false);
+  const [reviewed, setReviewed] = useState(false);
+  const reviewButton = html`<button type="button" class="btn primary jira-open" onClick=${() => setPosting(true)}>
+    Review for Jira <${Icon} name="arrow" size=${16} /></button>`;
   const titles = {};
   (d.tickets || []).forEach((t) => { titles[t.key] = t.title; });
   const sendAt = pv.send_at || '20:00';
   const read = jiraRead(w, d, isToday);
   const tracked = d.total_minutes || 0, diff = total - tracked;
   const quals = [];
+  if (reviewed || d.has_post_draft) quals.push('This is the original message. Open Review for Jira to see saved edits and posting receipts.');
   if (saved?.estimated) quals.push('The saved message used a padded estimate. This draft uses the recorded time.');
   if (!useSaved && entries.some(e => !e.manual) && pv.attribution?.mode === 'off') {
     quals.push('Durations come from recorded activity. Jira attribution is off, so check the ticket assignments.');
@@ -261,9 +267,9 @@ function Entries({ d, isToday, timelineGone, onReload, onCompare, taskCount }) {
         <button type="button" class="btn quiet" onClick=${onCompare}><${Icon} name="day" size=${15} />Compare</button></div>` : null}
       ${quals.length ? html`<ul class="wl-qual">${quals.map((q, k) => html`<li key=${k}>${q}</li>`)}</ul>` : null}
       <div class="entry-foot">
-        ${copied ? html`<button type="button" class="btn quiet" onClick=${() => setReview(true)}>Review copied entries <${Icon} name="right" size=${16} /></button>`
-          : html`<span class="muted small">Copy only. Nothing is sent to Jira.</span>`}
-        ${text ? html`<${CopyButton} text=${text} label="Copy Jira entries" onCopied=${value => setCopied({ value, count: entries.length, total, unassigned: d.unassigned_minutes })} what=${'the Jira entries for ' + fmtDay(d.day)} primary kbd="c" />` : null}</div>
+        ${reviewButton}
+        <div class="btnline">${copied && html`<button type="button" class="btn quiet" onClick=${() => setReview(true)}>Review copied entries <${Icon} name="right" size=${16} /></button>`}
+        ${text ? html`<${CopyButton} text=${text} label="Copy Jira entries" onCopied=${value => setCopied({ value, count: entries.length, total, unassigned: d.unassigned_minutes })} what=${'the Jira entries for ' + fmtDay(d.day)} kbd="c" />` : null}</div></div>
       <div class="wl-cols" aria-hidden="true"><span>Start</span><span>Ticket and description</span><span>Duration</span></div>
       <ol class="wl-list" aria-label=${(useSaved ? 'Jira entries' : 'Draft Jira entries') + ' for ' + fmtDay(d.day)}>${entries.map((e, i) => html`<${EntryRow} key=${i} e=${e} i=${i} title=${titles[e.ticket] || ''} pending=${!useSaved} sendAt=${sendAt} />`)}</ol>
       ${text ? html`<details class="more"><summary>Show the full message</summary><pre tabindex="0">${text}</pre></details>` : null}`;
@@ -274,9 +280,11 @@ function Entries({ d, isToday, timelineGone, onReload, onCompare, taskCount }) {
     diff ? null : 'matches the tracked time', read && read.at && !read.stale ? read.text : null].filter(Boolean).join(' · ') : '';
   return html`<section class="sec worklog-ledger" aria-labelledby="sec-jira"><div class="sec-head"><h2 id="sec-jira">${useSaved ? 'Jira entries' : 'Jira draft'}</h2>
     <p class="sub">${sub}</p><span class="grow"></span><span class="wl-state"><${DeliveryState} w=${w} isToday=${isToday} /></span></div>${body}
+    ${!entries.length && d.has_post_draft ? html`<div class="btnline">${reviewButton}</div>` : null}
+    <${JiraReview} open=${posting} day=${d.day} titles=${titles} onClose=${() => { setPosting(false); setReviewed(true); }} />
     <${Dialog} open=${review} title="Jira entries" className="review-settings copy-review" wide onClose=${() => setReview(false)}>
       ${copied && html`<div class="h-note"><${Icon} name="ok" size=${24} /><span><strong>${plural(copied.count, 'entry', 'entries')} copied</strong>
-        <small>${fmtMin(copied.total)} in the entries. Nothing posted to Jira.</small></span><a class="h-link" href="#/today">Day summary ›</a></div>
+        <small>${fmtMin(copied.total)} in the entries. Copying makes no changes in Jira.</small></span><a class="h-link" href="#/today">Day summary ›</a></div>
         <h2>Copied text</h2><pre tabindex="0">${copied.value}</pre>
         ${copied.unassigned > 0 && html`<a class="context-row" href="#/inbox"><${Icon} name="phone" size=${20} /><span>Unassigned work<small>This time stays in your local worklog.</small></span>${fmtMin(copied.unassigned)} ›</a>`}
         <button type="button" class="btn primary" onClick=${() => setReview(false)}>Finish review<${Icon} name="arrow" size=${16} /></button>`}
@@ -401,7 +409,7 @@ function DayView({ date, compare }) {
         <div><strong>${fmtMin(d.unassigned_minutes)}</strong>Unassigned</div>
         <div class=${target ? 'sr' : 'target-note'}><p>${target ? d.total_minutes >= target ? 'Daily target reached.' : fmtMin(Math.max(0, target - d.total_minutes)) + ' to your daily target.' : ({ weekend: 'A weekend. No daily target.', holiday: 'A holiday. No daily target.', leave: 'On leave. No daily target.' }[dayKind] || 'No daily target.')}${d.closed ? ' Day closed.' : ''}${d.updated_at ? html`<span class="updated-at">Updated ${fmtTs(d.updated_at)}</span>` : null}</p></div></div>
       ${d.summary ? html`<details class="more day-summary"><summary>Day summary</summary><p class="lede">${d.summary}</p></details>` : null}
-      <${Entries} taskCount=${taskCount} d=${Object.assign({ is_today: isToday }, d)} isToday=${isToday} timelineGone=${timelineGone} onReload=${res.reload} onCompare=${openCompare} />
+      <${Entries} key=${d.day} taskCount=${taskCount} d=${Object.assign({ is_today: isToday }, d)} isToday=${isToday} timelineGone=${timelineGone} onReload=${res.reload} onCompare=${openCompare} />
       <${UnassignedWork} d=${d} onCompare=${openCompare} onCount=${setTaskCount} />
       <${LocalWorklog} d=${d} />
       <details id="wl-compare" class="more day-records wl-compare" open=${!!compare} onToggle=${(e) => { const o = e.currentTarget.open; if (o !== !!compare) setParams({ compare: o ? '1' : '' }); }}>

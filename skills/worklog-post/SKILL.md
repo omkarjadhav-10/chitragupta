@@ -46,9 +46,9 @@ shows. Never run it a second time, never change the arguments, and never call a 
 
 ## Safety
 
-This is the one Jira write Chitragupta has: it adds worklog entries only, only the reviewed draft whose hash was typed,
-and only from this command typed by the user (the safety guard refuses the post in any other turn, with other
-arguments, or from a chat "ok"). The post itself runs in Chitragupta's own pinned job; in this session the guard still
+The CLI can add worklog entries only for the reviewed draft whose hash the user typed with this command.
+The guard refuses the post in any other turn, with other arguments, or from a chat "ok".
+The post runs in Chitragupta's own pinned job. In this session the guard still
 allows only read tools and Chitragupta's own helper: no file edits, no git, no Jira or database write tools, nothing
 else. If a step needs one of those, tell the user instead of trying.
 

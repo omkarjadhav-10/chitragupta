@@ -76,6 +76,11 @@ Use **Day**, **Week** or **Month** in **Worklog** to change periods. Open the da
 
 **Download CSV** exports the selected week or month.
 
+In **Day**, select **Review for Jira** to [edit a ticket's description and time](images/dashboard-jira-worklog.png).
+You can compare a rewrite with the original and save the local draft. To submit, first
+[enable dashboard posting](worklog-planning.md#posting-reviewed-worklogs-to-jira), then choose **Save and review**
+and **Post to Jira** for the ticket you checked. [See the phone layout](images/dashboard-jira-worklog-mobile.png).
+
 **My progress** starts with the day's numbers. Expand an item for active tickets, milestones or source coverage. **History** shows your recorded ticket hours, distinct active days and dated completions. Select a month to open its worklog or a recently completed ticket to revisit the work. Unassigned time stays in Worklog. The weekly summary follows the totals. Open **Personal records** to compare days.
 
 [See a sample History page](images/dashboard-history.png)
