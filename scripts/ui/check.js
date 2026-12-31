@@ -21,7 +21,8 @@ const PAGES = [['today', '#/today'], ['inbox', '#/inbox'], ['worklog', '#/worklo
   ['knowledge-answer', '#/knowledge?q=order'], ['knowledge-map', '#/knowledge?tab=db'],
   ['ticket-map', '#/ticket-map'], ['connections', '#/knowledge?tab=connections'], ['knowledge-apis', '#/knowledge?tab=apis'], ['search', '#/search?q=order'], ['health', '#/health'], ['setup', '#/setup'],
   ['settings', '#/settings'], ['context-budget', '#/context-budget'], ['insights', '#/insights'], ['db', '#/db'], ['db-table', '#/db/shop.orders'], ['team', '#/team'],
-  ['progress', '#/progress'], ['progress-day', '#/progress?date=' + today], ['profile', '#/profile'], ['history', '#/history']]
+  ['progress', '#/progress'], ['progress-day', '#/progress?date=' + today], ['pbc', '#/progress?view=pbc'],
+  ['profile', '#/profile'], ['history', '#/history']]
   .concat(process.env.CG_UI_GRAPH ? [['graph-home', '#/graph'], ['graph', '#/graph?ticket=ABC-1001'], ['graph-empty', '#/graph?ticket=ABC-1002']] : []);
 let failed = 0;
 function check(cond, msg) { console.log((cond ? '  ok   ' : '  FAIL ') + msg); if (!cond) failed++; }
