@@ -293,6 +293,9 @@ def share_url_reason(url):
     if not isinstance(url, str) or not url.strip():
         return "no URL"
     u = url.strip()
+    if (url != u or re.search(r"^[a-z]+://[^/]*:[^/]*@", u, re.I) or re.search(r"^https?://[^/]*@", u, re.I)
+            or ("://" in u and ("?" in u or "#" in u))):
+        return "use a plain repository URL without credentials, query or fragment"
     if _SLACK.search(u):
         return "sharing never posts to Slack"
     if u.startswith("-") or "::" in u or any(c in u for c in "\r\n\x00 "):
@@ -309,14 +312,14 @@ def share_target_reason(t):
         if "slack" in str(kind).lower() or _SLACK.search(str(t.get("url") or t.get("path") or "")):
             return "sharing never posts to Slack"
         return "share target kind must be folder or git, not %r" % (kind,)
-    if not SHARE_NAME.match(str(t.get("name") or "")):
+    if not isinstance(t.get("name"), str) or not SHARE_NAME.fullmatch(t["name"]):
         return "share target name must be letters, digits, - or _ (up to 40)"
     if kind == "git":
         why = share_url_reason(t.get("url"))
         if why:
             return why
         br = str(t.get("branch") or "main")
-        if not SHARE_BRANCH.match(br) or ".." in br:
+        if not SHARE_BRANCH.fullmatch(br) or ".." in br or "//" in br or br.endswith((".", "/", ".lock")):
             return "bad branch name"
     elif _SLACK.search(str(t.get("path") or "")):
         return "sharing never posts to Slack"
@@ -424,11 +427,14 @@ def _check_git_share(argv, cfg):
     rest = argv[1:]
     if rest[:len(HARDEN)] == HARDEN and rest[len(HARDEN):len(HARDEN) + 1] == ["clone"]:
         r = rest[len(HARDEN) + 1:]
+        branch = None
+        if len(r) == 6 and r[:2] == ["-q", "--branch"]:
+            branch, r = r[2], [r[0], *r[3:]]
         if len(r) != 4 or r[:2] != ["-q", "--"]:
             return "share-repo clone: only `clone -q -- <configured URL> <home>/share/<name>`"
         t = next((x for x in targets if x["url"] == r[2] and _norm(x["dir"]) == _norm(r[3])), None)
-        if not t:
-            return "clone only of a configured team share repo into <home>/share/<name>"
+        if not t or (branch is not None and t["branch"] != branch):
+            return "clone only of a configured team share repo and branch into <home>/share/<name>"
         if os.path.exists(r[3]) and (not os.path.isdir(r[3]) or os.listdir(r[3])):
             return "the clone folder is not empty"
         return None
