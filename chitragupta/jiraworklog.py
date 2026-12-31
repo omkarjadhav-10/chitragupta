@@ -18,6 +18,7 @@ import json
 import os
 import re
 import threading
+import time
 import traceback
 
 from . import common
@@ -40,6 +41,13 @@ FACTS_REUSE_S = 30 * 60  # a Slack retry reuses evening facts fetched this recen
 FACTS_RETRIES = 3  # evening facts attempts in all when the Jira server was still connecting ("pending")
 FACTS_RETRY_GAP_S = 10 * 60  # between those attempts, on later ticks of the same work day
 STUCK_S = 15 * 60  # a message composed this long ago whose send never finished (the run stopped) is sent again
+PREPARE_S = 7 * 60  # what is read before a message is worded: the summaries (the first half at most), then the Jira reads
+WORDING_S = SEND_S = 3 * 60  # the longest the one call that words a message, and the Slack call (slack._run), may take
+MESSAGE_S = 3 * 60 + WORDING_S + SEND_S  # a run with less than this before the scheduler's stop leaves the message to the next
+RETRY_MIN = (5, 15, 60, 240)  # a failed send is tried again after so many minutes: 5 tries in all, over about 5 hours
+TRIES = {False: ("attempts", "retry_at"), True: ("request_attempts", "request_retry_at")}  # a sheet's count of failed
+# tries and when the next one is due: the day's own message, and a request for it (a resend:, a correction)
+WARN_TRIES = 3  # failed sends before health warns: about 20 minutes after the first
 CARRY_CAP_DAYS = 14  # attribution.carry_days work days are looked for at most this many calendar days back
 
 EXAMPLES = [  # synthetic style examples (one per kind of day); your own edited descriptions take their place
@@ -323,6 +331,8 @@ class JiraWorklog:
             for day in d["days"]:
                 sh = load_sheet(day)
                 sh["resend"] = common.now_iso()
+                for k in ("retry_at", "request_retry_at"):  # you asked for it now
+                    sh.pop(k, None)
                 save_sheet(day, sh)
             return True
         days = T.apply_directive(cal, d)
@@ -471,6 +481,13 @@ class JiraWorklog:
         if key not in memo:
             memo[key] = self._intervals(day, until, jira_comments)
         return [dict(i) for i in memo[key]]
+
+    def measure_again(self, day):
+        """The day's files changed since this run read them: intervals() and controls() read them once more."""
+        for name in ("_iv_memo", "_ctl_memo"):
+            memo = self.__dict__.get(name) or {}
+            for key in [k for k in memo if k[0] == day]:
+                del memo[key]
 
     def controls(self, day, until=None):
         """The zero-minute events of the same window (worktimeline.controls): checkouts and the tickets you named, also
@@ -992,7 +1009,7 @@ class JiraWorklog:
             head = "Style examples (wording only; take no facts from them):\n%s\n\nEntries:\n" % "\n".join(
                 "- " + x for x in ex)
             stdin = head + "\n".join("%d. %s" % (i, rows[i]) for i in missing)
-            out, cost = extract.call_claude("worklog_condense", stdin, self.cfg, timeout=180)
+            out, cost = extract.call_claude("worklog_condense", stdin, self.cfg, timeout=WORDING_S)
             self.condense_calls += 1
             self._cost("describe", cost)
         except Exception as ex:  # noqa: joined lines stay (and nothing is cached: the next build tries again)
@@ -1071,13 +1088,14 @@ class JiraWorklog:
                     out.add(t)
         return sorted(out)
 
-    def build(self, day, send_day=None, *, until=_AUTO, facts="live", condense="model", correction=False, delivery=True):
+    def build(self, day, send_day=None, *, until=_AUTO, facts="live", condense="model", correction=False, delivery=True,
+              facts_by=float("inf")):
         """The 20:00 message: the one builder the sender and every preview call.
         until: activity up to then (default: now for the current work day, the whole day otherwise).
         facts: "live" = one read-only jira-evening job (the sender) | "recent" = the evening-facts cache when it was
         fetched within FACTS_REUSE_S, else live (a Slack retry) | "cached" = the latest evening-facts cache, no call
         (a preview) | None = no Jira. Only when mcp.jira.enabled; they add my Jira comments as activity points and
-        subtract time already logged in Jira.
+        subtract time already logged in Jira. facts_by: when a live read must be over (time.monotonic()).
         condense: "model" | "cache" | False, see describe().
         -> T.compose's result ("kind", "text", "entries", "note", "target", "tracked", ...) with the public pass and
         the delivery-check block applied to "text", plus "facts" (bool), "facts_at" (ISO time of the Jira data or
@@ -1101,7 +1119,8 @@ class JiraWorklog:
             elif tickets and facts in ("live", "recent"):
                 facts = "live"
                 try:
-                    fx = mcpjobs.jira_evening(day, tickets, self.cfg, self.a.health)
+                    with extract.until(facts_by):
+                        fx = mcpjobs.jira_evening(day, tickets, self.cfg, self.a.health)
                     facts_at = common.now_iso()
                     self.a.health.setdefault("jira_worklog", {})["jira_facts"] = facts_at
                     self._facts_retry_done(day)
@@ -1169,8 +1188,9 @@ class JiraWorklog:
         return h["facts_retry"]
 
     def _facts_retry_note(self, day, ex, now=None):
-        """A transient failure (the Jira server still "pending") keeps the day for a later tick of the same work day;
-        a hard failure (signed out, budget, an error) is not retried, so it spends nothing more."""
+        """A transient failure (the Jira server still "pending", or no time left before the message) keeps the day for a
+        later tick of the same work day; a hard failure (signed out, budget, an error) is not retried, so it spends
+        nothing more."""
         rt = self._facts_retries()
         if not getattr(ex, "transient", False):
             rt.pop(day, None)
@@ -1248,10 +1268,19 @@ class JiraWorklog:
         at = common.parse_ts(v.get("at"))
         return v if at and (now - at).total_seconds() >= STUCK_S else None
 
+    def message_due(self):
+        """A run may send something now: a day is due, the worklog is on and the recorder isn't paused."""
+        return bool(self.ts.get("enabled", True) and not os.path.exists(common.wl("PAUSED")) and self.due_days())
+
+    def no_time(self):
+        """This run has too little time left before the scheduler's stop to prepare, word and send a message."""
+        return self.a.no_time_for(MESSAGE_S)
+
     def due_days(self, now=None):
         """[(day, why)] to compose (and send) now, oldest first. why: first | retry (a failed send, or one that never
         finished) | resend | correction. Today waits for send_at, except a resend: (sent then, and the day keeps its
-        evening message)."""
+        evening message). After a failed try the day waits (RETRY_MIN), but its own message never waits for a request's
+        next try."""
         now = now or common.now()
         today = common.workday(now, self.cfg)
         since = (self.a.health.get("jira_worklog") or {}).get("active_from") or today
@@ -1263,6 +1292,9 @@ class JiraWorklog:
             sh = load_sheet(day)
             if day == today and now < self.send_time(day) and not sh.get("resend"):
                 continue
+            owed = self._owed(day, sh, now)
+            if _waiting(sh, now, request=not owed):
+                continue
             if sh.get("resend"):
                 out.append((day, "resend"))
             elif sh.get("status") == "composed" and isinstance(sh.get("early_resend"), dict):
@@ -1271,11 +1303,16 @@ class JiraWorklog:
                 pc = common.parse_ts(sh["pending_correction"])
                 if (now - pc).total_seconds() >= self.ts["correction_debounce_minutes"] * 60:
                     out.append((day, "correction"))
-            elif sh.get("status") in (None, "", "failed") and int(sh.get("attempts") or 0) < 4:
+            elif owed:
                 out.append((day, "retry" if sh.get("status") == "failed" and sh.get("attempts") else "first"))
-            elif int(sh.get("attempts") or 0) < 4 and self._stuck(sh, now) and not _maybe_sent(sh):
+            elif int(sh.get("attempts") or 0) < len(RETRY_MIN) and self._stuck(sh, now) and not _maybe_sent(sh):
                 out.append((day, "correction" if self._stuck(sh, now).get("why") == "correction" else "retry"))
         return out
+
+    def _owed(self, day, sh, now):
+        """The day's own message is still to go out: from send_at on, until its tries are used up."""
+        return (sh.get("status") in (None, "", "failed") and int(sh.get("attempts") or 0) <= len(RETRY_MIN)
+                and now >= self.send_time(day))
 
     def _stop_if_lost(self):
         """LockLost when another run took the agent lock over: it owns the sheets now, and sends what is due."""
@@ -1326,36 +1363,44 @@ class JiraWorklog:
             self._stop_if_lost()
             if os.path.exists(common.wl("PAUSED")):  # paused during this run: the rest stays due
                 return
+            if self.no_time():  # a send that the scheduler's stop cut off could reach you twice
+                self.a.deferred("the message of %s" % day, "this run is nearly over")
+                return
+            start = time.monotonic()  # nothing read before the message can hold it up for longer than PREPARE_S
+            ready = min(start + PREPARE_S, self.a.hard_deadline - WORDING_S - SEND_S)
             try:
                 if why in ("first", "resend"):  # make the lines current before composing
                     try:
-                        self.a.run_extractions(only_day=day, any_size=True)
+                        with extract.until(start + (ready - start) / 2):
+                            self.a.run_extractions(only_day=day, any_size=True)
                     except Exception:
                         common.log("agent", "pre-send extraction failed: " + traceback.format_exc())
                 if why == "first" and not read:
                     read = True
-                    self._pre_send_read()
+                    with extract.until(ready):
+                        self._pre_send_read()
                 self._note_stuck(day, h)
-                self.run_day(day, why)
+                self.run_day(day, why, facts_by=ready)
             except LockLost:
                 raise
             except Exception:
                 self._compose_failed(day, why, traceback.format_exc(), h)
 
     def _compose_failed(self, day, why, tb, h):
-        """A day whose message could not be composed: counted like a failed send (at most 4 tries in all, the retries
-        reuse the evening Jira data of the last 30 minutes), then the day's request is dropped; health says so."""
+        """A day whose message could not be composed: counted and tried again like a failed send (RETRY_MIN; a retry
+        reuses the evening Jira data of the last 30 minutes). A request (resend, correction) has its own tries and is
+        dropped after 4; while the day's own message is still to go out, a resend is that message. Health says so."""
         err = tb.strip().splitlines()[-1][:200]
         common.log("agent", "worklog of %s failed: %s" % (day, tb))
         sh = load_sheet(day)
         sh["last_error"] = err
-        if why in ("first", "retry"):
-            sh["attempts"] = int(sh.get("attempts") or 0) + 1
+        if why in ("first", "retry") or self._owed(day, sh, common.now()):
             sh["status"] = "failed"
+            _try_later(sh)
         else:  # a resend or correction request: dropped after 4 tries; the day's own message is not held back
-            n = sh["request_attempts"] = int(sh.get("request_attempts") or 0) + 1
-            if n >= 4:
-                for k in ("resend", "pending_correction", "request_attempts"):
+            _try_later(sh, request=True)
+            if sh["request_attempts"] >= 4:
+                for k in ("resend", "pending_correction") + TRIES[True]:
                     sh.pop(k, None)
         save_sheet(day, sh)
         h["send_warning"] = "%s: the message could not be composed (%s); details in agent.log" % (day, err[:120])
@@ -1439,7 +1484,8 @@ class JiraWorklog:
 
     def _review_uncertain(self, h):
         """An automatic correction whose send never got an answer may have reached you: it is not sent again. The day
-        goes back to the message it has, and health says how to send it once more."""
+        goes back to the message it has, and health says how to send it once more. The same when a message's last try
+        got no answer: that try counts as failed."""
         first, today = self.late_window()
         d = _dt.date.fromisoformat(first)
         while d.isoformat() <= today:
@@ -1449,6 +1495,13 @@ class JiraWorklog:
             if v and _maybe_sent(sh):
                 v["slack"] = {"ok": False, "uncertain": True, "error": "the run stopped before Slack answered"}
                 self._uncertain(day, sh, h)
+            elif v and int(sh.get("attempts") or 0) >= len(RETRY_MIN):
+                v["slack"] = {"ok": False, "error": "the run stopped before Slack answered"}
+                sh.update(status="failed", attempts=len(RETRY_MIN) + 1)
+                save_sheet(day, sh)
+                h["send_warning"] = ("%s: the message composed at %s may not have been sent (the run stopped before Slack "
+                                     "answered), and it was the last try; `resend: %s` sends it once more" % (
+                                         day, common.hhmm(v.get("at")), day))
 
     def _uncertain(self, day, sh, h):
         sh["settlement"]["state"] = "uncertain"
@@ -1469,11 +1522,13 @@ class JiraWorklog:
             return st if st.get("state") in ("marked", "composed") and asked in (None, st.get("marked_at")) else None
         return st if why == "retry" and st.get("state") in ("failed", "composed") else None
 
-    def run_day(self, day, why, send=True):
+    def run_day(self, day, why, send=True, facts_by=float("inf")):
         """Compose and send `day`. why: first | retry (a failed send again: reuses the evening facts fetched within
         FACTS_REUSE_S) | resend | correction. A resend of today before send_at sends the day so far and leaves the
         day's status as it was, so its evening message still goes out at send_at. An automatic correction
-        (check_settled) is sent at most once: not when its reason is gone by now, and not again when Slack may have it."""
+        (check_settled) is sent at most once: not when its reason is gone by now, and not again when Slack may have it.
+        facts_by: see build(). A run that has no time left for the send once it is composed changes nothing: the day
+        stays due, and the next run sends it."""
         self._stop_if_lost()
         sh = load_sheet(day)
         auto = self._settlement(sh, why)
@@ -1496,9 +1551,14 @@ class JiraWorklog:
                   else {k: sh.get(k) for k in ("status", "attempts")})
         if not early:
             sh.pop("early_resend", None)
-        res = self.build(day, today, facts="recent" if why == "retry" else "live", condense="model", correction=fix)
+        with extract.until(self.a.hard_deadline - SEND_S):
+            res = self.build(day, today, facts="recent" if why == "retry" else "live", condense="model", correction=fix,
+                             facts_by=facts_by)
         self._stop_if_lost()  # composing can take minutes
-        for k in ("resend", "pending_correction", "request_attempts"):
+        if send and res["kind"] != "none" and self.a.no_time_for(SEND_S):  # the computer slept meanwhile, for one
+            self.a.deferred("the message of %s" % day, "this run is nearly over")
+            return load_sheet(day)
+        for k in ("resend", "pending_correction", "retry_at") + TRIES[True]:
             sh.pop(k, None)
         if res["kind"] == "none":
             if early:  # an early resend with nothing to send yet leaves the evening run as it was
@@ -1554,7 +1614,8 @@ class JiraWorklog:
         self._stop_if_lost()
         ver["sending_at"] = common.now_iso()  # from here on Slack may have it, whatever happens to this run
         save_sheet(day, sh)
-        r = slack.send(self.cfg, text, self.a.health)
+        with extract.until(self.a.hard_deadline):
+            r = slack.send(self.cfg, text, self.a.health)
         ver["slack"] = {k: r.get(k) for k in ("ok", "ts", "error", "tokens", "mismatch")}
         if r.get("tokens"):
             h.setdefault("tokens", {})[day] = r["tokens"]
@@ -1575,14 +1636,34 @@ class JiraWorklog:
         else:
             if auto:
                 auto["state"] = "failed"
-            sh["attempts"] = int(sh.get("attempts") or 0) + 1
             sh["status"] = "failed"
             sh["last_error"] = r.get("error")
-            if sh["attempts"] >= 4:
-                h["send_warning"] = "%s: Slack send failed %d times (%s); the message is in the daily file" % (
-                    day, sh["attempts"], (r.get("error") or "")[:120])
+            again = _try_later(sh)
+            if sh["attempts"] >= WARN_TRIES:
+                h["send_warning"] = "%s: Slack send failed %d times (%s); the message is in the daily file%s" % (
+                    day, sh["attempts"], (r.get("error") or "")[:120],
+                    " and is tried again after %s" % common.hhmm(again) if again else "")
         save_sheet(day, sh)
         return sh
+
+
+def _try_later(sh, request=False):
+    """Count a failed try of the day's message, or of a `request` for it: the next one waits RETRY_MIN[n - 1] minutes
+    after the nth. -> when that is, or None after the last try."""
+    tries, until = TRIES[request]
+    n = sh[tries] = int(sh.get(tries) or 0) + 1
+    sh.pop(until, None)
+    if n <= len(RETRY_MIN):
+        sh[until] = (common.now() + _dt.timedelta(minutes=RETRY_MIN[n - 1])).isoformat(timespec="seconds")
+    return sh.get(until)
+
+
+def _waiting(sh, now, request=False):
+    """The next try is still to come. One that is further away than its wait means that the clock was set back since:
+    it is due."""
+    tries, until = TRIES[request]
+    n, at = int(sh.get(tries) or 0), common.parse_ts(sh.get(until))
+    return bool(n and at and now < at <= now + _dt.timedelta(minutes=RETRY_MIN[min(n, len(RETRY_MIN)) - 1] + 1))
 
 
 def _maybe_sent(sh):

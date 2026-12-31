@@ -3,17 +3,62 @@
 The claude call runs in an empty sandbox folder with hooks disabled, no tools, no MCP,
 no user settings, no session persistence, and the internal-process marker set (recursion guard).
 """
+import contextlib
+import contextvars
 import glob
 import json
+import math
 import os
 import re
 import shutil
+import time
 
 from . import common
 from .redact import redact
 
 DIGEST_CAP = 120_000
 PER_EVENT = {"prompt": 4000, "message": 6000, "command": 600, "http": 3000, "content": 2500, "mcp": 2000}
+
+# --------------------------------------------------------------------------- one end time for several calls
+
+SHORTEST_S = 60  # with less time left than this, a call is not started
+_end = contextvars.ContextVar("claude_calls_end", default=None)
+
+
+@contextlib.contextmanager
+def until(end):
+    """Every Claude call made in this block is over by `end` (a time.monotonic() value), or by the end of a block around
+    it when that comes first: a call that hangs can't hold up what follows (the evening message, jiraworklog)."""
+    outer = _end.get()
+    token = _end.set(end if outer is None else min(end, outer))
+    try:
+        yield
+    finally:
+        _end.reset(token)
+
+
+def seconds_left():
+    """Until the running block (`until`) ends; infinite outside one."""
+    end = _end.get()
+    return float("inf") if end is None else end - time.monotonic()
+
+
+def room():
+    """There is time left to start a call."""
+    return seconds_left() >= SHORTEST_S
+
+
+def over():
+    """The running block's time is used: a call that failed just now was cut short, which says nothing about its input
+    or its server."""
+    return seconds_left() <= 0
+
+
+def cap(timeout):
+    """A call's timeout, cut to the time left in the running block."""
+    left = seconds_left()
+    return timeout if left >= timeout else max(1, math.ceil(left))
+
 
 # --------------------------------------------------------------------------- claude executable
 
@@ -370,7 +415,8 @@ def limit_error(text):
 def call_claude(kind, stdin_text, cfg, timeout=None):
     """kind: 'extract' | 'extract_delta' | 'consolidate' | 'curate' | …. Returns (structured_output, cost_usd).
     Every call that ran is noted in the model-spend ledger (modelbudget), tokens and cost, whether it succeeded or not.
-    Timeout: the caller's, else extract_timeout_s (600) for an extraction chunk, else 300 s."""
+    Timeout: the caller's, else extract_timeout_s (600) for an extraction chunk, else 300 s; less when the running
+    block (`until`) ends sooner."""
     if timeout is None:
         timeout = int((cfg or {}).get("extract_timeout_s") or 600) if kind in EXTRACT_KINDS else 300
     exe = resolve_claude(cfg)
@@ -396,7 +442,7 @@ def call_claude(kind, stdin_text, cfg, timeout=None):
     from .safety import claude as builder, commands
     args = builder.build(exe, "Process the worklog input provided on stdin and return the structured result.", "none",
                          model, system_prompt_file=prompt_path, json_schema=schema_arg, output="json", cfg=cfg)
-    rc, so, se = commands.run(args, "claude", cwd=sandbox, input_text=stdin_text, timeout=timeout, cfg=cfg,
+    rc, so, se = commands.run(args, "claude", cwd=sandbox, input_text=stdin_text, timeout=cap(timeout), cfg=cfg,
                               env_extra=dict(common.INTERNAL_ENV, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1"))
     data = None
     try:

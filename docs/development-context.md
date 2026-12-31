@@ -305,6 +305,26 @@ was; it saves that status in the sheet's optional `early_resend` until Slack ans
 owes the evening message (`due_days` gives it as `first`, `_stuck` skips it). `request_resend` returns a `warning`
 (`resend_warning`) for the window's oldest day within `RESEND_EDGE_S` of `day_starts_at`. Tests: `tests/test_tick_checkpoint.py`, `tests/test_branch_step.py`, `tests/test_worklog_directives.py`, `tests/test_evening_send.py`.
 
+Unreleased (the message goes first): `Agent.message_first` runs between the slow steps and after each extracted
+session, and sends what `JiraWorklog.message_due` says is due: `scan_sources` (the local half of `run_sources`), then
+`_send_due` (config, `_keep_for_branches`, checkpoint, `_worklog`, checkpoint). Each run begins with `_resend_lines`, so a
+new `resend:` line doesn't wait for the other days' summaries. A new step that can take minutes needs a
+`message_first()` before it; a step that loops asks `message_due()` between its items (`run_branches`,
+`Tracker.late`), and `release.refresh`, `KBJobs` and `curate_and_generate` get it as `give_way`. A day that stays due can't stop a run at every step:
+`message_off` is set while a message is sent and stays set when that failed, and `MESSAGE_ROUNDS` limits the rest.
+With less than `jiraworklog.MESSAGE_S` left before `HARD_LIMIT_S`, `message_left` is set: the slow steps end, while
+`pathcheck` (it needs the tickets this run touched), the saves and the pages still run. `_keep_for_branches` writes
+down what a run holds only in memory for its branch step: hook git events and forced tickets.
+`extract.until(end)` limits every Claude call made inside it: `cap` cuts its timeout, `room` says whether to start one,
+`over` tells a call that was cut from one that failed (no back-off, no failed try, no attempt in the Jira read's
+cursor; `JobError.cut`). Pass a new call's timeout through `cap`. `JiraWorklog.tick` and `run_day` hold to `PREPARE_S`,
+`WORDING_S` and `SEND_S` with it. A limit holds only because `safety.commands._run_nt` replaces `subprocess.run` on Windows:
+that one, after a timeout, waits for every program the stopped one had started as well.
+`Agent.began` is the process's start for a scheduled run (`safety.commands.process_age`). A failed try sets the
+sheet's optional `retry_at` (`RETRY_MIN`), a failed request for it `request_retry_at`; `due_days` waits for the one that
+counts, the day's own while that message is still to go out (`_owed`). The worklog's step can run twice in a run now, so `worklogrefresh.work` has a day measured again (`JiraWorklog.measure_again`) when its files changed since.
+Tests: `tests/test_message_first.py`.
+
 The `/cg:trace` command applies the same ticket visibility check as `/cg:ticket` and `/cg:branches` before reading saved database evidence.
 
 `/cg:check` rejects malformed ticket arguments before invoking the branch-check engine, preventing a mistyped ticket from becoming an all-ticket check.

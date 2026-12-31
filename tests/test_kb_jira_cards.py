@@ -45,6 +45,10 @@ class JiraCards(Isolated, unittest.TestCase):
         self.assertEqual(self.st.ticket("ABC-1001")["title"], "ABC-1001 title")
         self.assertEqual(self.jobs.jira_cards(TODAY, limit=2), 0)  # all fresh now
 
+    def test_no_second_card_once_a_message_is_due(self):
+        self.jobs.give_way = lambda: True
+        self.assertEqual(self.jobs.jira_cards(TODAY, limit=2), 1)
+
     def test_limit_and_recent_missing_key_skipped(self):
         from chitragupta import common, store
         common.write_json(store.ticket_path("ABC-1001"), {"id": "ABC-1001", "jira_missing": local_iso(day(1), 10, 0)})

@@ -27,12 +27,14 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 from .. import common
 from .log import block
 
 LAYER = "command"
 CREATE_NO_WINDOW = 0x08000000
+KILL_WAIT_S = 5  # how long a program stopped at its timeout may take to let go of its output (_run_nt)
 TASK_NAME = "Chitragupta"
 
 # ----------------------------------------------------------------------------------------------- git (work repos)
@@ -739,6 +741,23 @@ def _env(env_extra):
     return env
 
 
+def _run_nt(argv, input=None, timeout=None, capture_output=True, **kw):
+    """subprocess.run for Windows that is back at its timeout. The original then waits until every program the stopped
+    one had started has let go of the output too, and an MCP server that hangs never does."""
+    p = subprocess.Popen(argv, stdin=None if input is None else subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, **kw)
+    try:
+        out, err = p.communicate(input, timeout=timeout)
+    except BaseException:
+        p.kill()
+        try:
+            p.communicate(timeout=KILL_WAIT_S)
+        except subprocess.TimeoutExpired:
+            p.poll()  # it has ended; the threads reading its output are left to end with the program that holds it
+        raise
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
 def run(argv, purpose, cwd=None, input_text=None, timeout=120, env_extra=None, cfg=None):
     """Check, then run hidden, never through a shell. Returns (rc, stdout, stderr). Raises Blocked."""
     check(argv, purpose, cwd, cfg)
@@ -749,9 +768,9 @@ def run(argv, purpose, cwd=None, input_text=None, timeout=120, env_extra=None, c
     if purpose in ("git-work", "git-share"):
         env_extra = dict(GIT_ENV, **(env_extra or {}))
     try:
-        p = subprocess.run(list(argv), cwd=cwd, input=input_text, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, env=_env(env_extra),
-                           creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
+        p = (_run_nt if os.name == "nt" else subprocess.run)(
+            list(argv), cwd=cwd, input=input_text, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, env=_env(env_extra), creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
         return p.returncode, p.stdout or "", p.stderr or ""
     except subprocess.TimeoutExpired:
         return 124, "", "timeout after %ss" % timeout
@@ -831,6 +850,21 @@ def process_start(pid):
         return None if fields[0] in ("Z", "X") else fields[19]  # ended, its parent just hasn't asked yet; starttime
     except (OSError, IndexError):
         return ""
+
+
+def process_age():
+    """Seconds since this process started, time the computer slept included: a scheduler's time limit can count that as
+    well. 0.0 when it can't be told."""
+    made = process_start(os.getpid())
+    try:
+        if os.name == "nt":
+            age = time.time() - (int(made) / 1e7 - 11644473600)  # FILETIME: steps of 100 ns since 1601 (UTC)
+        else:
+            with open("/proc/uptime", encoding="ascii") as f:
+                age = float(f.read().split()[0]) - int(made) / os.sysconf("SC_CLK_TCK")
+    except (OSError, TypeError, ValueError, IndexError):
+        return 0.0
+    return max(0.0, age)
 
 
 def _process_start_nt(pid):
