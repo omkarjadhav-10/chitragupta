@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Team notes](docs/sharing.md) adds guided folder and Git setup, manual and optional scheduled refresh,
+  ticket sharing presets, ranked Markdown search and reviewed Claude answers with source links.
+  Optional debugging hints link to shared investigations. My progress and PBC review show distinct
+  tickets you published and let you record a collaboration outcome.
+
 - [PBC review](docs/progress.md#pbc-review) in My progress groups authored commits, confirmed PRs
   and completed tickets for a review period. Add local impact notes, check monthly coverage and
   copy, download or print a manager summary with optional supporting evidence. The same review
