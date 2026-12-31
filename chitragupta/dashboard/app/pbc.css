@@ -1,0 +1,45 @@
+/* Review view in My progress. The print sheet contains exactly the current preview. */
+.pbc-desk .pane { overflow-wrap: anywhere; }
+.pbc-range { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s3); margin-bottom: var(--s4); }
+.pbc-jump { margin-left: auto; }
+.pbc-range label, .pbc-editor label { display: grid; gap: var(--s1); font-size: var(--fs-s); min-width: 0; }
+.pbc-editor { gap: var(--s3); }
+.pbc-editor :is(input,select,textarea), .pbc-desk input[type="search"] { width: 100%; min-width: 0; }
+.pbc-desk input[type="search"] { max-width: 260px; }
+.pbc-overview { margin-bottom: var(--s5); }
+.pbc-totals { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); background: var(--surface);
+  border: 1px solid var(--rule); border-radius: var(--r-pane); margin: 0 0 var(--s3); padding: var(--s4) 0; }
+.pbc-totals div { padding: 0 var(--s4); border-left: 1px solid var(--rule); }
+.pbc-totals div:first-child { border: 0; }
+.pbc-totals dt { color: var(--ink-2); font-size: var(--fs-s); }
+.pbc-totals dd { margin: var(--s1) 0 0; font: 500 var(--fs-l)/1.25 var(--serif); font-variant-numeric: lining-nums; }
+.pbc-totals dd span { margin-left: var(--s2); font: var(--fs-s) var(--sans); color: var(--warn); }
+.pbc-warning { border-left: 3px solid var(--warn); padding-left: var(--s3); }
+.pbc-impact, .pbc-preview { padding: var(--s5); border: 1px solid var(--rule); border-radius: var(--r-pane); background: var(--surface); }
+.pbc-impact p:last-child { margin: 0; }
+.pbc-desk .sec-head, .pbc-group .btnline { align-items: center; }
+.pbc-list { list-style: none; padding: 0; margin: 0; }
+.pbc-list li { display: flex; align-items: start; gap: var(--s3); padding: var(--s3) 0; border-top: 1px solid var(--rule); }
+.pbc-list li > div { flex: 1; min-width: 0; }
+.pbc-list li:first-child { border-top: 0; }
+.pbc-list h3 { margin: var(--s1) 0; }
+.pbc-group .btnline { margin-bottom: var(--s2); }
+.pbc-group .reveal-body { padding-left: var(--s4); border-left: 2px solid var(--rule); }
+.pbc-preview h2 { margin-bottom: var(--s2); scroll-margin-top: calc(var(--top-h) + var(--s5)); }
+.pbc-paper { white-space: pre-wrap; overflow-wrap: anywhere; font: var(--fs-m)/1.55 var(--sans); color: var(--ink);
+  padding: var(--s4); margin: var(--s3) 0; background: var(--canvas); border-radius: var(--r-row); max-height: 32rem; overflow: auto; }
+@media (max-width: 680px) {
+  .pbc-totals { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: var(--s4); }
+  .pbc-totals div:nth-child(odd) { border: 0; }
+  .pbc-impact, .pbc-preview, .pbc-totals div { padding: var(--s3); }
+  .pbc-totals { padding: 0; row-gap: 0; }
+  .pbc-range label { flex: 1 1 145px; }
+  .pbc-desk input[type="search"] { max-width: none; }
+}
+@media print {
+  body:has(.pbc-desk) :is(header,nav,aside,.toasts,.skip,dialog),
+  .pbc-desk .pane > :not(.pbc-preview), .pbc-preview > :not(.pbc-paper) { display: none !important; }
+  .pbc-desk .pane, .pbc-desk, .pbc-preview, .pbc-paper { margin: 0; padding: 0; border: 0; color: black; background: white;
+    max-height: none; height: auto; overflow: visible; max-width: none; }
+  .pbc-paper { font-size: 11pt; }
+}

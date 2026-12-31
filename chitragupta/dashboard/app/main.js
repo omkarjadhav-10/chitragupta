@@ -11,6 +11,7 @@ import { healthIssues } from './lib/health.js';
 
 const InboxPage = lazyPage(() => import('./pages/inbox.js'), 'InboxPage', ['worklog']);
 const ProgressPage = lazyPage(() => import('./pages/progress.js'), 'ProgressPage');
+const ReviewPage = lazyPage(() => import('./pages/pbc.js'), 'ReviewPage', ['pbc']);
 const HistoryPage = lazyPage(() => import('./pages/history.js'), 'HistoryPage');
 const ProfilePage = lazyPage(() => import('./pages/profile.js'), 'ProfilePage', ['profile']);
 const TicketPage = lazyPage(() => import('./pages/tickets.js'), 'TicketPage', EXPORT ? [] : ['ticket-sky', 'tickets']);
@@ -302,7 +303,7 @@ function Page({ r, status }) {
     case 'worklog': return html`<${WorklogPage} route=${r} />`;
     case 'tickets': return r.arg ? html`<${TicketPage} key=${'t-' + r.arg} route=${r} />` : html`<${TicketsPage} route=${r} />`;
     case 'releases': return html`<${ReleasesPage} route=${r} />`;
-    case 'progress': return html`<${ProgressPage} route=${r} />`;
+    case 'progress': return r.params.view === 'pbc' ? html`<${ReviewPage} route=${r} />` : html`<${ProgressPage} route=${r} />`;
     case 'history': return html`<${HistoryPage} route=${r} />`;
     case 'profile': return html`<${ProfilePage} route=${r} />`;
     case 'knowledge': return html`<${KnowledgePage} route=${r} Database=${Database} />`;
