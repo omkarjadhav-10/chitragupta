@@ -26,6 +26,11 @@ records, credentials or past receipts are migrated.
 
 ## How It Works
 
+The My progress PBC review uses `pbc.report` for the dashboard, CLI and read-only MCP tool.
+It groups confirmed activity from Progress by ticket and joins only explicit, self-reported
+impact notes. The `pbc-note` dashboard action checks the revision under a lock before saving
+to `data/pbc/YYYY-MM.json`. Daily reflections stay private. See [Progress](progress.md#pbc-review).
+
 The Releases board reads a scoped monthly projection from `release.month_overview(workspace=True)`.
 `releasework.py` projects the private checklist, computes readiness and reminders on each evaluation,
 and validates decisions under the agent lock via the dashboard's `release-work` action. Keep confirmation

@@ -196,6 +196,42 @@ Only a completely collected day (known or zero: every source configured, current
 
 There is no "most worked day". Tracked time comes from Claude Code activity and is approximate, so hours aren't inferred from first and last commit times.
 
+## PBC review
+
+Open **My progress → PBC review** for a performance or compensation discussion.
+The review starts at the beginning of the current quarter. Choose month, year, last 90 or 365 days,
+or custom dates (up to 366 days inclusive, ending no later than today). Dates follow your profile.
+
+![PBC review with sample contributions and a self-reported result](images/dashboard-pbc.png)
+
+1. Check **Monthly breakdown and coverage**. A plus sign marks a lower bound. Unknown means
+   the source has no usable history. For a longer review, check your repositories, author emails,
+   host accounts, tracking start and history import range in Profile. Git imports are limited to
+   365 days. Selecting a period reads the local records and leaves those settings unchanged.
+2. Search **Supporting evidence** by ticket, PR number, repository, subject or short commit ID.
+   A PR opened and merged in the period has one row and two events. Only confirmed PR authors
+   count. A merge alone gives no deployment date. Commits you only co-authored appear separately
+   from the authored total. A ticket must have a recorded completion while assigned to you.
+   A reopened ticket can appear in two months but counts once across the whole period.
+3. Select **Record impact** on a ticket or **Add impact note** for work such as mentoring,
+   investigating a production problem or improving a process. Describe your part, the result
+   and optionally a goal or evidence reference. Notes are marked self-reported. You can edit
+   or remove them. Removing a note affects every period that includes its date.
+4. Check **Manager summary** for sensitive project details before you share it. Select
+   **Include PR and commit details** for the full evidence list. Search only filters the
+   on-screen groups. Copy, download as text or use Print / Save PDF to take the preview with you.
+   The dashboard never sends it to a manager. Daily reflections stay out of the review.
+
+Impact notes are local to the data home in `data/pbc/YYYY-MM.json`. Anyone with access to that home
+can read them. Keep sensitive details out of notes. Profile identity strings and recognized secrets
+are redacted. Ticket names, repository names and change descriptions can still be confidential.
+
+Use `/cg:progress pbc` or `/cg:progress pbc 2026-01-01 2026-03-31` for a dated review.
+The CLI accepts `progress pbc --range year` or `progress pbc --from 2026-01-01 --to 2026-03-31`.
+Append `--evidence` for the supporting list or `--json` for the full structured report.
+MCP `get_progress` with `period="pbc"` uses `from` and `date` as inclusive bounds and includes
+the evidence list. It always omits profile emails and account IDs.
+
 ## Milestones, weekly wins, reflection, next steps
 
 - **Milestone messages** (`profile.celebrations`) are short factual sentences, for example "You opened 3 PRs today and merged 2. Your highest PR-opening day within imported history since 2026-09-01 was 4." The same evidence always gives the same text, so a refresh never repeats or inflates one. Animations follow `profile.animations` and the system's reduced-motion setting.
