@@ -214,8 +214,9 @@ export function KnowledgePage({ route, Database }) {
   useEffect(() => { document.title = 'Knowledge · Chitragupta'; pageKeys.set({}); }, []);
   const k = catalog && res.data;
   const tabs = k ? TABS.map(t => ({ ...t, count: t.id === 'apis' ? k.apis.length : t.id === 'integrations' ? k.integrations.length : null })) : TABS;
-  return html`<${Desk}>
-    <${PageHead} scene=${tab === 'db' ? 'database' : 'knowledge'} title="Knowledge"><a class="btn" href="#/ticket-map">My ticket map</a></${PageHead}>
+  return html`<${Desk} className="knowledge-desk">
+    <${PageHead} scene=${tab === 'db' ? 'database' : 'knowledge'} title="Knowledge"
+      sub=${html`<a class="h-link" aria-label="My ticket map" href="#/ticket-map"><${Icon} name="branch" size=${16} />View connections<${Icon} name="right" size=${16} /></a>`} />
     <${Tabs} tabs=${tabs} active=${tab} onChange=${id => setParams({ ...Object.fromEntries(Object.keys(p).map(key => [key, ''])), tab: id })}
       label="Knowledge sections" idBase="kn" />
     <${TabPanel} idBase="kn" active=${tab}>

@@ -12,7 +12,7 @@ Chitragupta preserves a persistent memory of engineering work: what happened, wh
 
 The `cg` Claude Code plugin produces daily notes, ticket histories, reusable requests, database flows, artifacts, timesheets, and a knowledge base. Users access these through explicit `/cg:` commands, a local dashboard, and an automatic recall skill backed by read-only MCP tools.
 
-Slack, Jira, database MCPs, and Git hosts are optional integrations. The core works without them. Evening worklogs are composed locally and optionally sent as a Slack DM to the user. Jira access remains read-only with one exception: when `mcp.jira.worklog_post` is on, `/cg:worklog-post <day> <hash>`, typed by the user, adds the reviewed draft's worklog entries (`jirapost.py`; the typed-command gate in `safety/approval.py`, one pinned `jira_add_worklog` job per entry under the `jira-worklog-post` guard profile, a posted ledger against double posts).
+Slack, Jira, database MCPs, and Git hosts are optional integrations. The core works without them. Evening worklogs are composed locally and optionally sent as a Slack DM to the user. The only Jira write is adding a reviewed worklog. `jirapost.py` accepts typed command approval or a separately enabled, single-entry dashboard confirmation (`dashboard/jiraactions.py`, `safety/approval.py`). Both paths check the review, existing worklogs and posted ledger before a pinned `jira_add_worklog` job. Dashboard edits share the posting draft and leave the evening message unchanged.
 
 [Local worklogs](worklog-planning.md#local-worklog) replay the durable hook and transcript events,
 Git checkout history, day records and calendar in `localworklog.py`. The dashboard and `cli worklog local`

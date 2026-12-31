@@ -371,3 +371,4 @@ def planner_add(body):
 
 
 from . import dbactions  # noqa: E402,F401 — registers the database workspace's db-* actions
+from . import jiraactions  # noqa: E402,F401 — registers the worklog editor and confirmation actions

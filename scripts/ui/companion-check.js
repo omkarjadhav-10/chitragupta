@@ -604,7 +604,7 @@ async function walkthrough(page, tag) {
   // 8. drafts: generate (deterministic, no model), edit -> new version, regenerate keeps the edit (diff), copy
   await openTab(page, 'Handoff');
   await page.locator('#cmp-dr-h').waitFor({ timeout: 15000 });
-  await m.getByLabel('Audience', { exact: true }).selectOption('qa');
+  await m.getByRole('button', { name: 'QA tester', exact: true }).click();
   check((await page.locator('.cmp-drafts').innerText()).includes('Preview (not saved)'), tag + ': a draft starts as an unsaved preview');
   await m.getByRole('button', { name: 'Generate draft', exact: true }).click();
   await waitStatus(page, /Saved/);

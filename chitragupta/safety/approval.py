@@ -1,5 +1,5 @@
-"""The typed-command gate for Chitragupta's one Jira write (safety rule 6): a worklog is added to Jira only in a turn
-you started by typing `/cg:worklog-post <day> <hash>` (or `/cg:worklog-post --from A --to B <hash>`) yourself.
+"""Two independent approvals for adding a Jira worklog (safety rule 6). The dashboard has an opt-in, single-entry
+confirmation kept in memory. The CLI always requires a typed `/cg:worklog-post <day> <hash>` (or range) command.
 
 Three steps, in three processes, each keyed on something only Claude Code supplies:
 
@@ -21,6 +21,8 @@ Every refusal is logged to security.log (layer `approval`).
 import json
 import os
 import re
+import secrets
+import threading
 import time
 
 from .. import common
@@ -32,6 +34,32 @@ USED_KEEP_S = 7 * 24 * 3600
 DAY = re.compile(r"^(?:\d{4}-\d{2}-\d{2}|today|yesterday)$")
 HASH = re.compile(r"^[0-9a-f]{12}$")
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"  # set by Claude Code in the Bash tool's environment
+
+
+# Dashboard confirmations never arm a CLI command. Only identifiers and digests live here, no draft text.
+REVIEW_TTL_S = 300
+_reviews = {}
+_review_lock = threading.Lock()
+
+
+def issue_review(day, draft_hash, entry, revision):
+    """Called after the local editor validates and reads back the saved entry for the confirmation screen."""
+    token = secrets.token_urlsafe(32)
+    with _review_lock:
+        now = time.monotonic()
+        while _reviews and (len(_reviews) >= 64 or next(iter(_reviews.values()))[0] <= now):
+            _reviews.pop(next(iter(_reviews)))
+        _reviews[token] = (now + REVIEW_TTL_S, common.home(), day, draft_hash, entry, revision)
+    return token
+
+
+def take_review(token):
+    """Claim once, under the agent lock. A restart, expiry or a changed data home needs another review."""
+    with _review_lock:
+        row = _reviews.pop(token, None)
+    if row and row[0] > time.monotonic() and row[1] == common.home():
+        return row[2:]
+    return None
 
 
 def _dir():
@@ -135,7 +163,7 @@ def _block(why, what):
     return why
 
 
-NOT_TYPED = "a Jira worklog is posted only by the /cg:worklog-post command you type yourself"
+NOT_TYPED = "in the CLI, a Jira worklog is posted only by the /cg:worklog-post command you type yourself"
 
 
 def arm(data, helper_tokens, now=None):

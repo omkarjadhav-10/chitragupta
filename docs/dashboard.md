@@ -1,6 +1,6 @@
 # Dashboard
 
-The dashboard is a page served from your own machine. It shows what Chitragupta has recorded: today, your tickets, your timesheet, the knowledge it has gathered and its own health. It lives at `http://127.0.0.1:7419/` by default, works offline and only reads your data.
+The dashboard is a page served from your own machine. It shows what Chitragupta has recorded: today, your tickets, your timesheet, the knowledge it has gathered and its own health. It lives at `http://127.0.0.1:7419/` by default, and works offline for local review. **Worklog → Day → Review for Jira** lets you edit a local draft. [Posting one reviewed entry](worklog-planning.md#posting-reviewed-worklogs-to-jira) requires a separate opt-in and confirmation.
 
 ![The Today page with synthetic data](images/dashboard-today.png)
 

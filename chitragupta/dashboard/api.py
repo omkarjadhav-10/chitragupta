@@ -766,7 +766,7 @@ def day(date, cfg=None, preview=True):
 def _day_view(day, cfg, preview=True):
     """The builder today() and day() share. `preview=False` skips the preview and the lanes (both come from the
     same activity blocks, which need an Agent)."""
-    from .. import timesheet as T
+    from .. import jirapost, timesheet as T
     dd = day_data(day) or {}
     rows = []
     for key, slot in (dd.get("tickets") or {}).items():
@@ -783,6 +783,7 @@ def _day_view(day, cfg, preview=True):
            "commits": len(dd.get("commits") or []), "worklog_saved": saved,
            "commit_list": _commit_list(dd), "sessions": _sessions(dd),
            "preview_buttons": configstore.on(cfg, "dashboard.preview_buttons"),
+           "has_post_draft": os.path.isfile(jirapost.draft_path(day)),
            "jira_on": bool(((cfg.get("mcp") or {}).get("jira") or {}).get("enabled"))}
     blocks, pv = [], {}
     if preview:

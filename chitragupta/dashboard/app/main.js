@@ -67,14 +67,25 @@ function TopBar({ r, more, problems }) {
   // Four destinations for daily work (Today, Tickets, Worklog, History); Search and Settings on the right, Settings carrying
   // the count of current problems (the details are on Health); every other page under More (and the palette, and the
   // g shortcuts), so nothing that existed before is out of reach. Below 860 px, Pages holds every destination.
+  const [compact, setCompact] = useState(() => window.innerWidth <= 860);
+  useEffect(() => {
+    const resize = () => setCompact(window.innerWidth <= 860);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
   const all = NAV.concat(NAV_END);
   const primary = ['today', 'tickets', 'worklog', 'history'].map((id) => all.find((n) => n.id === id));
   const side = ['search', 'settings'].map((id) => all.find((n) => n.id === id));
   const groups = [
-    ['Work', ['companion', 'inbox', 'releases', 'progress', 'timesheet']],
-    ['Explore', ['insights', 'ticket-map', 'graph', 'knowledge', 'team']],
-    ['Account', ['profile', 'context-budget', 'health', 'setup']],
+    ['Work', ['companion', 'inbox', 'releases', 'handoff', 'team', 'timesheet', 'progress']],
+    ['Explore', ['knowledge', 'database', 'ticket-map', 'graph', 'insights', 'context-budget', 'search']],
+    ['Workspace', ['profile', 'settings', 'health', 'setup']],
   ];
+  const destinations = {
+    database: { id: 'knowledge?tab=db', label: 'Database', icon: 'db' },
+    handoff: { id: 'companion?view=handoff', label: 'Handoffs', icon: 'tickets' },
+    companion: { id: 'companion', label: 'Daily planner', icon: 'day' },
+  };
   const closeMore = (focusTrigger) => {
     morePagesOpen.set(false);
     if (focusTrigger) { const b = document.querySelector('.more-pages'); if (b) b.focus(); }
@@ -93,7 +104,7 @@ function TopBar({ r, more, problems }) {
   return html`<header class="top" onKeyDown=${(e) => { if (more && e.key === 'Escape') { e.stopPropagation(); closeMore(true); } }}>
     <a class="brand" href="#/today"><img src="/app/icon.svg" alt="" width="32" height="32" />Chitragupta</a>
     <nav class="primary-nav" aria-label="Pages">${primary.map((n) => item(n))}</nav>
-    <button type="button" class="btn quiet more-pages" aria-expanded=${more ? 'true' : 'false'} aria-controls=${more ? 'more-pages' : null}
+    <button type="button" class=${'btn quiet more-pages' + (more || !primary.concat(side).some(n => n.id === r.name) ? ' selected' : '')} aria-expanded=${more ? 'true' : 'false'} aria-controls=${more ? 'more-pages' : null}
       onClick=${() => morePagesOpen.set(!more)}><span class="desktop-more">More</span><span class="mobile-more">Pages</span><${Icon} name=${more ? 'up' : 'down'} size=${14} /></button>
     <div class="top-right">
       ${conn === 'offline' ? html`<a class="offline-status" href="#/health">Offline</a>` : null}
@@ -104,9 +115,12 @@ function TopBar({ r, more, problems }) {
         <${Icon} name=${theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'system'} size=${16} /></button>
     </div>
     ${more ? html`<nav id="more-pages" class="more-nav" aria-label="More pages">
-      <div class="more-landscape" aria-hidden="true">More</div>
+      <div class="more-landscape">More
+        <button class="h-link" onClick=${() => { closeMore(false); paletteOpen.set(true); }}><${Icon} name="search" size=${16} />Quick find<${Icon} name="right" size=${16} /></button>
+      </div>
       <div class="mobile-primary">${primary.concat(side).map((n) => item(n))}</div>${groups.map(([label, ids]) => html`<div key=${label}>
-        <h2>${label}</h2>${ids.map(id => item(all.find(n => n.id === id)))}</div>`)}</nav>` : null}
+        <h2>${label}</h2>${ids.filter(id => !compact || !['database','handoff','search','settings'].includes(id)).map(id => item(destinations[id] || all.find(n => n.id === id)))}</div>`)}
+      ${!compact && html`<a class="h-link back-today" href="#/today" onClick=${() => closeMore(false)}><${Icon} name="left" size=${16} />Return to Today</a>`}</nav>` : null}
   </header>`;
 }
 
@@ -202,10 +216,10 @@ function Palette() {
   const act = items[Math.min(active, items.length - 1)];
   return html`<${Dialog} open=${open} title="Go to or run" onClose=${() => paletteOpen.set(false)} className="palette">
     <div class="pal-in">
-      <div class="pal-input"><${Icon} name="search" size=${18} />
+      <div class="pal-input landscape"><img alt="" class="scene" src="/app/scenes/quick.svg" /><${Icon} name="search" size=${18} />
         <input ref=${input} autofocus type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list"
           aria-activedescendant=${act ? 'pal-' + Math.min(active, items.length - 1) : null} aria-label="Go to a page or ticket, run an action, or search"
-          placeholder="Ticket, page, table, API, action…" value=${q} onInput=${(e) => changeQuery(e.currentTarget.value)} onKeyDown=${key} autocomplete="off" spellcheck="false" /></div>
+          placeholder="Jump to a ticket or page" value=${q} onInput=${(e) => changeQuery(e.currentTarget.value)} onKeyDown=${key} autocomplete="off" spellcheck="false" /></div>
       <ul class="pal-list" id="pal-list" role="listbox" aria-label="Results">
         ${items.map((it, i) => {
           const head = it.group !== lastGroup ? html`<li role="presentation" class="pal-group">${it.group}</li>` : null;

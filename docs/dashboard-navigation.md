@@ -64,13 +64,22 @@ In **Search**, the first eight matches appear together. Narrow the list by resul
 
 **Companion** opens with a suggestion and the Daily Planner. Use **Task details** for plan context and repository attempts. When a task is open, **Change task** brings back the planner. **Updates** shows the alerts behind the count in the header.
 
-**Releases** keeps overdue tickets, unresolved dates and pending stages visible. Expand a ticket for the command and evidence behind its next step.
+**Releases** summarizes checks for the month. **Upcoming** lists tickets awaiting review. **Ready** means the recorded checks passed. Use **Review evidence** to inspect delivery by repository, search for a commit, filter assignments or open the checklist. A reminder link takes you straight to its ticket.
 
 ## Review time
 
-[See a sample worklog with a time discrepancy](images/dashboard-worklog.png)
+Use **Day**, **Week** or **Month** in **Worklog** to change periods. Open the date next to the heading to move to a different period.
 
-In **Worklog**, use **Day**, **Week** or **Month** to change the period. The day view shows a progress dial when a target applies. The time beside it includes any hours over the target. If the totals disagree, **Why the totals differ** explains the calculation when the underlying reasons are available. **Compare activity and entries** opens the detailed timeline. The weekly ticket breakdown includes its CSV download. The month previews the most recent three days that need review and offers the full list.
+- [Day](images/dashboard-worklog.png) compares recorded time, the Jira draft or saved entries, and unassigned minutes. **Why the totals differ** explains discrepancies when the reasons are available. **Compare activity and entries** opens the timeline.
+- [Week](images/dashboard-worklog-week.png) compares each day and breaks down hours by ticket. Choose a day to open its entries. Expand the breakdown to see a ticket across days.
+- [Month](images/dashboard-worklog-month.png) previews the selected date beside the calendar. Hover over a date or focus it with the keyboard to see each ticket and any unassigned time. Open the day for its entries or choose **View week**. A question mark indicates missing time and a plus sign indicates a partial day. Below the calendar you can review flagged days, mark days off and see period totals.
+
+**Download CSV** exports the selected week or month.
+
+In **Day**, select **Review for Jira** to [edit a ticket's description and time](images/dashboard-jira-worklog.png).
+You can compare a rewrite with the original and save the local draft. To submit, first
+[enable dashboard posting](worklog-planning.md#posting-reviewed-worklogs-to-jira), then choose **Save and review**
+and **Post to Jira** for the ticket you checked. [See the phone layout](images/dashboard-jira-worklog-mobile.png).
 
 **My progress** starts with the day's numbers. Expand an item for active tickets, milestones or source coverage. **History** shows your recorded ticket hours, distinct active days and dated completions. Select a month to open its worklog or a recently completed ticket to revisit the work. Unassigned time stays in Worklog. The weekly summary follows the totals. Open **Personal records** to compare days.
 
@@ -78,7 +87,7 @@ In **Worklog**, use **Day**, **Week** or **Month** to change the period. The day
 
 ## Explore evidence
 
-Open [Engineering insights](dashboard.md#engineering-insights) to find bugs, changed files and investigations that recur across your tickets. Choose a date range, then expand a pattern to open the evidence. If only folders recur, the page selects **Folders** automatically.
+Open [Engineering insights](dashboard.md#engineering-insights) to find bugs, changed files and investigations that recur across your tickets. Choose a date range and a section. The first recurring bug opens with its evidence. Expand other patterns to see matching tickets. If only folders recur, the page selects **Folders** automatically.
 
 Choose a requirement in **Evidence graph** to see its trace. **What changed** loads the journal. A shared requirement link opens its trace directly. **Ticket map** has a key for stage symbols and connections. **Knowledge** includes a searchable index, expandable request fields and integration notes. **Knowledge → Database** searches recorded tables, shows saved SQL and code references, and opens saved flows and investigations. Press **g** then **b** to go there directly.
 

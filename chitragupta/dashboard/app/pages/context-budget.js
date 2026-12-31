@@ -1,7 +1,7 @@
 import { useEffect } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, setParams, fmtDay, fmtTs } from '../lib/core.js';
-import { Load, PageHead, Reveal } from '../lib/ui.js';
+import { Load, PageHead, Reveal, Scene, Icon } from '../lib/ui.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
 const labels = {
@@ -34,25 +34,29 @@ function Bar({ first, second, max, kind }) {
 
 function Overview({ models: m, retrieval: r }) {
   const more = r.saved < 0;
-  const pct = r.full ? (100 * Math.abs(r.saved) / r.full).toFixed(1).replace(/\.0$/, '') : null;
-  return html`<div class="cb-overview" aria-live="polite">
-    <section aria-labelledby="cb-usage">
-      <h2 id="cb-usage">Model tokens</h2>
-      <div class="cb-amount">${num(m.tokens)} <span>${num(m.calls)} ${m.calls === 1 ? 'call' : 'calls'}</span></div>
-      <${Bar} first=${m.input} second=${m.output} max=${m.tokens} kind="cb-model" />
-      <div class="cb-legend cb-model"><span>Input <b>${num(m.input)}</b></span><span>Output <b>${num(m.output)}</b></span></div>
-    </section>
-    <section aria-labelledby="cb-savings">
-      <h2 id="cb-savings">${more ? 'Estimated extra tokens' : 'Estimated tokens saved'}</h2>
-      <div class="cb-amount">${num(r.saved == null ? null : Math.abs(r.saved))}
-        ${pct != null ? html`<span class=${more ? 'cb-extra' : 'cb-net'}>${pct}% ${more ? 'more' : 'saved'}</span>` : null}
-      </div>
-      ${r.compared ? html`
-        <${Bar} first=${more ? r.full : r.saved} second=${more ? -r.saved : r.matched} max=${Math.max(r.matched, r.full)} kind=${more ? 'cb-over' : 'cb-recall'} />
-        <div class="cb-legend"><span>Full files <b>${num(r.full)}</b></span><span>${num(r.compared)} ${r.compared === 1 ? 'reply' : 'replies'} <b>${num(r.matched)}</b></span></div>`
-        : html`<p class="small muted">No full-file comparisons in this period.</p>`}
-    </section>
+  const amount = r.saved == null ? '—' : (more ? '+' : r.saved ? '−' : '') + num(Math.abs(r.saved));
+  return html`<div class="cb-overview landscape" aria-live="polite">
+    <${Scene} name="budget" />
+    <div><strong class="cb-amount">${num(m.tokens)}</strong>Tokens used across ${num(m.calls)} ${m.calls === 1 ? 'call' : 'calls'}</div>
+    <div><strong class="cb-amount">${amount}${more && r.full ? ' · ' + Number((-100 * r.saved / r.full).toFixed(1)) + '% more' : ''}</strong>${r.saved == null ? 'No full-file comparison' : more ? 'Estimated extra tokens retrieved' : 'Estimated tokens saved by retrieval'}</div>
   </div>`;
+}
+
+function Operations({ data }) {
+  const maximum = Math.max(1, ...data.operations.map(row => row.tokens));
+  return html`<section class="operations">
+    <div class="h-section"><h2>Usage by operation</h2><span class="muted small">Tokens</span></div>
+    ${data.operations.map(row => html`<details key=${row.operation}>
+      <summary><strong>${label(row.operation)}</strong>
+        <span>${num(row.calls)} ${row.calls === 1 ? 'call' : 'calls'}</span>
+        <span class="h-track"><i style=${{width: row.tokens * 100 / maximum + '%'}}></i></span>
+        <span>${num(row.tokens)}</span><${Icon} name="right" size=${16} /></summary>
+      <p>${num(row.input)} input · ${num(row.output)} output · ${avg(row)} per call</p>
+    </details>`)}
+    <div class="h-note"><${Icon} name="info" size=${24} /><span><strong>How savings are estimated</strong>
+      <small>Returned text is compared with reading the full files. Estimates are separate from reported usage.</small></span>
+      <a class="h-link" href="#/settings">View settings ›</a></div>
+  </section>`;
 }
 
 function Breakdown({ data, retrieval = false }) {
@@ -106,7 +110,7 @@ export function ContextBudgetPage({ route }) {
   const days = ['1', '7', '30'].includes(route.params.days) ? route.params.days : '7';
   const res = useApi('/api/context-budget?days=' + days);
   return html`<${Desk} className="cb-desk">
-    <${PageHead} scene="budget" title="Context budget" sub=${res.data && res.data.days === Number(days) ? range(res.data) : ''}>
+    <${PageHead} title="Context budget">
       <div class="seg" role="group" aria-label="Date range">
         ${['1', '7', '30'].map(n => html`<button type="button" key=${n} aria-pressed=${days === n ? 'true' : 'false'}
           onClick=${() => setParams({ days: n })}>${n === '1' ? 'Today' : n + ' days'}</button>`)}
@@ -115,6 +119,8 @@ export function ContextBudgetPage({ route }) {
     <${Load} res=${res} lines=${5}>${d => html`<div>
       ${d.partial ? html`<p class="cb-extra" role="status">Some local measurements could not be read. Totals may be incomplete.</p>` : null}
       <${Overview} ...${d} />
+      ${d.models.operations.length ? html`<${Operations} data=${d.models} />` : null}
+      <p class="muted small">${range(d)} · Input ${num(d.models.input)} · Output ${num(d.models.output)} · Full files ${num(d.retrieval.full)}</p>
       <${Breakdown} data=${d.models} />
       <${Breakdown} data=${d.retrieval} retrieval />
       ${d.recent.length ? html`<${Recent} rows=${d.recent} />` : null}

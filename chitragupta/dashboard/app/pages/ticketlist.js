@@ -44,31 +44,38 @@ function Ownership({ o, scope }) {
 }
 const EXTRA_COLUMNS = ['requests', 'findings', 'key', 'status'];
 const CLEAR = { q: '', phase: '', status: '', repo: '', alerts: '', since: '', mine: '', stage: '' };
-const PHASES = [['', 'All'], ['in_progress', 'In progress'], ['in_release', 'Release / UAT'],
-  ['not_started', 'Not started'], ['done', 'Done'], ['unknown', 'Unknown']];
+const PHASES = [['active', 'Active'], ['done', 'Completed'], ['', 'All tickets']];
+const STAGES = [['in_progress', 'In progress'], ['in_release', 'Release / UAT'], ['not_started', 'Not started'], ['unknown', 'Unknown']];
 
 function PhaseFilters({ phases, visible, phase }) {
   return html`<div class="tk-phases" role="group" aria-label="Status group">
     ${PHASES.map(([id, label]) => {
-      const n = id ? phases[id] || 0 : visible;
+      const n = id === 'active' ? visible - (phases.done || 0) : id ? phases[id] || 0 : visible;
       return html`<button key=${id} type="button" data-phase=${id} aria-pressed=${String(id === (phase || ''))}
         onClick=${() => filterBy({ phase: id === phase ? '' : id })}>
         ${id ? html`<span class="tk-dot"></span>` : null}${label}<span class="tk-n">${n}</span>
       </button>`;
     })}
+    <details class="stage-filter" key=${phase}>
+      <summary>${STAGES.find(([id]) => id === phase)?.[1] || 'Stage'}<${Icon} name="down" size=${16} /></summary>
+      <div>${STAGES.map(([id, label]) => html`<button key=${id} type="button" data-phase=${id}
+        aria-pressed=${String(id === phase)} onClick=${() => filterBy({ phase: id === phase ? '' : id })}>${label} (${phases[id] || 0})</button>`)}</div>
+    </details>
   </div>`;
 }
 
-function TicketFilters({ facets, p, sort, columns, extra, toggle }) {
+function TicketFilters({ facets, p, sort, columns, extra, toggle, expanded, setExpanded }) {
   const { statuses = [], repos = [], groups = [] } = facets;
   const filters = [p.status, p.repo, p.alerts, p.since, p.mine, p.stage].filter(Boolean).length;
-  const [expanded, setExpanded] = useState(!!filters);
+
   const stages = (groups || []).filter((g) => g.count || g.id === p.stage);
   return html`<div class="ticket-filters">
       <label class="sr" for="tk-q">Filter tickets</label>
       <div class="tk-search"><${Icon} name="search" />
-        <input id="tk-q" type="search" maxlength="200" placeholder="Search by key, title or summary" value=${p.q || ''} autocomplete="off"
+        <input id="tk-q" type="search" maxlength="200" placeholder="Find by title or ticket key" value=${p.q || ''} autocomplete="off"
           onInput=${(e) => filterBy({ q: e.currentTarget.value })} /></div>
+      <button type="button" class="btn" aria-expanded=${String(expanded)} aria-controls="ticket-options" onClick=${() => setExpanded(!expanded)}>
+        <${Icon} name="filter" />Filters${filters ? ' (' + filters + ')' : ''}<${Icon} name=${expanded ? 'up' : 'down'} size=${15} /></button>
       <select class="tk-order" aria-label="Sort tickets" value=${sort ? sort.id + ':' + sort.dir : ''}
         title="Newest first uses the first recorded day" onChange=${e => filterBy({ sort: e.currentTarget.value })}>
         <option value="">Newest first</option>
@@ -78,10 +85,9 @@ function TicketFilters({ facets, p, sort, columns, extra, toggle }) {
         ${sort && !['last:desc', 'minutes:desc', 'title:asc'].includes(p.sort)
           ? html`<option value=${p.sort}>${columns.find(c => c.id === sort.id).label} ${sort.dir === 'asc' ? '↑' : '↓'}</option>` : null}
       </select>
-      <button type="button" class="btn" aria-expanded=${String(expanded)} aria-controls="ticket-options" onClick=${() => setExpanded(!expanded)}>
-        <${Icon} name="filter" />Filters${filters ? ' (' + filters + ')' : ''}<${Icon} name=${expanded ? 'up' : 'down'} size=${15} /></button>
-      <button type="button" class="btn extra-cols" aria-pressed=${String(extra)} onClick=${toggle}><${Icon} name="rail" />Extra columns</button>
+      <button type="button" class="btn extra-cols" title="Extra columns" aria-pressed=${String(extra)} onClick=${toggle}><${Icon} name="rail" />Extra columns</button>
       ${filters || p.q || p.phase ? html`<button type="button" class="btn quiet" onClick=${() => filterBy(CLEAR)}><${Icon} name="close" size=${15} />Clear filters</button>` : null}
+      <a class="h-link tk-map" href="#/ticket-map"><${Icon} name="branch" size=${16} />Ticket map<${Icon} name="arrow" size=${16} /></a>
       <div id="ticket-options" hidden=${!expanded}>
       <label>Ownership<select value=${p.mine || ''} onChange=${(e) => filterBy({ mine: e.currentTarget.value })}>${OWNERSHIP.map(([v, l]) => html`<option key=${v} value=${v}>${l}</option>`)}</select></label>
       <label>Task stage<select value=${p.stage || ''} onChange=${(e) => filterBy({ stage: e.currentTarget.value })}><option value="">Any stage</option>
@@ -175,7 +181,7 @@ export function TicketsPage({ route }) {
         <span class="tk-orb" aria-hidden="true"></span>
         <a class="tk-row-t" data-key=${t.key} href=${'#/tickets/' + encodeURIComponent(t.key)} onClick=${() => rememberList(t.key)}>${t.title || (t.title_hint ? 'hint: ' + t.title_hint : t.key)}</a>
         ${t.title || t.title_hint ? html`<span class="tk-row-k">${t.key}${t.first ? html`<span>First seen ${t.first}</span>` : null}</span>` : null}${(t.alerts || []).length && t.task && (t.task.blockers.length || t.task.attempt_count) ? html` <${Icon} name="warn" size=${15} label=${plural(t.alerts.length, 'delivery alert')} />` : null}</div>
-      ${expanded && t.tldr ? html`<div class="muted small tk-row-sum">${t.tldr.length > 120 ? t.tldr.slice(0, 117) + '…' : t.tldr}</div>` : null}
+      ${t.tldr ? html`<div class="muted small tk-row-sum">${t.tldr.length > 120 ? t.tldr.slice(0, 117) + '…' : t.tldr}</div>` : null}
       ${expanded || p.mine || !t.ownership || !t.ownership.current || (t.scope && t.scope.basis === "context") ? html`<${Ownership} o=${t.ownership} scope=${t.scope} />` : null}` },
     { id: 'checkpoint', label: 'Checkpoint', render: (t) => html`<${Checkpoint} extra=${expanded} t=${t} c=${t.task} />` },
     { id: 'next', cls: 'tk-next', label: 'Next action', render: (t) => html`<${NextStep} t=${t} c=${t.task} />` },
@@ -191,22 +197,26 @@ export function TicketsPage({ route }) {
   const sort = sm && cols.some(c => c.id === sm[1]) ? { id: sm[1], dir: sm[2] } : null;
   const [extra, setExtra] = useState(false);
   const expanded = extra || !!(sort && EXTRA_COLUMNS.includes(sort.id));
+  const [filterPanel, setFilterPanel] = useState(!!(p.status || p.repo || p.alerts || p.since || p.mine || p.stage));
+  const phases = facets.phases || {};
   const filtered = p.q || p.phase || p.status || p.repo || p.alerts || p.since || p.mine || p.stage;
   return html`<${Desk} className="tickets-desk">
-    <header class="pagehead tk-banner landscape"><${Scene} name=${filtered ? 'filters' : 'tickets'} />
-      <h1 id="page-title" tabindex="-1">Tickets</h1>
-      <div class="pagehead-act">
-        <a class="btn tk-map" href="#/ticket-map"><${Icon} name="branch" />Ticket map<${Icon} name="arrow" size=${15} /></a>
-        <a class="btn quiet" href="#/companion"><${Icon} name="day" />Daily Planner</a>
-        ${data.releases ? html`<a class="btn quiet" href="#/releases"><${Icon} name="release" />Release overview</a>` : null}
-      </div>
+    <header class="pagehead tk-banner landscape"><${Scene} name=${filterPanel ? 'filters' : 'tickets'} />
+      <h1 id="page-title" tabindex="-1">${filterPanel ? 'Filter tickets' : 'Tickets'}</h1>
+      ${filterPanel ? html`<button class="btn quiet" onClick=${() => setFilterPanel(false)}><${Icon} name="left" size=${16} />Back to tickets</button>`
+        : html`<p>${phases.in_progress || 0} in progress · ${phases.done || 0} completed · ${data.releases ? html`<a href="#/releases" aria-label="Release overview">${phases.in_release || 0} in release</a>` : 'Release tracking off'}</p>`}
     </header>
-    <${PhaseFilters} phases=${facets.phases || {}} visible=${data.visible || 0} phase=${p.phase} />
-    <div class="ticket-tools"><${TicketFilters} facets=${facets} p=${p} sort=${sort} columns=${cols}
+    <div class="ticket-tools"><${TicketFilters} expanded=${filterPanel} setExpanded=${setFilterPanel} facets=${facets} p=${p} sort=${sort} columns=${cols}
       extra=${expanded} toggle=${() => {
         if (sort && EXTRA_COLUMNS.includes(sort.id)) filterBy({ sort: '' });
         setExtra(!expanded);
       }} /></div>
+    <div class="h-section tk-links">
+      <${PhaseFilters} phases=${phases} visible=${data.visible || 0} phase=${p.phase} />
+      <a class="h-link" href="#/companion"><${Icon} name="day" size=${16} />Daily Planner</a>
+    </div>
+    ${filterPanel && res.data ? html`<div class="h-section"><h2>${plural(res.data.total ?? res.data.tickets.length, 'matching ticket')}</h2>
+      ${res.data.tickets.length > 0 && html`<a class="h-link" href=${'#/tickets/' + encodeURIComponent(res.data.tickets[0].key)}>Open first result<${Icon} name="arrow" size=${16} /></a>`}</div>` : null}
     <${Load} res=${res} lines=${10}>${(page) => (page.visible
       ? html`<div class="tk-results">
           <p class=${filtered || page.pages > 1 ? "tk-result" : "sr"} aria-live="polite">

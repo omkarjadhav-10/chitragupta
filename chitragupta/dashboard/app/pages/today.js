@@ -86,7 +86,7 @@ function Panel({ c, title, scene, onLeave }) {
   const [expanded, setExpanded] = useState(false);
   return html`<section class=${'cont ' + c.kind} aria-labelledby="cont-h" onFocusOut=${onLeave}>
     <${Scene} name=${scene} />
-    <p class="cont-k"><span class="cont-kind">${c.label}</span>${c.ticket ? html` · <span class="tkey">${c.ticket}</span>` : null}</p>
+    <p class="cont-k"><span class="cont-kind">${c.label}</span>${c.ticket ? html`  /  <span class="tkey">${c.ticket}</span>` : null}</p>
     <h2 id="cont-h" class="cont-h">${heading}</h2>
     ${!long && step && step !== heading ? html`<p class="cont-why">${step}</p>` : null}
     ${c.stale ? html`<${Status} kind="warn" quiet>Recorded state may be out of date</${Status}>` : null}
@@ -342,12 +342,15 @@ export function Focus({ p }) {
   else held.current = primary ? { key: keyOf(primary), primary } : null;
   if (needTask && !found && !att.error) return html`<${QuietPanel} heading="Checking for updates…" />`;
   const scene = p.overview?.phase || 'home';
+  const recorded = p.overview?.worked || [];
+  const unassigned = (p.overview?.minutes || 0) - recorded.reduce((n, r) => n + r.minutes, 0);
   let lead;
   if (scene === 'evening' && st.state === 'ok' && !att.error && (!panelFocused || document.activeElement.closest('.cont.evening'))
       && (!primary || (primary.kind === 'pr' && !primary.stale))) {
     lead = html`<section class="cont evening" aria-labelledby="cont-h" onFocusOut=${() => setTimeout(() => setTick(n => n + 1), 0)}><${Scene} name=${scene} />
-      <p class="cont-k"><span class="cont-kind">Day in review</span></p>
-      <h2 id="cont-h" class="cont-h">${fmtMin(p.overview.minutes)} tracked</h2>
+      <p class="cont-k"><span class="cont-kind">Day review${p.day && " · " + fmtDay(p.day, true).slice(4)}</span></p>
+      <h2 id="cont-h" class="cont-h">${fmtMin(p.overview.minutes)} recorded</h2>
+      <p class="cont-why">${recorded.length ? plural(recorded.length, 'ticket') + ' shown' + (unassigned > 0 ? ' · ' + fmtMin(unassigned) + ' outside these tickets.' : '.') : 'Check the day’s entries before you finish.'}</p>
       <div class="cont-go"><a class="btn primary" href="#/worklog">Review worklog <${Icon} name="arrow" /></a>
         ${primary ? html`<${GoLink} t=${primary.target} cls="btn quiet" label=${primary.target.verb} />`
           : html`<a class="btn quiet" href="#/progress">My progress</a>`}</div></section>`;
@@ -444,7 +447,7 @@ function DayContext({ overview }) {
   return html`<div class="day-context">
     ${rows?.length ? html`<section aria-labelledby="next-title">
       <div class="daily-heading"><h2 id="next-title">${evening ? 'Worked on today' : 'Up next'}</h2>
-        <a href=${evening ? '#/worklog' : '#/progress'}>${evening ? 'Review worklog' : 'View progress'} <${Icon} name="arrow" size=${16} /></a></div>
+        <a href=${evening ? '#/history' : '#/tickets'}>${evening ? 'View history' : 'All tickets'} <${Icon} name="arrow" size=${16} /></a></div>
       ${rows.map((a, i) => {
         const key = a.key || a.ticket;
         const label = labels[a.kind] || 'Review next step';
@@ -453,15 +456,19 @@ function DayContext({ overview }) {
           <${Icon} name=${evening ? 'today' : a.kind === 'release' ? 'release' : 'branch'} size=${20} />
           <span>${a.title || (evening ? key : label)}
             <small>${key && a.title ? key + (evening ? '' : ' · ') : ''}${evening || !a.title ? '' : label}</small></span>
-          ${a.stale ? 'May be out of date' : evening ? fmtMin(a.minutes) : null}
+          ${a.stale ? 'May be out of date' : evening ? fmtMin(a.minutes) : a.verb}
           <${Icon} name="right" size=${16} />`} />`;
       })}
     </section>` : null}
+    ${evening && overview.minutes > 0 ? html`<a class="h-link" href=${rows?.[0]?.key ? '#/companion?view=handoff&ticket=' + encodeURIComponent(rows[0].key) : '#/companion'}>Prepare tomorrow’s handoff <${Icon} name="right" size=${16} /></a>` : null}
     ${overview.yesterday > 0 ? html`<p class="yesterday"><${Icon} name="history" size=${16} /> Yesterday · ${fmtMin(overview.yesterday)} tracked <a href="#/history">View history <${Icon} name="arrow" size=${16} /></a></p>` : null}
   </div>`;
 }
 
 function ReadStatus({ home }) {
+  if (home.data && home.error) return html`<div class="read-status refresh-error" role="status">
+    <${Icon} name="warn" size=${16} /> Couldn’t refresh Today · Last saved activity
+    <button type="button" class="h-link" onClick=${home.reload}>Retry</button></div>`;
   if (!home.wait && !home.stopped) return null;
   return html`<div class="read-status" role="status" data-wait=${home.wait}>
     ${home.stopped ? 'Refresh stopped' : home.wait === 'slow' ? 'Still reading activity…' : 'Reading activity…'}
@@ -518,9 +525,7 @@ export function TodayPage() {
     return () => pageKeys.set({});
   }, [day]);
   return html`<${Desk} className="today-desk">
-    <div class="today-head"><h1 id="page-title" tabindex="-1">Today</h1><${ReadStatus} home=${home} /><p class="today-date"><${Icon} name="day" size=${16} /> ${fmtDay(day)}</p></div>
-    ${p && home.error ? html`<p class="home-warning" role="status">Couldn’t refresh Today. Showing the last update.
-      <button type="button" class="btn" onClick=${home.reload}>Retry</button></p>` : null}
+    <div class="today-head"><h1 id="page-title" tabindex="-1">Today</h1><${ReadStatus} home=${home} /><p class="today-date"><${Icon} name="day" size=${16} /> ${fmtDay(day).replace(' ', ', ')}</p></div>
     ${p ? html`<${Focus} p=${p} />` : html`<${QuietPanel} heading=${home.stopped ? 'Refresh stopped' : home.error ? 'Next step unavailable' : 'Finding your next step…'}>
       ${home.error ? html`<button type="button" class="btn" onClick=${() => home.reload()}>Retry</button>` : null}</${QuietPanel}>`}
     <${QuickViews} setup=${p && p.status.state === 'setup'} />
@@ -534,6 +539,6 @@ export function TodayPage() {
       ${p.release_due.tickets.map(k => html` <a key=${k} class="tkey" href=${'#/releases?ticket=' + encodeURIComponent(k)}>${k}</a>`)}
     </p>` : null}
     ${p?.debugging?.matches?.length && !home.error ? html`<${SimilarBugs} key=${p.debugging.at} hint=${p.debugging} />` : null}
-    ${!home.error ? html`<${DayContext} overview=${p?.overview} />` : null}
+    <${DayContext} overview=${p?.overview} />
   </${Desk}>`;
 }

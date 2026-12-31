@@ -55,7 +55,7 @@ be in Jira, so its time and start stay as they were sent. Then quote the last li
 `/cg:worklog-post …` command with the draft's hash (or why posting isn't available). Say that the times come from
 Claude Code activity and are approximate, and that the user posts the entries by typing that command themselves.
 
-Never run `cli worklog post` and never call a Jira tool here: posting runs only inside the `/cg:worklog-post` command the
+Never run `cli worklog post` and never call a Jira tool here: CLI posting runs only inside the `/cg:worklog-post` command the
 user types, and an edit changes the hash, so they review the draft again before posting. If the user says "post it"
 or "ok" in chat, tell them to type the `/cg:worklog-post` command shown above.
 

@@ -131,7 +131,7 @@ You can also ask *“Draft my standup from yesterday’s work”* or *“Which t
 
 Run `/cg:setup` again when you’re ready to connect a service.
 
-- **[Jira](docs/install.md#connecting-jira-optional)** uses `mcp-atlassian` to read ticket details and time already logged. Posting is off by default. To add entries, enable posting, review the draft with `/cg:worklog` and type `/cg:worklog-post <day> <hash>` yourself using the [reviewed draft’s hash](docs/worklog-planning.md#posting-reviewed-worklogs-to-jira).
+- **[Jira](docs/install.md#connecting-jira-optional)** uses `mcp-atlassian` to read ticket details and time already logged. Posting is off by default. Run `/cg:setup jira-worklog-post dashboard` to [review and post one entry at a time](docs/worklog-planning.md#posting-reviewed-worklogs-to-jira) from **Worklog → Day → Review for Jira**. You can also review a draft with `/cg:worklog` and type `/cg:worklog-post <day> <hash>` yourself.
 - **[Slack](docs/install.md#connecting-slack-optional)** sends the evening worklog to you as a direct message, by default at 20:00.
 - **[Database](docs/install.md#connecting-a-database-mcp-optional)** adds schema details and read-only QA examples through a database server that supports the Model Context Protocol (MCP).
 - **[Private GitHub repository](docs/privacy.md#what-is-pushed)** syncs redacted daily notes and supporting Git files. Raw session events, ticket folders and configuration stay out of the sync.

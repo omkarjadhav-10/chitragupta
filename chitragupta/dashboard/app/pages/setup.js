@@ -25,7 +25,7 @@ function Repair({ r, primary, about }) {
 
 function NextStep({ r }) {
   const n = r.next, t = n.code === 'task' ? r.task : null;
-  return html`<section class="cont setup-next" aria-labelledby="next-h" data-step=${n.code}><img class="horizon" src="/app/scenes/setup.svg" alt="" />
+  return html`<section class="cont setup-next" aria-labelledby="next-h" data-step=${n.code}>
     <p class="cont-k"><span class="cont-kind">What you can do now</span>${t ? html` · <span class="tkey">${t.key}</span>` : null}</p>
     <h2 id="next-h" class="cont-h">${t ? t.title || t.key : n.title}</h2>
     <p class="cont-why">${n.reason}</p>
@@ -82,16 +82,17 @@ export function SetupPage() {
   const repairs = by((c) => c.group === 'core' && c.state === 'blocked' && c.id !== r.next.capability && !['capture', 'read'].includes(c.id));
   const optional = by((c) => c.group === 'optional');
   return html`<${Desk} className="setup-desk">
-    <${PageHead} title="Setup" sub=${r ? r.summary + ' Saved state from ' + fmtTs(r.checked_at) + '.' : ''}>
+    <${PageHead} scene="setup" title="Set up Chitragupta" sub=${r?.summary || "Your local worklog works without a Jira connection."}>
       ${r ? html`<${CopyButton} text=${r.export} label="Copy diagnostics" what="the diagnostics: codes, versions and times only" />` : null}
       <a class="btn" href="#/settings?group=connections">Manage connections</a></${PageHead}>
     <${Load} res=${res} lines=${5}>${() => html`
-      ${r ? html`<${NextStep} r=${r} />
+      ${r ? html`<section class="sec local-capabilities" aria-labelledby="local-h"><h2 id="local-h">Connect your tools</h2>
+          <${Rows} list=${by((c) => c.id === 'capture' || c.id === 'read')} next=${r.next.capability} /></section>
+        <${NextStep} r=${r} />
         ${r.task && r.next.code !== 'task' ? html`<${SavedTask} t=${r.task} />` : null}
         ${r.task && r.task.more ? html`<p class="small"><a href="#/tickets">Your other tickets (${r.task.more})</a></p>` : null}
-        <section class="sec" aria-labelledby="local-h"><h2 id="local-h">On this machine</h2>
-          <${Rows} list=${by((c) => c.id === 'capture' || c.id === 'read')} next=${r.next.capability} />
-          ${r.after ? html`<p class="small" style=${{ marginTop: '12px' }}>${r.after}</p>` : null}</section>
+        <p class="small muted">Saved state from ${fmtTs(r.checked_at)}.</p>
+        ${r.after ? html`<p class="small">${r.after}</p>` : null}
         ${repairs.length ? html`<section class="sec" aria-labelledby="repair-h"><h2 id="repair-h">Needs a repair</h2><${Rows} list=${repairs} /></section>` : null}
         <${Reveal} label="Optional connections" hint="Local work doesn’t need them"><${Rows} list=${optional} /></${Reveal}>
         <${Reveal} label="Installation details"><${Rows} list=${by((c) => ['setup', 'background', 'runtime'].includes(c.id))} />

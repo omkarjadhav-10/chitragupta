@@ -219,3 +219,16 @@
   .egx-wire { stroke: CanvasText; }
   .egx-point[aria-pressed=true] { outline: 2px solid Highlight; }
 }
+
+.egx-desk .egx-banner { padding-block: 16px; display: flex; flex-direction: column; justify-content: center; align-items: start; }
+.egx-desk .egx-banner h1 { font: 500 var(--fs-2xl)/48px var(--serif); letter-spacing: -1.1px; }
+.egx-desk .egx-banner .btn { min-height: 40px; margin-top: 8px; }
+.egx-desk .egx-links { gap: 32px; }
+.egx-desk .egx-recent-list { background: none; border: 0; border-radius: 0; }
+.egx-desk .egx-recent { min-height: 80px; border-bottom: 1px solid var(--rule); }
+@media (min-width: 1101px) {
+  .egx-desk .egx-workspace { grid-template-columns: 368px minmax(0, 1fr); gap: 40px; }
+  .egx-workspace .egx-trace { background: var(--surface); border-radius: 16px; padding: 24px 32px; }
+  .egx-workspace .egx-req { min-height: 80px; padding: 16px; border-radius: 8px; }
+  .egx-workspace .egx-req[aria-pressed="true"] { background: var(--accent-soft); }
+}
