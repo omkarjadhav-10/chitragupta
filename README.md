@@ -80,13 +80,13 @@ Type `/exit` in Claude Code, then run `claude` again in your project so the reca
 3. Ask Claude a regular project question, such as *“Where does this project handle timeouts?”* If you use tickets, include the key in your prompt or branch name.
 4. After the next background run, usually within five minutes, run `/cg:today`. You should see an estimate of your time. Your daily note is in `daily/YYYY/MM/YYYY-MM-DD.md` inside the data home. If it’s still empty, [check the background job](#troubleshooting).
 
-**Working without a ticket?** Try `/cg:log task: call Review the refund flow`. The request appears immediately in [Today → Task inbox](docs/images/dashboard-work-inbox.png). Saving a request adds no time and sends nothing to Jira. [Learn about unassigned work](docs/worklog-planning.md#unassigned-work).
+**Working without a ticket?** Try `/cg:log task: call Review the refund flow`. The request appears immediately in [More → Task inbox](docs/images/dashboard-work-inbox.png). Saving a request adds no time and sends nothing to Jira. [Learn about unassigned work](docs/worklog-planning.md#unassigned-work).
 
 ## Dashboard
 
-![Today with a suggested release review for a sample checkout timeout](docs/images/dashboard-today.png)
+![Today with a suggested pull request and two next steps](docs/images/dashboard-today.png)
 
-**Today** suggests what to work on next. **Tickets** brings together the plan, changes and evidence for each task. **Worklog** lets you review estimated time by day, week or month and export a CSV.
+**Today** suggests what to work on next. **Tickets** brings together the plan, changes and evidence for each task. **Worklog** lets you review estimated time by day, week or month and export a CSV. **History** shows recorded ticket time, active days and completed tickets across your worklog.
 
 Use **Ctrl+K** or **⌘K** to find a ticket or page. Press **?** for shortcuts. The [dashboard tour](docs/dashboard-navigation.md) shows how to explore the [ticket map](docs/dashboard.md#my-ticket-map), [recurring bugs](docs/dashboard.md#engineering-insights) and [token usage](docs/dashboard.md#context-budget).
 

@@ -1,10 +1,10 @@
 /* Worklog navigation, totals and the task inbox shared with Today. */
 .wl-views { display: inline-flex; padding: 4px; background: var(--sunk); border-radius: 10px; margin: -12px 0 18px; }
-.wl-views a { display: inline-flex; align-items: center; min-height: 34px; padding: 0 18px; border-radius: 7px; color: var(--ink-3); text-decoration: none; font-size: 14px; }
+.wl-views a { display: inline-flex; align-items: center; min-height: 34px; padding: 0 18px; border-radius: 7px; color: var(--ink-3); text-decoration: none; font-size: var(--fs-s); }
 .wl-views a:hover, .wl-views a[aria-current="page"] { color: var(--ink); }
 .wl-views a[aria-current="page"] { background: var(--surface); color: var(--accent-ink); font-weight: 600; box-shadow: 0 1px 4px #0002; }
 .wl-compare > summary .muted { font-weight: 400; }
-.total-label { display: block; font: 600 13px var(--sans); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-2); margin-bottom: 4px; }
+.total-label { display: block; font: 600 var(--fs-s) var(--sans); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-2); margin-bottom: 4px; }
 .wl-nav .daynav { flex-wrap: nowrap; }
 .wl-nav .btn[aria-disabled="true"] { color: var(--ink-3); background: none; cursor: default; }
 .wl-nav .btn[aria-disabled="true"]:active { transform: none; }

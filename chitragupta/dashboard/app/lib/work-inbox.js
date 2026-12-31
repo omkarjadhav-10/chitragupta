@@ -1,4 +1,4 @@
-// A request is a task, never a time entry. Today spans all dates, Worklog shows the selected day.
+// A request is a task, never a time entry. The standalone inbox spans all dates, Worklog shows the selected day.
 import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from './html.js';
 import { fmtDay, fmtMin, runAction, toast, useApi } from './core.js';
@@ -8,7 +8,7 @@ const sources = { call: 'Call', message: 'Message' };
 const newTask = () => ({ source: 'call', title: '', requester: '', notes: '', spent_minutes: '' });
 const taskKey = t => ({ id: t.id, revision: t.revision });
 
-export function TaskInbox({ day = '', onChange, onCount }) {
+export function TaskInbox({ day = '', onCount, onDetails }) {
   const [state, setState] = useState('open');
   const [offset, setOffset] = useState(0);
   const path = '/api/work-inbox?state=' + state + '&offset=' + offset + (day ? '&day=' + day : '');
@@ -25,6 +25,7 @@ export function TaskInbox({ day = '', onChange, onCount }) {
   const [busy, setBusy] = useState(false);
   const title = useRef(null);
   const request = useRef(null);
+  useEffect(() => { onDetails?.(!!edit || details); }, [edit, details, onDetails]);
   const form = edit || draft;
   const change = fields => (edit ? setEdit : setDraft)({ ...form, ...fields });
   const field = name => ({ value: form[name] ?? '', onInput: e => change({ [name]: e.currentTarget.value }) });
@@ -53,7 +54,6 @@ export function TaskInbox({ day = '', onChange, onCount }) {
       setEdit(null);
       setConfirm(false);
       res.reload({ fresh: true });
-      onChange?.({ fresh: true });
       toast(({ add: 'Task added', edit: 'Task updated', done: 'Task completed', reopen: 'Task reopened', delete: 'Task deleted' })[body.op], 'ok');
       focus();
     } catch (e) {

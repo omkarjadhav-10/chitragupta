@@ -3,8 +3,7 @@
 import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, fmtMin, fmtDay, setParams, plural, notYours } from '../lib/core.js';
-import { Icon, Status, Empty, Load, Chip, DataTable } from '../lib/ui.js';
-import { TicketSky } from '../lib/ticket-sky.js';
+import { Scene, Icon, Status, Empty, Load, Chip, DataTable } from '../lib/ui.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
 // The Jira status and the status inferred from the work, each labelled; never one passed off as the other.
@@ -194,7 +193,7 @@ export function TicketsPage({ route }) {
   const expanded = extra || !!(sort && EXTRA_COLUMNS.includes(sort.id));
   const filtered = p.q || p.phase || p.status || p.repo || p.alerts || p.since || p.mine || p.stage;
   return html`<${Desk} className="tickets-desk">
-    <header class="pagehead tk-banner"><${TicketSky} />
+    <header class="pagehead tk-banner landscape"><${Scene} name=${filtered ? 'filters' : 'tickets'} />
       <h1 id="page-title" tabindex="-1">Tickets</h1>
       <div class="pagehead-act">
         <a class="btn tk-map" href="#/ticket-map"><${Icon} name="branch" />Ticket map<${Icon} name="arrow" size=${15} /></a>

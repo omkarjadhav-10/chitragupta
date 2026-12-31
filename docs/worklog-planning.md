@@ -24,12 +24,12 @@ not an automatic Jira upload; to have Chitragupta add the entries, review them w
 
 ### Save a request without a ticket
 
-Open **Today → Task inbox**, choose **Call** or **Message**, type what needs doing and press **Enter** or **Add task**.
+Open **More → Task inbox**, choose **Call** or **Message**, type what needs doing and press **Enter** or **Add task**.
 For example, choose **Message** and enter “Share the release checklist”. **Details** lets you add who asked, a
 note and any whole minutes already spent. All three are optional. You can save a request even with Jira off and
 no activity recorded. The inbox only uses what you enter. It never listens to calls or reads chat history.
 
-**Today** shows the open count across all workdays. Choose **Edit** to correct the task or add details, **Mark done**
+**Task inbox** shows the open count across all workdays. Choose **Edit** to correct the task or add details, **Mark done**
 to finish it, or **Done → Reopen** to bring it back. To remove an entry, use **Edit → Delete task → Delete permanently**.
 **Worklog → Day** shows only tasks captured for the selected workday. Pick an earlier day there to record a missed request.
 

@@ -5,7 +5,7 @@ import { html } from '../lib/html.js';
 import { copyText, fmtMin, href, setParams, toast, useApi } from '../lib/core.js';
 import { pageKeys } from '../lib/shell.js';
 import { Icon, Load } from '../lib/ui.js';
-import { arrange, drawSky, GROUP_HEIGHT, GROUP_WIDTH, orbit } from '../lib/starfield.js';
+import { arrange, GROUP_HEIGHT, GROUP_WIDTH, orbit } from '../lib/starfield.js';
 
 const tracked = n => n.minutes > 0 ? fmtMin(n.minutes) + ' tracked' : 'No tracked time';
 
@@ -259,7 +259,7 @@ function Network({ data, params }) {
     [expanded, incident, selected]);
   const neighbours = useMemo(() => new Set(others), [others]);
   const matching = new Set(matches.map(n => n.key));
-  const viewport = useRef(null), world = useRef(null), canvas = useRef(null);
+  const viewport = useRef(null), world = useRef(null);
   const [size, setSize] = useState({ w: 0, h: 0, area: 0 });
   const { w, h, area } = size;
   const [fullscreen, setFullscreen] = useState(false);
@@ -328,9 +328,6 @@ function Network({ data, params }) {
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => {
-    if (w && h) drawSky(canvas.current, w, h);
-  }, [w, h]);
   // The first Escape after selecting a star must see the visible inspector.
   useLayoutEffect(() => {
     function key(e) {
@@ -356,7 +353,7 @@ function Network({ data, params }) {
 
   return html`<header class="map-header">
     <a href="#/tickets" class="map-home" aria-label="Back to Tickets" title="Back to Tickets"><img src="/app/icon.svg" width="28" height="28" alt="" /></a>
-    <h1 id="page-title" tabindex="-1">Chitragupta<span class="sr"> · My ticket map</span></h1>
+    <h1 id="page-title" tabindex="-1">Chitragupta<span class="map-title"> · My ticket map</span></h1>
     <span class="map-count">${nodes.length} ticket${nodes.length === 1 ? '' : 's'}</span>
     <div class="map-tools">
       <div class="map-search">
@@ -383,7 +380,6 @@ function Network({ data, params }) {
       onLostPointerCapture=${camera.up} onClickCapture=${camera.preventDragClick} onClick=${background}
       onDragStart=${e => e.preventDefault()}>
       <div class="ticket-world" ref=${world}>
-        <canvas ref=${canvas} aria-hidden="true"></canvas>
         ${points.size ? html`<svg aria-hidden="true" class="ticket-wires" width=${w} height=${h}>
           ${edges.map(e => {
             const a = points.get(e.a), b = points.get(e.b);

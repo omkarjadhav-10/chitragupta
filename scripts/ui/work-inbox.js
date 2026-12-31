@@ -42,8 +42,10 @@ module.exports = async function workInbox(browser, base, check) {
     check(await page.locator('.tracked-total').innerText() === '0m' && !await page.locator('.wl-row').count(),
       'no captured activity or Jira draft is invented');
     await other.goto(base + '?theme=dark#/today');
-    await other.locator('#quick-inbox .inbox-count').waitFor();
-    await other.locator('#quick-inbox').click();
+    await other.locator('.today-focus').waitFor();
+    check(!await other.locator('#quick-inbox, .task-inbox').count(), 'Today keeps the inbox out of the focus view');
+    await other.locator('.more-pages').click();
+    await other.locator('#more-pages a[href="#/inbox"]').click();
     const second = other.locator('.task-inbox');
     await second.getByRole('button', { name: /^Edit / }).click();
     await second.getByLabel('Task title').fill('Keep this draft');
@@ -62,14 +64,13 @@ module.exports = async function workInbox(browser, base, check) {
     await button(/^Reopen/).click();
     await button('Open (1)').click();
     await rows.locator('strong').filter({ hasText: 'Review two refunds' }).waitFor();
-    await page.goto(base + '?theme=dark#/today');
-    await page.locator('#quick-inbox').click();
+    await page.goto(base + '?theme=dark#/inbox');
     await button('Message').click();
     await title.fill('Send the checklist');
     await title.press('Enter');
     await rows.nth(1).waitFor();
     check((await rows.first().innerText()).includes('Message') && (await rows.last().innerText()).includes('Support'),
-      'Today keeps earlier open work and accepts a message task with only a title');
+      'Task inbox keeps earlier open work and accepts a message task with only a title');
     for (const width of [320, 390, 768, 1440]) {
       await page.setViewportSize({ width, height: 820 });
       check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'task inbox fits ' + width + ' px');

@@ -4,16 +4,16 @@
 #app:has(.ticket-map) > .top:not(:has(.more-nav)) { display:none; }
 .ticket-map {
   color-scheme:dark;
-  --ink:#fffbf3; --ink-2:#e3e2e8; --ink-3:#b5b3c4; --surface:#13141f;
-  --rule:#343441; --accent-ink:#ffb48f; --focus:#ffc5aa; --hover:#262636;
+  --ink:#fffbf3; --ink-2:#e3e2e8; --ink-3:#b5b3c4; --surface:#201f26;
+  --rule:#35333c; --accent-ink:#ffb48f; --focus:#ffc5aa; --hover:#292731;
   --map-pad:clamp(14px,2.35vw,38px);
   display:grid; grid-template-rows:auto minmax(0,1fr) auto; position:relative; isolation:isolate;
-  width:100%; height:100vh; height:100dvh; overflow:hidden; background:#05060c;
-  color:var(--ink); font:400 14px/1.4 var(--sans);
+  width:100%; height:100vh; height:100dvh; overflow:hidden; background:radial-gradient(ellipse at 42% 45%,#302737,#1f1c28 44%,#13141a 86%);
+  color:var(--ink); font:400 var(--fs-s)/1.4 var(--sans);
 }
 .ticket-map button, .ticket-map summary, .map-actions a {
   display:inline-flex; gap:7px; align-items:center; justify-content:center; appearance:none;
-  border:0; cursor:pointer; background:none; font:500 13px var(--sans); border-radius:9px;
+  border:0; cursor:pointer; background:none; font:500 var(--fs-s) var(--sans); border-radius:9px;
   color:var(--ink-2); min-width:36px; min-height:36px; padding:0;
 }
 .ticket-map button:disabled { opacity:.4; cursor:default; }
@@ -24,10 +24,10 @@
   display:flex; align-items:center; gap:9px;
 }
 .map-header, .map-footer { position:relative; z-index:3; padding:18px var(--map-pad); }
-.map-header { background:linear-gradient(#05060c 8%,transparent); }
-.map-header h1 { font:500 24px/1.2 var(--serif, Georgia, serif); letter-spacing:-.035em; }
+.map-header { background:linear-gradient(#17161b 8%,transparent); }
+.map-header h1 { font:600 var(--fs-l)/1.2 var(--sans); letter-spacing:-.035em; }
 .map-home { display:grid; place-items:center; width:30px; height:36px; }
-.map-count { border-left:1px solid var(--rule); padding-left:14px; margin-left:6px; font-size:13px; color:var(--ink-3); }
+.map-count { border-left:1px solid var(--rule); padding-left:14px; margin-left:6px; font-size:var(--fs-s); color:var(--ink-3); }
 .map-tools, .map-controls { margin-left:auto; }
 .map-tools button, .map-search, .map-zoom, .map-actions :is(a,button) {
   background:var(--surface); border:1px solid var(--rule); border-radius:10px;
@@ -36,15 +36,15 @@
 .map-search { height:38px; padding-left:10px; gap:0; position:relative; color:var(--ink-2); }
 .map-search input[type="search"] {
   width:188px; min-width:0; height:34px; min-height:0; background:none; border:0; color:var(--ink);
-  font-size:13px; padding:0 10px;
+  font-size:var(--fs-s); padding:0 10px;
 }
 .map-search input::placeholder { color:var(--ink-3); opacity:1; }
 .map-results, .map-key section, .ticket-inspector, .map-empty {
   border:1px solid var(--rule); border-radius:15px; padding:16px; background:var(--surface);
-  box-shadow:0 10px 34px #0004; color:var(--ink-2); font-size:13px; overflow-wrap:anywhere;
+  box-shadow:0 10px 34px #0004; color:var(--ink-2); font-size:var(--fs-s); overflow-wrap:anywhere;
 }
 .map-results { position:absolute; top:calc(100% + 8px); right:0; width:min(310px,80vw); }
-.map-results select { display:block; width:100%; font-size:14px; margin-top:8px; border-color:var(--rule); }
+.map-results select { display:block; width:100%; font-size:var(--fs-s); margin-top:8px; border-color:var(--rule); }
 .map-body { min-width:0; min-height:0; position:relative; margin:0 var(--map-pad); display:grid; grid-template-columns:minmax(0,1fr); }
 .map-body:has(.map-group-row) { grid-template-rows:auto minmax(0,1fr); }
 .map-group-row { display:flex; gap:8px; overflow-x:auto; padding:5px; scrollbar-width:thin; }
@@ -54,7 +54,13 @@
 .ticket-viewport.panning, .ticket-viewport.panning * { cursor:grabbing; }
 .ticket-world, .ticket-wires { position:absolute; inset:0; transform-origin:center; }
 .ticket-world { touch-action:none; }
-.ticket-world canvas { position:absolute; left:-10%; top:-30%; width:120%; height:160%; pointer-events:none; }
+html:not([data-landscape="off"]) .ticket-map::before {
+  content:""; position:absolute; inset:auto 0 0; height:40%; z-index:-1; pointer-events:none;
+  background:url('./scenes/map.svg') center bottom / cover; opacity:.22;
+  mask-image:linear-gradient(transparent,black 68%,transparent);
+}
+.map-title { font:400 var(--fs-m) var(--sans); border-left:1px solid var(--rule); padding-left:16px; margin-left:16px; color:var(--ink-2); }
+@media (max-width:1000px) { .map-title { position:absolute; width:1px; height:1px; clip-path:inset(50%); } }
 .ticket-wires { overflow:visible; fill:none; }
 .map-api { --resource:#ffbf85; }
 .map-table { --resource:#b4adff; }
@@ -63,13 +69,13 @@
 .ticket-map .map-group {
   flex-direction:column; gap:3px;
   padding:5px 9px; border:1px solid color-mix(in srgb,var(--resource) 65%,#141323); border-radius:12px;
-  background:color-mix(in srgb,var(--resource) 9%,#0a0b19); color:var(--resource); font-size:12px;
+  background:color-mix(in srgb,var(--resource) 9%,#0a0b19); color:var(--resource); font-size:var(--fs-s);
   box-shadow:0 3px 12px #0005;
 }
 .map-group span { display:flex; align-items:center; width:100%; gap:4px; }
 .map-group strong { margin-left:auto; font-variant-numeric:tabular-nums; }
 .map-group b {
-  width:100%; text-align:left; color:var(--ink); font:500 11px/1.25 var(--mono);
+  width:100%; text-align:left; color:var(--ink); font:500 var(--fs-s)/1.25 var(--mono);
   overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
 .ticket-map .map-group:is(:hover,:focus-visible,[aria-expanded=true]) {
@@ -101,7 +107,7 @@
   background:radial-gradient(circle,color-mix(in srgb,currentColor 38%,white),currentColor 58%,color-mix(in srgb,currentColor 78%,#2a1a48));
   box-shadow:0 0 4px color-mix(in srgb,currentColor 62%,transparent),0 0 calc(var(--star)*.65) color-mix(in srgb,currentColor 46%,transparent);
 }
-.map-dot b { position:absolute; top:calc(50% + var(--star)/2); padding:0 2px; background:#080917; color:var(--dot); font:600 12px var(--sans); }
+.map-dot b { position:absolute; top:calc(50% + var(--star)/2); padding:0 2px; background:#080917; color:var(--dot); font:600 var(--fs-s) var(--sans); }
 .map-dot.subdued { opacity:.15; }
 .map-dot:is(:hover,:focus-visible,.chosen,.found) { z-index:2; opacity:1; text-decoration:none; }
 .map-dot:is(:hover,:focus-visible,.chosen,.found) i { outline:1.5px solid currentColor; outline-offset:4px; }
@@ -110,35 +116,35 @@
 .map-body.inspecting .map-dot.subdued { pointer-events:none; }
 .ticket-inspector {
   z-index:2; align-self:end; position:relative; max-height:100%; min-height:0; display:flex; flex-direction:column;
-  padding:0; background:#13141f;
+  padding:0; background:#201f26;
 }
 .map-evidence, .map-key section, .map-empty { overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; }
 .map-evidence { padding:18px 18px 8px; }
 .ticket-inspector .map-close { position:absolute; top:5px; right:5px; background:var(--surface); }
 .ticket-inspector :is(.map-id, .map-evidence > h2) { padding-right:26px; }
-.ticket-inspector h2, .map-key h2 { font-size:16px; margin:6px 0; color:var(--ink); line-height:1.35; }
+.ticket-inspector h2, .map-key h2 { font-size:var(--fs-m); margin:6px 0; color:var(--ink); line-height:1.35; }
 .ticket-inspector ul { padding-left:16px; margin:8px 0; }
-.ticket-inspector .map-id a { font:600 13px var(--mono); }
+.ticket-inspector .map-id a { font:600 var(--fs-s) var(--mono); }
 .ticket-inspector article + article { border-top:1px solid var(--rule); margin-top:8px; padding-top:12px; }
 .ticket-inspector p { margin:6px 0; }
-.ticket-inspector summary { font-size:13px; padding:0 5px; min-height:28px; margin-left:-4px; }
+.ticket-inspector summary { font-size:var(--fs-s); padding:0 5px; min-height:28px; margin-left:-4px; }
 .ticket-inspector summary::before { content:'›'; color:var(--ink-3); }
 .ticket-inspector details[open] summary::before { transform:rotate(90deg); }
 .ticket-neighbours a { display:block; padding:4px 0; }
 .map-members a { display:flex; align-items:baseline; gap:10px; padding:9px 0; border-top:1px solid var(--rule); }
-.map-members strong { flex:none; color:var(--dot); font:600 12px var(--mono); }
+.map-members strong { flex:none; color:var(--dot); font:600 var(--fs-s) var(--mono); }
 .map-members span { color:var(--ink-2); }
-.map-status { color:var(--dot); font-size:13px; font-weight:500; }
+.map-status { color:var(--dot); font-size:var(--fs-s); font-weight:500; }
 .map-actions { justify-content:space-between; padding:10px 14px 14px; border-top:1px solid var(--rule); }
-.map-actions :is(a,button) { font-size:12px; padding:5px 9px; text-decoration:none; min-height:32px; }
-.map-footer { background:linear-gradient(transparent,#05060c 92%); }
+.map-actions :is(a,button) { font-size:var(--fs-s); padding:5px 9px; text-decoration:none; min-height:32px; }
+.map-footer { background:linear-gradient(transparent,#17161b 92%); }
 .map-stages { flex-wrap:wrap; gap:4px; }
-.map-stages button { display:block; padding:0 7px; min-height:32px; font-size:12.5px; }
+.map-stages button { display:block; padding:0 7px; min-height:32px; font-size:var(--fs-s); }
 .map-stages i { margin-right:6px; }
 .map-stages button span { color:var(--ink-3); }
 .map-stages i, .map-legend i { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--dot); }
 .map-stages button[aria-pressed=true] { color:var(--ink); background:var(--hover); }
-.map-key summary { padding-inline:6px; font-size:12px; }
+.map-key summary { padding-inline:6px; font-size:var(--fs-s); }
 .map-key section { position:absolute; right:var(--map-pad); bottom:calc(100% - 8px); width:min(410px,100% - 2 * var(--map-pad)); max-height:65dvh; }
 .map-key label { display:flex; align-items:center; gap:7px; margin:8px 0; min-height:30px; }
 .map-legend { list-style:none; padding:0; }
@@ -147,17 +153,17 @@
 .map-zoom { gap:0; padding:2px; }
 .map-zoom button { min-height:33px; min-width:34px; }
 .map-zoom button:last-child { border-left:1px solid var(--rule); border-radius:0 7px 7px 0; }
-.map-zoom span { min-width:43px; text-align:center; font-size:12px; }
+.map-zoom span { min-width:43px; text-align:center; font-size:var(--fs-s); }
 .map-empty { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:min(62ch,95%); max-height:95%; }
 .ticket-empty li { margin:7px 0; }
 @media (max-width:1000px) {
   .map-key summary span { display:none; }
   .map-stages { gap:0; }
-  .map-stages button { padding:0 5px; font-size:12px; }
+  .map-stages button { padding:0 5px; font-size:var(--fs-s); }
 }
 @media (max-width:830px) {
   .map-count { display:none; }
-  .map-header h1 { font-size:21px; }
+  .map-header h1 { font-size:var(--fs-l); }
   .map-stages { max-width:390px; }
   .map-footer, .map-header { padding-block:12px; }
 }
@@ -165,19 +171,19 @@
   .map-body.inspecting { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto; }
   .ticket-inspector { max-height:min(36dvh,240px); }
   .map-evidence { padding:12px 14px 5px; }
-  .ticket-inspector h2 { font-size:14px; }
+  .ticket-inspector h2 { font-size:var(--fs-s); }
   .map-actions { padding:7px 12px; }
 }
 @media (max-width:585px) {
   .map-footer { flex-direction:column-reverse; gap:6px; padding-bottom:10px; }
   .map-controls { margin:0; }
   .map-stages { justify-content:center; }
-  .map-stages button { font-size:11.5px; min-height:27px; }
+  .map-stages button { font-size:var(--fs-s); min-height:27px; }
   .map-header, .map-tools { gap:5px; }
-  .map-header h1 { font-size:19px; }
+  .map-header h1 { font-size:var(--fs-m); }
   .map-search { width:38px; padding:0; }
   .map-search .ic { position:absolute; left:9px; pointer-events:none; }
-  .map-search input[type="search"] { width:100%; color:transparent; font-size:16px; cursor:pointer; }
+  .map-search input[type="search"] { width:100%; color:transparent; font-size:var(--fs-m); cursor:pointer; }
   .map-search input::placeholder { color:transparent; }
   .map-search:is(:focus-within,:has(.map-results)) { position:absolute; left:var(--map-pad); right:calc(var(--map-pad) + 43px); width:auto; padding-left:26px; }
   .map-search:is(:focus-within,:has(.map-results)) input { cursor:text; color:var(--ink); }

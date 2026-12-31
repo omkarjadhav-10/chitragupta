@@ -226,10 +226,10 @@ _ABS_IMPORT = re.compile(r"""(\bfrom\s*|\bimport\s*\(?\s*)(['"])(/(?:app|vendor)
 
 # An export only ever shows the ticket page: these modules become stubs that keep their exported names (main.js
 # imports them) and render nothing; the ones only stubbed pages import are left out.
-_STUBBED = {"/app/pages/" + p + ".js" for p in ("today", "worklog", "timesheet", "knowledge", "db", "team", "search", "health",
+_STUBBED = {"/app/pages/" + p + ".js" for p in ("today", "inbox", "worklog", "timesheet", "knowledge", "db", "team", "search", "health",
                                                "context-budget", "insights", "setup", "settings", "releases", "profile", "progress", "history",
                                                "companion", "graph", "ticketlist", "ticket-map")} | \
-    {"/app/lib/share.js", "/app/lib/ticket-sky.js"}
+    {"/app/lib/share.js"}
 _EXPORTED = re.compile(r"^export\s+(?:function|const|let)\s+(\w+)", re.M)
 
 
@@ -279,7 +279,8 @@ _LOADER = """(function () {
 })();"""
 EXPORT_CSP = ("default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; "
               "font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'")
-_PAGE_TAGS = (r'<link rel="icon"[^>]*>\n?', r'<link rel="manifest"[^>]*>\n?', r'<script src="/app/theme.js"></script>\n?',
+_PAGE_TAGS = (r'<link rel="modulepreload"[^>]*>\n?',
+              r'<link rel="icon"[^>]*>\n?', r'<link rel="manifest"[^>]*>\n?', r'<script src="/app/theme.js"></script>\n?',
               r'<link rel="stylesheet" href="/app/[^"]+\.css">\n?', r'<script type="module" src="/app/main.js"></script>\n?')
 
 

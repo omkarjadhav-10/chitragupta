@@ -24,6 +24,7 @@ Routes
   /api/profile[?reveal=1]   the developer profile: identity, confirmed accounts, suggestions, scope, status per
                          provider; emails and account ids masked unless reveal=1
   /api/profile/preview?changes=<JSON>   what a proposed profile change would do (validated, nothing written)
+  /api/history           scoped ticket time, active days and dated completions by month
   /api/progress[?date=]  a day's authored commits, committed changes, PRs raised / merged, tickets completed, with
                          evidence, milestones, next actions, your tickets and the reflection (never an email or id)
   /api/progress/week?date=, /api/progress/calendar?month=YYYY-MM, /api/progress/records, /api/progress/wins?date=
@@ -526,6 +527,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(api.calendar(q("from") or None, q("to") or None, cfg))
             except ValueError as e:
                 return self.send_json({"error": str(e)[:200]}, 400)
+        if path == "/api/history":
+            from . import ticketmap
+            return self.send_json(api._scrub(ticketmap.history(cfg), api._ident_needles(cfg)))
         if path == "/api/ticket-map":
             from .ticketmap import ticket_map
             return self.send_json(ticket_map(cfg))

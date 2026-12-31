@@ -24,7 +24,7 @@ export function TeamPage({ route }) {
       <span><span class="k">${n.key}</span><span class="t">${n.title || '—'}</span></span>
       <span class="m small">${n.by || ''}</span></a></li>`)}</ul>` : null;
   return html`<${Desk} rail=${rail} railLabel="Notes">
-    <${PageHead} title="Team notes" sub=${d ? plural(d.notes.length, 'shared note') + (d.targets.length ? ' · from ' + d.targets.join(', ') : '') : ''} />
+    <${PageHead} scene="team" title="Team notes" sub=${d ? plural(d.notes.length, 'shared note') + (d.targets.length ? ' · from ' + d.targets.join(', ') : '') : ''} />
     <${Load} res=${res} lines=${6}>${(d) => !d.targets.length
       ? html`<${Empty} title="No share target configured" icon="info"><a href="#/settings?group=share">Set up team sharing</a> to share selected notes from a ticket.</${Empty}>`
       : !d.notes.length ? html`<${Empty} title="Nothing shared yet" icon="info">Use Share… on a ticket, or /cg:share, to share one.</${Empty}>`

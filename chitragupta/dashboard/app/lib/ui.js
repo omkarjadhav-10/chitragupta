@@ -482,6 +482,18 @@ export function Meter({ value, max, label }) {
   const pct = Math.max(0, Math.min(100, max ? (value / max) * 100 : 0));
   return html`<span class="meter" role="img" aria-label=${label}><span style=${{ width: pct + '%' }}></span></span>`;
 }
-export function PageHead({ title, sub, children }) {
-  return html`<div class="pagehead"><div><h1 id="page-title" tabindex="-1">${title}</h1>${sub ? html`<p class="sub">${sub}</p>` : null}</div>${children ? html`<div class="pagehead-act">${children}</div>` : null}</div>`;
+// Scene names come from the view, never from a URL or a ticket.
+export function Scene({ name }) {
+  return EXPORT ? null : html`<img class="scene" alt="" src=${name === 'home' ? '/app/horizon.svg' : '/app/scenes/' + name + '.svg'} />`;
+}
+
+export function PageHead({ title, sub, scene, children }) {
+  return html`<div class=${scene ? 'pagehead scenic-head' : 'pagehead'}>
+    <div class=${scene ? 'landscape' : ''}>
+      ${scene ? html`<${Scene} name=${scene} />` : null}
+      <h1 id="page-title" tabindex="-1">${title}</h1>
+      ${sub ? html`<p class="sub">${sub}</p>` : null}
+    </div>
+    ${children ? html`<div class="pagehead-act">${children}</div>` : null}
+  </div>`;
 }

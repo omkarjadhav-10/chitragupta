@@ -34,6 +34,25 @@ class TicketMap(Case):
         with mock.patch.object(common, "now", return_value=NOW):
             return ticket_map(self.cfg)
 
+    def test_history_counts_distinct_days_and_attributed_completions_without_edges(self):
+        from chitragupta.dashboard import ticketmap
+        self.seed()
+        for key in ("ABC-1001", "ABC-1002"):
+            path = store.ticket_path(key)
+            tk = common.read_json(path)
+            tk["timeline"] = {"2026-03-09": {"minutes": 25}, "2026-03-10": {"minutes": 0}}
+            common.write_json(path, tk)
+        with mock.patch.object(common, "now", return_value=NOW), \
+                mock.patch.object(ticketmap, "_signals", side_effect=AssertionError):
+            summary = ticketmap.history(self.cfg)
+            self.assertEqual((summary["days"], summary["minutes"], summary["first"]), (1, 50, "2026-03-09"))
+            self.assertEqual(summary["months"], {"2026-03": 4})
+            self.assertEqual(len(summary["recent"]), 3)
+            self.assertNotIn("private old note", json.dumps(summary))
+            unconfirmed = ticketmap.history(self.config(profile={"accounts": []}))
+            self.assertEqual(unconfirmed["completed"], 0)
+            self.assertEqual(unconfirmed["recent"], [])
+
     def test_links_isolates_repeated_completions_and_profile_change(self):
         self.seed()
         path = store.ticket_path("ABC-1004")

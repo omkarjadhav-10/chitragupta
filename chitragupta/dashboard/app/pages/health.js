@@ -104,7 +104,7 @@ export function HealthPage({ status: res }) {
       const md = s.models || {};
       const problems = healthIssues(s);
       return html`
-      <${PageHead} title="Health" sub=${fmtDay(s.day) + ' · checked ' + fmtTs(s.now)}>
+      <${PageHead} scene="health" title="Health" sub=${fmtDay(s.day) + ' · checked ' + fmtTs(s.now)}>
         ${s.readiness ? html`<${CopyButton} text=${s.readiness.export} label="Copy diagnostics" what="the diagnostics: codes, versions and times only" />` : null}</${PageHead}>
       <section class="health-summary" aria-labelledby="health-summary-title">
         <h2 id="health-summary-title">${problems.length ? problems.length === 1 ? 'One issue to review.' : problems.length + ' issues to review.' : 'No current problems reported.'}</h2>

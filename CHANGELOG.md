@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- The [Horizon dashboard](docs/dashboard-navigation.md) has local forest illustrations, a four-size type scale
+  and a quieter Today view that changes with recorded work. Settings can hide landscapes or reduce motion.
+  History shows ticket time, active days and completions. Open **More → Task inbox** for tasks across dates.
+
 - [Releases](docs/releases.md) now groups tickets by version, shows individual commits and tracks
   UAT deployment, acceptance and script runs per environment. Today links to urgent checks.
   Confirmed shipping branches are checked even on tickets with a QA-only strategy.
@@ -64,7 +68,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Route capture, Bash commands and the `/cg:` guard through `bin/cg-hook` on macOS, Linux and Windows. Setup checks the local Python launcher. Windows users need Git Bash and the Python launcher. [Check the hooks](docs/scheduling.md#check-the-plugin-hooks)
 - [Setup](docs/install.md#macos-and-linux) now finds `claude` on the macOS and Linux `PATH` or in `~/.local/bin` and saves its path for background jobs. The [README](README.md#install) walks through installation, verification and troubleshooting on all three platforms.
 
-- Bring the Singularity sky and status colors to Tickets and individual tickets. Tickets now opens with the newest recorded tickets first and offers status filters and time sorting. Open a ticket to jump to its map position, recent workdays or full timeline.
+- Use the Ticket Map status colors on Tickets and individual tickets. Tickets now opens with the newest recorded tickets first and offers status filters and time sorting. Open a ticket to jump to its map position, recent workdays or full timeline.
 
 - Isolate activity evidence across remote changes and preserve namesake repository PR coverage; separate namesake branch-cache writes.
 
