@@ -77,6 +77,10 @@ export function ProgressPage({ route }) {
     <label class="field"><span class="sr">Show a day</span><input type="date" value=${day} onChange=${(e) => { const v = e.currentTarget.value; if (DAY_RE.test(v)) setParams({ date: v }); }} /></label></div>`;
   return html`<${Desk} className="progress-desk">
     <${PageHead} scene="progress" title="My progress" sub=${(day ? fmtDay(day) : '') + (d && d.metrics.kind && d.metrics.kind !== 'workday' ? ' · ' + (KIND[d.metrics.kind] || d.metrics.kind) : '')}>${tools}</${PageHead}>
+    <nav class="view-links" aria-label="Progress views">
+      <a href=${'#/progress' + (want ? '?date=' + want : '')} aria-current="page">Daily activity</a>
+      <a href=${'#/progress?view=pbc' + (want ? '&to=' + want : '')}>PBC review</a>
+    </nav>
     <${Load} res=${res} lines=${6}>${(t) => html`
       ${t.status && ['setup', 'attention'].includes(t.status.state) ? html`<${SourceLine} s=${t.status} />` : null}
       <section class="focus" aria-label="Daily activity">
