@@ -100,9 +100,9 @@ TOOLS = [
      "description": "Alerts and release reminders of your tickets; worklog health warnings.",
      "inputSchema": {"type": "object", "properties": {"page": _PAGE}}},
     {"name": "get_progress",
-     "description": "Your progress: commits, lines, PRs, completed tickets, records, wins; `include_ids` adds ids.",
+     "description": "Personal progress. pbc: review from quarter start or 'from' through 'date'.",
      "inputSchema": {"type": "object", "properties": {
-         "period": _s(enum=("today", "week", "month", "records", "wins")), "date": _s(_DATE),
+         "period": _s(enum=("today", "week", "month", "records", "wins", "pbc")), "date": _s(_DATE), "from": _s(),
          "include_ids": {"type": "boolean"}, "page": _PAGE}}},
     # Evidence Graph (graphviews): advertise continuation and scope filters.
     {"name": "get_graph",
@@ -947,12 +947,20 @@ def tool_get_alerts(args, cfg):
 def tool_get_progress(args, cfg):
     from . import progress
     period = _arg(args, "period") or "today"
-    if period not in ("today", "week", "month", "records", "wins"):
-        raise ToolError("`period` must be today, week, month, records or wins")
+    if period not in ("today", "week", "month", "records", "wins", "pbc"):
+        raise ToolError("`period` must be today, week, month, records, wins or pbc")
     date = parse_date(_arg(args, "date"), cfg) if _arg(args, "date") else None
     inc = args.get("include_ids")
     if inc not in (None, "", True, False):
         raise ToolError("`include_ids` must be true or false")
+    if period == "pbc":
+        from . import pbc
+        start = parse_date(_arg(args, "from"), cfg, "from") if _arg(args, "from") else None
+        try:
+            review = pbc.report(cfg, start, date)
+        except ValueError as e:
+            raise ToolError(str(e)) from e
+        return review["summary"] + review["appendix"]
     return progress.markdown(period, date, cfg, include_ids=bool(inc))
 
 

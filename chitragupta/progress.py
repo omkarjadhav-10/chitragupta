@@ -58,8 +58,9 @@ def _days(a, b):
 class Ctx:
     """Everything one answer needs, read once: profile, ledgers of the in-scope repositories, buckets per day."""
 
-    def __init__(self, cfg=None, now=None, tz=profile.LOCAL, *, with_history=True):
+    def __init__(self, cfg=None, now=None, tz=profile.LOCAL, *, with_history=True, confirmed_prs_only=False):
         self.with_history = with_history
+        self.confirmed_prs_only = confirmed_prs_only
         self.cfg = cfg if cfg is not None else common.load_config()
         self.now = now or common.now()
         self._days, self._cov = {}, {}
@@ -156,7 +157,14 @@ class Ctx:
                 if not led or r["prs"]["status"] not in ("ok", "partial", "error"):
                     continue
                 for p in ((led.get("prs") or {}).get("items") or {}).values():
-                    if isinstance(p, dict) and activity.pr_owned(self.pol, led, p) is not False:
+                    if not isinstance(p, dict):
+                        continue
+                    owned = activity.pr_owned(self.pol, led, p)
+                    if self.confirmed_prs_only and owned is None:
+                        if r["prs"]["status"] == "ok":
+                            r["prs"].update(status="partial", why="Some older PRs lack a confirmed author.")
+                        continue
+                    if owned is not False:
                         copies.setdefault((r["id"], str(p.get("number"))), []).append((r, led["prs"], p))
             self._prs = [self._pr(c) for c in copies.values()]
         return self._prs
@@ -842,7 +850,7 @@ def status_line(ctx, day):
     return {"state": "ok", "text": "All sources current%s." % (" (oldest read %s)" % oldest if oldest else ""), "href": ""}
 
 
-def _sum(days, path):
+def sum_metric(days, path):
     vals, sts = [], set()
     for m in days:
         cur = m
@@ -864,10 +872,8 @@ def week(cfg=None, date=None, now=None):
     start = d - _dt.timedelta(days=d.weekday())
     days = [day_metrics(ctx, x) for x in _days(start.isoformat(), (start + _dt.timedelta(days=6)).isoformat())]
     past = [m for m in days if m["date"] <= ctx.today] or days  # days still to come aren't a gap in the week so far
-    totals = {"commits": _sum(past, ("commits", "value")), "lines_added": _sum(past, ("lines", "added")),
-              "lines_deleted": _sum(past, ("lines", "deleted")), "prs_raised": _sum(past, ("prs_raised", "value")),
-              "prs_merged": _sum(past, ("prs_merged", "value")),
-              "tickets_completed": _sum(past, ("tickets_completed", "value"))}
+    totals = {k: sum_metric(past, (k, "value")) for k in ("commits", "prs_raised", "prs_merged", "tickets_completed")}
+    totals.update(lines_added=sum_metric(past, ("lines", "added")), lines_deleted=sum_metric(past, ("lines", "deleted")))
     return {"start": days[0]["date"], "end": days[-1]["date"], "days": days, "totals": totals, "coverage": ctx.cov}
 
 
