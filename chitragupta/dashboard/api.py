@@ -1501,6 +1501,8 @@ def _watch_paths(cfg):
     yield common.hp("data", "calendar.json")
     yield workinbox.path()
     yield debugging.latest_path()
+    from .. import teamnotes
+    yield teamnotes.receipts_path()
     from .. import contextbudget
     yield contextbudget.path(day)
     yield common.hp("data", "catalog.json")
@@ -1568,10 +1570,20 @@ def share_preview(key, sections=None, level=None):
 
 
 def team_notes():
-    from .. import share
-    notes = share.team_notes()
+    from .. import share, teamnotes
+    cfg = common.load_config()
+    opts = share._conf(cfg)
+    notes = share.team_notes(cfg=cfg)
+    destinations = []
+    for t in share.targets(cfg):
+        state = teamnotes.status(t) if not t["problem"] else {}
+        destinations.append({"name": t.get("name"), "kind": t.get("kind"), "problem": t["problem"],
+                             "last": state.get("last"), "error": state.get("error"),
+                             "ready": not t["problem"] and share.readable(t)})
     return {"notes": [{k: n.get(k) for k in ("target", "key", "title", "level", "sections", "at", "by", "mine", "dir")}
-                      for n in notes], "targets": [t.get("name") for t in share.targets() if not t.get("problem")]}
+                      for n in notes], "targets": [t["name"] for t in destinations if not t["problem"]],
+            "destinations": destinations, "author": opts.get("author", ""),
+            "auto_sync": opts.get("auto_sync") is True, "debug_hints": opts.get("debug_hints") is True}
 
 
 def team_note(target, rel):
@@ -1928,7 +1940,9 @@ def progress(kind, arg=None, cfg=None, now=None, *, start=None, period="quarter"
     from .. import progress as P
     cfg = cfg if cfg is not None else common.load_config()
     if kind == "day":
+        from .. import teamnotes
         out = P.today(cfg, now, _progress_day(arg, "date"))
+        out["team_shares"] = teamnotes.contributions(cfg, out["date"], out["date"])
     elif kind == "week":
         out = P.week(cfg, _progress_day(arg, "date"), now)
     elif kind == "calendar":

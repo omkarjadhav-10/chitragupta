@@ -334,6 +334,89 @@ def reflection_save(body):
     return 200, {"ok": True, "date": day, "reflection": rec}
 
 
+@action("team-connect", cap=4096)
+def team_connect(body):
+    """Connect the first destination only. Validate through Settings, guard against a concurrent edit."""
+    from .. import configstore, settings
+    saved = False
+    try:
+        target = body.get("target")
+        author = body.get("author")
+        if not isinstance(target, dict) or not isinstance(author, str) or not author.strip():
+            return 422, {"error": "Choose a destination and enter a display name."}
+        changes = {"share.targets": [target], "share.author": author.strip(),
+                   "share.auto_sync": body.get("auto_sync", False), "share.debug_hints": body.get("debug_hints", False)}
+        clean, errors = settings.validate(changes)
+        if errors:
+            return 422, {"error": next(iter(errors.values()))}
+
+        def first(raw):
+            if configstore.get(raw, "share.targets"):
+                raise configstore.ConfigError("A destination already exists. Refresh and open Team sharing settings.")
+            for key, value in clean.items():
+                configstore.set_key(raw, key, value)
+        configstore.update(first, "dashboard")
+        saved = True
+        return 200, {"ok": True}
+    except configstore.ConfigError as exc:
+        return 409, {"error": str(exc)}
+    finally:
+        record_action("team-connect", saved)
+
+
+@action("team-sync", cap=256)
+def team_sync(body):
+    from .. import share, teamnotes
+    ok = False
+    try:
+        if set(body) != {"target"} or not isinstance(body["target"], str) or not body["target"]:
+            return 400, {"error": "Choose a destination."}
+        cfg = common.load_config()
+        t = share.resolve_target(body["target"], cfg)
+        result = teamnotes.sync(t, cfg)
+        ok = result["ok"]
+        if ok and share._conf(cfg).get("debug_hints") is True:
+            teamnotes.index_hints(cfg)
+        return (200 if ok else 409), result
+    except share.ShareError as exc:
+        return 400, {"error": str(exc)}
+    except OSError:
+        return 409, {"error": "Check the destination and file permissions."}
+    finally:
+        record_action("team-sync", ok)
+
+
+@action("team-search", cap=4096)
+def team_search(body):
+    """POST keeps pasted errors out of URLs. The request and excerpts never enter the action log."""
+    return _team_query(body, False)
+
+
+@action("team-answer", cap=4096)
+def team_answer(body):
+    return _team_query(body, True)
+
+
+def _team_query(body, answer):
+    from .. import teamsearch
+    ok = False
+    try:
+        cfg = common.load_config()
+        q, target, mine = body.get("q"), body.get("target") or None, body.get("mine", False)
+        if (target is not None and not isinstance(target, str)) or not isinstance(mine, bool):
+            return 400, {"error": "Choose a valid destination and author filter."}
+        result = (teamsearch.answer(q, cfg, body.get("token"), target, mine) if answer else
+                  teamsearch.prepare(q, cfg, target, mine))
+        ok = True
+        return 200, result
+    except ValueError as exc:
+        return 422, {"error": str(exc)}
+    except OSError:
+        return 409, {"error": "Team notes are busy or unavailable. Try again shortly."}
+    finally:
+        record_action("team-answer" if answer else "team-search", ok)
+
+
 @action("share-ticket", cap=2048)
 def share_ticket(body):
     """Share a ticket: the same as `cli share KEY --yes`. The bundle is written only when the scan passes."""
@@ -352,7 +435,7 @@ def share_ticket(body):
     record_action("share-ticket", bool(res.get("ok")), "%s %s -> %s%s" % (
         res.get("key"), res.get("level"), res.get("target"), " (blocked by the scan)" if res.get("blocked") else ""))
     out = {k: res.get(k) for k in ("ok", "blocked", "hits", "problems", "path", "committed", "pushed", "push_error",
-                                   "key", "level", "sections", "target")}
+                                   "key", "level", "sections", "target", "recorded")}
     return 200, out
 
 
