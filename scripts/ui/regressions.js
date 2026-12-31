@@ -1566,6 +1566,20 @@ const cases = {
       const refresh = page.getByRole('button', { name: 'Refresh from Jira' });
       await refresh.waitFor();
       check((await page.locator('.worklog-ledger').innerText()).includes(wait), 'a pending Jira read is explained even before a ticket is known');
+      variant = { ...variant, worklog_preview: { ...variant.worklog_preview,
+        local_worklog: { minutes: 80, turn_minutes: 80, point_minutes: 0, entries: [
+          { ticket: 'ABC-1001', minutes: 60, candidates: [], windows: [['10:00', '11:00']], sources: ['branch'],
+            attribution_state: 'attributed', sync_state: 'pending', sync_reasons: [wait] },
+          { ticket: null, minutes: 20, candidates: ['ABC-1002', 'ABC-1003'], windows: [['11:00', '11:20']],
+            sources: [], attribution_state: 'review', sync_state: 'not_linked', sync_reasons: [] }] } } };
+      await page.reload();
+      const local = page.getByRole('region', { name: 'Local worklog' });
+      await local.waitFor();
+      await local.getByText('branch', { exact: true }).click();
+      const times = await local.innerText();
+      check(times.includes('ABC-1001') && times.includes('1h') && times.includes('10:00–11:00') &&
+        times.includes(wait) && times.includes('Choose a ticket') && !await local.getByRole('button').count(),
+        'local time and conflicting evidence remain visible independently of Jira');
       const warning = 'Jira did not verify the history of ABC-1001';
       await page.route('**/api/actions/worklog-refresh', (r) => r.fulfill({ json: { ok: false, skipped: warning } }));
       await refresh.click();

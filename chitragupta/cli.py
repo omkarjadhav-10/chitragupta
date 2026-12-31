@@ -10,6 +10,7 @@
   log <directive…>                      append ONE time:/leave:/half-day:/holiday:/workday:/clear:/resend: line to inbox.md
   log task: [YYYY-MM-DD] call|message <title>   save a local task without logging time
   log --today                            print the current work day (for resolving "Monday", "yesterday")
+  worklog local [<day>|--from A --to B] [--json]   read saved activity with local assignments and Jira match states
   worklog show|draft [<day>|--from A --to B] [--json]   the Jira worklog draft of a day (or up to 14 days): one
                                          entry per ticket, each with its hash, and the hash to type to post it;
                                          show builds and saves it when there is none, draft builds it again
@@ -981,10 +982,26 @@ def cmd_worklog(a):
             drafts = [d]
         else:
             if len(tgt) > 1 or (tgt and (a.frm or a.to)):
-                sys.stderr.write("usage: worklog show|draft [<day> | --from <day> --to <day>]\n")
+                sys.stderr.write("usage: worklog local|show|draft [<day> | --from <day> --to <day>]\n")
                 return 2
             frm = tgt[0] if tgt else (a.frm or "today")
             days = jirapost.days_of(frm, a.to or frm, cfg)
+            if a.action == "local":
+                from . import jiraworklog
+                logs = jiraworklog.local_days(days)
+                if a.json:
+                    print(json.dumps(logs, indent=2))
+                else:
+                    for day, log in logs.items():
+                        out("%s  %s of local activity" % (day, common.fmt_minutes(log["minutes"])))
+                        for e in log["entries"]:
+                            label = e["ticket"] or " / ".join(e["candidates"]) or "unassigned"
+                            out("  %s  %s  %s  %s  %s" % (label, common.fmt_minutes(e["minutes"]),
+                                e["attribution_state"], e["sync_state"], ", ".join(e["sources"])))
+                        for m in log["manual"]:
+                            out("  adjustment  %s  %s  %s" % (m["ticket"], m["start"] or "untimed",
+                                                               common.fmt_minutes(m["minutes"])))
+                return 0
             drafts = jirapost.ensure_range(days, cfg, rebuild=a.action == "draft")
     except jirapost.DraftError as ex:
         sys.stderr.write("%s\n" % ex)
@@ -1110,7 +1127,7 @@ def parser():
     s.add_argument("directive", nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_log)
     s = sub.add_parser("worklog", help="the Jira worklog draft: show, draft, edit; post only from /cg:worklog-post")
-    s.add_argument("action", choices=("show", "draft", "edit", "post"))
+    s.add_argument("action", choices=("local", "show", "draft", "edit", "post"))
     s.add_argument("target", nargs="*")
     s.add_argument("--from", dest="frm")
     s.add_argument("--to")

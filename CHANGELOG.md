@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Local worklogs](docs/worklog-planning.md#local-worklog) now show measured time by ticket while
+  Jira is unavailable. Day view and `cli worklog local` replay saved branches, checkouts, commits and
+  manual decisions. Background reads verify matches separately. Ambiguous branches require review
+  and repeated pending intervals no longer inflate the held total. Review drafts again before posting.
 - The [Horizon dashboard](docs/dashboard-navigation.md) has local forest illustrations, a four-size type scale
   and a quieter Today view that changes with recorded work. Settings can hide landscapes or reduce motion.
   History shows ticket time, active days and completions. Open **More → Task inbox** for tasks across dates.

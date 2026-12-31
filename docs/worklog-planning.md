@@ -20,6 +20,50 @@ not an automatic Jira upload; to have Chitragupta add the entries, review them w
 `/cg:worklog-post` yourself (below). Approval alone does not resend Slack. Local corrections use the existing
 `/cg:log` directive grammar; copying the whole plan into extra-time lines can double-count automatic time.
 
+## Local worklog
+
+Open **Worklog → Day → Local worklog** to check measured time while Jira is offline. Expand a
+source to inspect the activity windows and the reason a match is waiting. The same activity can
+also appear in the Jira draft further down the page. Never add these totals together.
+
+For a read-only replay from the plugin checkout, run either command. A range can cover up to
+14 workdays by date. The commands use your configured data home and current profile.
+
+```sh
+python -m chitragupta cli worklog local 2026-11-04
+python -m chitragupta cli worklog local --from 2026-11-02 --to 2026-11-06 --json
+```
+
+Suppose you spend one measured hour on `feature/ABC-1001-cache`, switch branches, then work
+six hours and twenty minutes on `fix/abc-1002-retry`. With the ABC prefix configured, the two
+local rows total 7h 20m even before the first Jira read. The draft can still be empty.
+
+- **Tracked time** comes from the saved session totals when available. **Local worklog** replays
+  measured turns, ignores navigation-only turns and includes the configured lead time for recorded
+  commits and request runs. Overlaps count once, divided among distinct active tickets. The windows
+  show activity before this division. An idle gap, a checkout or a daily target creates no minutes.
+- A branch observation belongs to the recorded worktree. A matching, dated HEAD checkout can
+  refine the switch time inside a turn when work continues. Current HEAD, a namesake repository and
+  a branch seen only in another worktree cannot recover a missing timeline. A manual branch link
+  takes priority. An unlink excludes that branch association. If a branch or a captured commit
+  subject names several tickets, review the candidates before assigning the time.
+- Use `/cg:log active: 2026-11-04 10:30 ABC-1002 in C:/work/shop-api` to select the ticket in that
+  worktree from the stated time until a checkout. Picks follow the existing carry window. For an
+  exact correction, `/cg:log time: 2026-11-04 10:30 30m ABC-1002 Tested retries.` replaces the
+  activity it covers. The full manual entry stays in adjustments. Untimed additions stay separate.
+  Conflicting choices require review. Check the actual clock times before applying corrections.
+
+The local assignment and Jira match are independent. **Waiting for Jira** includes missing or stale
+history. The background job refreshes within the configured limits. **Review Jira match** flags a
+different owner, an out-of-scope ticket or contradictory evidence. A verified match means the
+attribution rules accept that interval. PR policy, previous posts, manual changes, deductions and
+the final preflight still apply. No local view or refresh posts time to Jira.
+
+Replaying a day uses retained raw activity, Git records and calendar decisions. If raw activity has
+expired, saved totals can remain visible but may have no recoverable intervals. The local view may
+then contain only commit or request windows. Missing hours are never filled by guessing which
+branch was active. Check existing Jira entries before adding any missing time by hand.
+
 ## Unassigned work
 
 ### Save a request without a ticket

@@ -163,6 +163,40 @@ function LogWork({ day, minutes }) {
   </details>`;
 }
 
+const localStates = {
+  pending: 'Waiting for Jira', linked: 'Linked · check eligibility', conflict: 'Review Jira match',
+  verified: 'Jira match verified', unavailable: 'Jira off', mixed: 'Mixed Jira evidence', not_linked: 'Unlinked',
+};
+
+function LocalWorklog({ d }) {
+  const log = d.worklog_preview?.local_worklog;
+  if (log?.error) return html`<p class="muted">${log.error}</p>`;
+  if (!log?.entries?.length) return null;
+  const known = new Set((d.tickets || []).map(t => t.key));
+  return html`<section class="sec" aria-labelledby="sec-local">
+    <div class="sec-head"><h2 id="sec-local">Local worklog</h2><span class="sub">${fmtMin(log.minutes)} of activity</span></div>
+    <p class="muted small">Overlapping work counts once. Jira checks each match separately. This view never posts time.</p>
+    <ul class="other-list">${log.entries.map((e, i) => html`<li key=${i}>
+      <div class="wrapname">${known.has(e.ticket) ? html`<${TicketLink} k=${e.ticket} />` :
+        html`<strong>${e.ticket || e.candidates.join(' or ') || 'Unassigned'}</strong>`}
+        <${Status} kind=${e.sync_state === 'conflict' || e.attribution_state === 'review' ? 'warn' :
+          e.sync_state === 'verified' ? 'ok' : 'wait'}>${e.attribution_state === 'review' ? 'Choose a ticket' : localStates[e.sync_state]}</${Status}>
+        <details class="small"><summary>${e.sources.join(', ') || 'View activity'}</summary>
+          <p>${e.windows.map(w => w.join('–')).join(', ')}</p>
+          ${e.sync_reasons.map((r, j) => html`<p key=${j}>${r}</p>`)}
+        </details>
+      </div><strong class="wl-num">${fmtMin(e.minutes)}</strong></li>`)}</ul>
+    ${log.point_minutes || d.total_minutes !== log.minutes ? html`<p class="small muted">Tracked time uses saved session totals.
+      The local worklog includes ${fmtMin(log.turn_minutes)} of measured sessions and ${fmtMin(log.point_minutes)}
+      of additional time estimated before commits or request runs. Navigation alone adds no time.</p>` : null}
+    <details class="small"><summary>Correct a local assignment</summary>
+      <p>Run <code class="wrapname">/cg:log active: ${d.day} HH:MM KEY-123 in &lt;worktree&gt;</code>
+        with the time you switched, the ticket and the folder. The selection lasts until you change branches.</p>
+    </details>
+    ${log.manual?.length ? html`<p class="small muted">Timed adjustments replace the activity they cover. Additional manual time is shown under adjustments.</p>` : null}
+  </section>`;
+}
+
 function UnassignedWork({ d, onCompare, onCount }) {
   const rows = d.unassigned || [];
   const attributed = d.worklog_preview?.attribution?.on;
@@ -289,6 +323,19 @@ function DayView({ date, compare }) {
   // Timesheet and the ticket totals, so every number on the page agrees.
   const lanes = useMemo(() => {
     if (!d) return [];
+    const local = d.worklog_preview?.local_worklog;
+    if (!d.lanes?.length && local?.turn_minutes) {
+      // Jira may hold every block. Plot the saved timeline while it checks the tickets.
+      const byTicket = new Map();
+      for (const entry of local.entries) {
+        const key = entry.ticket || '';
+        const lane = byTicket.get(key) || { ticket: key, title: '', minutes: 0, spans: [] };
+        lane.minutes += entry.minutes;
+        lane.spans.push(...entry.windows);
+        byTicket.set(key, lane);
+      }
+      return [...byTicket.values()];
+    }
     const m = {};
     (d.tickets || []).forEach((t) => { m[t.key] = t.minutes; });
     if (d.other?.length) m[''] = d.other.reduce((a, o) => a + o.minutes, 0);
@@ -346,6 +393,7 @@ function DayView({ date, compare }) {
         <div><span class="total-label">Tracked time</span><span class="tracked-total">${fmtMin(d.total_minutes)}</span><span class="total-target">${target ? 'of ' + fmtMin(target) : 'tracked'}</span></div>
         <p>${target ? d.total_minutes >= target ? 'Daily target reached.' : fmtMin(Math.max(0, target - d.total_minutes)) + ' to your daily target.' : ({ weekend: 'A weekend. No daily target.', holiday: 'A holiday. No daily target.', leave: 'On leave. No daily target.' }[dayKind] || 'No daily target.')}${d.closed ? ' Day closed.' : ''}${d.updated_at ? html`<span class="updated-at">Updated ${fmtTs(d.updated_at)}</span>` : null}</p></div>
       ${d.summary ? html`<details class="more day-summary"><summary>Day summary</summary><p class="lede">${d.summary}</p></details>` : null}
+      <${LocalWorklog} d=${d} />
       <${UnassignedWork} d=${d} onCompare=${openCompare} onCount=${setTaskCount} />
       <${Entries} taskCount=${taskCount} d=${Object.assign({ is_today: isToday }, d)} isToday=${isToday} timelineGone=${timelineGone} onReload=${res.reload} onCompare=${openCompare} />
       <details id="wl-compare" class="more day-records wl-compare" open=${!!compare} onToggle=${(e) => { const o = e.currentTarget.open; if (o !== !!compare) setParams({ compare: o ? '1' : '' }); }}>
