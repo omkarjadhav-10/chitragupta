@@ -26,6 +26,8 @@ records, credentials or past receipts are migrated.
 
 ## How It Works
 
+Team Notes uses `share.py` for redacted publications, `teamnotes.py` for destination refresh, local receipts and optional diagnostic hints, and `teamsearch.py` for retrieval and explicit answers. Keep scheduled sync separate from publishing. Hooks read only the bounded local hint cache for team matches. Review evidence uses successful local publications and the current ticket scope. See [Team sharing](sharing.md).
+
 The My progress PBC review uses `pbc.report` for the dashboard, CLI and read-only MCP tool.
 It groups confirmed activity from Progress by ticket and joins only explicit, self-reported
 impact notes. The `pbc-note` dashboard action checks the revision under a lock before saving
