@@ -1798,9 +1798,10 @@ def current_readiness(row, now, stale_h):
 
 # --------------------------------------------------------------------------- the tick
 
-def refresh(store, rx, cfg, keys=None, now=None, phase="resolve"):
+def refresh(store, rx, cfg, keys=None, now=None, phase="resolve", give_way=lambda: False):
     """Run one phase for the tickets release tracking cares about. -> the tickets whose pins changed (resolve; their
-    delivery check must be recomputed) or whose record changed (evaluate)."""
+    delivery check must be recomputed) or whose record changed (evaluate). Once `give_way()` is True (a message is due,
+    Agent.message_first) the tickets left keep the record they have: the next run asks for all of them again."""
     if not enabled(cfg):
         return set()
     from .store import Store
@@ -1813,6 +1814,8 @@ def refresh(store, rx, cfg, keys=None, now=None, phase="resolve"):
             continue
         if t not in store.tickets and t not in set(Store.all_ticket_ids()):
             continue
+        if give_way():
+            break
         try:
             ch = resolve(store, t, views, cfg, now, sib) if phase == "resolve" else evaluate(store, t, rx, cfg, now)
         except Exception:  # noqa: BLE001 - one ticket never stops the rest

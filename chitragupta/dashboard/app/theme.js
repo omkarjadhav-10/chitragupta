@@ -20,6 +20,7 @@
     if (media.addEventListener) media.addEventListener('change', tint);
     else if (media.addListener) media.addListener(tint);
   }
+  if (get('landscape') === 'off') root.dataset.landscape = 'off';
   var d = get('density');
   if (d === 'compact') root.setAttribute('data-density', d);
   var mo = get('motion');

@@ -95,7 +95,7 @@ export function InsightsPage({ route }) {
   const data = res.data?.days === days && !res.error && !res.loading ? res.data : null;
   const range = data && (data.from ? when(data.from) + ' – ' + when(data.to) : 'All history');
   return html`<${Desk} className="ins-desk">
-    <${PageHead} title="Engineering insights" sub=${range && 'Your ticket history · ' + range}>
+    <${PageHead} scene="insights" title="Engineering insights" sub=${range && 'Your ticket history · ' + range}>
       <div class="seg" role="group" aria-label="Date range">
         ${periods.map(n => html`<button type="button" key=${n} aria-pressed=${String(n === days)}
           onClick=${() => setParams({ days: n })}>${n === 'all' ? 'All time' : n + ' days'}</button>`)}

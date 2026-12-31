@@ -1810,6 +1810,51 @@ def _progress_day(s, name):
     return s
 
 
+def _home_overview(ctx, day, actions):
+    """One day's saved minutes, two follow-ups and a time to reconsider the view.
+    Never compose a draft or scan activity history on the Today path.
+    """
+    from .. import timesheet
+    cfg, now = ctx.cfg, ctx.now.astimezone()
+    start, end = common.day_bounds(day, cfg)
+    try:
+        review = common.workday_instant(day, timesheet.settings(cfg)["send_at"], cfg) - _dt.timedelta(hours=1)
+    except (TypeError, ValueError, OverflowError):
+        review = common.workday_instant(day, "19:00", cfg)
+    saved = day_data(day) or {}
+
+    def minutes(data, field):
+        rows = data.get(field) if isinstance(data, dict) else None
+        if not isinstance(rows, dict):
+            return {}
+        return {k: v["minutes"] for k, v in rows.items()
+                if isinstance(v, dict) and isinstance(v.get("minutes"), int) and v["minutes"] > 0}
+
+    tracked = minutes(saved, "tickets")
+    total = sum(tracked.values()) + sum(minutes(saved, "other").values())
+    phase = "focus" if total else "home"
+    if total and (saved.get("closed") or review <= now < end):
+        phase = "evening"
+    upcoming = [t for t in (review, end) if t > now]
+    result = {"phase": phase, "minutes": total,
+              "refresh_in": max(1, (min(upcoming) - now).total_seconds()) if upcoming else None}
+    if phase == "evening":
+        visible = {t["key"]: t["title"] for t in ctx.tickets() if t["key"] in tracked}
+        result["worked"] = [{"key": k, "title": visible[k], "minutes": tracked[k]}
+                            for k in sorted(visible, key=tracked.get, reverse=True)[:3]]
+    else:
+        # Titles and destinations only. The full queue, commands and reasons stay on demand.
+        follow = actions[1:3]
+        keys = {a.get("ticket") for a in follow}
+        titles = {t["key"]: t["title"] for t in ctx.tickets() if t["key"] in keys}
+        result["next"] = [dict({key: a[key] for key in ("ticket", "kind", "url", "stale") if key in a},
+                               title=titles.get(a.get("ticket"), "")) for a in follow]
+        if phase == "home":
+            previous = day_data((start.date() - _dt.timedelta(days=1)).isoformat())
+            result["yesterday"] = sum(sum(minutes(previous, field).values()) for field in ("tickets", "other"))
+    return result
+
+
 def home(view="", cfg=None, now=None):
     """One suggestion on first paint. Only explicit requests return the queue or active tickets."""
     from .. import progress as P
@@ -1865,7 +1910,9 @@ def home(view="", cfg=None, now=None):
                 out["debugging"] = hint
         except (OSError, TypeError, ValueError, AttributeError, KeyError, RecursionError):
             pass  # optional derived data must never prevent Today from opening
-        # Only a count on first paint. The panel reads task text on demand.
+        if not na["day_off"] and status["state"] != "setup":
+            out["overview"] = _home_overview(ctx, out["day"], na["actions"])
+        # Preserve the count for older clients. Current clients open the inbox via More.
         inbox = read_json_cached(workinbox.path())
         if isinstance(inbox, dict) and isinstance(inbox.get("items"), list):
             out["inbox_open"] = sum(isinstance(t, dict) and not t.get("done_at") for t in inbox["items"])

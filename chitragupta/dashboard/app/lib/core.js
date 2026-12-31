@@ -43,12 +43,13 @@ export function api(path, options) {
     return Promise.reject(new ApiError('Not part of this export', 0));
   }
   // A fresh lookup for the same text must not subscribe to the previous lookup's reply.
-  let read = !options?.fresh && inflight.get(path);
+  const signal = options?.signal;
+  let read = !signal && !options?.fresh && inflight.get(path);
   if (!read) {
-    read = fetch(path, { headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin' }).then(
+    read = fetch(path, { signal, headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin' }).then(
       (r) => r.text().catch(() => '').then((text) => ({ ok: r.ok, status: r.status, text })),
       () => { throw new ApiError("The dashboard server isn't answering. Start it with /cg:dashboard.", 0); });
-    inflight.set(path, read);
+    if (!signal) inflight.set(path, read);
     const done = () => { if (inflight.get(path) === read) inflight.delete(path); };
     read.then(done, done);
   }
@@ -139,16 +140,47 @@ export function useApi(path, opts) {
   const live = !(opts && opts.live === false);
   const [st, setSt] = useState({ data: null, error: null, loading: true });
   const seq = useRef(0);
+  // Only a private read can be cancelled. Other views keep sharing concurrent requests.
+  const feedback = !!opts?.feedback;
+  const pending = useRef(null);
   const load = useCallback((quiet) => {
     if (!path) return;
     const n = ++seq.current;
-    if (!quiet) setSt((s) => ({ data: s.path === path ? s.data : null, error: null, loading: true, path }));
-    api(path).then((data) => { if (n === seq.current) setSt({ data, error: null, loading: false, path }); },
-      (error) => { if (n === seq.current) setSt((s) => ({ data: quiet ? s.data : null, error, loading: false, path })); });
-  }, [path]);
-  useEffect(() => { load(false); }, [load]);
+    pending.current?.abort();
+    const controller = feedback ? new AbortController() : null;
+    pending.current = controller;
+    if (!quiet) setSt(s => ({ data: s.path === path ? s.data : null, error: null, loading: true, path }));
+    if (controller) {
+      const mark = wait => {
+        if (n === seq.current) setSt(s => ({ ...s, wait, loading: true }));
+      };
+      const delay = setTimeout(() => mark('reading'), 400);
+      const slow = setTimeout(() => mark('slow'), 8000);
+      controller.signal.onabort = () => { clearTimeout(delay); clearTimeout(slow); };
+    }
+    const finish = update => {
+      if (n !== seq.current) return;
+      controller?.abort();
+      pending.current = null;
+      setSt(update);
+    };
+    api(path, { signal: controller?.signal }).then(
+      data => finish({ data, error: null, loading: false, path }),
+      error => finish(s => ({ data: (quiet || feedback) && s.path === path && ![403, 404].includes(error.status) ? s.data : null,
+        error, loading: false, path })));
+  }, [path, feedback]);
+  useEffect(() => {
+    load(false);
+    return () => { seq.current++; pending.current?.abort(); };
+  }, [load]);
   useEffect(() => (live ? cursor.sub(() => load(true)) : undefined), [load, live]);
-  return { ...st, reload: (options) => {
+  return { ...st, stop: () => {
+    if (!pending.current) return;
+    seq.current++;
+    pending.current.abort();
+    pending.current = null;
+    setSt(s => ({ ...s, wait: null, stopped: true, loading: false }));
+  }, reload: (options) => {
     // After an action, a quiet read that started before the write may still be in flight.
     if (options?.fresh) inflight.delete(path);
     load(false);
@@ -156,7 +188,7 @@ export function useApi(path, opts) {
 }
 
 // ------------------------------------------------------------------ routing (hash URLs)
-export const PAGES = ['today', 'tickets', 'timesheet', 'worklog', 'knowledge', 'search', 'health', 'setup', 'settings', 'day', 'team', 'releases', 'progress', 'profile', 'history', 'companion', 'graph', 'ticket-map', 'insights', 'context-budget'];
+export const PAGES = ['today', 'tickets', 'timesheet', 'worklog', 'inbox', 'knowledge', 'search', 'health', 'setup', 'settings', 'day', 'team', 'releases', 'progress', 'profile', 'history', 'companion', 'graph', 'ticket-map', 'insights', 'context-budget'];
 // Earlier addresses keep working: #/day/YYYY-MM-DD is the Worklog's day view for that date and #/timesheet its month
 // (or week) view, with every parameter kept. legacyHash() gives the address they now live at, or '' when it is current.
 export function legacyHash(hash) {

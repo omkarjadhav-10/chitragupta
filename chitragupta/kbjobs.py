@@ -138,6 +138,7 @@ class KBJobs:
     def __init__(self, agent):
         self.a = agent
         self.cfg = agent.cfg
+        self.give_way = lambda: False  # True: no more jobs start (tick)
 
     @property
     def h(self):
@@ -196,14 +197,16 @@ class KBJobs:
         return common.parse_ts(at) + _dt.timedelta(seconds=wait)
 
     def _stopped(self):
-        """Why this run may start no more jobs, else "": it was paused meanwhile, another run took its lock over, or its
-        time is used."""
+        """Why this run may start no more jobs, else "": it was paused meanwhile, another run took its lock over, its
+        time is used, or a message is due (tick)."""
         lock = getattr(self.a, "lock", None)
         if os.path.exists(common.wl("PAUSED")):
             return "the recorder is paused"
         if lock is not None and not lock.held():
             return "another run took over"
-        return "this run's time is used" if getattr(self.a, "time_up", lambda: False)() else ""
+        if getattr(self.a, "time_up", lambda: False)():
+            return "this run's time is used"
+        return "a message is due" if self.give_way() else ""
 
     def _job(self, role, fn, *args, **kw):
         """Run one job function when _may_run allows it and this run was not stopped (_stopped). A job that tried (did
@@ -217,6 +220,9 @@ class KBJobs:
         return r
 
     def _skipped(self, key, ex):
+        if getattr(ex, "cut", False):  # a time limit stopped it: no reason to leave the server alone for a while
+            common.log("mcp", "%s stopped: %s" % (key, ex))
+            return
         self.h.setdefault("skip", {})[key] = common.now_iso()
         self.h.setdefault("last_skip_reason", {})[key] = str(ex)[:200]
         if key == "jira":  # the source the skip is about: a different one later isn't held back by it
@@ -224,7 +230,10 @@ class KBJobs:
             self.h.setdefault("skip_source", {})[key] = jiraserver.resolve(self.cfg).get("source")
         common.log("mcp", "%s skipped: %s" % (key, ex))
 
-    def tick(self):
+    def tick(self, give_way=lambda: False):
+        """The background jobs that are due. None starts once `give_way()` is True: a message is due, and one job can take
+        minutes (Agent.message_first)."""
+        self.give_way = give_way
         today = common.workday(common.now(), self.cfg)
         st = self.a.state.setdefault("kbjobs", {})
         if st.get("files_day") != today:
@@ -309,6 +318,7 @@ class KBJobs:
             self._read_state(plan, "blocked" if plan["code"] == "reads_used" else "waiting" if plan["code"] else "idle")
             return 0
         cur = plan["cursor"]
+        before = {k: cur.get(k) for k in ("at", "pre_send", "retries")}
         cur["at"] = common.now_iso()
         extra = int((cur.get("pre_send") or {}).get(today) or 0)  # only this work day's counts are kept
         cur["pre_send"] = {today: extra} if extra else {}
@@ -319,7 +329,12 @@ class KBJobs:
         except mcpjobs.JobError as ex:
             if not mcpjobs.asked():  # an attempt of yours never makes the background jobs back off
                 self._skipped("jira", ex)
-            self._read_state(plan, "failed", error=str(ex)[:200])
+            if ex.cut:  # its time was up (pre_send_read), which says nothing about Jira: as if it had not been tried
+                for k, x in before.items():
+                    cur.pop(k, None) if x is None else cur.update({k: x})
+                self._read_state(plan, "waiting", reason="the read before the message took too long (%s)" % plan["reason"])
+            else:
+                self._read_state(plan, "failed", error=str(ex)[:200])
             return 0
         if pre_send:  # a good read (it counted in the record's reads): kept apart from reads_per_day
             cur["pre_send"] = {today: extra + 1}
@@ -337,11 +352,13 @@ class KBJobs:
         """One attribution read right before the evening message is built (JiraWorklog.tick), when work is newer than
         the last read, so the message does not leave the afternoon "waiting for a Jira read". It is spent from the
         evening reserve (EVENING_RESERVE counts it), never against reads_per_day, and only while the reserve's other
-        units (the evening Jira facts call and its retry) stay free. Skipped when the tick's time budget is used, it was
-        paused or it lost its lock (_job): a message this run may still send then goes out without it.
-        -> jobs run (0 or 1)."""
-        from . import worklogattr
+        units (the evening Jira facts call and its retry) stay free. Skipped when the time for the preparation or the
+        tick's time budget is used, it was paused or it lost its lock (_job): a message this run may still send then goes
+        out without it. -> jobs run (0 or 1)."""
+        from . import extract, worklogattr
         if common.env("NO_MCP_JOBS") or not mcpjobs.enabled(self.cfg, "jira") or not worklogattr.active(self.cfg):
+            return 0
+        if not extract.room():
             return 0
         today = common.workday(common.now(), self.cfg)
         keep = EVENING_RESERVE - 1 if configstore.on(self.cfg, "mcp.jira.evening") else 0  # the facts call and retry
@@ -439,7 +456,7 @@ class KBJobs:
         want = force or self.jira_wanted(today)
         n = 0
         for t in want:
-            if n >= limit:
+            if n >= limit or n and self.give_way():
                 break
             try:
                 rec = mcpjobs.jira_card(t, self.cfg, self.a.health)
@@ -511,7 +528,7 @@ class KBJobs:
                 return n
         every = float(j.get("versions_refresh_hours") or 24) * 3600
         for p in self.release_projects():
-            if n >= limit:
+            if n >= limit or n and self.give_way():
                 break
             cat = release.catalog(p)
             t = common.parse_ts(max(cat.get("failed_at") or "", cat.get("fetched_at") or "") or None)

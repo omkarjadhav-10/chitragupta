@@ -25,7 +25,7 @@
 .ins-name.mono { font-size: var(--fs-s); }
 .ins-meter { height: 7px; background: var(--sunk); border-radius: 4px; }
 .ins-meter span { display: block; background: var(--tone); border-radius: inherit; min-width: 2px; height: 100%; }
-.ins-pattern strong { min-width: 64px; text-align: right; font-weight: 600; font-size: 15px; }
+.ins-pattern strong { min-width: 64px; text-align: right; font-weight: 600; font-size: var(--fs-m); }
 .ins-last { color: var(--ink-3); text-align: right; font-size: var(--fs-s); }
 .ins-proof { padding: 0 20px 14px; font-size: var(--fs-s); }
 .ins-proof p { padding: 12px 0 6px; border-top: 1px dashed var(--rule); margin: 0; }
@@ -46,9 +46,9 @@
   .ins-proof span { grid-column: 1 / -1; }
 }
 @media (max-width: 480px) {
-  .ins-desk .pagehead h1 { font-size: 30px; }
+  .ins-desk .pagehead h1 { font-size: var(--fs-l); }
   .ins-desk .pagehead .seg button { padding: 5px 8px; }
   .ins-desk .seg button { min-height: 42px; }
-  .ins-heading h2 { font-size: 19px; }
-  .ins-last, .ins-pattern strong { font-size: 13px; }
+  .ins-heading h2 { font-size: var(--fs-m); }
+  .ins-last, .ins-pattern strong { font-size: var(--fs-s); }
 }

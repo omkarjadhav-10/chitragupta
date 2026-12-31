@@ -1,47 +1,9 @@
-// The sky is painted once per viewport size, independent of the ticket data.
-// The static masthead reuses the painting tools for its own illustration.
+// Ticket layout is independent of the static forest backdrop.
 const tau = Math.PI * 2;
 export const GROUP_WIDTH = 110, GROUP_HEIGHT = 50;
 
 function generator(seed) {
   return () => (seed = seed * 16807 % 2147483647) / 2147483647;
-}
-
-export function drawSky(canvas, w, h) {
-  const scale = Math.min(devicePixelRatio || 1, 2800 / w, 2000 / h);
-  canvas.width = Math.round(w * scale * 1.2);
-  canvas.height = Math.round(h * scale * 1.6);
-  const c = canvas.getContext('2d');
-  if (!c) return null;
-  c.translate(canvas.width / 2, canvas.height / 2);
-  c.scale(scale, scale);
-  const random = generator(645);
-  function glow(x, y, radius, color, opacity) {
-    const g = c.createRadialGradient(x, y, 0, x, y, radius);
-    g.addColorStop(0, color);
-    g.addColorStop(1, color + '00');
-    c.globalAlpha = opacity;
-    c.fillStyle = g;
-    c.fillRect(x - radius, y - radius, radius * 2, radius * 2);
-    c.globalAlpha = 1;
-  }
-  function dot(x, y, radius, color, opacity) {
-    c.globalAlpha = opacity;
-    c.fillStyle = color;
-    c.beginPath();
-    c.arc(x, y, radius, 0, tau);
-    c.fill();
-  }
-  glow(0, 0, w * .62, '#353066', .47);
-  glow(w * .3, -h * .27, w * .39, '#501943', .35);
-  glow(-w * .28, h * .13, w * .4, '#2041a1', .28);
-  for (let i = 0; i < Math.min(12000, w * h / 148); i++) {
-    const x = (random() - .5) * w * 1.18, y = (random() - .5) * h * 1.53;
-    const br = random() ** 5;
-    if (br > .98) glow(x, y, 3.8, '#dfedff', .19);
-    dot(x, y, .24 + .62 * br, random() > .4 ? '#dde4ff' : '#ffcd9b', .12 + .59 * br);
-  }
-  return { c, random, glow, dot };
 }
 
 // Walk connected tickets together. For a large component start a new cluster

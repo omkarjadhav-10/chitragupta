@@ -9,6 +9,7 @@ import { NAV, NAV_END, paletteOpen, keysOpen, morePagesOpen, pageKeys, railStep,
 import { TodayPage, copyToday } from './pages/today.js';
 import { healthIssues } from './lib/health.js';
 
+const InboxPage = lazyPage(() => import('./pages/inbox.js'), 'InboxPage', ['worklog']);
 const ProgressPage = lazyPage(() => import('./pages/progress.js'), 'ProgressPage');
 const HistoryPage = lazyPage(() => import('./pages/history.js'), 'HistoryPage');
 const ProfilePage = lazyPage(() => import('./pages/profile.js'), 'ProfilePage', ['profile']);
@@ -62,14 +63,14 @@ function TopBar({ r, more, problems }) {
   const conn = useStore(connection);
   const theme = useStore(themeMode);
   const next = { system: 'light', light: 'dark', dark: 'system' }[theme] || 'light';
-  // Three destinations for daily work (Today, Tickets, Worklog); Search and Settings on the right, Settings carrying
+  // Four destinations for daily work (Today, Tickets, Worklog, History); Search and Settings on the right, Settings carrying
   // the count of current problems (the details are on Health); every other page under More (and the palette, and the
   // g shortcuts), so nothing that existed before is out of reach. Below 860 px, Pages holds every destination.
   const all = NAV.concat(NAV_END);
-  const primary = ['today', 'tickets', 'worklog'].map((id) => all.find((n) => n.id === id));
+  const primary = ['today', 'tickets', 'worklog', 'history'].map((id) => all.find((n) => n.id === id));
   const side = ['search', 'settings'].map((id) => all.find((n) => n.id === id));
   const groups = [
-    ['Work', ['companion', 'releases', 'progress', 'history', 'timesheet']],
+    ['Work', ['companion', 'inbox', 'releases', 'progress', 'timesheet']],
     ['Explore', ['insights', 'ticket-map', 'graph', 'knowledge', 'team']],
     ['Account', ['profile', 'context-budget', 'health', 'setup']],
   ];
@@ -89,19 +90,20 @@ function TopBar({ r, more, problems }) {
     onClick=${() => morePagesOpen.set(false)} aria-current=${r.name === n.id ? 'page' : null}>
     <${Icon} name=${n.icon} size=${18} /><span class="nav-label">${n.label}</span>${count(n)}</a>`;
   return html`<header class="top" onKeyDown=${(e) => { if (more && e.key === 'Escape') { e.stopPropagation(); closeMore(true); } }}>
-    <a class="brand" href="#/today"><img src="/app/icon.svg" alt="" width="30" height="30" />Chitragupta</a>
+    <a class="brand" href="#/today"><img src="/app/icon.svg" alt="" width="32" height="32" />Chitragupta</a>
     <nav class="primary-nav" aria-label="Pages">${primary.map((n) => item(n))}</nav>
+    <button type="button" class="btn quiet more-pages" aria-expanded=${more ? 'true' : 'false'} aria-controls=${more ? 'more-pages' : null}
+      onClick=${() => morePagesOpen.set(!more)}><span class="desktop-more">More</span><span class="mobile-more">Pages</span><${Icon} name=${more ? 'up' : 'down'} size=${14} /></button>
     <div class="top-right">
       ${conn === 'offline' ? html`<a class="offline-status" href="#/health">Offline</a>` : null}
       <nav class="side-nav" aria-label="Search and settings">${side.map((n) => item(n, 'side'))}</nav>
-      <button type="button" class="btn quiet more-pages" aria-expanded=${more ? 'true' : 'false'} aria-controls=${more ? 'more-pages' : null}
-        onClick=${() => morePagesOpen.set(!more)}><span class="desktop-more">More</span><span class="mobile-more">Pages</span><${Icon} name=${more ? 'up' : 'down'} size=${14} /></button>
       <button type="button" class="cmd" onClick=${() => paletteOpen.set(true)} aria-haspopup="dialog" aria-label="Go to a page, ticket, or command" aria-keyshortcuts="Control+K Meta+K">
         <${Icon} name="search" size=${18} /><span>Quick find</span><kbd>${MAC ? '⌘ K' : 'Ctrl K'}</kbd></button>
       <button type="button" class="btn quiet icon" title=${'Theme: ' + theme} onClick=${() => setTheme(next)} aria-label=${'Theme: ' + theme + '. Switch to ' + next}>
         <${Icon} name=${theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'system'} size=${16} /></button>
     </div>
     ${more ? html`<nav id="more-pages" class="more-nav" aria-label="More pages">
+      <div class="more-landscape" aria-hidden="true">More</div>
       <div class="mobile-primary">${primary.concat(side).map((n) => item(n))}</div>${groups.map(([label, ids]) => html`<div key=${label}>
         <h2>${label}</h2>${ids.map(id => item(all.find(n => n.id === id)))}</div>`)}</nav>` : null}
   </header>`;
@@ -295,6 +297,7 @@ function Page({ r, status }) {
     return stop;
   }, [r.name, r.arg]);
   switch (r.name) {
+    case 'inbox': return html`<${InboxPage} />`;
     case 'today': return html`<${TodayPage} route=${r} />`;
     case 'worklog': return html`<${WorklogPage} route=${r} />`;
     case 'tickets': return r.arg ? html`<${TicketPage} key=${'t-' + r.arg} route=${r} />` : html`<${TicketsPage} route=${r} />`;

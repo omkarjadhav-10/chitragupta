@@ -383,7 +383,7 @@ function DayView({ date, compare }) {
     <${WorklogHead} view="day" anchor=${shown} today=${today} />
     <${ViewTabs} view="day" anchor=${shown} today=${today} />
     <${Load} res=${res} lines=${8}>${(d) => html`
-      <div class="day-total">
+      <div class="day-total landscape"><img class="scene" src="/app/scenes/worklog.svg" alt="" />
         ${target > 0 ? html`<svg class="target-dial" width="64" height="64" viewBox="0 0 64 64" aria-hidden="true">
           <circle cx="32" cy="32" r="27" fill="none" stroke="var(--sunk)" stroke-width="6" />
           <circle cx="32" cy="32" r="27" fill="none" stroke="var(--accent)" stroke-width="6" transform="rotate(-90 32 32)" pathLength="100"

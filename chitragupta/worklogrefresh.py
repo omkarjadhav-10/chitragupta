@@ -168,7 +168,11 @@ def work(agent, days):
         try:
             sig = _inputs(agent, day, cal, comments, base)
             old = _dict(kept.get(day))
-            out[day] = old if old.get("in") == sig else dict(day_work(agent.jwl, day, cal, comments), **{"in": sig})
+            if old.get("in") == sig:
+                out[day] = old
+            else:
+                agent.jwl.measure_again(day)  # a run asks more than once, minutes apart
+                out[day] = dict(day_work(agent.jwl, day, cal, comments), **{"in": sig})
         except Exception:  # noqa: one unreadable day must not hold up the others (its attribution fails the same way)
             import traceback
             common.log("agent", "the work of %s could not be read: %s" % (day, traceback.format_exc()))

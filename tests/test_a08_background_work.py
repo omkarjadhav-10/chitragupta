@@ -764,6 +764,23 @@ class Limits(Background):
         self.assertEqual((self.said(a)["state"], self.jira_server.at), ("blocked", ["15:00"]))
         self.assertEqual(self.said(self.tick(D, 17, 5))["last_ok_at"], iso(D, 17, 5))
 
+    def test_a_read_cut_short_for_the_message_is_no_attempt(self):
+        """Its time was up, which says nothing about Jira: the next regular read is due as if it had not been tried."""
+        from chitragupta import mcpjobs
+        self.clock(D, 20, 0)
+        a = self.agent()
+        self.commit(a, 14, 0)
+        before = self.record(), dict(a.state["kbjobs"]["worklog_tickets"])
+        cut = mcpjobs.JobError("claude rc=124: timeout after 210s", skip=True, transient=True, cut=True)
+        with mock.patch.object(mcpjobs, "run", side_effect=cut):
+            self.assertEqual(a.jobs.pre_send_read(), 0)
+        self.assertEqual((self.record(), a.state["kbjobs"]["worklog_tickets"]), before)
+        self.assertEqual(self.said(a)["state"], "waiting")
+        self.assertIn("took too long", self.said(a)["reason"])
+        self.assertNotIn("last_error", a.health.get("mcp") or {})
+        a.jobs.tick()
+        self.assertEqual((self.jira_server.at[-1], self.said(a)["state"]), ("20:00", "read"))
+
     def test_the_worklog_read_comes_before_the_optional_jobs(self):
         from chitragupta import kbjobs
         order = []

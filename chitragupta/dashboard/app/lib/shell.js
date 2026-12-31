@@ -30,7 +30,8 @@ export const NAV = [
   { id: 'tickets', label: 'Tickets', icon: 'tickets', key: 'k' },
   { id: 'worklog', label: 'Worklog', icon: 'day', key: 'w' },
   { id: 'releases', label: 'Releases', icon: 'release', key: 'r' },
-  { id: 'history', label: 'History', icon: 'day', key: 'y' },
+  { id: 'history', label: 'History', icon: 'history', key: 'y' },
+  { id: 'inbox', label: 'Task inbox', icon: 'inbox', key: 'b' },
   { id: 'progress', label: 'My progress', icon: 'progress', key: 'p' },
   { id: 'timesheet', label: 'Timesheet', icon: 'timesheet', key: 's' },
   { id: 'knowledge', label: 'Knowledge', icon: 'knowledge', key: 'n' },
@@ -67,6 +68,7 @@ export function setTheme(t) {
 }
 export const appearance = {
   setTheme,
+  setLandscape(v) { document.documentElement.dataset.landscape = v; prefs.set('landscape', v); },
   setDensity(d) { if (d === 'compact') document.documentElement.setAttribute('data-density', d); else document.documentElement.removeAttribute('data-density'); prefs.set('density', d === 'compact' ? d : null); },
   setMotion(m) { if (m === 'reduce' || m === 'full') document.documentElement.setAttribute('data-motion', m); else document.documentElement.removeAttribute('data-motion'); prefs.set('motion', m === 'reduce' || m === 'full' ? m : null); },
 };

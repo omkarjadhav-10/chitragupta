@@ -404,7 +404,9 @@ class Features:
                 mt[t] = sig
         return out
 
-    def curate_and_generate(self, force=False):
+    def curate_and_generate(self, force=False, give_way=lambda: False):
+        """Curate the request sets and DB flow maps that are due (a model call each), then write the request files. No
+        more calls start once `give_way()` is True (a message is due, Agent.message_first): what is due stays due."""
         requests_on = configstore.on(self.cfg, "requests.enabled")  # off: no curation and no Bruno files; DB flow still runs
         todo = set(self.bruno_changes()) if requests_on else set()
         last_seen = {}
@@ -416,6 +418,8 @@ class Features:
             rp = tk.get("replay") or {}
             force_it = force or rp.get("force")
             if requests_on and rp.get("dirty") and replay.curation_due(tk, self.cfg, last_seen.get(t), force_it, self.state):
+                if give_way():
+                    break
                 try:
                     cost = replay.curate(self.store, t, self.cfg, state=self.state)
                     self.a._add_cost(common.workday(common.now(), self.cfg), cost)
@@ -429,6 +433,8 @@ class Features:
         for t in storemod.Store.all_ticket_ids() + list(self.store.tickets):
             tk = self.store.ticket(t)
             if dbflow.consolidation_due(tk, self.cfg, last_seen.get(t), force):
+                if give_way():
+                    break
                 try:
                     cost = dbflow.consolidate(self.store, t, self.cfg)
                     self.a._add_cost(common.workday(common.now(), self.cfg), cost)

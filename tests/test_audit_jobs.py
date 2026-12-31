@@ -2,6 +2,7 @@
 Slack sender's MCP config (stdlib unittest, synthetic data, no model / MCP / Slack calls)."""
 import json
 import os
+import time
 import unittest
 from unittest import mock
 
@@ -43,7 +44,8 @@ class Harness(Case):
         self.runs, self.replies = [], []
 
         def fake_run(argv, purpose, cwd=None, input_text=None, timeout=120, env_extra=None, cfg=None):
-            self.runs.append({"argv": list(argv), "reason": commands.reason(argv, purpose, cwd=cwd, cfg=cfg)})
+            self.runs.append({"argv": list(argv), "reason": commands.reason(argv, purpose, cwd=cwd, cfg=cfg),
+                              "timeout": timeout})
             return self.replies.pop(0) if self.replies else (0, stream({}), "")
         commands.run = fake_run
 
@@ -242,6 +244,35 @@ class Budget(Harness):
         self.assertEqual(mcpjobs.budget_left(h, cfg, "2026-10-16"), 0)
 
 
+class TimeLimit(Harness):
+    """A job started for a message ends with the time kept for it (extract.until), and says when that cut it short."""
+
+    def failed(self, health, **kw):
+        from chitragupta import mcpjobs
+        with self.assertRaises(mcpjobs.JobError) as e:
+            self.job(health, **kw)
+        return e.exception.cut, e.exception.transient
+
+    def test_a_job_ends_with_the_time_it_has(self):
+        from chitragupta import extract
+        h = {}
+        self.job(h)
+        with extract.until(time.monotonic() + 100):
+            self.job(h)
+        with extract.until(time.monotonic() + 30):
+            self.assertEqual(self.failed(h), (True, True))  # too little: not started, worth a later try
+        self.assertEqual(len(self.runs), 2)
+        self.assertEqual(self.runs[0]["timeout"], 300)
+        self.assertTrue(50 < self.runs[1]["timeout"] <= 100, self.runs[1])
+
+    def test_a_job_that_was_cut_short_is_no_failure_of_the_server(self):
+        from chitragupta import extract
+        stopped = (124, "", "timeout after 1s")
+        with mock.patch.object(extract, "room", return_value=True), extract.until(time.monotonic()):
+            self.assertEqual(self.failed({}, reply=stopped), (True, True))
+        self.assertEqual(self.failed({}, reply=stopped), (False, False))  # its own timeout
+
+
 class OfflineProbe(Case):
     def _agent(self, health_mcp=None):
         a = self.agent()
@@ -263,10 +294,10 @@ class OfflineProbe(Case):
         a.jobs.link_map = job("linkmap")
         return a
 
-    def tick(self, a):
+    def tick(self, a, **kw):
         from chitragupta import mcpjobs
         with mock.patch.object(mcpjobs, "ensure_files"):
-            a.jobs.tick()
+            a.jobs.tick(**kw)
 
     def test_one_failure_stops_the_rest_of_the_tick(self):
         self.clock("2026-10-16", 10, 0)
@@ -303,6 +334,15 @@ class OfflineProbe(Case):
         self.clock("2026-10-16", 10, 40)
         self.tick(a)
         self.assertEqual(self.ran, ["schema"])
+
+    def test_a_message_that_becomes_due_waits_for_one_job_at_most(self):
+        self.clock("2026-10-16", 10, 0)
+        a = self._agent()
+        a.jobs.schema_cards = a.jobs.qa_traces = a.jobs.link_map = lambda *x, **k: self.ran.append("job")
+        self.tick(a, give_way=lambda: bool(self.ran))
+        self.assertEqual(self.ran, ["job"])
+        self.tick(a)
+        self.assertEqual(len(self.ran), 4)
 
 
 class SlackRetry(Case):

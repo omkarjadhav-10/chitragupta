@@ -250,13 +250,20 @@ function Appearance() {
   const theme = useStore(themeMode);
   const density = document.documentElement.getAttribute('data-density') || 'comfortable';
   const motion = document.documentElement.getAttribute('data-motion') || 'system';
-  const rerender = () => themeMode.set(themeMode.get());
+  const [, refresh] = useState(0);
+  const rerender = () => refresh(n => n + 1);
   return html`<section class="sec setgroup" id="g-appearance" aria-labelledby="h-appearance"><h2 id="h-appearance" tabindex="-1">Appearance</h2>
-    <p class="muted small">Saved in this browser only; takes effect at once.</p>
+    <div class="landscape appearance-preview">
+      <img class="scene" src="/app/scenes/settings.svg" alt="" />
+      <strong>Horizon</strong><span>${theme === 'system' ? 'System theme' : theme === 'dark' ? 'Dark mode' : 'Light mode'}</span>
+    </div>
+    <p class="muted small">Changes apply immediately in this browser.</p>
     <${Choice} legend="Theme" value=${theme} options=${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onChange=${appearance.setTheme} />
     <${Choice} legend="Density" value=${density} options=${[['comfortable', 'Comfortable'], ['compact', 'Compact']]} onChange=${(v) => { appearance.setDensity(v); rerender(); }} />
-    <${Choice} legend="Motion" value=${motion} hint="Reduce turns off the ring animation and loading shimmer."
-      options=${[['system', 'System'], ['reduce', 'Reduce'], ['full', 'Full']]} onChange=${(v) => { appearance.setMotion(v); rerender(); }} /></section>`;
+    <${Choice} legend="Motion" value=${motion} hint="Reduce turns off animations, including the fireflies."
+      options=${[['system', 'System'], ['reduce', 'Reduce'], ['full', 'Full']]} onChange=${(v) => { appearance.setMotion(v); rerender(); }} />
+    <${Choice} legend="Landscape" value=${document.documentElement.dataset.landscape || 'on'}
+      options=${[['on', 'On'], ['off', 'Off']]} onChange=${v => { appearance.setLandscape(v); rerender(); }} /></section>`;
 }
 
 const IDENTITY_KEYS = ['git_author_emails', 'profile.email', 'profile.accounts', 'mcp.jira.account_id'];
@@ -517,7 +524,7 @@ export function SettingsPage({ route, status: st }) {
         : html`<p class="muted small">Review before saving.</p>`}</div><span class="grow"></span>
       <button type="button" class="btn quiet" onClick=${() => { setPending({}); setErrors({}); }}>Discard</button>
       <button type="button" class="btn primary" disabled=${!!local.length} onClick=${() => setReview(true)}>Review ${keys.length} change${keys.length === 1 ? '' : 's'}</button></div>` : null}
-    <${Dialog} open=${review} title="Review changes" onClose=${() => setReview(false)} wide>
+    <${Dialog} open=${review} className="review-settings" title="Review changes" onClose=${() => setReview(false)} wide>
       <p>These settings change when you save. Nothing is saved until then.</p>
       <${Scroll} label="Changes to save"><table><caption class="sr">Changes to save</caption><thead><tr><th scope="col">Setting</th><th scope="col">Now</th><th scope="col">After saving</th></tr></thead>
         <tbody>${keys.map((k) => html`<tr key=${k}><td>${items[k].label}</td><td>${show(items[k].value)}</td><td><strong>${show(pending[k])}</strong></td></tr>`)}</tbody></table></${Scroll}>

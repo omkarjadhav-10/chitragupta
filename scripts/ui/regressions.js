@@ -613,6 +613,53 @@ const cases = {
         'the ticket and its action fit together at 320 px');
     } finally { await ctx.close(); }
   },
+  async horizonStates(browser, base, check) {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+    let phase = 'home', hold = false, release;
+    const pending = new Promise(resolve => { release = resolve; });
+    try {
+      await page.addInitScript(() => { window.EventSource = class extends EventTarget { close() {} }; });
+      await page.route('**/api/home', async route => {
+        if (hold) await pending;
+        await route.fulfill({ json: { status: { state: 'ok' }, title: 'Check cart totals',
+          next_actions: { actions: [{ ticket: 'ABC-1001', kind: 'pr', text: 'Review pull request' }] },
+          overview: { phase, minutes: 95, yesterday: phase === 'home' ? 45 : 0,
+            worked: [{ key: 'ABC-1001', title: 'Check cart totals', minutes: 90 }] } } });
+      });
+      await page.goto(base + '#/today');
+      await page.locator('.yesterday').waitFor();
+      check(await page.locator('.cont .scene').getAttribute('src') === '/app/horizon.svg'
+        && await page.locator('.quick-controls > button').count() === 3, 'the morning view has the sunrise and three shortcuts');
+      phase = 'focus';
+      await moveCursor(page, 'start');
+      await page.locator('.cont [src$="/focus.svg"]').waitFor();
+      check(!await page.locator('.yesterday').count(), 'active work replaces the morning recap');
+      hold = true;
+      await moveCursor(page, 'delayed');
+      await page.locator('[data-wait="reading"]').waitFor();
+      const animation = () => page.locator('.cont').evaluate(el => getComputedStyle(el, '::before').animationName);
+      check(await animation() === 'firefly' && await page.locator('#cont-h').innerText() === 'Check cart totals',
+        'fireflies appear only while waiting and the last suggestion stays usable');
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      check(await animation() === 'none', 'reduced motion keeps the waiting state still');
+      await page.getByRole('button', { name: 'Stop', exact: true }).click({ timeout: 12000 });
+      hold = false;
+      phase = 'evening';
+      await page.getByRole('button', { name: 'Retry' }).click();
+      await page.locator('.cont [src$="/evening.svg"]').waitFor();
+      release();
+      check(await page.locator('.cont .primary').getAttribute('href') === '#/worklog'
+        && (await page.locator('.day-context').innerText()).includes('Worked on today'), 'evening links to the worklog without claiming completion');
+      await page.goto(base + '#/history');
+      await page.locator('.totals-row').waitFor();
+      check(await page.locator('.month-bars a').count() === 6, 'six months link to their worklogs');
+      await page.goto(base + '#/settings?group=appearance');
+      await page.locator('#g-appearance').getByText('Off', { exact: true }).click();
+      await page.reload();
+      await page.locator('.appearance-preview').waitFor();
+      check(await page.locator('.appearance-preview img').isHidden(), 'disabling landscapes persists after reload');
+    } finally { release(); await page.close(); }
+  },
   async homeDelivery(browser, base, check) {
     const page = await browser.newPage();
     let release;

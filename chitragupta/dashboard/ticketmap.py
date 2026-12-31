@@ -421,6 +421,36 @@ def _counts(nodes, why):
     return out
 
 
+def _visible_records(cfg, records):
+    scope = api.scope_index(cfg, records)
+    return {k: r for k, r in records.items() if scope[k]["visible"] and scope[k]["basis"] != "context"}
+
+
+def history(cfg):
+    """Summarise scoped ticket time without constructing graph links or returning ticket bodies."""
+    visible = _visible_records(cfg, api._ticket_records())
+    placements = _placements(cfg, profile.Policy(cfg), visible)
+    days, months, completed = set(), defaultdict(int), []
+    total = 0
+    for key, row in placements.items():
+        tk = visible[key]
+        duration = api._ticket_minutes(tk)
+        total += duration
+        for date, entry in (tk.get("timeline") or {}).items():
+            if isinstance(entry, dict) and isinstance(entry.get("minutes"), int) and entry["minutes"] > 0:
+                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(date)):
+                    days.add(date)
+        # Neither a last-worked fallback nor a ticket without contribution evidence is a completion.
+        if row["day_kind"] == "completed" and row["basis"] != "in your worklog":
+            months[row["day"][:7]] += 1
+            completed.append((row["day"], key, duration))
+    completed.sort(reverse=True)
+    return {"minutes": total, "days": len(days), "first": min(days, default=""),
+            "tickets": len(visible), "completed": len(completed), "months": dict(months),
+            "recent": [{"day": d, "key": k, "minutes": n, "title": store.display_title(visible[k])}
+                       for d, k, n in completed[:3]]}
+
+
 def ticket_map(cfg):
     """Visible tickets, pairwise edges and groups of tickets sharing a common endpoint or table.
 
@@ -430,8 +460,7 @@ def ticket_map(cfg):
     policy = profile.Policy(cfg)
     result = {"nodes": [], "edges": [], "groups": [], "account": bool(policy.jira_account())}
     records = api._ticket_records()
-    scope = api.scope_index(cfg, records)
-    visible = {k: r for k, r in records.items() if scope[k]["visible"] and scope[k]["basis"] != "context"}
+    visible = _visible_records(cfg, records)
     why = {}
     placed = _placements(cfg, policy, visible, why)
     pairs, signals = defaultdict(set), defaultdict(list)

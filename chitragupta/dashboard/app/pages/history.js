@@ -5,13 +5,51 @@
 // opens it. #/history?date=YYYY-MM-DD picks the week; ?month=YYYY-MM the month that link opens.
 import { useEffect } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
-import { useApi, setParams, fmtDay, monthName, plural, isoDay, addDays } from '../lib/core.js';
-import { Load, PageHead, CopyButton, Markdown, Reveal } from '../lib/ui.js';
+import { useApi, setParams, fmtDay, fmtMin, monthName, plural, isoDay, addDays } from '../lib/core.js';
+import { Load, Scene, PageHead, CopyButton, Markdown, Reveal } from '../lib/ui.js';
 import { weekStart } from './timesheet.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+function HistorySummary({ ym }) {
+  const res = useApi('/api/history');
+  return html`<${Load} res=${res} lines=${3}>${d => {
+    const [year, month] = ym.split('-').map(Number);
+    const months = Array.from({ length: 6 }, (_, i) => {
+      const key = isoDay(new Date(year, month - 6 + i, 1)).slice(0, 7);
+      return { key, count: d.months[key] || 0 };
+    });
+    const high = Math.max(1, ...months.map(m => m.count));
+    return html`<section class="history-summary" aria-label="Ticket history">
+      <div class="landscape totals"><${Scene} name="history" />
+        <p class="cont-kind">All time · ${plural(d.tickets, 'ticket')}</p>
+        <div class="totals-row">
+          <div><strong>${d.completed}</strong>Completed</div>
+          <div><strong>${fmtMin(d.minutes)}</strong>Ticket time</div>
+          <div><strong>${d.days}</strong>Active days</div>
+        </div>
+      </div>
+      ${d.completed ? html`<div class="history-detail">
+        <div><h2>Tickets completed</h2>
+          <div class="month-bars">${months.map(m => html`<a key=${m.key} href=${'#/worklog?view=month&month=' + m.key}
+            aria-label=${monthName(m.key) + ', ' + plural(m.count, 'completion') + ', open monthly worklog'}>
+            ${m.count}<span style=${{ height: 2 + Math.round(56 * m.count / high) + 'px' }}></span>${monthName(m.key).slice(0, 3)}</a>`)}
+          </div>
+        </div>
+        <div><h2>Recently completed</h2>
+          ${d.recent.map(t => html`<a class="context-row" key=${t.key} href=${'#/tickets/' + encodeURIComponent(t.key)}>
+            <span class="daily-key">${t.key}</span><span>${t.title}</span>${fmtDay(t.day, true)}</a>`)}
+        </div>
+      </div>` : null}
+      <details class="more"><summary>How totals are counted</summary>
+        <p>Time and active days come from recorded ticket sessions${d.first ? ' since ' + fmtDay(d.first) : ''}. Unassigned time is excluded.
+        Completions need a dated Done status and evidence of your contribution, assignment or inclusion in your profile.</p>
+      </details>
+    </section>`;
+  }}</${Load}>`;
+}
 
 function Wins({ day }) {
   const res = useApi('/api/progress/wins' + (day ? '?date=' + day : ''));
@@ -60,6 +98,7 @@ export function HistoryPage({ route }) {
       ${day && weekStart(day) !== weekStart(today) ? html`<button class="btn" onClick=${() => setParams({ date: '', month: '' })}>This week</button>
         <button class="btn" onClick=${() => setParams({ date: addDays(weekStart(day), 7), month: '' })}>Next week</button>` : null}
     </${PageHead}>
+    <${HistorySummary} ym=${ym} />
     <${Wins} day=${day} />
     <${Reveal} label="Personal records" className="history-records"><${Records} /></${Reveal}>
     <${CalendarMoved} ym=${ym} />

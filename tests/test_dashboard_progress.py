@@ -202,7 +202,7 @@ class ProfileView(ProgressBase):
         r, body = get(self, "/api/profile?reveal=1")
         self.assertIn(EMAIL.encode(), body)
         for path in ("/api/progress", "/api/progress?date=" + self.days["yday"], "/api/progress/week",
-                     "/api/progress/calendar", "/api/progress/records", "/api/progress/wins"):
+                     "/api/progress/calendar", "/api/progress/records", "/api/progress/wins", "/api/history"):
             r, body = get(self, path)
             self.assertEqual(r.status, 200, path)
             self.assertNotIn(EMAIL.encode(), body, path)
@@ -242,6 +242,31 @@ class HomeAnswers(ProgressBase):
             self.assertNotIn(ident, self.blob([first, queue, tickets]))
         self.assertEqual(before, td.snapshot(self.home))
 
+    def test_overview_uses_the_workday_and_only_visible_ticket_titles(self):
+        from chitragupta.dashboard import api
+        day = "2026-12-31"
+        ctx = mock.Mock(cfg={"day_starts_at": "04:00", "jira_worklog": {"send_at": "01:00"}})
+        ctx.now = common.workday_instant(day, "09:00", ctx.cfg)
+        ctx.tickets.return_value = [{"key": "ABC-1001", "title": "Cart"}]
+        actions = [{"ticket": "ABC-1001", "kind": "release", "why": "extra detail"}] * 5
+        saved = {}
+        prior = {"tickets": {"ABC-1001": {"minutes": 120}}}
+        with mock.patch.object(api, "day_data", side_effect=lambda d: saved if d == day else prior):
+            morning = api._home_overview(ctx, day, actions)
+            self.assertEqual((morning["phase"], morning["yesterday"]), ("home", 120))
+            self.assertEqual(morning["next"], [{"ticket": "ABC-1001", "title": "Cart", "kind": "release"}] * 2)
+            saved.update(tickets={"ABC-1001": {"minutes": 60}, "ABC-9999": {"minutes": 25}},
+                         other={"Other": {"minutes": 5}})
+            focus = api._home_overview(ctx, day, [])
+            self.assertEqual((focus["phase"], focus["minutes"]), ("focus", 90))
+            self.assertEqual(focus["refresh_in"], 15 * 3600)
+            ctx.now += _dt.timedelta(seconds=focus["refresh_in"])
+            evening = api._home_overview(ctx, day, [])
+            self.assertEqual(evening["phase"], "evening")
+            self.assertEqual(evening["worked"], [{"key": "ABC-1001", "title": "Cart", "minutes": 60}])
+            self.assertNotIn("ABC-9999", self.blob(evening))
+            self.assertEqual(evening["refresh_in"], 4 * 3600)
+
     def test_alert_fallback_respects_ownership_and_days_off(self):
         from chitragupta import progress
         from chitragupta.dashboard import api
@@ -260,6 +285,7 @@ class HomeAnswers(ProgressBase):
             self.assertNotIn("Old assignment", self.blob(queue))
             na["day_off"] = True
             self.assertEqual(api.home()["next_actions"]["actions"], [])
+            self.assertNotIn("overview", api.home())
 
     def test_first_run_and_stale_sources(self):
         from chitragupta import progress
