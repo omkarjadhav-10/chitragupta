@@ -294,6 +294,25 @@ def profile_discover(body):
     return 200, {"ok": True, "candidates": len(res.get("candidates") or []), "errors": errors}
 
 
+@action("pbc-note", cap=4096)
+def pbc_note(body):
+    """Write only a self-reported contribution. Never include the note in the audit log."""
+    from .. import pbc
+    saved = False
+    try:
+        pbc.change(body, common.load_config())
+        saved = True
+        return 200, {"ok": True}
+    except pbc.Conflict as e:
+        return 409, {"error": str(e)}
+    except ValueError as e:
+        return 422, {"error": str(e)}
+    except (OSError, common.Unreadable):
+        return 409, {"error": "Cannot save this note safely. Check Health and try again."}
+    finally:
+        record_action("pbc-note", saved)
+
+
 @action("reflection-save", cap=2048)
 def reflection_save(body):
     """Your note for a day ("What moved forward today?"): self-reported, kept in data/reflections on this machine, never

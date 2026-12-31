@@ -320,7 +320,7 @@ class ProgressAnswers(ProgressBase):
 
     def test_no_identity_in_any_progress_answer(self):
         from chitragupta.dashboard import api
-        for kind in ("day", "week", "calendar", "records", "wins"):
+        for kind in ("day", "week", "calendar", "records", "wins", "pbc"):
             b = self.blob(api.progress(kind))
             self.assertNotIn(EMAIL, b, kind)
             self.assertNotIn(JIRA_ID, b, kind)
@@ -477,6 +477,25 @@ class Writes(ProgressBase):
             headers["X-Chitragupta-Token"] = token
         r, out = self.get(path, method=method, headers=headers, body=raw if raw is not None else json.dumps(payload).encode())
         return r.status, (json.loads(out) if out else {})
+
+    def test_impact_notes_and_review_range(self):
+        tok = self.token()
+        day = self.days["day"]
+        url = "/api/actions/pbc-note"
+        note = dict(op="add", date=day, area="Collaboration", work="Reviewed tests", impact="Unblocked QA")
+        self.assertEqual(self.write(url, note)[0], 403)
+        self.assertEqual(self.write(url, dict(note, impact=""), token=tok)[0], 422)
+        self.assertEqual(self.write(url, note, token=tok)[0], 200)
+        res, body = self.get("/api/progress/pbc?from=%s&to=%s" % (day, day))
+        self.assertEqual(res.status, 200)
+        review = json.loads(body)
+        self.assertIn("Unblocked QA", review["summary"])
+        self.assertEqual(review["days"], 1)
+        edit = dict(review["notes"][0], op="edit", impact="Added coverage")
+        self.assertEqual(self.write(url, edit, token=tok)[0], 200)
+        self.assertEqual(self.write(url, edit, token=tok)[0], 409)
+        for qs in ("from=bad", "period=forever", "period=custom", "to=2000-01-01bad"):
+            self.assertEqual(self.get("/api/progress/pbc?" + qs)[0].status, 400)
 
     def test_new_actions_keep_every_check(self):
         tok = self.token()

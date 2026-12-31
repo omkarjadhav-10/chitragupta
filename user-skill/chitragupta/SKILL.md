@@ -56,6 +56,8 @@ queries, dbflow, branches, artifacts, timeline, notes) · `get_day(date)` (YYYY-
 `get_db_impact(id?, change?)` · `get_db_comparison(id? | left, right)` (cached results only) ·
 `list_tickets(q?, status?, repo?, since?, release?, mine?)` (`release=YYYY-MM`: my tickets scheduled that month;
 `mine=true`: only tickets that are mine now, each with why) · `get_alerts()` (scoped to my tickets) ·
+`get_progress(period="pbc", from?, date?)` for performance reviews with self-reported outcomes,
+coverage and supporting evidence. Keep private reflections out of the summary.
 `get_progress(period?, date?, include_ids?)` (today / week / month / records / wins: my authored commits, committed
 changes, PRs raised and merged, completed tickets, each known / zero / partial / stale / unknown with why) ·
 `get_graph(key, view?, requirement?, since?)` (the ticket's Evidence Graph: `summary` for which requirements are

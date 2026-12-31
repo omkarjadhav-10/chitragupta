@@ -1157,9 +1157,13 @@ def parser():
     s.add_argument("--reveal", action="store_true", help="show emails and account ids unmasked")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_profile)
-    s = sub.add_parser("progress", help="your progress: today, week, month, records, wins; reflect saves a note")
-    s.add_argument("period", nargs="?", default="today", choices=("today", "week", "month", "records", "wins", "reflect"))
+    s = sub.add_parser("progress", help="your progress: today, week, month, records, wins, pbc or reflect")
+    s.add_argument("period", nargs="?", default="today", choices=("today", "week", "month", "records", "wins", "pbc", "reflect"))
     s.add_argument("text", nargs="?", default=None, help="reflect: the note (what moved forward)")
+    s.add_argument("--from", dest="start", help="pbc: first profile day (YYYY-MM-DD)")
+    s.add_argument("--to", dest="end", help="pbc: last profile day (default today)")
+    s.add_argument("--range", dest="span", choices=("month", "quarter", "year", "90", "365"), help="pbc: default quarter")
+    s.add_argument("--evidence", action="store_true", help="pbc: append the PR and commit list")
     s.add_argument("--date", help="YYYY-MM-DD (default: today)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_progress)
@@ -1416,6 +1420,22 @@ def cmd_progress(a):
     or account id); `progress reflect "text" [--date D]` saves your note for the day (self-reported, local only)."""
     from . import progress
     cfg = common.load_config()
+    if a.period == "pbc":
+        from . import pbc
+        if a.text or (a.date and a.end) or (a.start and a.span):
+            out("Use --from or --range for the start and --to for the end.")
+            return 2
+        try:
+            review = pbc.report(cfg, a.start, a.end or a.date, period=a.span or "quarter")
+        except ValueError as e:
+            out(str(e))
+            return 2
+        out(json.dumps(review, indent=1, ensure_ascii=False) if a.json else
+            (review["summary"] + (review["appendix"] if a.evidence else "")).rstrip())
+        return 0
+    if a.start or a.end or a.span or a.evidence:
+        out("Use the review options with progress pbc.")
+        return 2
     if a.period == "reflect":
         if a.text is None:
             rec = progress.read_reflection(a.date or progress.Ctx(cfg).today)
