@@ -87,6 +87,8 @@ export function ProgressPage({ route }) {
         <${MetricRow} m=${t.metrics} sources=${t.sources} />
         ${t.note ? html`<p class="small muted">${t.note}</p>` : null}
       </section>
+      ${t.team_shares?.length ? html`<p class="small"><a href="#/team">Team notes</a> · Shared work on
+        ${t.team_shares.map(s => s.key).join(', ')}. <a href=${'#/progress?view=pbc&to=' + day}>Record the impact</a></p>` : null}
       <${Reveal} label="Next actions" hint=${t.next_actions.day_off ? 'Day off' : ''}>
         <${NextAction} na=${t.next_actions} status=${t.status} />
       </${Reveal}>

@@ -123,6 +123,13 @@ function Impact({ report: r, reload }) {
         <h3>${n.work}</h3><p>${n.impact}</p></div>
       <button type="button" class="btn" aria-label=${'Edit note for ' + n.date} onClick=${() => edit(n)}>Edit</button>
     </li>`)}</ul>` : html`<p class="muted">Add outcomes that Git can’t show, like time saved, a recurring issue resolved or a teammate you helped.</p>`}
+    ${r.team_shares?.length ? html`<h3>Knowledge shared · ${plural(r.team_shares.length, 'ticket')}</h3>
+      <p class="small muted">These are your recorded publications. Add a result if a teammate confirmed how it helped.</p>
+      <ul class="pbc-list">${r.team_shares.map(s => html`<li key=${s.key}>
+        <div>${s.target ? html`<a href=${href('team', '', { target: s.target, dir: s.dir })}>${s.key}</a>` : s.key} · ${s.date}</div>
+        <button type="button" class="btn" onClick=${() => edit({ date: s.date, area: 'Collaboration',
+          work: 'Shared investigation notes for ' + s.key, impact: '', reference: s.key })}>Add outcome</button>
+      </li>`)}</ul>` : null}
     ${draft ? html`<${NoteForm} note=${draft} report=${r} finish=${() => { edit(null); reload({ fresh: true }); }} close=${() => edit(null)} />` : null}
   </section><${Evidence} groups=${r.groups} add=${add} />`;
 }
