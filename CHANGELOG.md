@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [PBC review](docs/progress.md#pbc-review) in My progress groups authored commits, confirmed PRs
+  and completed tickets for a review period. Add local impact notes, check monthly coverage and
+  copy, download or print a manager summary with optional supporting evidence. The same review
+  is available through `progress pbc` and `get_progress`.
 - [Local worklogs](docs/worklog-planning.md#local-worklog) now show measured time by ticket while
   Jira is unavailable. Day view and `cli worklog local` replay saved branches, checkouts, commits and
   manual decisions. Background reads verify matches separately. Ambiguous branches require review
