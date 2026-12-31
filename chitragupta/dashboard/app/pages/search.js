@@ -147,7 +147,7 @@ export function SearchPage({ route }) {
     <p class="muted small" style="margin-top:16px">${d.engine === 'fts5' ? 'Full-text index' : 'Simple scan (this Python has no full-text search)'} · ${d.took_ms} ms</p>` : null;
   return html`<${Desk} rail=${rail} railLabel="Result types">
     <div onKeyDown=${move} ref=${list}>
-    <${PageHead} title="Search" />
+    <${PageHead} scene="search" title="Search" />
     <div class="pagehead-act" style="margin-bottom:20px"><label class="sr" for="search-q">Search the worklog</label>
       <input id="search-q" type="search" style="flex:1;min-width:240px;font-size:16px" placeholder="Search everything you have worked on" value=${text}
         onInput=${(e) => setText(e.currentTarget.value)} autocomplete="off" spellcheck="false" />

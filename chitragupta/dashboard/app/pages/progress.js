@@ -76,7 +76,7 @@ export function ProgressPage({ route }) {
       ${want ? html`<button type="button" class="btn" onClick=${() => setParams({ date: addDays(day, 1) })}>Next<${Icon} name="right" size=${16} /></button>` : null}</div>
     <label class="field"><span class="sr">Show a day</span><input type="date" value=${day} onChange=${(e) => { const v = e.currentTarget.value; if (DAY_RE.test(v)) setParams({ date: v }); }} /></label></div>`;
   return html`<${Desk} className="progress-desk">
-    <${PageHead} title="My progress" sub=${(day ? fmtDay(day) : '') + (d && d.metrics.kind && d.metrics.kind !== 'workday' ? ' · ' + (KIND[d.metrics.kind] || d.metrics.kind) : '')}>${tools}</${PageHead}>
+    <${PageHead} scene="progress" title="My progress" sub=${(day ? fmtDay(day) : '') + (d && d.metrics.kind && d.metrics.kind !== 'workday' ? ' · ' + (KIND[d.metrics.kind] || d.metrics.kind) : '')}>${tools}</${PageHead}>
     <${Load} res=${res} lines=${6}>${(t) => html`
       ${t.status && ['setup', 'attention'].includes(t.status.state) ? html`<${SourceLine} s=${t.status} />` : null}
       <section class="focus" aria-label="Daily activity">

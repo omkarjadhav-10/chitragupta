@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, fmtMin, fmtHours, fmtDay, setParams, isoDay, parseDay, monthName, pad, plural, addDays, runAction, toast, href } from '../lib/core.js';
-import { Icon, Status, Empty, Load, PageHead, TicketLink, Scroll } from '../lib/ui.js';
+import { Scene, Icon, Status, Empty, Load, PageHead, TicketLink, Scroll } from '../lib/ui.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
 export const KINDW = { leave: 'Leave', half_day: 'Half day', holiday: 'Holiday', extra_workday: 'Extra workday', weekend: 'Weekend', workday: 'Workday' };
@@ -262,7 +262,7 @@ export function TimesheetMonth({ route, ym, dayHref, selHref }) {
   const seg = html`<div class="seg" role="group" aria-label="Show per day">${[['hours', 'Hours'], ['activity', 'Commits and PRs']].map(([v, l]) => html`<button key=${v} type="button"
     aria-pressed=${measure === v ? 'true' : 'false'} onClick=${() => setParams({ measure: v === 'hours' ? '' : v })}>${l}</button>`)}</div>`;
   return html`
-    <div class="day-total"><div><span class="total-label">Recorded time</span><span class="tracked-total">${fmtMin(tot.m)}</span><span class="total-target">of ${fmtMin(tot.target)}</span></div>
+    <div class="day-total landscape"><${Scene} name="month" /><div><span class="total-label">Recorded time</span><span class="tracked-total">${fmtMin(tot.m)}</span><span class="total-target">of ${fmtMin(tot.target)}</span></div>
       <p>Including manual time · ${plural(tot.worked, 'day')} with recorded work${res.data ? ' · ' + (tot.review ? plural(tot.review, 'day') + ' to review' : 'no day to review') : ''}</p></div>
     <${Load} res=${res} lines=${8}>${() => html`<div class="two month-layout">
       <section class="sec" aria-labelledby="sec-heat"><div class="sec-head"><h2 id="sec-heat">Month</h2>
@@ -332,7 +332,7 @@ export function TimesheetWeek({ route, start, dayHref }) {
   };
   const perTicket = html`<${PerTicket} period=${route.params.period === 'month' ? 'month' : 'week'} />`;
   return html`
-    <div class="day-total"><div>${dayHref ? html`<span class="total-label">Recorded time</span>` : null}<span class="tracked-total">${fmtMin(tot.m)}</span><span class="total-target">of ${fmtMin(tot.target)}</span></div>
+    <div class="day-total landscape"><${Scene} name="week" /><div>${dayHref ? html`<span class="total-label">Recorded time</span>` : null}<span class="tracked-total">${fmtMin(tot.m)}</span><span class="total-target">of ${fmtMin(tot.target)}</span></div>
       <p>${dayHref ? 'Including manual time · ' : ''}${plural(tot.worked, 'day')} with recorded work · ${isoWeek(start).replace('-W', ' week ')}${dayHref && res.data ? ' · ' + (tot.review ? plural(tot.review, 'day') + ' to review' : 'no day to review') : ''}</p></div>
     <${Load} res=${res} lines=${6}>${(c) => html`<div class="two month-layout">
       <section class="sec" aria-labelledby="sec-wdays"><div class="sec-head"><h2 id="sec-wdays">Days</h2><p class="sub">${dayHref ? 'Select a day to open its entries' : 'Select a day to see its tickets or mark it'}</p></div>

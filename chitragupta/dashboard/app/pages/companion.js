@@ -1931,7 +1931,7 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
       <div class="cmp-main">${main}</div></div>`;
   }
   return html`
-    <${PageHead} title="Companion">
+    <${PageHead} scene=${tab === 'handoff' ? 'handoff' : 'planner'} title="Companion">
       ${updates ? html`<a class="btn" href="#/companion">Daily Planner</a>`
         : html`<a class="btn quiet" href="#/companion?view=updates">Updates${activeAlerts ? ' (' + activeAlerts + ')' : ''}</a>`}
       <button type="button" class="btn" disabled=${busy} onClick=${refresh}>Refresh saved data</button></${PageHead}>

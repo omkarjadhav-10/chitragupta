@@ -394,7 +394,7 @@ export function ReleasesPage({ route }) {
   }, [d, ym, want, route.params.ticket]);
   const prev = shiftMonth(ym, -1), next = shiftMonth(ym, 1);
   return html`<${Desk} className="releases-desk">
-    <${PageHead} title="Releases" sub=${monthName(ym)}>
+    <${PageHead} scene="releases" title="Releases" sub=${monthName(ym)}>
       <div class="month-actions">
         <button type="button" class="btn quiet" onClick=${() => to(prev)} aria-label=${'Previous month: ' + monthName(prev)}><${Icon} name="left" /><span class="mlabel">${monthName(prev)}</span></button>
         <label class="field"><span class="sr">Show a month</span>

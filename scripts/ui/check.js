@@ -12,7 +12,7 @@ const AXE = fs.readFileSync(path.join(__dirname, 'vendor', 'axe.min.js'), 'utf8'
 const [base, today, shots] = process.argv.slice(2);
 const lastMonth = (() => { const d = new Date(+today.slice(0, 4), +today.slice(5, 7) - 2, 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); })();
 const yesterday = (() => { const d = new Date(+today.slice(0, 4), +today.slice(5, 7) - 1, +today.slice(8, 10) - 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
-const PAGES = [['today', '#/today'], ['worklog', '#/worklog'], ['worklog-day', '#/worklog?date=' + today], ['worklog-week', '#/worklog?view=week&date=' + today],
+const PAGES = [['today', '#/today'], ['inbox', '#/inbox'], ['worklog', '#/worklog'], ['worklog-day', '#/worklog?date=' + today], ['worklog-week', '#/worklog?view=week&date=' + today],
   ['worklog-month', '#/worklog?view=month&day=' + today], ['worklog-month-activity', '#/worklog?view=month&measure=activity'],
   ['worklog-compare', '#/worklog?date=' + yesterday + '&compare=1'], ['day', '#/day/' + today], ['tickets', '#/tickets'], ['ticket', '#/tickets/ABC-1001'],
   ['releases', '#/releases'], ['releases-month', '#/releases?month=' + lastMonth],
@@ -356,11 +356,11 @@ async function launch() {
 
   console.log('redesign interactions');
   const recorded = await (await page.request.get(base + 'api/today')).json();
-  // three primary destinations; Search and Settings on the right of the bar; everything else under More
+  // four primary destinations; Search and Settings on the right of the bar; everything else under More
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(base + '#/today');
   await page.locator('#page-title').waitFor();
-  check((await page.locator('.primary-nav a').allInnerTexts()).join('|') === 'Today|Tickets|Worklog', 'primary navigation is Today, Tickets and Worklog');
+  check((await page.locator('.primary-nav a').allInnerTexts()).join('|') === 'Today|Tickets|Worklog|History', 'primary navigation is Today, Tickets, Worklog and History');
   check(/^Search\|Settings/.test((await page.locator('.side-nav a').allInnerTexts()).join('|')), 'Search and Settings sit on the right of the bar');
   await page.setViewportSize({ width: 390, height: 900 });
   await page.getByRole('button', { name: 'Pages', exact: true }).click();

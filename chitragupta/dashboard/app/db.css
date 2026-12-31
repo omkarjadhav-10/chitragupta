@@ -28,7 +28,7 @@
 .db-query p a, .db-library-section .sec-head a, .db-library-section > p a, .db-library-top > a {
   display: inline-flex; align-items: center; min-height: 28px;
 }
-.db-detail .sec-head h2.mono { font-size: 21px; font-weight: 600; }
+.db-detail .sec-head h2.mono { font-size: var(--fs-l); font-weight: 600; }
 .db-library-section h3 { display: flex; align-items: baseline; gap: var(--s2); }
 .db-library-section h3 > span { font-weight: 400; }
 .db-library-section > h3 + .scroll { margin-top: var(--s2); }

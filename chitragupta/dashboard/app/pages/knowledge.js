@@ -215,7 +215,7 @@ export function KnowledgePage({ route, Database }) {
   const k = catalog && res.data;
   const tabs = k ? TABS.map(t => ({ ...t, count: t.id === 'apis' ? k.apis.length : t.id === 'integrations' ? k.integrations.length : null })) : TABS;
   return html`<${Desk}>
-    <${PageHead} title="Knowledge"><a class="btn" href="#/ticket-map">My ticket map</a></${PageHead}>
+    <${PageHead} scene=${tab === 'db' ? 'database' : 'knowledge'} title="Knowledge"><a class="btn" href="#/ticket-map">My ticket map</a></${PageHead}>
     <${Tabs} tabs=${tabs} active=${tab} onChange=${id => setParams({ ...Object.fromEntries(Object.keys(p).map(key => [key, ''])), tab: id })}
       label="Knowledge sections" idBase="kn" />
     <${TabPanel} idBase="kn" active=${tab}>

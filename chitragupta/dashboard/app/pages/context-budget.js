@@ -106,7 +106,7 @@ export function ContextBudgetPage({ route }) {
   const days = ['1', '7', '30'].includes(route.params.days) ? route.params.days : '7';
   const res = useApi('/api/context-budget?days=' + days);
   return html`<${Desk} className="cb-desk">
-    <${PageHead} title="Context budget" sub=${res.data && res.data.days === Number(days) ? range(res.data) : ''}>
+    <${PageHead} scene="budget" title="Context budget" sub=${res.data && res.data.days === Number(days) ? range(res.data) : ''}>
       <div class="seg" role="group" aria-label="Date range">
         ${['1', '7', '30'].map(n => html`<button type="button" key=${n} aria-pressed=${days === n ? 'true' : 'false'}
           onClick=${() => setParams({ days: n })}>${n === '1' ? 'Today' : n + ' days'}</button>`)}

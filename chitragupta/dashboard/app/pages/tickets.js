@@ -6,9 +6,8 @@
 import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, fmtMin, fmtTs, fmtDay, setParams, href, plural, isHttp, EXPORT, parseDay, isoDay, notYours, route as routeStore, parseRoute } from '../lib/core.js';
-import { Icon, Status, CopyButton, CodeBlock, Empty, Load, PageHead, TicketLink, Chip, Tabs, TabPanel, DataTable, Markdown, Diagram, Scroll, Skeleton, Menu } from '../lib/ui.js';
+import { Scene, Icon, Status, CopyButton, CodeBlock, Empty, Load, PageHead, TicketLink, Chip, Tabs, TabPanel, DataTable, Markdown, Diagram, Scroll, Skeleton, Menu } from '../lib/ui.js';
 import { Desk, pageKeys, railStep, loadStyle } from '../lib/shell.js';
-import { TicketSky } from '../lib/ticket-sky.js';
 import { ShareButton } from '../lib/share.js';
 import { Brief, BriefMeta } from './brief.js';
 import { ReleasePlan, ReleaseLine } from '../lib/release.js';
@@ -638,8 +637,8 @@ export function TicketPage({ route }) {
             <a class="btn quiet" href=${'#/graph?ticket=' + encodeURIComponent(t.key)} title="Each requirement traced to plan, code, tests, pull requests and release">Evidence graph</a>
             <a class="btn quiet" href=${task ? '#/companion?w=' + encodeURIComponent(task.w) : '#/companion?ticket=' + encodeURIComponent(t.key)}>Open in Companion</a></${Menu}></div>`}
         </div>
-        <div class="tk-banner">
-          ${EXPORT ? null : html`<${TicketSky} />`}
+        <div class="tk-banner landscape">
+          ${EXPORT ? null : html`<${Scene} name="ticket" />`}
           <h1 id="page-title" tabindex="-1">${t.title ? html`<span class="title">${t.title}</span> ` : null}<span class="tk-key">${t.key}</span></h1>
           ${!t.title && t.title_hint ? html`<p class="muted small" style="margin:0 0 6px"><${Hint} t=${t} /> · no Jira card yet</p>` : null}
           <p class="tk-states">

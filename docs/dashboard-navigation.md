@@ -1,6 +1,6 @@
 # Using the Horizon dashboard
 
-![Today with a sample release decision in Dusk](images/dashboard-today.png)
+![Today with a sample pull request in Horizon](images/dashboard-today.png)
 
 [See the phone layout in light mode](images/dashboard-mobile.png)
 
@@ -8,16 +8,19 @@
 
 Today starts with one next step. Use the main button to open the relevant ticket, pull request or setup page. Select **Details** for the full instructions and why the step came first. If a source is out of date, the warning stays visible.
 
+Before you start, **Up next** shows up to two follow-ups. When the tracker records time, the scene changes. In the hour before your configured worklog send time, or once the day is closed, **Review worklog** helps you check your time. Source issues, stale reviews and delivery checks still take priority. **Worked on today** lists up to three tickets by recorded time. A session on a ticket does not mark it complete.
+
 Today refreshes automatically when the background tracker saves changes. A confirmed merge clears the warning even while the delivery button has focus. A failed fetch, missing remote target or check older than three hours prompts verification. Local checks normally run every five minutes. Remote changes appear after a successful fetch, normally scheduled every 30 minutes. Run `/cg:check ABC-1001` with your ticket key to check sooner. If fetching is disabled, fetch the target in your checkout first. If Today cannot read an update, **Retry** reloads the saved view.
 
 Open a preview when you need it. Only one opens at a time. Select it again or press **Escape** inside the preview to close it.
 
 - **Active tickets** shows the unfinished tickets assigned to the account signed in through your Jira connection, as Jira gave them at the last check. The background sync checks every three hours. Opening, reloading or leaving the panel open never asks Jira and costs nothing. See [When Active tickets is checked](#when-active-tickets-is-checked).
-- **Task inbox** shows open requests from calls and messages across all days. Choose **Call** or **Message**, type a title and press **Enter**. [See the inbox](images/dashboard-work-inbox.png) or [learn how to edit and finish a task](worklog-planning.md#unassigned-work).
 - **Worklog** compares tracked time with your draft or saved Jira entries. The longer bar marks the larger total. Choose a date to review a recent worklog. The highlighted date opens the live view.
-- **Other actions** shows additional steps and delivery alerts. **View progress and sources** opens the activity breakdown.
+- **More actions** shows additional steps and delivery alerts. **View progress and sources** opens the activity breakdown.
 
 Press **c** on Today to copy the current Jira message even with the preview closed. Copying leaves Jira unchanged. Press **p** to open the previous day's worklog.
+
+**More → Task inbox** (press **g** then **b**) shows open requests from calls and messages across all days. Choose **Call** or **Message**, type a title and press **Enter**. [See the inbox](images/dashboard-work-inbox.png) or [learn how to edit and finish a task](worklog-planning.md#unassigned-work). Worklog shows the tasks for its selected day.
 
 ### When Active tickets is checked
 
@@ -69,7 +72,9 @@ In **Search**, the first eight matches appear together. Narrow the list by resul
 
 In **Worklog**, use **Day**, **Week** or **Month** to change the period. The day view shows a progress dial when a target applies. The time beside it includes any hours over the target. If the totals disagree, **Why the totals differ** explains the calculation when the underlying reasons are available. **Compare activity and entries** opens the detailed timeline. The weekly ticket breakdown includes its CSV download. The month previews the most recent three days that need review and offers the full list.
 
-**My progress** starts with the day's numbers. Expand an item for active tickets, milestones or source coverage. **History** opens with weekly wins. Open **Personal records** to compare days.
+**My progress** starts with the day's numbers. Expand an item for active tickets, milestones or source coverage. **History** shows your recorded ticket hours, distinct active days and dated completions. Select a month to open its worklog or a recently completed ticket to revisit the work. Unassigned time stays in Worklog. The weekly summary follows the totals. Open **Personal records** to compare days.
+
+[See a sample History page](images/dashboard-history.png)
 
 ## Explore evidence
 
@@ -89,4 +94,6 @@ In **Settings**, pick a section and then a topic. **All settings** remains avail
 
 **More** groups pages under Work, Explore and Account. **Pages** contains every destination on smaller screens. Use **Quick find** with Ctrl+K or Command+K to jump to a page, ticket or action. You can type a ticket key and press Enter at once: it waits for the ticket and opens Search if none matches. Press **?** for all keyboard shortcuts.
 
-The dashboard starts in Dusk unless you have a saved preference. Switch between dark, light and system colors from the top bar. Density and motion controls are in **Settings → Appearance**.
+The dashboard starts in Dusk unless you have a saved preference. Switch between dark, light and system colors from the top bar. Use **Settings → Appearance** to change density, reduce motion or turn off landscapes. These preferences stay in this browser.
+
+On a slow refresh, two small lights move across the forest. After eight seconds, **Stop** cancels the pending Today request. **Retry** reads the latest saved activity. Neither button stops recording or sends a worklog.

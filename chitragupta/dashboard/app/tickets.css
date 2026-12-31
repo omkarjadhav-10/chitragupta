@@ -1,25 +1,25 @@
 /* Shared sky, status colors and masthead live in ticket-sky.css. */
-.tickets-desk .pagehead.tk-banner { min-height: 190px; flex-direction: column; justify-content: center; gap: 23px; margin: 0; }
-.tk-banner h1 { font: 400 clamp(44px, 4.5vw, 62px)/1 var(--serif); letter-spacing: -.045em; color: inherit; margin: 0; }
-.tk-banner .pagehead-act .btn { color: #e7eafe; padding: 8px 12px; background: #0b0b16a6; border: 1px solid #b4b8ff38; border-radius: 30px; }
+.tickets-desk .pagehead.tk-banner { min-height: 152px; flex-direction: column; justify-content: center; gap: 16px; margin: 0; }
+.tk-banner h1 { font: 400 var(--fs-2xl)/1 var(--serif); letter-spacing: -.045em; color: inherit; margin: 0; }
+.tk-banner .pagehead-act .btn { color: #faf5f0; padding: 8px 12px; background: #201f26; border: 1px solid #665e70; border-radius: var(--r-control); }
 .tk-banner .pagehead-act .tk-map { background: #39221e; color: #ffd3b5; border-color: #f79e6977; }
 .tk-banner .pagehead-act .btn:hover { background: #2d3045; border-color: #eceaff; }
 /* Keep the search field and active filter count visible when the options are closed. */
 .ticket-tools, .ticket-filters { display: flex; align-items: start; gap: 10px; }
 .ticket-filters { flex: 1; flex-wrap: wrap; min-width: 0; }
 #ticket-options:not([hidden]) { flex: 1 0 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); align-items: end; gap: 12px; padding: 10px 0; }
-#ticket-options label:not(.check) { display: grid; gap: 6px; min-width: 0; color: var(--ink-3); font-size: 13px; }
-#ticket-options select { width: 100%; min-width: 0; font-size: 14px; }
+#ticket-options label:not(.check) { display: grid; gap: 6px; min-width: 0; color: var(--ink-3); font-size: var(--fs-s); }
+#ticket-options select { width: 100%; min-width: 0; font-size: var(--fs-s); }
 #ticket-options .check { min-height: 36px; }
 .tickets-desk .tablewrap { background: var(--surface); }
-.tickets-desk .dt td { padding-block: 16px; overflow-wrap: anywhere; font-size: 14px; }
+.tickets-desk .dt td { padding-block: 16px; overflow-wrap: anywhere; font-size: var(--fs-s); }
 .tickets-desk .dt td.wide { min-width: 22ch; width: 39%; }
 .tickets-desk .dt td.tk-next { min-width: 15ch; }
 .tickets-desk .sort { min-height: 26px; }
-.tickets-desk .tk-row-t { font-size: 16px; }
+.tickets-desk .tk-row-t { font-size: var(--fs-m); }
 .tk-next a { display: inline-block; font-weight: 500; min-height: 24px; text-decoration: none; }
 .tk-next a:hover { text-decoration: underline; }
-.tk-why { color: var(--ink-3); font-size: 13px; }
+.tk-why { color: var(--ink-3); font-size: var(--fs-s); }
 .tk-why summary { cursor: pointer; min-height: 24px; }
 .tickets-desk .tk-cp { justify-items: start; }
 @media (max-width: 900px) {
@@ -28,7 +28,7 @@
   .tickets-desk .pagehead-act a { padding-inline: 6px; }
 }
 @media (max-width: 440px) {
-  .tickets-desk .pagehead-act a { font-size: 13px; }
+  .tickets-desk .pagehead-act a { font-size: var(--fs-s); }
   .tickets-desk .pagehead-act a .ic { display: none; }
 }
 @media (max-width: 700px) {
@@ -51,26 +51,26 @@
 .tk-phases { display: flex; align-items: stretch; flex-wrap: wrap; gap: 4px 18px; padding-top: 10px; border-bottom: 1px solid var(--rule); }
 .tk-phases button {
   display: inline-flex; align-items: center; gap: 9px; padding: 14px 5px; cursor: pointer;
-  background: transparent; color: var(--ink-2); font-size: 14px; font-weight: 500; border: 0; border-bottom: 2px solid transparent;
+  background: transparent; color: var(--ink-2); font-size: var(--fs-s); font-weight: 500; border: 0; border-bottom: 2px solid transparent;
 }
 .tk-phases [aria-pressed="true"], .tk-phases button:hover { color: var(--ink); border-color: var(--star); }
 .tk-phases [data-phase=""][aria-pressed="true"] { border-color: var(--accent); }
 .tk-n, .tk-duration, .tk-total, .tk-day { font-variant-numeric: tabular-nums; }
-.tk-n { font-size: 12px; min-width: 22px; text-align: center; border-radius: 6px; padding: 1px 6px; background: var(--sunk); color: var(--ink-3); }
+.tk-n { font-size: var(--fs-s); min-width: 22px; text-align: center; border-radius: 6px; padding: 1px 6px; background: var(--sunk); color: var(--ink-3); }
 .tk-phases [aria-pressed="true"] .tk-n { color: var(--accent-ink); background: var(--accent-soft); }
 .ticket-tools { margin: 20px 0 16px; }
 .tk-search { position: relative; flex: 1 1 225px; min-width: 0; margin-right: auto; }
 .tk-search > .ic { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--ink-3); }
-.ticket-tools :is(#tk-q, .tk-order, .btn) { border: 1px solid var(--rule); background: var(--surface); border-radius: 10px; min-height: 40px; font-size: 14px; }
+.ticket-tools :is(#tk-q, .tk-order, .btn) { border: 1px solid var(--rule); background: var(--surface); border-radius: 10px; min-height: 40px; font-size: var(--fs-s); }
 .ticket-tools #tk-q { width: 100%; max-width: 100%; padding-left: 42px; }
 .ticket-tools .tk-order { width: auto; min-width: 134px; }
 .ticket-tools .btn:is(:hover,[aria-expanded="true"],[aria-pressed="true"]) { border-color: var(--accent); }
 .ticket-tools .btn[aria-pressed="true"], .ticket-tools .btn[aria-expanded="true"] { background: var(--accent-soft); }
 .tk-results, .tk-pages { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .tk-results { justify-content: space-between; }
-.tk-pages { font-variant-numeric: tabular-nums; font-size: 14px; color: var(--ink-2); scroll-margin-top: 90px; }
+.tk-pages { font-variant-numeric: tabular-nums; font-size: var(--fs-s); color: var(--ink-2); scroll-margin-top: 90px; }
 .tickets-desk .tablewrap + .tk-pages { justify-content: center; margin-top: 16px; }
-.tk-result { font-size: 14px; color: var(--ink-2); }
+.tk-result { font-size: var(--fs-s); color: var(--ink-2); }
 .tickets-desk .dt th { color: var(--ink-3); font-weight: 500; background: var(--sunk); }
 .tickets-desk .dt td { vertical-align: middle; }
 .tk-row-h { position: relative; padding-left: 37px; display: grid; gap: 5px; }
@@ -79,8 +79,8 @@
   background: radial-gradient(circle at 38% 34%, white -40%, var(--star) 51%, color-mix(in srgb, var(--star), black 42%));
   outline: 1px solid color-mix(in srgb, var(--star) 35%, transparent); outline-offset: 5px;
 }
-.tk-row-k { grid-row: 1; color: var(--star); font-size: 13px; display: flex; align-items: center; flex-wrap: wrap; gap: 3px 14px; }
-.tk-row-k > span { font: 12px var(--sans); color: var(--ink-3); }
+.tk-row-k { grid-row: 1; color: var(--star); font-size: var(--fs-s); display: flex; align-items: center; flex-wrap: wrap; gap: 3px 14px; }
+.tk-row-k > span { font: var(--fs-s) var(--sans); color: var(--ink-3); }
 .tickets-desk .tk-row-t { line-height: 1.35; min-height: 26px; }
 .tk-row-t::after { content: ''; position: absolute; inset: 0; }
 .tk-row-t:hover { color: var(--accent-ink); }
@@ -88,7 +88,7 @@
 .tk-duration, .tk-next a.tk-open { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--ink-2); }
 .tk-duration .ic { color: var(--ink-3); }
 .tk-open:hover { color: var(--accent-ink); }
-.tk-status { display: flex; gap: 4px; flex-wrap: wrap; color: var(--ink-3); font-size: 13px; }
+.tk-status { display: flex; gap: 4px; flex-wrap: wrap; color: var(--ink-3); font-size: var(--fs-s); }
 .tk-status .chip, .tk-jira { color: var(--star); background: color-mix(in srgb, var(--star) 10%, transparent); border: 1px solid color-mix(in srgb, var(--star) 20%, transparent); border-radius: 20px; padding: 3px 9px; overflow-wrap: anywhere; white-space: normal; }
 @media (min-width: 1100px) {
   .tickets-desk .dt :is(th,td):first-child { padding-left: 22px; }
@@ -99,33 +99,32 @@
 /* Ticket workspace */
 .ticket-desk .tkhead { margin-bottom: 4px; }
 .tk-nav { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
-.tk-nav a, .tk-nav summary { display: inline-flex; gap: 5px; align-items: center; color: var(--ink-2); text-decoration: none; font-size: 14px; min-height: 32px; }
+.tk-nav a, .tk-nav summary { display: inline-flex; gap: 5px; align-items: center; color: var(--ink-2); text-decoration: none; font-size: var(--fs-s); min-height: 32px; }
 .tk-nav a:hover, .tk-nav summary:hover { color: var(--accent-ink); }
 .tk-nav .ticket-switcher { margin: 0; }
 .tk-nav summary::after { content: ''; border: solid currentColor; border-width: 0 1px 1px 0; width: 6px; height: 6px; transform: translateY(-2px) rotate(45deg); margin-left: 4px; }
 .tk-nav .ticket-switcher[open] { order: 1; flex-basis: 100%; max-width: none; }
 .tkhead-row { margin-bottom: 16px; }
 .tkhead .tk-banner { padding-block: 28px; }
-.tkhead .tk-banner > :not(.tk-sky) { max-width: 62%; }
-.tkhead .tk-sky { mask-image: linear-gradient(90deg, transparent 30%, #0002 58%, #000 72%); }
-.tkhead .tk-sky > div { width: min(80%, 910px); left: 81%; }
+.tkhead .tk-banner > :not(.scene) { max-width: 62%; }
+.tkhead .scene { mask-image: linear-gradient(90deg, transparent 30%, #0002 58%, #000 72%); }
 .tkhead .tk-banner h1 { gap: 12px; margin: 0 0 20px; }
-.tkhead .tk-banner .title, .tkhead .tk-banner h1:only-child { font: 400 clamp(28px, 3.1vw, 42px)/1.13 var(--serif); letter-spacing: -.028em; max-width: none; }
-.tkhead .tk-key { grid-row: 1; font-size: 15px; font-weight: 600; letter-spacing: .05em; }
-.tkhead .tk-key:only-child { font-size: 26px; }
-.tk-banner .tk-states { font-size: 14px; gap: 9px 18px; margin: 0; color: var(--ink-2); }
+.tkhead .tk-banner .title, .tkhead .tk-banner h1:only-child { font: 400 var(--fs-2xl)/1.13 var(--serif); letter-spacing: -.028em; max-width: none; }
+.tkhead .tk-key { grid-row: 1; font-size: var(--fs-m); font-weight: 600; letter-spacing: .05em; }
+.tkhead .tk-key:only-child { font-size: var(--fs-l); }
+.tk-banner .tk-states { font-size: var(--fs-s); gap: 9px 18px; margin: 0; color: var(--ink-2); }
 .tk-states > span { display: inline-flex; align-items: center; gap: 7px; }
 .tkhead .ticket-context { margin-top: 8px; }
 .ticket-desk .tkbar { margin-bottom: 20px; }
 .ticket-desk .tkbar .tabs { gap: 14px; }
-.ticket-desk .tkbar .tabs [role="tab"] { padding: 12px 8px; font-size: 15px; }
+.ticket-desk .tkbar .tabs [role="tab"] { padding: 12px 8px; font-size: var(--fs-m); }
 .ticket-desk .tkbar [aria-selected="true"] { color: var(--accent-ink); }
 .tk-overview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(304px, 30%); align-items: start; gap: 18px; margin-bottom: 18px; }
 .ticket-desk :is(.tk-resume, .tk-activity) { border-radius: 16px; padding: 24px; background: var(--surface); border: 1px solid var(--rule); }
 .ticket-desk .tk-resume { margin-bottom: 18px; }
 .tk-overview .tk-resume { margin-bottom: 0; }
-.ticket-desk :is(.tk-resume-h, .tk-activity h2) { font: 500 25px/1.25 var(--serif); letter-spacing: -.03em; margin: 0 0 16px; }
-.ticket-desk .tk-resume-dl { grid-template-columns: minmax(0, 1fr); gap: 4px; font-size: 15px; }
+.ticket-desk :is(.tk-resume-h, .tk-activity h2) { font: 500 var(--fs-l)/1.25 var(--serif); letter-spacing: -.03em; margin: 0 0 16px; }
+.ticket-desk .tk-resume-dl { grid-template-columns: minmax(0, 1fr); gap: 4px; font-size: var(--fs-m); }
 .ticket-desk .tk-resume-dl dt { display: flex; align-items: center; gap: 9px; font-weight: 600; color: var(--ink-2); }
 .ticket-desk .tk-resume-dl dt:not(:first-child) { margin-top: 12px; }
 .ticket-desk .tk-resume-dl dt::before { content: ''; width: 7px; height: 7px; border: 1px solid var(--ink-3); border-radius: 50%; }
@@ -133,11 +132,11 @@
 .ticket-desk .tk-resume-dl dd { padding-left: 18px; }
 .ticket-desk .tk-resume-go .btn { background: var(--accent); color: var(--on-accent); font-weight: 600; padding: 9px 17px; }
 .ticket-desk .tk-resume-go .btn:hover { text-decoration: underline; }
-.tk-total { font-size: 25px; line-height: 1.25; color: var(--accent-ink); margin-bottom: 12px; }
-.tk-total span { color: var(--ink-3); font-size: 14px; }
-.tk-activity a { display: flex; gap: 10px; align-items: center; text-decoration: none; font-size: 14px; }
+.tk-total { font-size: var(--fs-l); line-height: 1.25; color: var(--accent-ink); margin-bottom: 12px; }
+.tk-total span { color: var(--ink-3); font-size: var(--fs-s); }
+.tk-activity a { display: flex; gap: 10px; align-items: center; text-decoration: none; font-size: var(--fs-s); }
 .tk-activity a:hover { text-decoration: underline; }
-.tk-activity .tk-day { display: grid; grid-template-columns: 82px minmax(20px,1fr) 64px; min-height: 35px; color: var(--ink-2); font-size: 13px; }
+.tk-activity .tk-day { display: grid; grid-template-columns: 82px minmax(20px,1fr) 64px; min-height: 35px; color: var(--ink-2); font-size: var(--fs-s); }
 .tk-day > span:last-child { text-align: right; }
 .tk-track { background: var(--sunk); }
 .tk-track, .tk-track span { display: block; height: 5px; border-radius: 8px; }
@@ -145,21 +144,20 @@
 .tk-activity > a:last-child { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--rule); }
 .ticket-desk :is(.tk-fold,.ticket-brief,.core-records,.allfind) { margin: 10px 0; border: 1px solid var(--rule); border-radius: 12px; padding: 0 20px; background: var(--surface); }
 .ticket-desk :is(.tk-fold,.ticket-brief,.core-records,.allfind)[open] { padding-bottom: 18px; }
-.ticket-desk :is(.tk-fold,.ticket-brief,.core-records,.allfind) > summary { padding: 15px 0; font-size: 15px; color: var(--ink); font-weight: 500; }
+.ticket-desk :is(.tk-fold,.ticket-brief,.core-records,.allfind) > summary { padding: 15px 0; font-size: var(--fs-m); color: var(--ink); font-weight: 500; }
 .ticket-desk summary > .ic:first-child { margin: 0 10px; color: var(--accent-ink); }
 @media (max-width: 940px) {
   .tk-overview { grid-template-columns: minmax(0, 1fr); }
   .tk-phases { gap: 2px 7px; }
-  .tk-phases button { font-size: 13px; gap: 6px; padding: 10px 3px; }
+  .tk-phases button { font-size: var(--fs-s); gap: 6px; padding: 10px 3px; }
   .tk-banner { padding: 25px; }
   .tk-banner .pagehead-act { max-width: 65%; }
 }
 @media (max-width: 700px) {
   .desk:is(.tickets-desk,.ticket-desk) { padding: 12px; }
   .tickets-desk .pagehead.tk-banner { min-height: 150px; padding: 22px 16px 14px; gap: 32px; }
-  .tk-sky > div { width: 155%; left: 74%; top: 35%; }
   .tk-banner .pagehead-act { max-width: none; }
-  .tk-banner .pagehead-act .btn { font-size: 13px; padding: 5px 8px; }
+  .tk-banner .pagehead-act .btn { font-size: var(--fs-s); padding: 5px 8px; }
   .tk-search { flex-basis: 100%; }
   .ticket-tools { margin-block: 12px; }
   .tk-phases button { padding: 6px 4px; }
@@ -169,21 +167,20 @@
   .tk-row-h { padding-left: 29px; }
   .tk-orb { left: 3px; }
   .tkhead .tk-banner { padding: 20px; }
-  .tkhead .tk-banner > :not(.tk-sky) { max-width: none; }
-  .tkhead .tk-sky > div { width: 135%; top: 8%; left: 78%; }
-  .tkhead .tk-sky { mask-image: linear-gradient(180deg, black, #0002 55px); }
+  .tkhead .tk-banner > :not(.scene) { max-width: none; }
+  .tkhead .scene { mask-image: linear-gradient(180deg, black, #0002 55px); }
   .tkhead .tk-banner h1 { gap: 22px; }
   .tk-nav { gap: 4px 10px; }
-  .tk-nav a, .tk-nav summary { font-size: 13px; }
+  .tk-nav a, .tk-nav summary { font-size: var(--fs-s); }
   .tk-nav .ic { display: none; }
   .ticket-desk .tkhead-row { flex-direction: row; margin-bottom: 10px; }
   .ticket-desk .tkhead-row .pagehead-act { align-self: start; }
   .ticket-desk .tkbar .tabs { gap: 3px; }
-  .ticket-desk .tkbar .tabs [role="tab"] { padding: 9px 4px; font-size: 13px; }
+  .ticket-desk .tkbar .tabs [role="tab"] { padding: 9px 4px; font-size: var(--fs-s); }
   .ticket-desk :is(.tk-resume, .tk-activity) { padding: 17px; }
   .ticket-desk :is(.tk-fold,.ticket-brief,.core-records,.allfind) { padding-inline: 12px; }
 }
 @media print {
-  .tk-sky, .tk-nav, .tk-phases, .ticket-tools { display: none; }
+  .scene, .tk-nav, .tk-phases, .ticket-tools { display: none; }
   .tk-banner { color-scheme: light; background: white; color: black; --ink: black; --ink-2: black; }
 }

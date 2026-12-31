@@ -8,9 +8,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, setParams, plural, fmtDay, fmtTs, href, go } from '../lib/core.js';
-import { Reveal, Status, Empty, Load, Icon, DataTable } from '../lib/ui.js';
+import { Scene, Reveal, Status, Empty, Load, Icon, DataTable } from '../lib/ui.js';
 import { useGraphApi, graphRead as api, Gaps, Projection, graphPath, Citations, Paths, Attention, Timeline, Review, Investigate, Suggestions, Impact } from './graph-tools.js';
-import { TicketSky } from '../lib/ticket-sky.js';
 import { TicketConnections } from './connections.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
@@ -534,7 +533,7 @@ export function GraphPage({ route }) {
       : html`<${Load} res=${res} lines=${8}>${(env) => html`<${Summary} source=${/^g[a-z]_[0-9a-f]{24}$/.test(route.params.node || '') ? route.params.node : ''}
         counts=${list.find(t => t.key === ticket)?.counts} key=${ticket + env.snapshot_id} env=${env} ticket=${ticket} sel=${sel} pick=${pick} f=${f} setF=${setF} />`}</${Load}>`;
   return html`<${Desk} className="egx-desk">
-    <header class=${'tk-banner egx-banner' + (ticket ? ' egx-focused' : '')}><${TicketSky} />
+    <header class=${'tk-banner landscape egx-banner' + (ticket ? ' egx-focused' : '')}><${Scene} name="evidence" />
       <h1 id="page-title" tabindex="-1">Evidence graph</h1>
       ${ticket ? null : html`<p>Trace a requirement from its plan to code, tests and release.</p>`}
       <div class="egx-links">

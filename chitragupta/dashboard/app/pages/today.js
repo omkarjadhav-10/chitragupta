@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { api, useApi, runAction, fmtMin, fmtDay, fmtTs, addDays, copyText, toast, plural, go, isoDay, href, notYours } from '../lib/core.js';
-import { Icon, Status, CopyButton } from '../lib/ui.js';
+import { Icon, Status, CopyButton, Scene } from '../lib/ui.js';
 import { Desk, loadStyle, pageKeys } from '../lib/shell.js';
 import { CodeText, KIND_WORD, actionTarget } from '../lib/action.js';
 
@@ -73,21 +73,22 @@ function GoLink({ t, label, cls }) {
 }
 
 // Long messages, branch names and commands stay available without becoming the headline.
-function Panel({ c, title, onLeave }) {
+function Panel({ c, title, scene, onLeave }) {
   const t = c.target;
   const text = c.text || '';
   const step = c.ticket && text.startsWith(c.ticket + ': ') ? cap(text.slice(c.ticket.length + 2)) : text;
   const long = step.length > 74 || step.includes('`') || step.includes('/cg:');
   const summary = { recover: 'Check the last sync', check: 'Check the latest review', pr: 'Review your pull request',
     release: 'Review release status', delivery: 'Check delivery status' };
-  const shortTitle = title && title.length <= 74 ? title : '';
-  const heading = long || !step ? shortTitle || summary[c.kind] || c.label : step;
+  const shortTitle = title && title.length <= 60 ? title : '';
+  const heading = shortTitle || (long || !step ? summary[c.kind] || c.label : step);
   const detail = long ? step : '';
   const [expanded, setExpanded] = useState(false);
   return html`<section class=${'cont ' + c.kind} aria-labelledby="cont-h" onFocusOut=${onLeave}>
-    <img class="horizon" src="/app/horizon.svg" alt="" />
+    <${Scene} name=${scene} />
     <p class="cont-k"><span class="cont-kind">${c.label}</span>${c.ticket ? html` · <span class="tkey">${c.ticket}</span>` : null}</p>
     <h2 id="cont-h" class="cont-h">${heading}</h2>
+    ${!long && step && step !== heading ? html`<p class="cont-why">${step}</p>` : null}
     ${c.stale ? html`<${Status} kind="warn" quiet>Recorded state may be out of date</${Status}>` : null}
     <div class="cont-go"><${GoLink} t=${t} cls="btn primary" label=${html`${c.verb || t.verb}<${Icon} name="arrow" />`} />
       ${detail || c.why || (title && title !== heading) ? html`<button type="button" class="btn quiet explain" aria-expanded=${String(expanded)}
@@ -101,8 +102,8 @@ function Panel({ c, title, onLeave }) {
 }
 
 // A state with nothing to decide: all caught up, collecting, a day off, or nothing ranked while a source is incomplete.
-function QuietPanel({ icon, heading, text, children }) {
-  return html`<section class="cont quiet" aria-labelledby="cont-h"><img class="horizon" src="/app/horizon.svg" alt="" /><h2 id="cont-h" class="cont-h">${icon ? html`<${Icon} name=${icon} size=${20} />` : null}${heading}</h2>
+function QuietPanel({ scene = 'home', icon, heading, text, children }) {
+  return html`<section class="cont quiet" aria-labelledby="cont-h"><${Scene} name=${scene} /><h2 id="cont-h" class="cont-h">${icon ? html`<${Icon} name=${icon} size=${20} />` : null}${heading}</h2>
     ${text ? html`<p class="cont-why">${text}</p>` : null}${children}</section>`;
 }
 
@@ -340,14 +341,23 @@ export function Focus({ p }) {
       && (was.kind === 'task' ? task : was.kind !== 'delivery')) primary = task ? Object.assign(asTask(task), { title: p.title }) : was;
   else held.current = primary ? { key: keyOf(primary), primary } : null;
   if (needTask && !found && !att.error) return html`<${QuietPanel} heading="Checking for updates…" />`;
+  const scene = p.overview?.phase || 'home';
   let lead;
-  if (primary) lead = html`<${Panel} key=${keyOf(primary)} c=${primary} title=${primary.title} onLeave=${() => setTimeout(() => setTick((n) => n + 1), 0)} />`;
-  else if (na.day_off) lead = html`<${QuietPanel} heading="A day off" text=${na.kind === 'weekend' ? null : na.note} />`;
-  else if (st.state === 'collecting') lead = html`<${QuietPanel} icon="wait" heading="Collecting activity" text="Your first update will appear here." />`;
-  else if (needTask && att.error) lead = html`<${QuietPanel} heading="Task updates unavailable"><a href="#/companion">Open Companion</a></${QuietPanel}>`;
-  else if (st.state === 'ok') lead = html`<${QuietPanel} icon="ok" heading="All caught up" />`;
+  if (scene === 'evening' && st.state === 'ok' && !att.error && (!panelFocused || document.activeElement.closest('.cont.evening'))
+      && (!primary || (primary.kind === 'pr' && !primary.stale))) {
+    lead = html`<section class="cont evening" aria-labelledby="cont-h" onFocusOut=${() => setTimeout(() => setTick(n => n + 1), 0)}><${Scene} name=${scene} />
+      <p class="cont-k"><span class="cont-kind">Day in review</span></p>
+      <h2 id="cont-h" class="cont-h">${fmtMin(p.overview.minutes)} tracked</h2>
+      <div class="cont-go"><a class="btn primary" href="#/worklog">Review worklog <${Icon} name="arrow" /></a>
+        ${primary ? html`<${GoLink} t=${primary.target} cls="btn quiet" label=${primary.target.verb} />`
+          : html`<a class="btn quiet" href="#/progress">My progress</a>`}</div></section>`;
+  } else if (primary) lead = html`<${Panel} scene=${scene} key=${keyOf(primary)} c=${primary} title=${primary.title} onLeave=${() => setTimeout(() => setTick((n) => n + 1), 0)} />`;
+  else if (na.day_off) lead = html`<${QuietPanel} scene=${scene} heading="A day off" text=${na.kind === 'weekend' ? null : na.note} />`;
+  else if (st.state === 'collecting') lead = html`<${QuietPanel} scene=${scene} icon="wait" heading="Collecting activity" text="Your first update will appear here." />`;
+  else if (needTask && att.error) lead = html`<${QuietPanel} scene=${scene} heading="Task updates unavailable"><a href="#/companion">Open Companion</a></${QuietPanel}>`;
+  else if (st.state === 'ok') lead = html`<${QuietPanel} scene=${scene} icon="ok" heading="All caught up" />`;
   else {
-    lead = html`<${QuietPanel} heading="Nothing ranked yet" text=${na.note || 'Not every source is complete, so this may not be the full picture.'}>
+    lead = html`<${QuietPanel} scene=${scene} heading="Nothing ranked yet" text=${na.note || 'Not every source is complete, so this may not be the full picture.'}>
       ${st.href ? html`<p class="cont-go"><a href=${st.href}>See which sources need attention</a></p>` : null}</${QuietPanel}>`;
   }
   // A source problem goes first when it makes the recommendation unreliable (unless the action is already its recovery).
@@ -359,9 +369,9 @@ export function Focus({ p }) {
 
 // Refresh at the next expiry, even when no new event arrives.
 function useHome(path) {
-  const result = useApi(path);
+  const result = useApi(path, { feedback: path === '/api/home' });
   useEffect(() => {
-    const seconds = Math.min(result.data?.delivery_expires_in ?? Infinity, result.data?.debugging?.expires_in ?? Infinity);
+    const seconds = Math.min(result.data?.overview?.refresh_in ?? Infinity, result.data?.delivery_expires_in ?? Infinity, result.data?.debugging?.expires_in ?? Infinity);
     if (!Number.isFinite(seconds) || seconds <= 0) return;
     const timer = setTimeout(() => result.reload({ fresh: true }), Math.ceil(seconds * 1000));
     return () => clearTimeout(timer);
@@ -425,32 +435,48 @@ function SimilarBugs({ hint }) {
   </section>`;
 }
 
-function InboxPreview({ onChange }) {
-  const [mod, setMod] = useState(null);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    let active = true;
-    Promise.all([import('../lib/work-inbox.js'), loadStyle('worklog')]).then(
-      ([m]) => { if (active) setMod(m); }, () => { if (active) setMod(false); });
-    return () => { active = false; };
-  }, [attempt]);
-  if (mod === false) return html`<p role="alert">Couldn’t open the task inbox.
-    <button type="button" class="btn" onClick=${() => { setMod(null); setAttempt(attempt + 1); }}>Retry</button></p>`;
-  if (!mod) return html`<p role="status">Loading task inbox…</p>`;
-  return html`<section aria-labelledby="inbox-title">
-    <div class="sec-head"><h2 id="inbox-title">Unassigned work inbox</h2></div>
-    <${mod.TaskInbox} onChange=${onChange} />
-  </section>`;
+function DayContext({ overview }) {
+  if (!overview) return null;
+  const evening = overview.phase === 'evening';
+  const rows = evening ? overview.worked : overview.next;
+  const labels = { setup: 'Connect a source', recover: 'Restore a source', check: 'Verify review status',
+    pr: 'Review pull request', release: 'Review release', delivery: 'Check delivery' };
+  return html`<div class="day-context">
+    ${rows?.length ? html`<section aria-labelledby="next-title">
+      <div class="daily-heading"><h2 id="next-title">${evening ? 'Worked on today' : 'Up next'}</h2>
+        <a href=${evening ? '#/worklog' : '#/progress'}>${evening ? 'Review worklog' : 'View progress'} <${Icon} name="arrow" size=${16} /></a></div>
+      ${rows.map((a, i) => {
+        const key = a.key || a.ticket;
+        const label = labels[a.kind] || 'Review next step';
+        const target = evening ? { href: '#/tickets/' + encodeURIComponent(key) } : actionTarget(a) || { href: '#/progress' };
+        return html`<${GoLink} key=${i} t=${target} cls="context-row" label=${html`
+          <${Icon} name=${evening ? 'today' : a.kind === 'release' ? 'release' : 'branch'} size=${20} />
+          <span>${a.title || (evening ? key : label)}
+            <small>${key && a.title ? key + (evening ? '' : ' · ') : ''}${evening || !a.title ? '' : label}</small></span>
+          ${a.stale ? 'May be out of date' : evening ? fmtMin(a.minutes) : null}
+          <${Icon} name="right" size=${16} />`} />`;
+      })}
+    </section>` : null}
+    ${overview.yesterday > 0 ? html`<p class="yesterday"><${Icon} name="history" size=${16} /> Yesterday · ${fmtMin(overview.yesterday)} tracked <a href="#/history">View history <${Icon} name="arrow" size=${16} /></a></p>` : null}
+  </div>`;
+}
+
+function ReadStatus({ home }) {
+  if (!home.wait && !home.stopped) return null;
+  return html`<div class="read-status" role="status" data-wait=${home.wait}>
+    ${home.stopped ? 'Refresh stopped' : home.wait === 'slow' ? 'Still reading activity…' : 'Reading activity…'}
+    ${home.stopped ? html`<button class="btn quiet" onClick=${home.reload}>Retry</button>`
+      : home.wait === 'slow' ? html`<button class="btn quiet" onClick=${home.stop}>Stop</button>` : null}
+  </div>`;
 }
 
 const VIEWS = [
   ['tickets', 'Active tickets', 'tickets', MyTickets],
-  ['inbox', 'Task inbox', 'inbox', InboxPreview],
   ['worklog', 'Worklog', 'today', WorklogLine],
-  ['actions', 'Other actions', 'setup', OtherActions],
+  ['actions', 'More actions', 'setup', OtherActions],
 ];
 
-function QuickViews({ setup, inboxOpen, onChange }) {
+function QuickViews({ setup }) {
   const [open, setOpen] = useState('');
   const close = () => {
     setOpen('');
@@ -462,11 +488,10 @@ function QuickViews({ setup, inboxOpen, onChange }) {
     ${VIEWS.map(([id, name, icon, View]) => [
       html`<button type="button" key=${id} id=${'quick-' + id} aria-expanded=${String(id === open)}
         aria-controls=${'preview-' + id} onClick=${() => setOpen(id === open ? '' : id)}>
-        <${Icon} name=${icon} size=${19} />${name}${id === 'inbox' && inboxOpen > 0
-          ? html`<span class="inbox-count">${inboxOpen}<span class="sr"> open</span></span>` : null}<${Icon} name=${open === id ? 'up' : 'down'} size=${15} /></button>`,
+        <${Icon} name=${icon} size=${24} />${name}<${Icon} name=${open === id ? 'up' : 'down'} size=${15} /></button>`,
       html`<div class="quick-content" key=${'preview-' + id} id=${'preview-' + id} hidden=${id !== open}
         role="region" aria-labelledby=${'quick-' + id}>
-        ${id === open ? html`<${View} setup=${setup} onChange=${onChange} />` : null}
+        ${id === open ? html`<${View} setup=${setup} />` : null}
       </div>`,
     ])}
   </div>`;
@@ -493,11 +518,12 @@ export function TodayPage() {
     return () => pageKeys.set({});
   }, [day]);
   return html`<${Desk} className="today-desk">
-    <div class="today-head"><h1 id="page-title" tabindex="-1">Today</h1><p class="today-date">${fmtDay(day)}</p></div>
+    <div class="today-head"><h1 id="page-title" tabindex="-1">Today</h1><${ReadStatus} home=${home} /><p class="today-date"><${Icon} name="day" size=${16} /> ${fmtDay(day)}</p></div>
     ${p && home.error ? html`<p class="home-warning" role="status">Couldn’t refresh Today. Showing the last update.
       <button type="button" class="btn" onClick=${home.reload}>Retry</button></p>` : null}
-    ${p ? html`<${Focus} p=${p} />` : html`<${QuietPanel} heading=${home.error ? 'Next step unavailable' : 'Finding your next step…'}>
+    ${p ? html`<${Focus} p=${p} />` : html`<${QuietPanel} heading=${home.stopped ? 'Refresh stopped' : home.error ? 'Next step unavailable' : 'Finding your next step…'}>
       ${home.error ? html`<button type="button" class="btn" onClick=${() => home.reload()}>Retry</button>` : null}</${QuietPanel}>`}
+    <${QuickViews} setup=${p && p.status.state === 'setup'} />
     ${p?.commit_due && !home.error ? html`<p class="home-warning">
       <${Icon} name="branch" /> <a href="#/releases">My commits missing from Release or UAT</a>
       ${Object.entries(p.commit_due).map(([key, n]) => html` <a key=${key} class="tkey"
@@ -508,6 +534,6 @@ export function TodayPage() {
       ${p.release_due.tickets.map(k => html` <a key=${k} class="tkey" href=${'#/releases?ticket=' + encodeURIComponent(k)}>${k}</a>`)}
     </p>` : null}
     ${p?.debugging?.matches?.length && !home.error ? html`<${SimilarBugs} key=${p.debugging.at} hint=${p.debugging} />` : null}
-    <${QuickViews} inboxOpen=${p?.inbox_open} onChange=${home.reload} setup=${p && p.status.state === 'setup'} />
+    ${!home.error ? html`<${DayContext} overview=${p?.overview} />` : null}
   </${Desk}>`;
 }

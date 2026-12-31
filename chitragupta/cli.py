@@ -842,7 +842,7 @@ def cmd_log(a):
         except OSError:
             sys.stderr.write("Could not save the task. Check the local inbox.\n")
             return 1
-        out("Saved a %s task for %s in Today > Task inbox. No time logged." % (task["source"], task["day"]))
+        out("Saved a %s task for %s in More > Task inbox. No time logged." % (task["source"], task["day"]))
         return 0
     d, err = validate_directive(line, today, cfg)
     if err:

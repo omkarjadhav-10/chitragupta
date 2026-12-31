@@ -65,7 +65,7 @@ Use the discounted-order fixture in [the browser regressions](../scripts/ui/regr
 
 ## Design direction
 
-Keep the dashboard shell, the Tickets page's quiet surfaces and the Singularity sky. Use the Ticket Map's focus behavior for exploring relationships. Preserve the Evidence Graph's precise status vocabulary and keyboard access.
+Keep the dashboard shell, the Tickets page's quiet surfaces and the Horizon forest header. Use the Ticket Map's focus behavior for exploring relationships. Preserve the Evidence Graph's precise status vocabulary and keyboard access.
 
 - **Entry.** A shallow sky banner, a searchable list of recently active tickets, then one ranked queue when phase 4 lands. The ticket picker always reaches older tickets. No request per ticket. Keep the selected ticket when switching to Tickets, the map or Knowledge.
 - **Overview.** Show the source and age, one specific next action and a comparison of plan coverage, implementation and verification. Counts use eligible requirements across all pages. Never average these three measures. Show how many are excluded, removed or unconfirmed. A pass in recorded scope does not imply a release.

@@ -25,7 +25,7 @@ function Repair({ r, primary, about }) {
 
 function NextStep({ r }) {
   const n = r.next, t = n.code === 'task' ? r.task : null;
-  return html`<section class="cont setup-next" aria-labelledby="next-h" data-step=${n.code}><img class="horizon" src="/app/horizon.svg" alt="" />
+  return html`<section class="cont setup-next" aria-labelledby="next-h" data-step=${n.code}><img class="horizon" src="/app/scenes/setup.svg" alt="" />
     <p class="cont-k"><span class="cont-kind">What you can do now</span>${t ? html` · <span class="tkey">${t.key}</span>` : null}</p>
     <h2 id="next-h" class="cont-h">${t ? t.title || t.key : n.title}</h2>
     <p class="cont-why">${n.reason}</p>
