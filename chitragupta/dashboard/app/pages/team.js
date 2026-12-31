@@ -23,12 +23,13 @@ export function TeamPage({ route }) {
       <span class="sw" style=${{ background: n.mine ? 'var(--accent)' : 'var(--rule)' }}></span>
       <span><span class="k">${n.key}</span><span class="t">${n.title || '—'}</span></span>
       <span class="m small">${n.by || ''}</span></a></li>`)}</ul>` : null;
-  return html`<${Desk} rail=${rail} railLabel="Notes">
-    <${PageHead} scene="team" title="Team notes" sub=${d ? plural(d.notes.length, 'shared note') + (d.targets.length ? ' · from ' + d.targets.join(', ') : '') : ''} />
+  return html`<${Desk} className="team-desk" rail=${cur ? rail : null} railLabel="Notes">
+    <${PageHead} scene="team" title="Team notes" sub=${html`<a class="h-link" href="#/companion?view=handoff">Prepare handoff ›</a>`} />
+    ${!cur ? rail : null}
     <${Load} res=${res} lines=${6}>${(d) => !d.targets.length
       ? html`<${Empty} title="No share target configured" icon="info"><a href="#/settings?group=share">Set up team sharing</a> to share selected notes from a ticket.</${Empty}>`
       : !d.notes.length ? html`<${Empty} title="Nothing shared yet" icon="info">Use Share… on a ticket, or /cg:share, to share one.</${Empty}>`
-        : !cur ? html`<p class="lede">Select a shared note to read it here.</p>`
+        : !cur ? html`<p class="lede">Shared notes are read-only. Your private worklog stays local.</p>`
           : html`<div class="sec-head"><h2><${TicketLink} k=${cur.key} /> ${cur.title}</h2></div>
             <p class="muted small">Shared ${fmtTs(cur.at)}${cur.by ? ' by ' + cur.by : ''} · level ${cur.level} · ${cur.target}</p>
             <${TeamNote} target=${cur.target} dir=${cur.dir} />`}</${Load}>

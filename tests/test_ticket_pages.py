@@ -65,6 +65,8 @@ class TicketPages(Isolated, unittest.TestCase):
             self.assertEqual(self.keys(page_size="1", sort="findings:desc"), ["ABC-1001"])
             self.assertEqual(self.keys(mine="context"), ["ABC-1003"])
             self.assertEqual(self.keys(mine="history", phase="done", q="twice"), ["ABC-1001"])
+            self.assertEqual(self.keys(phase="active"), ["ABC-1002", "ABC-999", "ABC-1003"])
+            self.assertEqual(self.read(phase="active", page_size="1")["total"], 3)
             self.assertEqual(self.keys(q="rounding"), ["ABC-1001"])
             self.assertEqual(self.keys(mine="1", since="7", repo="shop-api", alerts="1", status="In Progress"),
                              ["ABC-999"])

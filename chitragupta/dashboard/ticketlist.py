@@ -151,7 +151,7 @@ def _table(cfg, generation, p):
     if p.get("sort") and (column not in ("title", "checkpoint", "next", "status", "last", "minutes",
                                          "findings", "requests", "key") or direction not in ("asc", "desc")):
         raise ValueError("invalid sort")
-    for name, choices in (("mine", ("1", "history", "context")), ("phase", ticketmap.STAGES),
+    for name, choices in (("mine", ("1", "history", "context")), ("phase", (*ticketmap.STAGES, "active")),
                           ("since", ("7", "30", "90")), ("alerts", ("1",)), ("stage", companionviews.GROUP_LABELS)):
         if p.get(name) and p[name] not in choices:
             raise ValueError("invalid " + name)
@@ -169,7 +169,10 @@ def _table(cfg, generation, p):
         mine = p.get("mine")
         if mine and not (s["current"] if mine == "1" else s["basis"] == mine):
             return False
-        if p.get("phase") and p["phase"] != row["status_stage"]:
+        if p.get("phase") == "active":
+            if row["status_stage"] == "done":
+                return False
+        elif p.get("phase") and p["phase"] != row["status_stage"]:
             return False
         if p.get("status") and p["status"] != (row["status"] or "No status"):
             return False

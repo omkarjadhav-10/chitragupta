@@ -52,3 +52,22 @@
   .ins-heading h2 { font-size: var(--fs-m); }
   .ins-last, .ins-pattern strong { font-size: var(--fs-s); }
 }
+
+.ins-desk .ins-block { margin: 24px 0; }
+.ins-desk .ins-pattern summary { min-height: 72px; }
+.ins-desk .ins-pattern .ins-meter span { background: #b57268; }
+.ins-desk .ins-pattern[open], .ins-desk .ins-bugs li:first-child { background: var(--surface); border-radius: 16px; }
+.ins-desk .ins-bugs li:first-child { padding: 0 16px; }
+.ins-desk .ins-bugs li:first-child .ins-name { font-size: var(--fs-l); }
+.ins-desk .ins-block ol { border: none; background: none; }
+.ins-desk .ins-heading h2 { font-size: var(--fs-l); }
+
+.ins-period { display: inline-flex; align-items: center; gap: 8px; }
+.ins-period select { border: 0; background-color: transparent; color: inherit; padding: 0 24px 0 0; min-height: 32px; }
+.ins-period option { background: var(--surface); color: var(--ink); }
+.ins-desk .ins-block { margin-top: 24px; }
+.ins-desk .ins-bugs .ins-heading { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.ins-desk .ins-bugs .ins-pattern[open] .ins-name { font-size: var(--fs-l); color: var(--ink); }
+.ins-desk .ins-bugs .ins-pattern[open] .ins-meter { visibility: hidden; }
+.ins-desk .ins-bugs .ins-pattern[open] strong { color: var(--accent-ink); }
+.ins-desk .ins-proof { border-top: 0; padding: 0 24px 24px; }

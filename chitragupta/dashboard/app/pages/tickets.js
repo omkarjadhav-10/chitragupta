@@ -333,7 +333,7 @@ function Resume({ t, task, jump }) {
   const k = t.key;
   const planHref = href('tickets', k, Object.assign({ tab: 'plan' }, task && task.w ? { w: task.w } : {}));
   const next = na && na.label ? html`<strong>${na.label}</strong>${na.text ? ' · ' + na.text : ''}` : first(sec('next_action')) || 'Not recorded yet';
-  return html`<section class="tk-resume" aria-labelledby="tk-resume-h"><h2 id="tk-resume-h" class="tk-resume-h">Where it stands</h2>
+  return html`<section class="tk-resume" aria-labelledby="tk-resume-h"><h2 id="tk-resume-h" class="tk-resume-h">Where you left off</h2>
     <dl class="tk-resume-dl">
       <dt>Goal</dt><dd>${goal || 'Not recorded yet'}</dd>
       <dt>Checkpoint</dt><dd>${rel ? html`<p class="tk-rel-block"><${Status} kind="warn">Release decision needed</${Status}> ${rel.text}
@@ -461,7 +461,8 @@ function TicketBar({ t, tabs, tab, setTab }) {
   };
   return html`<div ref=${mark}></div><div class=${'tkbar' + (stuck ? ' stuck' : '')}>
     <span class="tkbar-id" aria-hidden="true"><strong>${t.key}</strong>${t.title ? html`<span>${t.title}</span>` : null}</span>
-    <${Tabs} tabs=${tabs} active=${tab} onChange=${change} label=${t.key + ' sections'} idBase="tk" /></div>`;
+    <${Tabs} tabs=${tabs} active=${tab} onChange=${change} label=${t.key + ' sections'} idBase="tk" />
+    ${!EXPORT && html`<a class="h-link" href=${'#/companion?ticket=' + encodeURIComponent(t.key) + '&view=handoff'}>Handoff</a>`}</div>`;
 }
 
 export function TicketPage({ route }) {
@@ -625,7 +626,7 @@ export function TicketPage({ route }) {
         <div class="tkhead-row">
           ${EXPORT ? null : html`<div class="tk-nav">
             <a href="#/tickets"><${Icon} name="left" size=${16} />Tickets</a>
-            <details class="ticket-switcher" onToggle=${(e) => setSwitchOpen(e.currentTarget.open)}><summary>Switch ticket</summary>
+            <details class="ticket-switcher" onToggle=${(e) => setSwitchOpen(e.currentTarget.open)}><summary><span class="sr">Switch ticket </span> /　 ${t.key}<${Icon} name="down" size=${16} /></summary>
               ${switchOpen ? html`<${Load} res=${list} lines=${3}>${() => rail}</${Load}>` : null}</details>
             <a href=${href('ticket-map', '', { ticket: t.key })}><${Icon} name="branch" size=${15} />View on map</a>
           </div>`}
@@ -641,6 +642,8 @@ export function TicketPage({ route }) {
           ${EXPORT ? null : html`<${Scene} name="ticket" />`}
           <h1 id="page-title" tabindex="-1">${t.title ? html`<span class="title">${t.title}</span> ` : null}<span class="tk-key">${t.key}</span></h1>
           ${!t.title && t.title_hint ? html`<p class="muted small" style="margin:0 0 6px"><${Hint} t=${t} /> · no Jira card yet</p>` : null}
+          ${!EXPORT && html`<a class="btn primary" href=${task ? '#/companion?w=' + encodeURIComponent(task.w) : '#/companion?ticket=' + encodeURIComponent(t.key)}>Resume work<${Icon} name="arrow" size=${16} /></a>`}
+        </div>
           <p class="tk-states">
             <span class="tk-jira" data-phase=${t.jira_status ? t.status_stage : 'unknown'}><span class="tk-dot"></span>Jira · ${((t.brief || {}).header || {}).jira_status || t.jira_status || 'status unknown'}</span>
             ${!EXPORT && !t.jira_status && t.status ? html`<span class="tk-jira" data-phase=${t.status_stage}>${t.status_inferred ? 'Inferred' : 'Recorded'} · ${t.status}</span>` : null}
@@ -648,7 +651,6 @@ export function TicketPage({ route }) {
             ${EXPORT ? null : html`<span><${Icon} name="today" size=${16} />${fmtMin(t.minutes)} recorded</span>
               ${t.last ? html`<span title=${t.last}><${Icon} name="day" size=${16} />Last active ${fmtDay(t.last, true)}</span>` : null}`}
           </p>
-        </div>
         <details class="ticket-context" open=${EXPORT}><summary>Ticket details and release</summary>
         <${BriefMeta} t=${t} noJira=${true} />
         <${ReleaseLine} plan=${t.release_plan} href=${tabHref('branches')} onOpen=${() => jump('branches', 'release-plan')} />

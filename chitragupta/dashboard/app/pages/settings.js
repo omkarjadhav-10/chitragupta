@@ -252,6 +252,15 @@ function Appearance() {
   const motion = document.documentElement.getAttribute('data-motion') || 'system';
   const [, refresh] = useState(0);
   const rerender = () => refresh(n => n + 1);
+  const values = { Theme: theme, Density: density, Motion: motion, Landscape: document.documentElement.dataset.landscape || 'on' };
+  const [initial, setInitial] = useState(values);
+  const [review, setReview] = useState(false);
+  const changes = Object.keys(values).filter(key => initial[key] !== values[key]);
+  const restore = () => {
+    changes.forEach(key => appearance['set' + key](initial[key]));
+    setReview(false);
+    rerender();
+  };
   return html`<section class="sec setgroup" id="g-appearance" aria-labelledby="h-appearance"><h2 id="h-appearance" tabindex="-1">Appearance</h2>
     <div class="landscape appearance-preview">
       <img class="scene" src="/app/scenes/settings.svg" alt="" />
@@ -263,7 +272,16 @@ function Appearance() {
     <${Choice} legend="Motion" value=${motion} hint="Reduce turns off animations, including the fireflies."
       options=${[['system', 'System'], ['reduce', 'Reduce'], ['full', 'Full']]} onChange=${(v) => { appearance.setMotion(v); rerender(); }} />
     <${Choice} legend="Landscape" value=${document.documentElement.dataset.landscape || 'on'}
-      options=${[['on', 'On'], ['off', 'Off']]} onChange=${v => { appearance.setLandscape(v); rerender(); }} /></section>`;
+      options=${[['on', 'On'], ['off', 'Off']]} onChange=${v => { appearance.setLandscape(v); rerender(); }} />
+    ${changes.length > 0 && html`<button class="h-link" type="button" onClick=${() => setReview(true)}>Review changes<${Icon} name="right" size=${16} /></button>`}
+    <${Dialog} open=${review} title="Review changes" className="review-settings" wide onClose=${() => setReview(false)}>
+      <h2>Appearance</h2>
+      ${changes.map(key => html`<div class="appearance-change" key=${key}><strong>${key}</strong>
+        <span>${initial[key]}</span><${Icon} name="arrow" size=${16} /><span>${values[key]}</span></div>`)}
+      <p class="muted">These changes apply only in this browser.</p>
+      <div class="btnline"><button class="btn primary" type="button" onClick=${() => { setInitial(values); setReview(false); }}>Keep changes</button>
+        <button class="btn quiet" type="button" onClick=${restore}>Discard changes</button></div>
+    </${Dialog}></section>`;
 }
 
 const IDENTITY_KEYS = ['git_author_emails', 'profile.email', 'profile.accounts', 'mcp.jira.account_id'];
@@ -506,7 +524,7 @@ export function SettingsPage({ route, status: st }) {
     return g.items ? settingGroup(g) : null;
   };
   return html`<${Desk} rail=${rail} railLabel="Setting sections" className="settings-desk">
-    <${PageHead} title="Settings" sub=${cur === 'all' ? 'Every section on one page' : section ? section.label : ''} />
+    <${PageHead} title="Settings"><a class="h-link" href="#/health"><${Icon} name="health" size=${16} />System health<${Icon} name="right" size=${16} /></a></${PageHead}>
     <p class="sr" aria-live="polite">${keys.length ? keys.length + ' unsaved changes' : ''}</p>
     ${problems.length && cur !== 'connections' ? html`<p class="note settings-alert"><${Icon} name="warn" size=${15} />
       <span>${problems.length === 1 ? 'One thing needs' : problems.length + ' things need'} a look: ${problems.map((p) => p.title).join('; ')}.

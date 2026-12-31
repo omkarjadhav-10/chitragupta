@@ -2,7 +2,7 @@
 @font-face { font-family: "Source Serif 4"; src: url('/app/fonts/source-serif-4.woff2') format('woff2'); font-style: normal; font-weight: 400 600; font-display: swap; }
 @font-face { font-family: "IBM Plex Sans"; src: url('/app/fonts/ibm-plex-sans.woff2') format('woff2'); font-style: normal; font-weight: 400 600; font-display: swap; }
 :root {
-  --canvas: #F8F6F2; --surface: #FFFEFC; --sunk: #EFECE7; --ink: #28232B; --ink-2: #494350; --ink-3: #665F69;
+  --raised: #efece7; --canvas: #F8F6F2; --surface: #FFFEFC; --sunk: #EFECE7; --ink: #28232B; --ink-2: #494350; --ink-3: #665F69;
   --rule: #DFDBD6; --rule-strong: #938C91;
   --accent: #A53D20; --accent-ink: #923618; --accent-soft: #FFE5D6; --on-accent: #FFF;
   --ok: #226740; --ok-soft: #E0F1E7; --warn: #835107; --warn-soft: #FFEDCA; --bad: #AA2636; --bad-soft: #FCE3E3; --info: #60428A; --info-soft: #EEE8F7;
@@ -26,22 +26,22 @@
 }
 /* No saved preference paints dark even before the appearance script runs. */
 :root:not([data-theme]), :root[data-theme="dark"] {
-  --canvas: #17161C; --surface: #201F26; --sunk: #141318; --ink: #FAF5F0; --ink-2: #D4CFD7; --ink-3: #ADA9BB;
-  --rule: #39363F; --rule-strong: #837B8B;
-  --accent: #FFAD83; --accent-ink: #FFB58D; --accent-soft: #412D29; --on-accent: #241C1E;
-  --ok: #91DAB2; --ok-soft: #1B342B; --warn: #F4C574; --warn-soft: #3C301E; --bad: #FF9E9E; --bad-soft: #44252E; --info: #CCB3FA; --info-soft: #352D47;
+  --raised: #292731; --canvas: #17161B; --surface: #201F26; --sunk: #141318; --ink: #FAF5F0; --ink-2: #D4CFD7; --ink-3: #ADA9BB;
+  --rule: #35333C; --rule-strong: #837B8B;
+  --accent: #FFAD83; --accent-ink: #FFAD83; --accent-soft: #412D29; --on-accent: #321B15;
+  --ok: #97CFB6; --ok-soft: #1B342B; --warn: #EBC58D; --warn-soft: #3C301E; --bad: #FF9E9E; --bad-soft: #44252E; --info: #AFBCE5; --info-soft: #352D47;
   --t1: #FFAD83; --t2: #C8A3F6; --t3: #F0C977; --t4: #88D3BD; --t5: #9DAEED; --t6: #EC96AB; --to: #AAA2AF;
-  --heat-0: #141318; --heat-1: #513534; --heat-2: #80483A; --heat-3: #F5936B; --heat-4: #FFD29A; --heat-ink: #17161C;
+  --heat-0: #141318; --heat-1: #513534; --heat-2: #80483A; --heat-3: #F5936B; --heat-4: #FFD29A; --heat-ink: #17161B;
   --focus: #FFBD8E; --shadow-pop: 0 16px 44px #0007;
   color-scheme: dark;
 }
 @media (prefers-color-scheme: dark) { :root[data-theme="system"] {
-  --canvas: #17161C; --surface: #201F26; --sunk: #141318; --ink: #FAF5F0; --ink-2: #D4CFD7; --ink-3: #ADA9BB;
-  --rule: #39363F; --rule-strong: #837B8B;
-  --accent: #FFAD83; --accent-ink: #FFB58D; --accent-soft: #412D29; --on-accent: #241C1E;
-  --ok: #91DAB2; --ok-soft: #1B342B; --warn: #F4C574; --warn-soft: #3C301E; --bad: #FF9E9E; --bad-soft: #44252E; --info: #CCB3FA; --info-soft: #352D47;
+  --raised: #292731; --canvas: #17161B; --surface: #201F26; --sunk: #141318; --ink: #FAF5F0; --ink-2: #D4CFD7; --ink-3: #ADA9BB;
+  --rule: #35333C; --rule-strong: #837B8B;
+  --accent: #FFAD83; --accent-ink: #FFAD83; --accent-soft: #412D29; --on-accent: #321B15;
+  --ok: #97CFB6; --ok-soft: #1B342B; --warn: #EBC58D; --warn-soft: #3C301E; --bad: #FF9E9E; --bad-soft: #44252E; --info: #AFBCE5; --info-soft: #352D47;
   --t1: #FFAD83; --t2: #C8A3F6; --t3: #F0C977; --t4: #88D3BD; --t5: #9DAEED; --t6: #EC96AB; --to: #AAA2AF;
-  --heat-0: #141318; --heat-1: #513534; --heat-2: #80483A; --heat-3: #F5936B; --heat-4: #FFD29A; --heat-ink: #17161C;
+  --heat-0: #141318; --heat-1: #513534; --heat-2: #80483A; --heat-3: #F5936B; --heat-4: #FFD29A; --heat-ink: #17161B;
   --focus: #FFBD8E; --shadow-pop: 0 16px 44px #0007;
   color-scheme: dark;
 } }

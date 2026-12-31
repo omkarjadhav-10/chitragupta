@@ -533,16 +533,19 @@ export function GraphPage({ route }) {
       : html`<${Load} res=${res} lines=${8}>${(env) => html`<${Summary} source=${/^g[a-z]_[0-9a-f]{24}$/.test(route.params.node || '') ? route.params.node : ''}
         counts=${list.find(t => t.key === ticket)?.counts} key=${ticket + env.snapshot_id} env=${env} ticket=${ticket} sel=${sel} pick=${pick} f=${f} setF=${setF} />`}</${Load}>`;
   return html`<${Desk} className="egx-desk">
+    ${known && html`<a class="h-link" href=${href('tickets', ticket)}><${Icon} name="left" size=${16} />${ticket}</a>`}
     <header class=${'tk-banner landscape egx-banner' + (ticket ? ' egx-focused' : '')}><${Scene} name="evidence" />
       <h1 id="page-title" tabindex="-1">Evidence graph</h1>
       ${ticket ? null : html`<p>Trace a requirement from its plan to code, tests and release.</p>`}
-      <div class="egx-links">
-        ${known ? html`<a class="btn" href=${href('tickets', ticket)}><${Icon} name="tickets" />${ticket}</a>` : null}
-        <a class="btn" href=${href('ticket-map', '', { ticket: known ? ticket : '' })}><${Icon} name="branch" />Ticket map</a>
-        ${known ? html`<a class="btn" href=${href('knowledge', '', { tab: 'connections', node: STATE_TEXT[state] ? '' : JSON.stringify(['Ticket', ticket]) })}>
-          <${Icon} name="knowledge" />Knowledge connections</a>` : null}
-      </div>
+      ${known && html`<a class="btn primary" href=${href('companion', '', { ticket, view: 'handoff' })}>Prepare handoff<${Icon} name="arrow" size=${16} /></a>`}
     </header>
+    <div class="h-tabs"><nav class="egx-links" aria-label="Evidence">
+        <a href=${href('graph', '', { ticket: known ? ticket : '' })} aria-current="page">Requirements</a>
+        <a href=${href('ticket-map', '', { ticket: known ? ticket : '' })}><${Icon} name="branch" />Ticket map</a>
+        ${known ? html`<a href=${href('knowledge', '', { tab: 'connections', node: STATE_TEXT[state] ? '' : JSON.stringify(['Ticket', ticket]) })}>
+          <${Icon} name="knowledge" />Knowledge connections</a>` : null}
+        <a href="#/history">Source history</a>
+      </nav></div>
     <div class="egx-tools">
       <${Picker} ticket=${revoked ? '' : ticket} list=${revoked ? [] : list} />
       ${known ? html`<a class="btn quiet" href=${href('tickets', ticket, { tab: 'plan' })}>Plan &amp; verify <${Icon} name="arrow" size=${16} /></a>` : null}

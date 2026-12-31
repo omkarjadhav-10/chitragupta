@@ -112,3 +112,9 @@
   .api-catalog .dt td { padding: 0; border: none; min-width: 0; overflow-wrap: anywhere; }
   .api-catalog td:nth-child(n+3) { grid-column: 1 / -1; }
 }
+
+.knowledge-desk .kn-ask { max-width: none; margin-inline: 0; }
+.knowledge-desk .kn-input input { min-height: 48px; font-size: var(--fs-m); }
+.knowledge-desk .kn-input { margin-bottom: 24px; }
+.knowledge-desk .kn-statement { line-height: 24px; }
+.knowledge-desk .kn-ask h2 { font: 600 var(--fs-l)/32px var(--sans); }

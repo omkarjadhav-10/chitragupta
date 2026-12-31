@@ -12,7 +12,7 @@
     var mode = root.getAttribute('data-theme');
     var dark = mode === 'dark' || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', dark ? '#17161C' : '#F8F6F2');
+    if (meta) meta.setAttribute('content', dark ? '#17161B' : '#F8F6F2');
   }
   tint();
   if (window.matchMedia) {

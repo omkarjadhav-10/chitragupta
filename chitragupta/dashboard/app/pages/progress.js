@@ -14,13 +14,6 @@ import { SourceLine, NextAction, MetricRow, ActiveTickets } from '../lib/focus.j
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const KIND = { workday: 'Workday', half_day: 'Half day', leave: 'Leave', holiday: 'Holiday', weekend: 'Weekend', extra_workday: 'Extra workday' };
 
-function Milestones({ list, animate }) {
-  if (!list || !list.length) return null;
-  return html`<section class="sec" aria-labelledby="sec-ms"><div class="sec-head"><h2 id="sec-ms">Milestones</h2>
-      <p class="sub">Facts from the recorded evidence; switch them off on the Profile page</p></div>
-    <ul class=${'mslist' + (animate ? ' animate' : '')}>${list.map((s, i) => html`<li key=${i}>${s}</li>`)}</ul></section>`;
-}
-
 // Reflection: optional and self-reported; its draft survives live refreshes of the page (only saving replaces it).
 function Reflection({ day, rec, on }) {
   const [text, setText] = useState((rec && rec.text) || '');
@@ -87,16 +80,20 @@ export function ProgressPage({ route }) {
         <${MetricRow} m=${t.metrics} sources=${t.sources} />
         ${t.note ? html`<p class="small muted">${t.note}</p>` : null}
       </section>
+      <div class="h-section"><h2>What changed</h2><a class="h-link" href="#/history">All history ›</a></div>
+      <div class=${'mslist' + (t.profile.animations && !reduce ? ' animate' : '')}>
+      ${t.celebrations.map((event, i) => html`<a class="context-row" href="#/history" key=${i}>
+        <${Icon} name="ok" size=${24} /><span>${event}</span><${Icon} name="right" size=${16} /></a>`)}
+      </div>
+      ${!t.celebrations.length && html`<p class="muted">No milestones recorded for this day.</p>`}
+      <div class="h-section"><h2>A note for tomorrow</h2><a class="h-link" href="#/companion?view=handoff">Prepare handoff ›</a></div>
+      <${Reflection} day=${t.date} rec=${t.reflection} on=${t.reflection_on} />
       <${Reveal} label="Next actions" hint=${t.next_actions.day_off ? 'Day off' : ''}>
         <${NextAction} na=${t.next_actions} status=${t.status} />
       </${Reveal}>
       <${Reveal} label="Active tickets" hint=${String(t.tickets.current.length)}>
         <${ActiveTickets} t=${t.tickets} />
       </${Reveal}>
-      ${t.celebrations.length ? html`<${Reveal} label="Milestones" hint=${String(t.celebrations.length)}>
-        <${Milestones} list=${t.celebrations} animate=${t.profile.animations && !reduce} />
-      </${Reveal}>` : null}
-      <${Reflection} day=${t.date} rec=${t.reflection} on=${t.reflection_on} />
       <${Sources} s=${t.sources} status=${t.status} />
       <nav class="related-links" aria-label="Related activity">
         <a href=${'#/worklog' + (want ? '?date=' + want : '')}>Worklog</a>

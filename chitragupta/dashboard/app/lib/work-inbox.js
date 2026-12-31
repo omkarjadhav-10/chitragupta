@@ -25,7 +25,7 @@ export function TaskInbox({ day = '', onCount, onDetails }) {
   const [busy, setBusy] = useState(false);
   const title = useRef(null);
   const request = useRef(null);
-  useEffect(() => { onDetails?.(!!edit || details); }, [edit, details, onDetails]);
+  useEffect(() => { onDetails?.(edit ? 'Edit task' : details ? 'New task' : ''); }, [edit, details, onDetails]);
   const form = edit || draft;
   const change = fields => (edit ? setEdit : setDraft)({ ...form, ...fields });
   const field = name => ({ value: form[name] ?? '', onInput: e => change({ [name]: e.currentTarget.value }) });
@@ -79,20 +79,23 @@ export function TaskInbox({ day = '', onCount, onDetails }) {
   const total = data?.[state] || 0;
   const end = data ? data.offset + data.items.length : 0;
   const showDetails = !!edit || details;
-  return html`<div class="task-inbox" aria-busy=${busy}>
+  const capture = !day && showDetails;
+  return html`<div class=${capture ? 'task-inbox capture-task' : 'task-inbox'} aria-busy=${busy}>
     <form onSubmit=${submit} autocomplete="off">
       <div class="inbox-line">
+        ${capture && html`<span class="small">Source</span>`}
         <div class="seg" role="group" aria-label="Received via">
           ${Object.entries(sources).map(([id, label]) => html`<button type="button" key=${id} disabled=${busy}
             aria-pressed=${String(id === form.source)} onClick=${() => change({ source: id })}>
             <${Icon} name=${id === 'call' ? 'phone' : 'chat'} size=${16} />${label}</button>`)}
         </div>
-        <input type="text" ref=${title} aria-label="Task title" required maxlength="240" placeholder="What needs doing?" disabled=${busy} ...${field('title')} />
+        ${capture && html`<label for="capture-title" class="small">Task</label>`}
+        <input id=${capture ? 'capture-title' : null} type="text" ref=${title} aria-label="Task title" required maxlength="240" placeholder="What needs doing?" disabled=${busy} ...${field('title')} />
         ${edit ? html`<button type="button" class="btn quiet" disabled=${busy} onClick=${() => startEdit(null)}>Cancel</button>`
           : html`<button type="button" class="btn quiet" aria-expanded=${String(details)} onClick=${() => setDetails(!details)}>
-            Details <${Icon} name=${details ? 'up' : 'down'} size=${15} /></button>`}
+            ${capture ? 'Back to task inbox' : 'Details'} <${Icon} name=${details ? 'up' : 'down'} size=${15} /></button>`}
         <button type="submit" class="btn primary" disabled=${busy || confirm || !form.title.trim()}>
-          <${Icon} name=${edit ? 'check' : 'plus'} size=${16} />${edit ? 'Save task' : 'Add task'}</button>
+          <${Icon} name=${edit ? 'check' : 'plus'} size=${16} />${edit || capture ? 'Save task' : 'Add task'}</button>
       </div>
       ${showDetails ? html`<div class="inbox-details">
         <label class="field">Requested by (optional)<input type="text" maxlength="100" disabled=${busy} ...${field('requester')} /></label>
@@ -110,7 +113,7 @@ export function TaskInbox({ day = '', onCount, onDetails }) {
     ${error ? html`<p class="small" role="alert">${error}</p>` : null}
     ${res.error ? html`<p role="alert" class="small">${res.error.message} <button type="button" class="btn" onClick=${res.reload}>Retry</button></p>` : null}
     ${!data && !res.error ? html`<p class="small muted" role="status">Loading tasks…</p>` : null}
-    ${data && (data.open || data.done || !day) ? html`
+    ${!capture && data && (data.open || data.done || !day) ? html`
       <div class="inbox-toolbar">
         <div class="seg" role="group" aria-label="Task status">
           ${['open', 'done'].map(s => html`<button type="button" key=${s} aria-pressed=${String(state === s)} disabled=${busy || !!edit}

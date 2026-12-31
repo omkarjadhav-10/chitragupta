@@ -6,7 +6,7 @@
 import { useEffect } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
 import { useApi, setParams, fmtDay, fmtMin, monthName, plural, isoDay, addDays } from '../lib/core.js';
-import { Load, Scene, PageHead, CopyButton, Markdown, Reveal } from '../lib/ui.js';
+import { Load, Icon, Scene, PageHead, CopyButton, Markdown, Reveal } from '../lib/ui.js';
 import { weekStart } from './timesheet.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
@@ -24,23 +24,22 @@ function HistorySummary({ ym }) {
     const high = Math.max(1, ...months.map(m => m.count));
     return html`<section class="history-summary" aria-label="Ticket history">
       <div class="landscape totals"><${Scene} name="history" />
-        <p class="cont-kind">All time · ${plural(d.tickets, 'ticket')}</p>
         <div class="totals-row">
-          <div><strong>${d.completed}</strong>Completed</div>
-          <div><strong>${fmtMin(d.minutes)}</strong>Ticket time</div>
-          <div><strong>${d.days}</strong>Active days</div>
+          <div><strong>${plural(d.completed, 'ticket')}</strong>Completed${d.first ? ' since ' + monthName(d.first.slice(0, 7)) : ''}</div>
+          <div><b>${fmtMin(d.minutes)}</b>Time recorded</div>
+          <div><b>${plural(d.days, 'day')}</b>With activity</div>
         </div>
       </div>
       ${d.completed ? html`<div class="history-detail">
-        <div><h2>Tickets completed</h2>
+        <div><div class="h-section"><h2>Tickets completed</h2><a class="h-link" href="#/progress">My progress<${Icon} name="right" size=${16} /></a></div>
           <div class="month-bars">${months.map(m => html`<a key=${m.key} href=${'#/worklog?view=month&month=' + m.key}
             aria-label=${monthName(m.key) + ', ' + plural(m.count, 'completion') + ', open monthly worklog'}>
-            ${m.count}<span style=${{ height: 2 + Math.round(56 * m.count / high) + 'px' }}></span>${monthName(m.key).slice(0, 3)}</a>`)}
+            ${m.count}<span style=${{ height: 2 + Math.round(70 * m.count / high) + 'px' }}></span>${monthName(m.key).slice(0, 3)}</a>`)}
           </div>
         </div>
-        <div><h2>Recently completed</h2>
+        <div><div class="h-section"><h2>Recently completed</h2><a class="h-link" href="#/search">Search archive<${Icon} name="right" size=${16} /></a></div>
           ${d.recent.map(t => html`<a class="context-row" key=${t.key} href=${'#/tickets/' + encodeURIComponent(t.key)}>
-            <span class="daily-key">${t.key}</span><span>${t.title}</span>${fmtDay(t.day, true)}</a>`)}
+            <${Icon} name="ok" size=${24} /><span>${t.title}<small>${t.key}</small></span>${fmtDay(t.day, true).slice(4)}<${Icon} name="right" size=${16} /></a>`)}
         </div>
       </div>` : null}
       <details class="more"><summary>How totals are counted</summary>
@@ -94,11 +93,14 @@ export function HistoryPage({ route }) {
   }, [day]);
   return html`<${Desk} className="history-desk">
     <${PageHead} title="History">
+      <a class="btn" href="#/history"><${Icon} name="day" size=${16} />All time</a>
+    </${PageHead}>
+    <${HistorySummary} ym=${ym} />
+    <div class="btnline">
       <button class="btn" onClick=${() => setParams({ date: addDays(weekStart(day || today), -7), month: '' })}>Previous week</button>
       ${day && weekStart(day) !== weekStart(today) ? html`<button class="btn" onClick=${() => setParams({ date: '', month: '' })}>This week</button>
         <button class="btn" onClick=${() => setParams({ date: addDays(weekStart(day), 7), month: '' })}>Next week</button>` : null}
-    </${PageHead}>
-    <${HistorySummary} ym=${ym} />
+    </div>
     <${Wins} day=${day} />
     <${Reveal} label="Personal records" className="history-records"><${Records} /></${Reveal}>
     <${CalendarMoved} ym=${ym} />

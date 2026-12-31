@@ -145,14 +145,15 @@ export function SearchPage({ route }) {
       ${facets.map((g) => html`<li key=${g.type}><a href="#" aria-current=${type === g.type ? 'true' : null} onClick=${(e) => { e.preventDefault(); setParams({ type: type === g.type ? '' : g.type, show: '' }); }}>
         <span class="sw"></span><span class="k" style="font-weight:500"><${Icon} name=${TYPE_ICON[g.type] || 'info'} size=${15} />${g.label}</span><span class="m">${g.count}</span></a></li>`)}</ul>
     <p class="muted small" style="margin-top:16px">${d.engine === 'fts5' ? 'Full-text index' : 'Simple scan (this Python has no full-text search)'} · ${d.took_ms} ms</p>` : null;
-  return html`<${Desk} rail=${rail} railLabel="Result types">
+  return html`<${Desk} className="search-desk">
     <div onKeyDown=${move} ref=${list}>
-    <${PageHead} scene="search" title="Search" />
-    <div class="pagehead-act" style="margin-bottom:20px"><label class="sr" for="search-q">Search the worklog</label>
+    <${PageHead} scene="search" title="Search" sub=${html`<a class="h-link" href="#/knowledge"><${Icon} name="knowledge" size=${16} />Browse knowledge<${Icon} name="right" size=${16} /></a>`} />
+    <div class="search-entry"><div class="pagehead-act"><label class="sr" for="search-q">Search the worklog</label>
       <input id="search-q" type="search" style="flex:1;min-width:240px;font-size:16px" placeholder="Search everything you have worked on" value=${text}
         onInput=${(e) => setText(e.currentTarget.value)} autocomplete="off" spellcheck="false" />
     </div>
-    <${Filters} p=${p} />
+    <${Filters} p=${p} /></div>
+    ${rail && html`<nav class="search-types" aria-label="Result types">${rail}</nav>`}
     <p class="sr" aria-live="polite">${d ? plural(d.total, 'result') + (type ? ', showing ' + type : '') : ''}</p>
     ${q.trim().length < 2 ? html`<p class="muted search-hint">${q.trim() ? 'Type at least two letters. ' : ''}Try a ticket, endpoint, table or keyword.</p><${Browse} />`
       : st.query === query && st.error ? html`<${ErrorBox} error=${st.error} />`

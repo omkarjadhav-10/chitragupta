@@ -614,6 +614,49 @@ const cases = {
         'the ticket and its action fit together at 320 px');
     } finally { await ctx.close(); }
   },
+  async horizonLayouts(browser, base, check) {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+    const box = async (selector, ...expected) => {
+      const { x, y, width, height } = await page.locator(selector).boundingBox();
+      const actual = [x, y, width, height];
+      check(actual.every((n, i) => Math.abs(n - expected[i]) <= 1),
+        selector + ' matches the Horizon desktop frame (' + actual.join(', ') + ')');
+    };
+    try {
+      // Fixed December fixture keeps weekday alignment and the number of calendar rows stable.
+      await page.clock.setFixedTime(new Date('2026-12-17T12:00:00'));
+      await page.route('**/api/calendar?*', async route => {
+        const data = await (await route.fetch()).json();
+        for (const d of data.days) {
+          Object.assign(d, { minutes: 0, tickets: {}, note: '', kind: 'workday', target: 480 });
+          if (d.date === '2026-12-17') Object.assign(d, { minutes: 380, tickets: { 'ABC-1002': 220, 'ABC-1008': 125 } });
+          if (d.date === '2026-12-16') Object.assign(d, { minutes: 400, tickets: { 'ABC-1001': 400 } });
+        }
+        await route.fulfill({ json: data });
+      });
+      await page.goto(base + '?theme=dark#/worklog?view=month&month=2026-12');
+      await page.locator('.selected-date').waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      await box('.wl-nav.period-month', 208, 112, 1024, 128);
+      await box('.h-tabs', 208, 248, 1024, 56);
+      await box('.h-month .heat', 208, 328, 664, 480);
+      await box('.selected-date', 912, 328, 320, 448);
+      const split = await page.locator('.day-split').innerText();
+      check(split.includes('ABC-1002') && split.includes('Unassigned') && split.includes('35m'),
+        'month shows the balance after assigned time');
+      const previous = page.locator('.heat a[href*="2026-12-16"]');
+      await previous.focus();
+      await page.locator('.selected-date .btn[href*="2026-12-16"]').waitFor();
+      check((await page.locator('.day-split').innerText()).includes('ABC-1001'), 'focusing a day updates its breakdown');
+      await page.locator('.selected-date .h-link').click();
+      await page.locator('.hour-bars').waitFor();
+      await box('.wl-nav.period-week', 208, 112, 1024, 128);
+      check(await page.locator('.hour-bars .week-day').count() === 4, 'the current week shows Monday through Thursday');
+      await page.locator('.wl-views a').first().click();
+      await page.locator('.daily-metrics').waitFor();
+      await box('.daily-metrics', 208, 256, 1024, 144);
+    } finally { await page.close(); }
+  },
   async horizonStates(browser, base, check) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
     let phase = 'home', hold = false, release;
@@ -1870,6 +1913,7 @@ const cases = {
       await waitForKey(latest.key);
       check(!page.url().includes('page=2'), 'last active sorts across pages and returns to page one');
       const phase = expected.find(t => t.status_stage !== latest.status_stage).status_stage;
+      if (phase !== 'done') await page.locator('.stage-filter summary').click();
       await page.locator('.tk-phases [data-phase="' + phase + '"]').click();
       await page.locator('.tk-row-h[data-phase="' + phase + '"]').waitFor();
       check(await rows.count() === 1 && page.url().includes('phase=' + phase), 'status groups filter the entire list');
@@ -2272,6 +2316,9 @@ const cases = {
     try {
       const page = await ctx.newPage();
       await page.goto(base + '#/releases');
+      await page.locator('.rw-item').first().waitFor();
+      check(await page.locator('.rw-brief').isVisible(), 'release checks lead the overview');
+      await page.getByRole('button', { name: 'Review evidence', exact: true }).click();
       await page.locator('.relrow').first().waitFor();
       const ov = await (await page.request.get(base + 'api/releases')).json();
       const heads = await page.locator('.relgroup h2').allInnerTexts();
@@ -2356,7 +2403,7 @@ const cases = {
       await page.waitForFunction((m) => location.hash.includes('month=' + m), month);
       check(true, 'previous month and This month move the month in the address');
       await page.goto(base + '#/releases?month=2026-13');
-      await page.locator('.relscope').waitFor();
+      await page.locator('.rw-brief, .relscope').first().waitFor();
       check(await page.locator('.errorbox').count() === 0, 'a malformed month in the address falls back to the current month');
       await page.goto(base + '#/tickets/ABC-1001');
       await page.locator('.ticket-context > summary').click();

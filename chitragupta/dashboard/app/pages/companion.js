@@ -15,8 +15,8 @@
 // were typed under), so they survive a reload; a revocation or a profile change clears them.
 import { useEffect, useLayoutEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
-import { api, useApi, runAction, copyText, useStore, route, setParams, fmtTs, plural } from '../lib/core.js';
-import { PageHead, Status, Tabs, TabPanel, Empty, Skeleton } from '../lib/ui.js';
+import { api, useApi, runAction, copyText, useStore, route, setParams, fmtTs, fmtDay, isoDay, plural } from '../lib/core.js';
+import { PageHead, Icon, Status, Tabs, TabPanel, Empty, Skeleton } from '../lib/ui.js';
 import { Desk } from '../lib/shell.js';
 
 const POLL_MS = 15000;
@@ -969,7 +969,7 @@ function AttemptNote({ a, goTab }) {
     ${a.ways.length ? html`<p class="small muted">What you can do now:</p><ul class="small cmp-plain">${a.ways.map((w) => html`<li key=${w.action}>${w.href ? html`<a href=${w.href}>${w.label}</a>`
       : w.view && w.section !== 'sessions' ? html`<button type="button" class="btn quiet" onClick=${() => goTab(w.view, w.section)}>${w.label}</button>` : w.label}</li>`)}</ul>` : null}</div>`;
 }
-function HandoffTab({ d, ho, act, busy, say, revoke, gen, dr, form, setForm, dbKey, embedded, conflict, reload, goTab }) {
+function HandoffTab({ d, ho, act, busy, say, revoke, gen, drafts, embedded, reload, goTab }) {
   const [shown, setShown] = useState(null);      // {text, digest}: what this press copied
   const [held, setHeld] = useState(null);        // verified text the browser wants one more click for
   const [copying, setCopying] = useState(false);
@@ -979,7 +979,6 @@ function HandoffTab({ d, ho, act, busy, say, revoke, gen, dr, form, setForm, dbK
     if (!run.current || run.current.w === d.workflow) return;
     run.current.stop = 'selection'; run.current = null; setCopying(false);
   }, [d.workflow]);
-  const drafts = html`<${DraftsSection} d=${d} dr=${dr} act=${act} busy=${busy} say=${say} revoke=${revoke} gen=${gen} form=${form} setForm=${setForm} dbKey=${dbKey} conflict=${conflict} />`;
   if (!ho) return html`<div class="cmp-handoff"><${Skeleton} lines=${3} />${drafts}</div>`;
   const current = (x) => x && ho.state === 'prepared_not_submitted' && ho.packet_digest === x.digest;  // else never shown
   async function copy() {
@@ -1061,9 +1060,9 @@ function HandoffTab({ d, ho, act, busy, say, revoke, gen, dr, form, setForm, dbK
 // Generate draft saves a new generated version (no model); your edit stays current and the regenerated version is
 // shown beside it as a diff. Save new version keeps your text as its own version (409 keeps the text). Copy re-reads
 // the drafts view (access re-checked, tokens / emails / absolute paths removed) and copies; nothing is sent anywhere.
-function DraftsSection({ d, dr, act, busy, say, revoke, gen, form, setForm, dbKey, conflict }) {
+function DraftsSection({ embedded, d, dr, act, busy, say, revoke, gen, form, setForm, dbKey, conflict }) {
   const f = form || {};
-  const aud = f.audience || 'pr';
+  const aud = f.audience || (embedded ? 'pr' : 'session');
   const ed = (f.editors || {})[aud] || { open: false };
   const [copied, setCopied] = useState('');
   const [asked, setAsked] = useState(false);
@@ -1100,14 +1099,14 @@ function DraftsSection({ d, dr, act, busy, say, revoke, gen, form, setForm, dbKe
   const genBody = Object.assign({ audience: aud }, dbKey ? { [dbKey.startsWith('f_') ? 'flow' : 'investigation']: dbKey } : {});
   return html`<section class="sec cmp-drafts" aria-labelledby="cmp-dr-h" data-section="drafts"><div class="sec-head"><h3 id="cmp-dr-h">Drafts</h3>
       <p class="sub">Local text for a PR reviewer, a QA tester or your next session. Nothing is sent.</p></div>
-    <${Field} id="cmp-dr-aud" label="Audience"><select id="cmp-dr-aud" value=${aud} onChange=${(e) => setForm(Object.assign({}, f, { audience: e.currentTarget.value }))}>
-      ${dr.audiences.map((x) => html`<option key=${x.id} value=${x.id}>${x.label}</option>`)}</select></${Field}>
+    ${embedded ? html`<${Field} id="cmp-dr-aud" label="Audience"><select id="cmp-dr-aud" value=${aud} onChange=${(e) => setForm(Object.assign({}, f, { audience: e.currentTarget.value }))}>
+      ${dr.audiences.map((x) => html`<option key=${x.id} value=${x.id}>${x.label}</option>`)}</select></${Field}>`
+      : html`<div class="h-tabs"><nav aria-label="Audience">
+        ${['session', 'pr', 'qa'].map(id => html`<button type="button" key=${id} aria-current=${aud === id ? 'page' : null}
+          onClick=${() => { setCopied(''); setForm({ ...f, audience: id }); }}>${id === 'session' ? 'Next session' : id === 'pr' ? 'PR reviewer' : 'QA tester'}</button>`)}
+      </nav></div>`}
     <p class="small">${cur ? 'Version ' + cur.number + ' · ' + cur.origin_label + ' · ' + fmtTs(cur.at) : a.preview.label}</p>
     ${cur && cur.stale ? html`<p><${Status} kind="warn">${cur.stale_label}</${Status}> <span class="small">Your text is kept. Generate draft to compare it with current evidence.</span></p>` : null}
-    <div class="btnline">
-      <button type="button" class="btn primary" disabled=${busy || d.archived} onClick=${() => act('draft_generate', genBody)}>Generate draft</button>
-      <button type="button" class="btn" disabled=${busy || d.archived} onClick=${() => edit(shown, cur ? cur.id : null)}>Edit draft</button>
-      <button type="button" class="btn" disabled=${!shown} onClick=${copy}>Copy draft</button></div>
     ${veiled ? html`<p class="small">The draft holds titles and your own words, so it is not shown here (privacy mode). <button type="button" class="btn quiet" onClick=${() => setAsked(true)}>Show draft text</button></p>` : null}
     ${a.regenerated ? html`<details class="more" open><summary>${a.regenerated.label}</summary>
       ${veiled ? null : html`<pre class="cmp-pre" tabindex="0" aria-label="Draft diff">${a.regenerated.diff.text || 'No text changes'}</pre>`}
@@ -1120,6 +1119,12 @@ function DraftsSection({ d, dr, act, busy, say, revoke, gen, form, setForm, dbKe
         <button type="button" class="btn quiet" onClick=${() => setEd(Object.assign({}, ed, { open: false }))}>Hide editor (keeps your text)</button>
         ${ed.dirty ? html`<span class="muted small">Not saved yet</span>` : null}</div></div>`
       : veiled ? null : html`<pre class="cmp-pre" tabindex="0" aria-label="Draft text">${shown}</pre>`}
+    <div class="btnline">
+      <button type="button" class="btn primary" disabled=${!shown} onClick=${copy}>Copy draft</button>
+      <button type="button" class="btn" disabled=${busy || d.archived} onClick=${() => edit(shown, cur ? cur.id : null)}>Edit draft</button>
+      <button type="button" class="btn" disabled=${busy || d.archived} onClick=${() => act('draft_generate', genBody)}>Generate draft</button>
+      ${!embedded && html`<a class="h-link" href=${'#/graph?ticket=' + encodeURIComponent(d.ticket)}>Review evidence <${Icon} name="arrow" size=${16} /></a>`}
+    </div>
     ${a.versions.length ? html`<details class="more"><summary>Versions (${a.versions_total})</summary><ul class="cmp-versions">${a.versions.map((v) => html`<li key=${v.id}>
       <span>Version ${v.number} · ${v.origin_label}${v.current ? ' · current' : ''} · ${fmtTs(v.at)}</span>
       <button type="button" class="btn quiet" disabled=${busy} onClick=${() => editVersion(v.id)}>Edit from version ${v.number}</button></li>`)}</ul></details>` : null}
@@ -1786,7 +1791,9 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
     if (!h || landed.current === key) return;
     landed.current = key; deep.current = false;
     if (!h.hasAttribute('tabindex')) h.setAttribute('tabindex', '-1');
-    h.scrollIntoView({ block: 'start' }); h.focus({ preventScroll: true });
+    if (tab === 'handoff' && !embedded) window.scrollTo({ top: 0 });
+    else h.scrollIntoView({ block: 'start' });
+    h.focus({ preventScroll: true });
   }
   // Land before paint so the heading cannot take focus back from the task tabs.
   useLayoutEffect(() => {
@@ -1800,7 +1807,8 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
     if (landed.current === key) return;
     const panel = document.getElementById('cmp-panel');
     if (!panel) return;
-    const el = sec ? panel.querySelector('[data-section="' + sec + '"]') : null;
+    const scope = sec === 'drafts' && !embedded ? panel.closest('.cmp-main') : panel;
+    const el = sec ? scope.querySelector('[data-section="' + sec + '"]') : null;
     if (loadedTab !== tab) return;  // this tab's detail is still loading
     if (sec === 'steps' && !el && tab === 'plan' && d.selected_plan && canEdit(d) && !draft.open) return;  // the editor is on its way
     landed.current = key; deep.current = false;
@@ -1810,7 +1818,9 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
     if (sec && !el) say('That part of the task is not shown at its current stage.');
     if (!target) return;
     if (!target.matches('button, a, input, select, textarea, summary')) target.setAttribute('tabindex', '-1');
-    target.scrollIntoView({ block: 'start' }); target.focus({ preventScroll: true });
+    if (tab === 'handoff' && !embedded && !sec) window.scrollTo({ top: 0 });
+    else target.scrollIntoView({ block: 'start' });
+    target.focus({ preventScroll: true });
   });
 
   // Choosing only asks for another task. The one on screen stays until the new one has been read (show) or can't be (stay).
@@ -1897,6 +1907,11 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
       <button type="button" class="btn quiet" onClick=${() => { setFailed(false); setLate(''); setMsg(''); }}>Hide message</button></div>` : null}
     ${again ? html`<div class="btnline cmp-retry"><button type="button" class="btn" onClick=${() => select(again)}>Try again${again.ticket ? ': ' + again.ticket : ''}</button>
       <button type="button" class="btn quiet" onClick=${() => { setAgain(null); setMsg(''); }}>${d ? 'Stay on ' + d.ticket : 'Hide message'}</button></div>` : null}`;
+  // A prepared packet, privacy warning or unresolved dispatch must stay ahead of local drafts.
+  const leadDraft = !embedded && !updates && tab === 'handoff' && loadedTab === tab && d && !d.privacy
+    && ho && ho.state !== 'prepared_not_submitted' && ![ho.dispatch, d.handoff?.dispatch].some(s => ['dispatching', 'unknown'].includes(s));
+  const audienceDraft = d && tab === 'handoff' && html`<${DraftsSection} embedded=${embedded} d=${d} dr=${dr} act=${act} busy=${busy}
+    say=${say} revoke=${revoke} gen=${gen} form=${forms('drafts')} setForm=${setForms('drafts')} dbKey=${dbRef.current.flow || dbRef.current.investigation} conflict=${conflict} />`;
   const main = html`
     ${!updates && choose ? html`<${Chooser} ctx=${snap.context} onPick=${(c) => select({ ticket: c.ticket }, c.workflow)}
       onNew=${() => set({ new_attempt: '1' })} />` : null}
@@ -1918,8 +1933,8 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
           goTab=${goTab} form=${forms('plan')} setForm=${setForms('plan')} reqForm=${forms('requirements')} setReqForm=${setForms('requirements')} section=${section} conflict=${conflict} />` : null}
         ${tab === 'review' ? html`<${ReviewTab} rev=${rev} act=${act} busy=${busy} goTab=${goTab} ack=${ack} setAck=${setAck} assess=${forms('assess') || {}} setAssess=${setForms('assess')} jev=${jev} section=${section} gen=${gen} openPart=${openPart} />` : null}
         ${tab === 'verify' ? html`<${VerifyTab} workflow=${wid} proposal=${P.proposal} d=${d} ver=${ver} act=${act} busy=${busy} more=${moreLedger} forms=${forms} setForms=${setForms} section=${section} goTab=${goTab} />` : null}
-        ${tab === 'handoff' ? html`<${HandoffTab} d=${d} ho=${ho} act=${act} busy=${busy} say=${say} revoke=${revoke} gen=${gen} embedded=${embedded} conflict=${conflict} reload=${() => load(true, false, true)} goTab=${goTab}
-          dr=${dr} form=${forms('drafts')} setForm=${setForms('drafts')} dbKey=${dbRef.current.flow || dbRef.current.investigation} />` : null}
+        ${tab === 'handoff' ? html`<${HandoffTab} d=${d} ho=${ho} act=${act} busy=${busy} say=${say} revoke=${revoke} gen=${gen} embedded=${embedded} reload=${() => load(true, false, true)} goTab=${goTab}
+          drafts=${leadDraft ? null : audienceDraft} />` : null}
         `}
       </${TabPanel}></section>` : null}`;
   if (embedded) {
@@ -1930,14 +1945,22 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
       ${status}
       <div class="cmp-main">${main}</div></div>`;
   }
-  return html`
-    <${PageHead} scene=${tab === 'handoff' ? 'handoff' : 'planner'} title="Companion">
+  const controls = html`<div class="btnline">
       ${updates ? html`<a class="btn" href="#/companion">Daily Planner</a>`
         : html`<a class="btn quiet" href="#/companion?view=updates">Updates${activeAlerts ? ' (' + activeAlerts + ')' : ''}</a>`}
-      <button type="button" class="btn" disabled=${busy} onClick=${refresh}>Refresh saved data</button></${PageHead}>
+      <button type="button" class="btn" disabled=${busy} onClick=${refresh}>Refresh saved data</button></div>`;
+  const taskbar = taskOpen ? html`<div class="cmp-taskbar"><p class="small">${d ? 'Viewing ' + d.ticket + ' · ' + d.repository : 'Viewing ' + (sel.ticket || 'a task')}</p>
+      <button type="button" class="btn quiet" aria-expanded=${showPlanner ? 'true' : 'false'} aria-controls="cmp-side" onClick=${() => setShowPlanner(!showPlanner)}>${showPlanner ? 'Hide task list' : 'Change task'}</button></div>` : null;
+  return html`
+    ${tab === 'handoff' && (d?.ticket || sel.ticket) && html`<a class="h-link cmp-return" href=${'#/tickets/' + encodeURIComponent(d?.ticket || sel.ticket)}>
+      <${Icon} name="left" size=${16} />${d?.ticket || sel.ticket}${d?.title && !d.privacy ? '　/　' + d.title : ''}</a>`}
+    <${PageHead} scene=${tab === 'handoff' ? 'handoff' : 'planner'} title=${tab === 'handoff' ? 'Handoff' : updates ? 'Updates' : 'Daily planner'}
+      sub=${tab === 'handoff' ? html`<a class="h-link" href="#/team"><${Icon} name="chat" size=${16} />Team notes <${Icon} name="right" size=${16} /></a>`
+        : html`<span>${fmtDay(isoDay(new Date())).replace(' ', ', ')}${plan ? ' · ' + plural(plan.items.length, 'task') + ' on your plan' : ''}<br />
+          <a class="h-link" href="#/tickets"><${Icon} name="tickets" size=${16} />Change ticket <${Icon} name="right" size=${16} /></a></span>`}>
+      ${!leadDraft && controls}</${PageHead}>
     ${status}
-    ${taskOpen ? html`<div class="cmp-taskbar"><p class="small">${d ? 'Viewing ' + d.ticket + ' · ' + d.repository : 'Viewing ' + (sel.ticket || 'a task')}</p>
-      <button type="button" class="btn quiet" aria-expanded=${showPlanner ? 'true' : 'false'} aria-controls="cmp-side" onClick=${() => setShowPlanner(!showPlanner)}>${showPlanner ? 'Hide task list' : 'Change task'}</button></div>` : null}
+    ${!leadDraft && taskbar}
     <div class=${'cmp-layout' + (sideShown && (taskOpen || sel.ticket) ? '' : ' solo')}>
       <div class="cmp-side" id="cmp-side" hidden=${!sideShown}>
         ${sideShown ? html`<${Focus} snap=${snap} onPick=${pick} selected=${on} act=${act} busy=${busy} listed=${choose} />` : null}
@@ -1948,6 +1971,7 @@ function TaskWorkspace({ P, set, embedded, ticketKey }) {
         ${updates ? html`<${Updates} key=${(P.filter_ticket || '') + '|' + (P.alert || '')} params=${P} get=${get} act=${act} busy=${busy} revoke=${revoke} refreshSeq=${refreshSeq}
             onBack=${wid || sel.ticket ? () => { deep.current = true; landed.current = ''; set({ view: '', alert: '', filter_ticket: '' }); } : null} />
           <${SourceStatus} snap=${snap} />` : null}
+        ${leadDraft && html`<div class="cmp-draft-lead">${audienceDraft}</div>${taskbar}${controls}`}
         ${main}
       </div>
     </div>`;
