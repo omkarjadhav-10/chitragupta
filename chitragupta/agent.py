@@ -1993,6 +1993,8 @@ class Agent:
             self._guarded("planner_summaries", "planner summaries", lambda: _mod("workflowstore").write_summaries(limit=SUMMARY_BATCH))
             # the Evidence Graph index from cached records: no process, network or model
             self._guarded("evidence_graph", "evidence graph", lambda: _graph_tick(self.cfg, self.unrendered("tickets")))
+            if self.cfg.get("share") and not self.time_up() and not self.no_time_for(45):
+                self._guarded("team_notes", "team notes", lambda: _mod("teamnotes").tick(self.cfg))
         self._timed("health",self.update_health)
         from . import kb5
         changed = self._timed("render",render.render_all,self.store,self.cfg,h, days=self.unrendered("days"), tickets=self.unrendered("tickets"),

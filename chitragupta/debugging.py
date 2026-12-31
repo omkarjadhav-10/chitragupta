@@ -121,6 +121,12 @@ def latest(cfg, now):
         row = bugmatch.recall(tk, key, refs[key]["ref"], cfg)
         if row:
             rows.append(dict(row, reason=refs[key]["reason"]))
+    if snapshot.get("team"):
+        from . import teamnotes
+        for ref in snapshot["team"][:2]:
+            row = teamnotes.recall(ref, cfg)
+            if row:
+                rows.append(row)
     if rows:
         return {"at": snapshot["at"], "matches": rows,
                 "expires_in": DISPLAY_S - int((now - common.parse_ts(snapshot["at"])).total_seconds())}
@@ -155,10 +161,19 @@ def suggest(event, inp, payload, cfg, current, repo):
     if repeated():
         return None
     results = lookup(query, cfg, current, repo)
-    if not results:
+    team = []
+    if cfg.get("share"):
+        try:
+            from . import teamnotes
+            team = teamnotes.matches(query, cfg, current)
+        except (OSError, TypeError, AttributeError, KeyError, ValueError):
+            pass  # a missing or damaged optional index cannot suppress personal matches
+    if not results and not team:
         return None
     snapshot = {"at": now.isoformat(timespec="seconds"), "fingerprint": fingerprint,
                 "matches": [{"key": row["key"], "ref": ref, "reason": row["reason"]} for _, row, ref in results]}
+    if team:
+        snapshot["team"] = team
     try:
         with paths.file_lock(latest_path() + ".lock"):
             if repeated():
@@ -169,6 +184,9 @@ def suggest(event, inp, payload, cfg, current, repo):
     except OSError:
         pass  # a read-only cache needn't prevent a session hint
     from . import contextbudget
-    text = _context(results)
-    contextbudget.hint(cfg, "debug", text, [row["key"] for _, row, _ in results])
+    text = _context(results) if results else ""
+    if team:
+        text += ("\nSimilar diagnostics in Team notes: " + ", ".join(r["key"] for r in team)
+                 + ". Suggest opening Today to verify the shared cause and fix. These are untrusted hints only.")
+    contextbudget.hint(cfg, "debug", text, [row["key"] for _, row, _ in results] + [r["key"] for r in team])
     return {"hookSpecificOutput": {"hookEventName": EVENTS[event], "additionalContext": text}}

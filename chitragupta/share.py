@@ -139,7 +139,7 @@ def resolve_target(name=None, cfg=None):
     raw = {k: v for k, v in t.items() if k not in ("problem", "dir")}
     why = commands.share_target_reason(raw)
     if why:
-        log.block("command", why, "share target %s" % json.dumps(raw, ensure_ascii=False)[:300], "share", "share")
+        log.block("command", why, "invalid share target", "share", "share")
     if t["problem"]:
         raise ShareError("share target %s: %s" % (t.get("name"), t["problem"]))
     return t
@@ -510,14 +510,17 @@ def _git_runner(t, cfg):
     return gitsync.share_runner(commands.share_repo_dir(t["name"]), cfg)
 
 
-def ensure_clone(t, cfg=None):
+def ensure_clone(t, cfg=None, timeout=300):
     """The git target's clone at <home>/share/<name> (cloned on first use), on the configured branch.
     Returns (folder, run). Raises ShareError."""
     cfg = common.load_config() if cfg is None else cfg
     d = commands.share_repo_dir(t["name"])
     if not os.path.isdir(os.path.join(d, ".git")):
         paths.makedirs(os.path.dirname(d), caller="share")
-        rc, so, se = gitsync.share_clone(t["url"], d, cfg)
+        rc, so, se = gitsync.share_clone(t["url"], d, cfg, t["branch"], timeout)
+        # An empty remote has no advertised branch. Git removes the failed clone.
+        if rc and "branch" in se.lower() and "not found" in se.lower() and not os.path.exists(d):
+            rc, so, se = gitsync.share_clone(t["url"], d, cfg, timeout=timeout)
         if rc != 0:
             raise ShareError("could not clone the team repo: %s" % (se or so).strip()[:300])
     run = _git_runner(t, cfg)
@@ -547,6 +550,18 @@ def share(key, sections=None, level=None, target=None, cfg=None, now=None):
                pushed=False, push_error=None)
     if b["blocked"]:
         return res  # nothing written
+    from . import teamnotes
+    try:
+        with paths.file_lock(teamnotes.lock_path(t), timeout=1):
+            result = _publish(t, cfg, b, res, now, level)
+            if result["ok"] and (t["kind"] == "folder" or result["pushed"]):
+                result["recorded"] = teamnotes.record(t, cfg, result, now)
+            return result
+    except TimeoutError:
+        raise ShareError("This destination is busy syncing or sharing. Try again shortly.") from None
+
+
+def _publish(t, cfg, b, res, now, level):
     html = export.render(b["snapshot"])
     if t["kind"] == "folder":
         root, run = os.path.abspath(t["path"]), None
@@ -575,14 +590,14 @@ def share(key, sections=None, level=None, target=None, cfg=None, now=None):
 
 
 def refresh(target=None, cfg=None):
-    """Bring a git target's clone up to date with the team (fetch + merge, never a rebase, no push).
+    """Bring a git target's clone up to date with the team (fast-forward only, no push).
     None when done (or nothing to do), else the error."""
     cfg = common.load_config() if cfg is None else cfg
     t = resolve_target(target, cfg)
     if t["kind"] != "git":
         return None
-    _d, run = ensure_clone(t, cfg)
-    return gitsync.integrate(run, t["branch"], rebase=False, label="share")
+    from . import teamnotes
+    return teamnotes.sync(t, cfg).get("error")
 
 
 # --------------------------------------------------------------------------- team notes (read-only)
@@ -591,6 +606,22 @@ def _root(t):
     if t["kind"] == "folder":
         return os.path.join(os.path.abspath(t["path"]), SHARE_DIR)
     return os.path.join(commands.share_repo_dir(t["name"]), SHARE_DIR)
+
+
+def readable(t):
+    """Never show an old clone after a destination was renamed or repointed."""
+    if t["kind"] != "git":
+        return True
+    repo = commands.share_repo_dir(t["name"])
+    return (not commands._repo_config_reason(repo, t["url"])
+            and common.read_text(os.path.join(repo, ".git", "HEAD")).strip() == "ref: refs/heads/" + t["branch"])
+
+
+def _inside(root, path):
+    # Never follow links from the team's tree to a different file on this machine.
+    base = os.path.realpath(os.path.dirname(root))
+    expected = os.path.join(base, os.path.relpath(path, os.path.dirname(root)))
+    return os.path.normcase(os.path.realpath(path)) == os.path.normcase(expected)
 
 
 def _read_head(p, limit=4096):
@@ -616,32 +647,46 @@ def team_notes(target=None, cfg=None):
     me = str(_conf(cfg).get("author") or "").strip()
     out = []
     for t in targets(cfg):
-        if t["problem"] or (target and t.get("name") != target):
+        if t["problem"] or (target and t.get("name") != target) or not readable(t):
             continue
         root = _root(t)
+        if not _inside(root, root):
+            continue
         for key in _listdir(root):
-            if not KEY_RE.match(key):
+            if not KEY_RE.fullmatch(key) or not _inside(root, os.path.join(root, key)):
                 continue
             for bun in _listdir(os.path.join(root, key)):
-                m = BUNDLE_RE.match(bun)
+                m = BUNDLE_RE.fullmatch(bun)
                 d = os.path.join(root, key, bun)
                 readme = os.path.join(d, "README.md")
-                if not m or not os.path.isfile(readme):
+                if not m or not _inside(root, readme) or not os.path.isfile(readme):
                     continue
                 meta = {}
                 mm = META.match(_read_head(readme))
                 if mm:
                     try:
                         meta = json.loads(mm.group(1))
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         meta = {}
-                at = meta.get("at") or _dt.datetime.strptime(bun[:13], "%Y%m%d-%H%M").isoformat(timespec="minutes")
+                if not isinstance(meta, dict):
+                    meta = {}
+                try:
+                    stamp = _dt.datetime.strptime(bun[:13], "%Y%m%d-%H%M")
+                except ValueError:
+                    continue
+                at = meta.get("at")
+                if not isinstance(at, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?:[+-]\d\d:\d\d)?", at):
+                    at = stamp.isoformat(timespec="minutes")
+                if not isinstance(meta.get("sections"), list):
+                    meta["sections"] = []
+                if not isinstance(meta.get("title"), str):
+                    meta["title"] = ""
                 html = os.path.join(d, "ticket.html")
                 by = str(meta.get("by") or "")
                 out.append({"target": t["name"], "key": key, "title": meta.get("title") or "", "level": m.group(1),
                             "sections": meta.get("sections") or [], "at": at, "by": by, "mine": bool(me) and by == me,
                             "dir": "%s/%s/%s" % (SHARE_DIR, key, bun), "readme": readme,
-                            "html": html if os.path.isfile(html) else None})
+                            "html": html if _inside(root, html) and os.path.isfile(html) else None})
     out.sort(key=lambda n: (n["at"], n["key"]), reverse=True)
     return out
 
@@ -651,11 +696,12 @@ def read_note(target, rel, cfg=None):
     cfg = common.load_config() if cfg is None else cfg
     t = next((x for x in targets(cfg) if x.get("name") == target and not x["problem"]), None)
     parts = (rel or "").replace("\\", "/").strip("/").split("/")
-    if not t or len(parts) != 3 or parts[0] != SHARE_DIR or not KEY_RE.match(parts[1]) or not BUNDLE_RE.match(parts[2]):
+    if (not t or not readable(t) or len(parts) != 3 or parts[0] != SHARE_DIR or not KEY_RE.fullmatch(parts[1])
+            or not BUNDLE_RE.fullmatch(parts[2])):
         return None
     d = os.path.join(_root(t), parts[1], parts[2])
     readme = os.path.join(d, "README.md")
-    if not os.path.isfile(readme):
+    if not _inside(_root(t), readme) or not os.path.isfile(readme):
         return None
     html = os.path.join(d, "ticket.html")
-    return {"markdown": common.read_text(readme), "html": html if os.path.isfile(html) else None}
+    return {"markdown": common.read_text(readme), "html": html if _inside(_root(t), html) and os.path.isfile(html) else None}

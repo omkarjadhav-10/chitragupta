@@ -344,9 +344,10 @@ def share_runner(repo_dir, cfg):
                                                   timeout=timeout, cfg=cfg)
 
 
-def share_clone(url, repo_dir, cfg):
-    return commands.run([common.git_exe(cfg)] + commands.HARDEN + ["clone", "-q", "--", url, repo_dir], "git-share",
-                        timeout=300, cfg=cfg)
+def share_clone(url, repo_dir, cfg, branch=None, timeout=300):
+    options = ["--branch", branch] if branch else []
+    return commands.run([common.git_exe(cfg)] + commands.HARDEN + ["clone", "-q", *options, "--", url, repo_dir],
+                        "git-share", timeout=timeout, cfg=cfg)
 
 
 def commit_paths(run, message, rels):
