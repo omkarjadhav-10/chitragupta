@@ -361,6 +361,8 @@ def _posting(cfg, jira):
         return _cap("posting", "posting_blocked", "Switched on, but Jira is switched off.")
     if jira["state"] != "available":
         return _cap("posting", "posting_unproven", "Switched on, but it is not known whether Jira answers now.")
+    if configstore.get(cfg, "dashboard.jira_worklog_post") is True:
+        return _cap("posting", "posting_on", "Confirm one entry in Worklog or type the reviewed draft command.")
     return _cap("posting", "posting_on", "Switched on. Each time, you type the command for the draft you reviewed.")
 
 

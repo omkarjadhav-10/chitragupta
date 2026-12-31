@@ -18,9 +18,8 @@
     python -m chitragupta setup use-database <server>
     python -m chitragupta setup use-jira <server> [--project <path>] [--force]
     python -m chitragupta setup use-git-host <server> [--provider azure-devops|github]
-    python -m chitragupta setup jira-worklog-post on|off
-        mcp.jira.worklog_post: whether /cg:worklog-post may add reviewed worklog entries to Jira (off by default;
-        the one Jira write, safety rule 6).
+    python -m chitragupta setup jira-worklog-post on|dashboard|off
+        on enables the typed command, dashboard also enables single-entry dashboard confirmation. Default off.
     python -m chitragupta setup pr-policy [authored_same_workday|completed_only]
         jira_worklog.attribution.pr_policy: which automatic Jira worklog time needs your own PR of the same work day.
         Without a value: the rule in effect. A new profile gets authored_same_workday; an existing one keeps its rule
@@ -1116,18 +1115,18 @@ def main(argv):
         return 0 if res.get("ok") else 1
     if cmd == "jira-worklog-post":
         pos = [a for a in rest if not a.startswith("--")]
-        if not pos or pos[0] not in ("on", "off"):
-            print("setup jira-worklog-post on|off", file=sys.stderr)
+        if len(pos) != 1 or pos[0] not in ("on", "dashboard", "off"):
+            print("setup jira-worklog-post on|dashboard|off", file=sys.stderr)
             return 2
         if not os.path.isfile(common.wl("config.json")):
             print("Chitragupta isn't set up yet (no %s)" % common.wl("config.json"), file=sys.stderr)
             return 1
-        from . import configstore
-        configstore.update({"mcp.jira.worklog_post": pos[0] == "on"}, "setup")
-        print("posting reviewed worklog entries to Jira (/cg:worklog-post): %s" % pos[0])
-        if pos[0] == "on":
-            print("Only a /cg:worklog-post <day> <hash> command you type posts, and only the draft with that hash; "
-                  "everything else in Jira stays read-only.")
+        from . import configstore, jirapost
+        configstore.update({jirapost.SETTING: pos[0] != "off", jirapost.DASHBOARD_SETTING: pos[0] == "dashboard"}, "setup")
+        print("Posting reviewed Jira worklogs is %s." % {
+            "on": "enabled only for the typed /cg:worklog-post command",
+            "dashboard": "enabled for Worklog > Day > Review for Jira and the typed /cg:worklog-post command",
+            "off": "off for the dashboard and the typed command"}[pos[0]])
         return 0
     if cmd == "pr-policy":
         pos = [a for a in rest if not a.startswith("--")]

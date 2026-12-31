@@ -148,3 +148,64 @@
   .worklog-ledger .entry-foot .copy kbd { display: none; }
   .worklog-ledger .wl-row .wl-text { font-size: var(--fs-m); color: var(--ink-2); }
 }
+
+/* The same Horizon review surface used by Settings and Review copied entries. */
+.jira-open, .jr-actions .btn { min-height: 40px; padding-inline: 16px; }
+.jira-review .dlg-head::before { background-image: url('./scenes/worklog.svg'); }
+.jr-layout { display: grid; grid-template-columns: minmax(208px, 29%) minmax(0, 1fr); gap: 40px; overflow-wrap: anywhere; }
+.jr-list { min-width: 0; border-right: 1px solid var(--rule); padding-right: 24px; }
+.jr-list h3 { color: var(--ink-2); font: 500 var(--fs-m)/24px var(--sans); margin: 4px 0 20px; }
+.jr-list select { display: none; }
+.jr-choices { display: grid; gap: 8px; }
+.jr-choices button { border: 0; color: var(--ink-2); font: inherit; background: transparent; padding: 16px;
+  text-align: left; border-radius: 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; cursor: pointer; }
+.jr-choices button:hover:not(:disabled) { background: var(--surface); }
+.jr-choices button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-ink); }
+.jr-choices button:disabled { cursor: default; }
+.jr-choices .ic { justify-self: end; }
+.jr-detail { min-width: 0; }
+.jr-title, .jr-label, .jr-caption, .jr-actions, .jr-warning, .jr-confirmed { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.jr-title h3 { font: 600 var(--fs-l)/32px var(--sans); margin: 0; }
+.jr-detail .jr-sub { margin: 4px 0 16px; color: var(--ink-2); }
+.jr-time { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; margin: 24px 0 8px; }
+.jr-editor label, .jr-summary h4 { font: 500 var(--fs-m)/24px var(--sans); }
+.jr-time label { display: grid; gap: 8px; min-width: 0; }
+.jr-editor :is(input,textarea) { display: block; width: 100%; min-width: 0; padding: 10px 14px; background: var(--surface); color: var(--ink);
+  font: 400 var(--fs-m)/24px var(--sans); font-variant-numeric: tabular-nums; border-radius: var(--r-control); border: 1px solid var(--rule-strong); }
+.jr-editor textarea { resize: vertical; min-height: 112px; }
+.jr-label { margin: 16px 0 8px; }
+.jr-label .btn { color: var(--accent-ink); }
+.jr-caption { align-items: baseline; margin-top: 8px; }
+.jr-actions { margin-top: 24px; border-top: 1px solid var(--rule); padding-top: 16px; }
+.jr-editor .jr-actions + p { margin: 12px 0; }
+.jr-warning, .jr-suggestion, .jr-summary { padding: 16px 20px; background: var(--surface); border-radius: 12px; margin: 16px 0; }
+.jr-suggestion { background: var(--accent-soft); }
+.jr-summary p, .jr-suggestion p { white-space: pre-wrap; }
+.jr-summary dl { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 0 0 16px; padding-bottom: 16px; border-bottom: 1px solid var(--rule); }
+.jr-summary dt { color: var(--ink-2); font-size: var(--fs-s); }
+.jr-summary dd { font-weight: 500; font-variant-numeric: tabular-nums; margin: 4px 0 0; }
+.jr-summary h4 { margin: 0; }
+.jr-summary p { color: var(--ink-2); margin: 8px 0 0; }
+.jr-warning { background: var(--sunk); }
+.jr-warning[role=alert] { color: var(--bad); }
+.jr-confirmed { justify-content: start; color: var(--ok); }
+.jr-progress:not(:empty) { margin-block: 16px; color: var(--ink-2); }
+@media (max-width: 959px) {
+  .jr-layout { gap: 24px; }
+  .jr-warning, .jr-summary { background: var(--sunk); }
+  .jr-list { padding-right: 16px; }
+}
+@media (max-width: 720px) {
+  .jira-review .dlg-in { padding: 16px; }
+  .jr-layout { grid-template-columns: minmax(0,1fr); gap: 16px; }
+  .jr-list { padding: 0; border: 0; }
+  .jr-list h3 { margin: 0 0 8px; }
+  .jr-list select { display: block; width: 100%; min-height: 40px; }
+  .jr-choices { display: none; }
+  .jr-time { gap: 8px; margin-top: 16px; }
+  .jr-editor input { padding-inline: 8px; }
+  .jr-label { gap: 4px; }
+  .jr-actions { gap: 8px; }
+  .jr-actions .btn { padding-inline: 10px; }
+  .worklog-ledger .entry-foot { position: static; }
+}

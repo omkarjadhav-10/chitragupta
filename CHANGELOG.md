@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Review for Jira](docs/worklog-planning.md#posting-reviewed-worklogs-to-jira) in Worklog now supports
+  optional rephrasing, editable descriptions, start times and durations, and one confirmed Jira worklog
+  at a time. Dashboard posting is off by default, including for existing command-only users.
+
 - [Worklog](docs/dashboard-navigation.md#review-time) now has a monthly calendar with a daily ticket
   breakdown, weekly time bars, period CSV links and a daily comparison of recorded and assigned time.
   The Horizon layout now covers the secondary dashboard views, including task capture, release

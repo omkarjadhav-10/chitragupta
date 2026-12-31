@@ -12,8 +12,8 @@ const WIDTHS = [390, 1280];
 const NEXT = '.setup-next';
 
 // One state's server. ask() sends a word and resolves with its answer.
-async function serve(state) {
-  const child = spawn(PYTHON, [path.join(ROOT, 'tests', 'test_a13_first_run.py'), '--serve', state], { cwd: ROOT, stdio: ['pipe', 'pipe', 'inherit'] });
+async function serve(state, args = [path.join(ROOT, 'tests', 'test_a13_first_run.py'), '--serve', state]) {
+  const child = spawn(PYTHON, args, { cwd: ROOT, stdio: ['pipe', 'pipe', 'inherit'] });
   const waiting = [];
   readline.createInterface({ input: child.stdout }).on('line', (l) => { const w = waiting.shift(); if (w) w.resolve(JSON.parse(l)); });
   const ended = new Promise((resolve) => child.on('exit', (code) => { waiting.forEach((w) => w.reject(new Error('the ' + state + ' server ended: ' + code))); resolve(); }));
@@ -22,6 +22,8 @@ async function serve(state) {
   return { ...first, ask: (word) => { const a = answer(); child.stdin.write(word + '\n'); return a; },
     stop: async () => { child.stdin.write('stop\n'); child.stdin.end(); await ended; } };
 }
+
+exports.serve = serve;
 
 async function open(browser, site, hash, width, theme) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme || 'light', bypassCSP: true });
