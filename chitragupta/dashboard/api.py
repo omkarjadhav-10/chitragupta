@@ -1518,7 +1518,7 @@ def _watch_paths(cfg):
     yield common.hp("data", "jira", "_evening", day + ".json")
     for d in (common.hp("data", "tickets"), common.hp("data", "timesheets"), common.hp("data", "qa-trace"),
               common.hp("data", "days", day[:4]), common.wl("raw", day), common.wl("raw", day, "time"),
-              common.hp("data", "activity"), common.hp("data", "reflections")):
+              common.hp("data", "activity"), common.hp("data", "reflections"), common.hp("data", "pbc")):
         yield d
         for fn in _listdir(d):
             yield os.path.join(d, fn)
@@ -1922,9 +1922,9 @@ def home(view="", cfg=None, now=None):
     return _scrub(out, _ident_needles(cfg))
 
 
-def progress(kind, arg=None, cfg=None, now=None):
+def progress(kind, arg=None, cfg=None, now=None, *, start=None, period="quarter"):
     """The /api/progress* answers (progress.py), with your identity never in them. kind: day | week | calendar |
-    records | wins. Raises ValueError for a bad date or month."""
+    records | wins | pbc. Raises ValueError for a bad date, month or range."""
     from .. import progress as P
     cfg = cfg if cfg is not None else common.load_config()
     if kind == "day":
@@ -1939,6 +1939,9 @@ def progress(kind, arg=None, cfg=None, now=None):
         out = P.records_answer(cfg, now)
     elif kind == "wins":
         out = P.weekly_wins(cfg, _progress_day(arg, "date"), now)
+    elif kind == "pbc":
+        from .. import pbc
+        out = pbc.report(cfg, start, arg, now, period)
     else:
         raise ValueError("unknown progress view")
     return _scrub(out, _ident_needles(cfg))
