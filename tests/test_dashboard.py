@@ -325,7 +325,7 @@ class TestApi(Base):
         self.assertEqual(next(r for r in one["rows"] if r["ticket"] == TICKET)["minutes"][today_week],
                          row["minutes"][today_week])
         week_csv = api.timesheet_csv("week", only=today_week)
-        self.assertTrue(all(line.startswith((today_week + ",", "period,", self.days["day"][:4]))
+        self.assertTrue(all(line.startswith((today_week + ",", "period,", self.days["yday"] + ","))  # the leave day
                             for line in week_csv.splitlines()), week_csv)
         self.assertNotIn(self.days["old"][:7] + ",", week_csv)
         self.assertEqual(api.timesheet("month", only="1999-01")["rows"], [])  # a period with nothing recorded
