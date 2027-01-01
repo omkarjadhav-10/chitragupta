@@ -339,6 +339,9 @@ copy (`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli …`).
   `prune`. When a worklog message is due (20:00 has passed, a `resend:`, a correction), it goes first: `ingest` →
   commits and `inbox.md` → `worklog`, then the rest. A run already going sends it when its current step ends
   ([details](docs/scheduling.md#when-the-evening-message-goes-out)).
+- **Too much for one run:** repositories, ticket checks and the activity ledger stop 5, 8 and 10 minutes into a run. The
+  next run goes on with what is left over
+  ([details](docs/scheduling.md#when-there-is-more-to-do-than-one-run-can-finish)).
 - **Skips:** `skipped-busy` if another run holds the lock (e.g. `/cg:check`), `skipped-upgrade` during an upgrade.
 - **What changes:** the whole data home; the data-home Git repo is committed; daily notes pushed every 30 min if
   `github_remote` is set and the repo is private.

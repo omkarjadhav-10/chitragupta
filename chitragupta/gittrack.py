@@ -15,6 +15,8 @@ Each ticket record gets `git` = {strategy, branches, prs, delivery, alerts} (del
 Work repos are read-only: every git call goes through gitro.
 """
 import fnmatch
+import functools
+import hashlib
 import json
 import os
 import re
@@ -135,8 +137,8 @@ def _shared_names(cfg):
 
 
 def replaced_names(cfg, rx):
-    """The shared folder names whose checkouts in your scope were all read in this run (`rx`): what a ticket still keeps
-    under such a name is out of date."""
+    """The shared folder names whose checkouts in your scope all have records under their own keys now (in `rx`: read in
+    this run, or kept from an earlier one): what a ticket still keeps under such a name is out of date."""
     mine = {storage_key(cfg, p) for p in profile.Policy(cfg).p["repos"] if os.path.exists(os.path.join(p, ".git"))}
     return {n for n, keys in _shared_names(cfg).items() if keys & mine and keys & mine <= set(rx)}
 
@@ -214,6 +216,8 @@ def reflog_events(repo, ref, since=None, limit=2000):
 
 class Repo:
     """A watched repo during one refresh: refs read once, git answers memoised."""
+    kept = False  # not read in this run, only its refs: branches and PRs are as the last read left them (Tracker.kept)
+    cut = False   # its read stopped for lack of time: the next run goes on with it
 
     def __init__(self, cfg, path, data=None, now=None, facts=None):
         self.cfg, self.path = cfg, path
@@ -223,10 +227,11 @@ class Repo:
         self.remote = self.conf["remote"]
         self.data = data or RepoData(self.name)
         self.now = now or common.now()
-        self._anc, self._mb, self._log, self._rev = {}, {}, {}, {}
+        self._anc, self._mb, self._log, self._rev, self._behind = {}, {}, {}, {}, {}
         self.containment_errors = set()
         self._hist, self._shallow = {}, None
         self.undo_ids = {}   # deliveryhistory.verify's patch-ids, for this refresh
+        self.shared = {}     # release.PrHeads per set of target roles, for this refresh
         self.refs = {}       # short name -> {sha, date, email, upstream, subject, kind: local|remote}
         self.load_refs()
 
@@ -337,6 +342,24 @@ class Repo:
     def count(self, rng):
         so = self.git(["rev-list", "--count", rng]).strip()
         return int(so) if so.isdigit() else None
+
+    def behind(self, ref, base):
+        """How many commits of `base` a branch lacks. The first question about a base asks for every branch at once: when
+        it moves, all the branches cut from it ask. git before 2.41 can't do that, so it is asked one by one."""
+        tip = self.sha(base)
+        if not tip:
+            return None
+        if tip not in self._behind:
+            rc, so, _ = gitro.run(self.cfg, self.path, ["for-each-ref", "--format=%(refname) %(ahead-behind:" + tip + ")",
+                                                        "refs/heads", "refs/remotes/" + self.remote])
+            got = {}
+            for line in so.splitlines() if rc == 0 else []:
+                bits = line.split()
+                if len(bits) == 3 and bits[2].isdigit():
+                    got[re.sub(r"^refs/(?:heads|remotes)/", "", bits[0])] = int(bits[2])
+            self._behind[tip] = got
+        n = self._behind[tip].get(ref)
+        return n if n is not None else self.count("%s..%s" % (ref, base))
 
     def reflog(self, ref, limit=2000):
         so = self.git(["log", "-g", "-n", str(limit), "--date=iso-strict", "--format=%gd%x1f%gs%x1f%H", ref])
@@ -470,7 +493,7 @@ class Tracker:
     def __init__(self, cfg, state, store, now=None, pr_run=None, active_ticket=None, pr_fetch=None, force_fetch=False,
                  only_tickets=None, health=None, late=None, alive=None):
         self.cfg, self.state, self.store = cfg, state, store
-        self.late = late or (lambda: False)  # True: ask for no more branches' PRs one by one in this run
+        self.late = late or (lambda: False)  # True: this run has no more time for repositories (refresh)
         self.alive = alive or (lambda: None)  # called before each repository (the agent keeps its lock fresh)
         self.facts = gitfacts.Facts()
         self.health = health  # the agent's health.json: the MCP PR source needs it for the daily budget (None: no MCP)
@@ -484,8 +507,14 @@ class Tracker:
         self.changed_tickets = set()
         self.delivery_due = set()
         self.notes = []
+        self.left = []  # the repositories refresh() had no time for, in the order the next run takes them
         self._fetch_attempts = 0
         self._pr_reads = {}  # (source, remote, branch or None) -> (rows, read at, error): one read for all its clones
+
+    @functools.cached_property
+    def who(self):
+        """Your confirmed commit emails, as a hash: a branch record notes the ones its commits were judged by (`mine`)."""
+        return hashlib.sha1("\n".join(sorted(profile.Policy(self.cfg).emails)).encode("utf-8")).hexdigest()[:8]
 
     # ---- session events from the hook stream
     def add_session_event(self, ev):
@@ -504,6 +533,8 @@ class Tracker:
 
     # ---- main
     def refresh(self, repos=None, fetch=True, force_pr=False):
+        """{repository: Repo}. Once late() is True no further one is read: it stays as the last read left it (kept), and the
+        next run begins there. The one being read stops between two branches, and the next run goes on with it."""
         self.flush_session_events()
         self.delivery_due.clear()
         out = {}
@@ -516,18 +547,57 @@ class Tracker:
         if not self.force_fetch and cursor in names:
             start = names.index(cursor) + 1
             paths = paths[start:] + paths[:start]
+        old = self.state.get("repos_left") if isinstance(self.state.get("repos_left"), dict) else {}
+        queue = [n for n in old.get("repos") or [] if isinstance(n, str)]  # left by the last run: they come first
+        turn = {n: i for i, n in enumerate(queue)}
+        paths.sort(key=lambda p: turn.get(storage_key(self.cfg, p), len(queue)))
+        done, cut = set(), ""
+        self.left = []
         for path in paths:
             if not os.path.exists(os.path.join(path, ".git")):
                 continue
             self.alive()
+            name = storage_key(self.cfg, path)
             try:
-                out[storage_key(self.cfg, path)] = self.refresh_repo(path, fetch=fetch, force_pr=force_pr)
+                if self.late():
+                    self.left.append(name)
+                    r = self.kept(path)
+                else:
+                    done.add(name)
+                    # the run that stopped in it tried its fetch: now what comes after that has its turn
+                    again = fetch and (self.force_fetch or name != old.get("cut"))
+                    r = self.refresh_repo(path, fetch=again, force_pr=force_pr)
+                    if getattr(r, "cut", False):
+                        cut = name
+                        self.left.append(name)
+                if r is not None:
+                    out[name] = r
             except gitro.NotAllowed:
                 raise
             except Exception:
                 import traceback
                 common.log("agent", "branch tracking failed for %s: %s" % (path, traceback.format_exc()))
+        if repos is not None:  # a chosen few (/cg:check): the others keep their place in the queue
+            self.left += [n for n in queue if n not in done and n not in self.left]
+        if self.left:
+            cut = cut or (old.get("cut") if old.get("cut") in self.left else "")
+            self.state["repos_left"] = {"repos": self.left, "cut": cut}
+        else:
+            self.state.pop("repos_left", None)
         return out
+
+    def kept(self, path):
+        """A repository this run has no time for: its refs as they are now, its branches and PRs as the last read left
+        them. None when it has no records yet, they belong to another checkout, or git can't list its refs."""
+        from . import activity
+        data = RepoData(storage_key(self.cfg, path))
+        meta = data.meta
+        if not meta.get("identity") or meta.get("identity_unknown") or \
+                activity.location_id(meta.get("path") or "") != activity.location_id(path):
+            return None
+        r = Repo(self.cfg, path, data, self.now, self.facts)
+        r.kept = True
+        return r if r.refs else None
 
     def save_answers(self, rx):
         """Keep what the delivery check worked out for good: each repository's patch-ids and the shared git answers."""
@@ -569,7 +639,6 @@ class Tracker:
         if not previous and meta.get("host"):
             previous = activity.canonical_id(dict(meta, path=meta.get("remote_path")), path)
         if previous and previous != identity:
-            import hashlib
             snapshot = {"meta": dict(meta), "branches": dict(data.branches), "prs": dict(data.prs)}
             digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
             common.write_json(common.hp("data", "git-history", digest + ".json"), snapshot)
@@ -603,9 +672,9 @@ class Tracker:
             meta.update(host)
             meta["path"] = path.replace("\\", "/")
             data.touch("meta")
-        self.read_reflogs(r)
-        self.update_branches(r)
-        self.refresh_prs(r, force=force_pr)
+        r.cut = not (self.read_reflogs(r) and self.update_branches(r)) or self.late()
+        if not r.cut:
+            self.refresh_prs(r, force=force_pr)
         data.save()
         return r
 
@@ -717,9 +786,10 @@ class Tracker:
 
     # ---- events
     def read_reflogs(self, r):
+        """-> False when the time ran out before every branch's reflog was read (its cursor stays, so it comes next time)."""
         meta, data = r.data.meta, r.data
         cur = meta.setdefault("cursors", {})
-        evs = []
+        evs, whole = [], True
         prefixes = self.cfg.get("ticket_prefixes") or []
         for ref in ["HEAD"] + ["refs/heads/" + b for b in r.local()
                                if not ignored(self.cfg, common.ticket_from_branch(b, prefixes))]:
@@ -727,6 +797,9 @@ class Tracker:
             c = cur.get(ref)
             if ref != "HEAD" and c and c.get("tip") == tip:
                 continue
+            if self.late():
+                whole = False
+                break
             new = reflog_events(r, ref, (c or {}).get("ts"))
             evs += new
             last = max([e["ts"] for e in new] + [(c or {}).get("ts") or ""])
@@ -734,6 +807,7 @@ class Tracker:
         if data.append_events(evs):
             meta["events_at"] = common.now_iso()
         data.touch("meta")
+        return whole
 
     # ---- branches
     def candidates(self, r, known_tickets, active):
@@ -762,6 +836,7 @@ class Tracker:
         return list(out)
 
     def update_branches(self, r):
+        """-> False when the time ran out before the last branch: the others keep the record they have."""
         data = r.data
         prefixes = self.cfg.get("ticket_prefixes") or []
         known = set(_known_tickets())
@@ -775,7 +850,11 @@ class Tracker:
             del old_all[b]  # an ignored ticket's records go entirely
             data.touch("branches")
         base_refs = r.all_base_refs()
+        whole = True
         for b in names:
+            if self.late():
+                whole = False
+                break
             old = old_all.get(b) or {}
             rec = self.branch_record(r, b, old, events, manual, prefixes, base_refs, heads)
             if rec != old:
@@ -797,6 +876,7 @@ class Tracker:
                 data.touch("branches")
                 if old.get("ticket"):
                     self.changed_tickets.add(old["ticket"])
+        return whole
 
     def branch_record(self, r, b, old, events, manual, prefixes, base_refs, heads):
         local = r.refs.get(b)
@@ -838,7 +918,12 @@ class Tracker:
                 rec["role_guessed"] = True
         sig = "%s#%s#%s" % (tip,rec.get("remote_tip"),r.sha(rec["parent_ref"]) if rec.get("parent_ref") else "")
         if old.get("_sig") != sig or (not isinstance(old.get("own"),list) and tip):
-            self.commit_facts(r, rec, tip_ref, local, rref)
+            if tip and rec.get("fork_sha") and isinstance(old.get("own"), list) and old.get("_who") == self.who and \
+                    str(old.get("_sig")).rpartition("#")[0] == sig.rpartition("#")[0]:
+                rec["behind"] = r.behind(tip_ref, rec["parent_ref"])  # only its parent moved: its commits are the same
+            else:
+                self.commit_facts(r, rec, tip_ref, local, rref)
+                rec["_who"] = self.who
             rec["_sig"] = sig
             rec["checked_at"] = common.now_iso()
         # link
@@ -916,7 +1001,7 @@ class Tracker:
                        "mine": pol.commit_mine(c["email"]),
                        "picked_from": _picked_from(c["body"])} for c in own]
         rec["ahead"] = len(own)
-        rec["behind"] = r.count("%s..%s" % (tip_ref, base)) if base and tip else None
+        rec["behind"] = r.behind(tip_ref, base) if base and tip else None
         if rref and local:
             rec["unpushed"] = r.count("%s/%s..%s" % (r.remote, rec["branch"], rec["branch"])) or 0
         elif local:
