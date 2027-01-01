@@ -245,7 +245,9 @@ function screens(m) {
   S.override = {}; S.reads.clear();
   return out;
 }
+const wallNow = Date.now;
 const DO = {
+  clock(m) { Date.now = m.now == null ? wallNow : () => m.now; },
   async open(m) { if (shown) location.hash = m.hash; else { hash = m.hash; route.set((await import(app + 'lib/core.js')).parseRoute(m.hash)); shown = new El('div'); body.appendChild(shown); render(h(App), shown); } },
   close() { if (shown) { render(null, shown); shown.remove(); shown = null; } sessionStorage.clear(); later = []; clip.length = 0; answers = []; },
   leave() { (heard.pagehide || []).forEach((f) => f()); render(null, shown); shown.remove(); shown = null; },
@@ -1443,6 +1445,9 @@ class Trouble(PageBase, States):
         self.assertEqual(self.posts, [])
 
     def test_a_poll_without_news_says_nothing_moves_nothing_and_starts_nothing(self):
+        # Hold the job age still across polls, just like the server's fixture clock.
+        self.addCleanup(self.tell, "clock")
+        self.tell("clock", now=int(self.now.timestamp() * 1000))
         rec = self.job(self.planned(), "running")
         self.put(release=MAPPING)
         first = self.task(rec["id"])
