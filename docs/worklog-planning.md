@@ -579,3 +579,14 @@ folder alias includes all matching reads, while an exact canonical repository ID
 or checkout path selects its own coverage. An unknown remote identity cannot
 verify a PR; a partial read cannot establish absence. The positive authored-PR
 rule and configured workday boundary are unchanged.
+
+## Understand the day's total
+
+Open Worklog → Day → **How was my time calculated?**. Expand a block to inspect its time and source.
+Session windows include reading allowances. Overlap is counted once and gaps have already been excluded.
+The Week and Month totals include manual adjustments. Timed entries take priority inside their windows,
+while untimed entries add their full duration. A conflicting ticket stays unassigned for the shared window.
+Overlapping manual lines are held from the Jira draft until corrected. Review the original entries, then
+use `/cg:log untime: 2026-11-04 10:45 30m ABC-1002` to remove an incorrect entry and add its replacement
+with `/cg:log time:`. A missing timeline leaves the historical amounts in place and marks overlap as unknown.
+See [time and assignment changes](time-and-sync.md) for examples and limits.

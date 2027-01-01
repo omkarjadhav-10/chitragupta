@@ -325,8 +325,18 @@ class TestApi(Base):
         self.assertEqual(next(r for r in one["rows"] if r["ticket"] == TICKET)["minutes"][today_week],
                          row["minutes"][today_week])
         week_csv = api.timesheet_csv("week", only=today_week)
-        self.assertTrue(all(line.startswith((today_week + ",", "period,", self.days["day"][:4]))
-                            for line in week_csv.splitlines()), week_csv)
+        # An ISO week may include two calendar years. Check the actual week of
+        # every calendar mark, including New Year's Eve in a January report.
+        import csv
+        import io
+        marks = []
+        for row in csv.DictReader(io.StringIO(week_csv)):
+            if row["ticket"].startswith("(") and not row["minutes"]:
+                self.assertEqual(api._iso_week(row["period"]), today_week)
+                marks.append(row["period"])
+            else:
+                self.assertEqual(row["period"], today_week)
+        self.assertEqual(sorted(marks), sorted(c["date"] for c in one["calendar"]))
         self.assertNotIn(self.days["old"][:7] + ",", week_csv)
         self.assertEqual(api.timesheet("month", only="1999-01")["rows"], [])  # a period with nothing recorded
         for period, bad in (("week", "2026-13"), ("month", "2026-W01"), ("week", "x")):

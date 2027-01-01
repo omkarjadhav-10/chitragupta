@@ -12,6 +12,7 @@ import { html } from '../lib/html.js';
 import { useApi, fmtMin, fmtDay, fmtTs, parseTs, mins, pad, addDays, slotFor, copyText, toast, plural, go, isoDay, runAction, href, monthName, setParams } from '../lib/core.js';
 import { Icon, Status, CopyButton, Empty, Load, PageHead, TicketLink, Scroll, Dialog, Scene } from '../lib/ui.js';
 import { TaskInbox } from '../lib/work-inbox.js';
+import { TimeDetails } from '../lib/time-details.js';
 import { JiraReview } from '../lib/jira-review.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 import { SAVED_WORD, Alerts, ownersOf, dayAlerts, worklogOf } from './today.js';
@@ -333,7 +334,7 @@ function SendHistory({ saved, day }) {
 
 // The day, as Today used to show it (and #/day/<date> before that): totals, the entries to copy, and the captured
 // activity behind them folded under one comparison link (?compare=1 keeps it open on reload).
-function DayView({ date, compare }) {
+function DayView({ date, compare, expanded }) {
   const [taskCount, setTaskCount] = useState(0);
   const res = useApi(date ? '/api/day/' + encodeURIComponent(date) : '/api/today');
   const d = res.data;
@@ -408,6 +409,7 @@ function DayView({ date, compare }) {
         <div><strong>${fmtMin(worklogOf(d).total)}</strong>${worklogOf(d).useSaved ? 'In saved entries' : 'In the Jira draft'}</div>
         <div><strong>${fmtMin(d.unassigned_minutes)}</strong>Unassigned</div>
         <div class=${target ? 'sr' : 'target-note'}><p>${target ? d.total_minutes >= target ? 'Daily target reached.' : fmtMin(Math.max(0, target - d.total_minutes)) + ' to your daily target.' : ({ weekend: 'A weekend. No daily target.', holiday: 'A holiday. No daily target.', leave: 'On leave. No daily target.' }[dayKind] || 'No daily target.')}${d.closed ? ' Day closed.' : ''}${d.updated_at ? html`<span class="updated-at">Updated ${fmtTs(d.updated_at)}</span>` : null}</p></div></div>
+      <${TimeDetails} key=${d.day} day=${d.day} compare=${openCompare} expanded=${expanded} />
       ${d.summary ? html`<details class="more day-summary"><summary>Day summary</summary><p class="lede">${d.summary}</p></details>` : null}
       <${Entries} key=${d.day} taskCount=${taskCount} d=${Object.assign({ is_today: isToday }, d)} isToday=${isToday} timelineGone=${timelineGone} onReload=${res.reload} onCompare=${openCompare} />
       <${UnassignedWork} d=${d} onCompare=${openCompare} onCount=${setTaskCount} />
@@ -516,7 +518,7 @@ export function WorklogPage({ route }) {
   const date = DAY_RE.test(p.date || '') ? p.date : '';
   const today = isoDay(new Date());
   if (view === 'day') {
-    return html`<${Desk} className="worklog-desk"><${DayView} key=${date || 'today'} date=${date} compare=${p.compare === '1'} /></${Desk}>`;
+    return html`<${Desk} className="worklog-desk"><${DayView} key=${date || 'today'} date=${date} compare=${p.compare === '1'} expanded=${p.time === '1'} /></${Desk}>`;
   }
   if (view === 'week') {
     const start = weekStart(date || (DAY_RE.test(p.day || '') ? p.day : '') || today);

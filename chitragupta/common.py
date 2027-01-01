@@ -433,9 +433,9 @@ def workday(dt, cfg):
 def day_bounds(day, cfg):
     """[start, end) of a work day as aware datetimes."""
     d = _dt.date.fromisoformat(day)
-    tz = now().tzinfo
-    start = _dt.datetime.combine(d, _dt.time(), tzinfo=tz) + day_offset(cfg)
-    return start, start + _dt.timedelta(days=1)
+    # Resolve both local midnights independently. DST days can last 23 or 25 hours.
+    start = _dt.datetime.combine(d, _dt.time()) + day_offset(cfg)
+    return start.astimezone(), (start + _dt.timedelta(days=1)).astimezone()
 
 
 def hhmm(ts):

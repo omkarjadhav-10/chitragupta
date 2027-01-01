@@ -87,9 +87,9 @@ def _code():
     """A digest of the source that turns raw events into a timeline: another build never uses this one's entries, also
     without a new version number."""
     if not _CODE:
-        from . import __version__, agent, gitcmd, jiraworklog, timesheet, worklogattr, worktimeline
+        from . import __version__, agent, gitcmd, jiraworklog, sessionevents, timeengine, timesheet, worklogattr, worktimeline
         h = hashlib.sha256(("%s|%d" % (__version__, V)).encode())
-        for m in (common, agent, gitcmd, jiraworklog, timesheet, worklogattr, worktimeline):
+        for m in (common, agent, gitcmd, jiraworklog, sessionevents, timeengine, timesheet, worklogattr, worktimeline):
             h.update(_bytes(m.__file__) or os.urandom(16))  # no source to read: no entry of another process counts
         _CODE.append(h.hexdigest())
     return _CODE[0]

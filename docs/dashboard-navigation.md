@@ -14,7 +14,7 @@ Today refreshes automatically when the background tracker saves changes. A confi
 
 Open a preview when you need it. Only one opens at a time. Select it again or press **Escape** inside the preview to close it.
 
-- **Active tickets** shows the unfinished tickets assigned to the account signed in through your Jira connection, as Jira gave them at the last check. The background sync checks every three hours. Opening, reloading or leaving the panel open never asks Jira and costs nothing. See [When Active tickets is checked](#when-active-tickets-is-checked).
+- **Active tickets** shows the unfinished tickets assigned to the account signed in through your Jira connection, as Jira gave them at the last check. The background sync checks every three hours by default. Opening, reloading or leaving the panel open never asks Jira and costs nothing. See [When Active tickets is checked](#when-active-tickets-is-checked).
 - **Worklog** compares tracked time with your draft or saved Jira entries. The longer bar marks the larger total. Choose a date to review a recent worklog. The highlighted date opens the live view.
 - **More actions** shows additional steps and delivery alerts. **View progress and sources** opens the activity breakdown.
 
@@ -24,14 +24,16 @@ Press **c** on Today to copy the current Jira message even with the preview clos
 
 ### When Active tickets is checked
 
-One background check runs every three hours, right after the reads your worklog needs. It uses one read of the daily MCP budget and never those kept for your worklog: three for the evening and, with Jira-aware attribution on, up to three more for your tickets' status during the day. The first line of the panel says when Jira was checked and when it can be checked next.
+Choose **Refresh Jira** for an earlier check on the next eligible background run. A recent result is reused for five minutes. Further clicks share one queued request. The list stays visible under the same account and project settings. [Scheduling](scheduling.md#refresh-assigned-tickets) explains the retry delays and the 15 to 1440 minute setting.
+
+The scheduled check runs every three hours by default, right after the reads your worklog needs. It uses one read of the daily MCP budget and never those kept for your worklog: three for the evening and, with Jira-aware attribution on, up to three more for your tickets' status during the day. The first line of the panel says when Jira was checked and when it can be checked next.
 
 | The panel says | Meaning |
 |---|---|
 | *Checked 09:00. Next check after 12:00.* | The list is up to date |
 | *Partial results* | Jira did not return or confirm every ticket. A ticket the last check left out stays, marked with when it was last seen |
 | *The next check is due* | It runs with the next background sync. The list stays until then |
-| *The last check failed* | The list is the one from the time shown. The next tries come after 5, 15 and then every 60 minutes |
+| *The last check failed* | The list is the one from the time shown. Retries normally wait 5, 15 and then 60 minutes. Authentication failures and rate limits can require a longer wait |
 | *The rest of today's Jira reads are kept for your worklog* | The ordinary part of the daily budget is used. The next check comes with the next work day, or when you raise `mcp.daily_call_budget` |
 | *The Jira connection failed* | The background sync leaves the server alone for up to two hours |
 | *Jira has not been checked yet* | First use, or your Jira account, connection or projects changed. A list made under other settings is never shown |

@@ -214,6 +214,8 @@ function SelectedDate({ day, dayHref, edit }) {
   return html`<section class="selected-date" aria-labelledby="sec-sel">
     <span class="h-label">${weekday}</span><h2 id="sec-sel">${label.join(' ')}</h2>
     <span>${duration(day.minutes)} recorded</span>
+    ${day.overlap_unknown && html`<span>Original amounts retained. Manual overlap is unknown.</span>`}
+    ${day.conflict_minutes > 0 && html`<span>Conflicting manual entries need review.</span>`}
     ${day.note && html`<span>${day.note}</span>`}
     <div class="day-split">${breakdown([day]).map(([key, m]) => html`<div key=${key}>
       ${key ? html`<${TicketLink} k=${key} />` : 'Unassigned'}<span>${duration(m)}</span></div>`)}</div>

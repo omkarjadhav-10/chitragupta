@@ -1,4 +1,5 @@
 """Read and attribute raw session events. The tick owns checkpoints, retries and durable state."""
+import io
 import json
 import os
 import re
@@ -16,33 +17,43 @@ def read_lines(path, start, end=None):
     ("_ln", the item "ref" an extraction points at). Returns (events, new_offset)."""
     try:
         with open(path, "rb") as f:
-            base = f.read(start).count(b"\n") if start else 0
-            f.seek(start)
-            data = f.read() if end is None else f.read(max(0, end - start))
+            # Line references keep their original numbering, without reading the
+            # already-checkpointed prefix into one large object.
+            remaining, base = start, 0
+            while remaining > 0:
+                buf = f.read(min(65536, remaining))
+                if not buf:
+                    return [], start
+                remaining -= len(buf)
+                base += buf.count(b"\n")
+            return _read_stream(f, start, end, base)
     except OSError:
         return [], start
-    evs, n = parse_lines(data, base)
-    return evs, start + n
 
 
 def parse_lines(data, base=0):
-    """The complete JSON lines of a raw file's bytes, tagged as read_lines does (`base`: lines before them).
-    -> (events, bytes up to the last complete line)."""
-    cut = data.rfind(b"\n")
-    if cut < 0:
-        return [], 0
-    evs = []
-    for n, raw in enumerate(data[: cut + 1].split(b"\n")[:-1], base + 1):
+    """Parse a snapshot with the same complete-line and offset rules as a file."""
+    return _read_stream(io.BytesIO(data), 0, None, base)
+
+
+def _read_stream(stream, offset, end, number):
+    events = []
+    while end is None or offset < end:
+        raw = stream.readline(-1 if end is None else end - offset)
+        if not raw.endswith(b"\n"):
+            break
+        offset += len(raw)
+        number += 1
         if not raw.strip():
             continue
         try:
-            ev = json.loads(raw.decode("utf-8", "replace"))
-            if isinstance(ev, dict):
-                ev.setdefault("_ln", n)
-                evs.append(ev)
+            event = json.loads(raw.decode("utf-8", "replace"))
         except ValueError:
             continue
-    return evs, cut + 1
+        if isinstance(event, dict):
+            event.setdefault("_ln", number)
+            events.append(event)
+    return events, offset
 
 
 def raw_files():
@@ -237,12 +248,17 @@ def attribute(events, prefixes, cfg=None, seed=()):
             ev["_intent"], ev["_refs"] = intent.get(sid) or (None, ())
         ev["_ctx"] = ctx.get(sid)
 
+    def instant(e):
+        # ISO text sorts by wall time, which reverses turns at an offset transition.
+        at = common.parse_ts(e.get("ts")) if isinstance(e.get("ts"), str) else None
+        return (at is not None, at)
+
     seeded = set()
-    for ev in sorted(seed or (), key=lambda e: e.get("ts") or ""):
+    for ev in sorted(seed or (), key=instant):
         step(ev)
     seeded.update(ev.get("session_id") for ev in seed or ())
     carry.clear()  # the previous work day's general carry stays there
-    for ev in sorted(events, key=lambda e: e.get("ts") or ""):
+    for ev in sorted(events, key=instant):
         step(ev)
     return events
 
@@ -283,6 +299,38 @@ def time_intent(row):
         return "named", common.ticket_key(row["ticket"]), []
     return None, None, []
 
+
+def captured(evs, cfg, rule, keep_time=True):
+    """Raw events under today's capture rules (common.capture_mode, memoized per folder for this run): events
+    whose folder is now ignored or out of scope are dropped; events from a now time-only folder keep only the
+    timestamp and the ticket their prompt named (keep_time=False drops them too, for extraction and fallbacks).
+    Rules only ever narrow what was written, so a removed marker simply lets the events back in."""
+    out, modes = [], {}  # modes: by folder as written, so a file's thousand events look one folder up once
+    for ev in evs:
+        where = ev.get("cwd") or ev.get("repo_root")
+        if ev.get("_time") or not where:
+            if keep_time or not ev.get("_time"):
+                out.append(ev)
+            continue
+        if where not in modes:
+            modes[where] = rule(where)
+        mode = modes[where]
+        if mode == "full":
+            out.append(ev)
+        elif mode == "time" and keep_time:
+            row = {"ts": ev.get("ts"), "event": ev.get("event"), "session_id": ev.get("session_id"),
+                   "source": ev.get("source"), "ticket": None, "_time": True}
+            if ev.get("event") == "user-prompt":  # what common.time_row_ticket keeps, from the full row
+                t, src, wi = prompt_facts(ev, cfg.get("ticket_prefixes") or [], cfg)
+                row["ticket"] = t
+                if t:
+                    row["ticket_src"] = src
+                if wi[0]:
+                    row["intent"] = [wi[0], wi[1], list(wi[2])]
+                if common.is_cg_command((ev.get("payload") or {}).get("prompt")):
+                    row["_cg"] = True
+            out.append(row)
+    return out
 
 def dedupe_recovered(evs):
     """Drop transcript-recovered copies of events the hooks also captured (the same session, event, prompt text or

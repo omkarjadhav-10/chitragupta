@@ -1,5 +1,5 @@
 """Home's assigned tickets for the page: the saved list, read only. The schedule, the check of Jira and the planner
-requests are in assignment_sync.py; nothing a page does starts a check."""
+requests are in assignment_sync.py; only an explicit request can advance a check."""
 from .. import assignment_sync
 
 
@@ -14,6 +14,7 @@ def watch_paths(read):
     import os
     from .. import common, store
     yield assignment_sync.path()
+    yield assignment_sync.refresh_path()
     yield common.wl("PAUSED")
     folder = assignment_sync.requests_dir()
     for fn in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:

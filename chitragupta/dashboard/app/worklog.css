@@ -209,3 +209,21 @@
   .jr-actions .btn { padding-inline: 10px; }
   .worklog-ledger .entry-foot { position: static; }
 }
+
+.time-info { font-size: var(--fs-s); overflow-wrap: anywhere; padding: 8px 0 16px; }
+.time-info h3 { margin: 18px 0 8px; }
+.time-info p { color: var(--ink-2); margin: 8px 0 14px; }
+.time-info dl { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit,minmax(min(100%,180px),1fr)); }
+.time-info dl > div { background: var(--sunk); padding: 10px 14px; border-radius: var(--r-control); }
+.time-info dd { margin: 3px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.time-block { border-bottom: 1px solid var(--rule-strong); }
+.time-block > summary, .time-pages { display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; padding: 12px 0; font-variant-numeric: tabular-nums; }
+.time-block > summary { cursor: pointer; }
+.time-block > summary::before { content: '+'; color: var(--accent-ink); }
+.time-block[open] > summary::before { content: '−'; }
+.time-block strong, .time-pages button:last-child { margin-left: auto; }
+.time-track { flex: 1 0 100%; height: 6px; background: var(--sunk); overflow: hidden; border-radius: 6px; }
+.time-track i { display: block; min-width: 2px; height: 100%; background: var(--accent-ink); border-radius: inherit; }
+.time-block[data-kind="gap"] i { background: transparent; border-top: 2px dotted var(--ink-3); }
+.time-block[data-kind="manual"] i { background: var(--ink); }
+.time-block[data-kind="jira"] i { background: repeating-linear-gradient(120deg,var(--ink-3) 0 3px, transparent 3px 5px); }

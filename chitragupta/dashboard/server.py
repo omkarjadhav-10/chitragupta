@@ -517,6 +517,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/today":
             data = api.today(cfg)
             return self.send_json(api.day_summary(data) if q("view") == "summary" else data)
+        if path == "/api/time-breakdown":
+            try:
+                return self.send_json(api.time_breakdown(q("day"), cfg, int(q("offset", "0"))))
+            except (TypeError, ValueError, OverflowError):
+                return self.send_json({"error": "Invalid workday or page."}, 400)
         if path.startswith("/api/day/"):
             m = DAY_PATH.match(path)
             try:

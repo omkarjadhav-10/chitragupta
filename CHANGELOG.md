@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Time calculations](docs/time-and-sync.md) now keep the rounded daily total across concurrent tickets.
+  Week, Month, CSV, CLI hours and MCP timesheets apply timed adjustments once. Conflicting entries need review.
+  Expand **How was my time calculated?** in Worklog to inspect sessions, adjustments, estimates and Jira checks.
+- **Refresh Jira** in Active tickets queues a read-only assignment check. Settings controls the scheduled
+  interval. Failed checks keep the previous list for the same identity and show when a retry is due.
+
 - [Review for Jira](docs/worklog-planning.md#posting-reviewed-worklogs-to-jira) in Worklog now supports
   optional rephrasing, editable descriptions, start times and durations, and one confirmed Jira worklog
   at a time. Dashboard posting is off by default, including for existing command-only users.

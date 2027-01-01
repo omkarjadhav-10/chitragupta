@@ -1,4 +1,4 @@
-"""Home's assigned tickets: the saved list, the one check of Jira every three hours, and the tickets you add to the
+"""Home's assigned tickets: the saved list, the scheduled or requested Jira check, and the tickets you add to the
 planner from it.
 
 KBJobs.tick runs `check` and `imports` under the agent lock; the dashboard only reads (`view`) and leaves requests
@@ -11,7 +11,7 @@ The saved list, .worklog/cache/jira-active.json
   at, partial    the last usable search (its start), and whether its page proved to be the whole result
   rows           [{key, title, status, seen_at}]. A partial search keeps the tickets it did not return, with their older
                  seen_at; one it returned as finished or someone else's is dropped. A complete search replaces them all.
-  complete       {at, rows} of the last complete search
+  complete       {at} of the last complete search. Earlier caches also duplicated its rows.
   attempt        {at, state: ok | running | failed, failures, next_at}. Written before the search as `running`, so a
                  run that is killed counts as a failure
   An earlier version reads binding, at, partial and rows, and this one reads its files.
@@ -46,6 +46,61 @@ FINISHED_KEEP_S = 7 * 86400
 RUN_S = 600                 # a search still marked as running after this was killed
 OPEN_STATES = ("fresh", "partial")  # the states whose own rows can be added to the planner
 _QUEUE = threading.Lock()
+_CHECK = threading.Lock()
+MANUAL_GAP = 300
+FAILURES = {
+    "auth": "Confirm the Jira account and reconnect Jira in Settings.",
+    "rate": "Jira rate limit reached. Wait for the next retry.",
+    "offline": "Jira or its MCP server is offline. Check the connection in Settings.",
+    "timeout": "Jira timed out. A retry is scheduled.",
+    "invalid": "Jira returned an unverifiable search. Check the connection in Settings.",
+    "interrupted": "The last refresh was interrupted. The agent will retry.",
+    "budget": "The daily Jira budget is reserved for worklogs.",
+}
+
+
+def refresh_path():
+    return common.wl("cache", "jira-active-request.json")
+
+
+def interval(cfg):
+    value = configstore.get(cfg, "mcp.jira.assignment_refresh_minutes")
+    return value * 60 if type(value) is int and 15 <= value <= 1440 else EVERY_S
+
+
+def _queued(binding, lst, now):
+    req = _dict(common.read_json(refresh_path(), {}))
+    at = _ts(req.get("at"))
+    return bool(at and not elapsed(at, now, 86400) and req.get("binding") == signature(binding)
+                and req.get("generation") == lst["generation"] and (not lst["tried_at"] or at > lst["tried_at"]))
+
+
+def request_refresh(cfg, now):
+    """One bounded, expiring intent. An attempt at or after the request consumes it, even on failure."""
+    with _QUEUE:
+        p = plan(cfg, now, common.read_json(common.wl("health.json"), {}))
+        code, lst = p["code"], p["list"]
+        if code == "setup":
+            return 409, {"error": p["message"]}
+        if code == "running" or p.get("queued"):
+            return 200, {"ok": True, "duplicate": True, "state": "running" if code == "running" else "queued"}
+        if code == "fresh" and not elapsed(lst["at"], now, MANUAL_GAP):
+            return 200, {"ok": True, "duplicate": True, "state": "fresh"}
+        why = code
+        if code == "fresh":
+            why = held_back(cfg, now, common.read_json(common.wl("health.json"), {}))[0]
+        elif code == "due":
+            why = ""
+        if why:
+            return 409, {"error": FAILURES.get(why, "Resume recording or wait for the next scheduled retry.")}
+        common.write_json(refresh_path(), {"at": _iso(now), "binding": signature(p["binding"]),
+                                           "generation": lst["generation"]})
+        return 200, {"ok": True, "state": "queued", "duplicate": False}
+
+
+def _failure(error, failures):
+    kind, delay = getattr(error, "assignment_failure", None) or mcpjobs.assignment_error(error)
+    return kind, max(_wait(failures), _dt.timedelta(seconds=delay))
 
 
 def path():
@@ -136,6 +191,7 @@ def saved(binding, rec=None):
     return {"at": at, "rows": rows, "partial": partial, "complete": full if at and _ts(full.get("at")) else None,
             "state": att.get("state") if att.get("state") in ("running", "failed") else "",
             "failures": failures if isinstance(failures, int) and failures > 0 else 0,
+            "failure": att.get("failure") if isinstance(att.get("failure"), str) and att["failure"] in FAILURES else "",
             "tried_at": _ts(att.get("at")), "next_at": _ts(att.get("next_at")),
             "generation": _digest([rec["binding"], rec["at"], partial, rows])[:16] if at else ""}
 
@@ -185,13 +241,14 @@ def plan(cfg, now, health):
         return {"binding": None, "message": message, "list": None, "code": "setup", "next_at": None}
     lst = saved(binding)
     out = {"binding": binding, "message": "", "list": lst, "code": "due", "next_at": None}
-    if lst["at"] and not elapsed(lst["at"], now):
-        return dict(out, code="fresh", next_at=lst["at"] + _dt.timedelta(seconds=EVERY_S))
+    out["queued"] = _queued(binding, lst, now)
     if lst["state"] and lst["next_at"] and now < lst["next_at"] and not (lst["tried_at"] and now < lst["tried_at"]):
         ends = lst["tried_at"] + _dt.timedelta(seconds=RUN_S) if lst["tried_at"] else now
         if lst["state"] == "running" and now < ends:
             return dict(out, code="running", next_at=min(ends, lst["next_at"]))
         return dict(out, code="failed", next_at=lst["next_at"])
+    if not lst["state"] and not out["queued"] and lst["at"] and not elapsed(lst["at"], now, interval(cfg)):
+        return dict(out, code="fresh", next_at=lst["at"] + _dt.timedelta(seconds=interval(cfg)))
     code, until = held_back(cfg, now, health)
     return dict(out, code=code or "due", next_at=until)
 
@@ -209,12 +266,24 @@ def _wait(failures):
 
 
 def check(agent):
+    # The agent lock arbitrates processes. Also collapse reentrant checks within one process.
+    if not _CHECK.acquire(blocking=False):
+        return 0
+    try:
+        return _check(agent)
+    finally:
+        _CHECK.release()
+
+
+def _check(agent):
     """The scheduled search, when it is due. -> 1 when it ran, whatever came of it, else 0."""
     began = common.now()
     p = plan(agent.cfg, began, agent.health)
     if p["code"] != "due":
         return 0
     binding, old = p["binding"], p["list"]
+    if not _ours(agent, binding):
+        return 0
     n, at = old["failures"] + 1, _iso(began)
     rec = common.read_json(path(), {})
     rec = {k: rec[k] for k in ("at", "rows", "partial", "complete") if k in rec} if old["at"] else {}
@@ -223,8 +292,13 @@ def check(agent):
     common.write_json(path(), rec)
     try:
         found = mcpjobs.jira_active(agent.cfg, agent.health, binding)
-    except mcpjobs.JobError as e:
-        common.log("mcp", "Home's ticket check failed: %s" % e)
+        if (not isinstance(found, dict) or _rows(found.get("rows"), at) is None
+                or not isinstance(found.get("partial"), bool) or not isinstance(found.get("gone"), list)):
+            raise ValueError("invalid search response")
+    except (mcpjobs.JobError, OSError, ValueError, TypeError, KeyError) as e:
+        kind, wait = _failure(e, n)
+        rec["attempt"].update(failure=kind, next_at=_iso(common.now() + wait))
+        common.log("mcp", "Home ticket check failed: " + kind)
         found = None
     if not _ours(agent, binding):
         common.log("mcp", "Home's ticket check was not saved: another run took over, or your Jira settings changed")
@@ -236,9 +310,9 @@ def check(agent):
     rec.update(at=at, partial=found["partial"], rows=merged(old, found, at),
                attempt={"at": at, "state": "ok", "failures": 0, "next_at": None})
     if not found["partial"]:
-        rec["complete"] = {"at": at, "rows": rec["rows"]}
+        rec["complete"] = {"at": at}
     elif old["complete"]:
-        rec["complete"] = old["complete"]
+        rec["complete"] = {"at": old["complete"]["at"]}
     common.write_json(path(), rec)
     return 1
 
@@ -297,6 +371,13 @@ def view(cfg, now, health=None, read=common.read_json):
            "refresh_in": max(1, int((p["next_at"] - now).total_seconds()) + 1) if p["next_at"] else None}
     if code == "setup":
         return out
+    queued = p.get("queued") and code == "due"
+    failure = lst["failure"] or ("interrupted" if lst["state"] == "running" and code != "running" else "")
+    out.update(sync="running" if code == "running" else "queued" if queued else "failed" if code == "failed"
+               else "success" if code == "fresh" else code, failure=failure, failure_message=FAILURES.get(failure, ""),
+               attempted_at=lst["tried_at"] and _iso(lst["tried_at"]), refresh_available=code in ("due", "fresh") and not queued)
+    if queued:
+        out["refresh_in"] = 15
     failed = lst["failures"] > (1 if code == "running" else 0)
     if code == "budget":
         state = "budget"

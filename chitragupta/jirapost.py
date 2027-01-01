@@ -211,7 +211,7 @@ def rules(cfg):
     """The version of the rules a review is made under (worklogbalance.rule_version), the pull request rule in effect
     included: another choice asks for a new review of every open draft and leaves what was posted alone."""
     from . import worklogattr, worklogpolicy
-    parts = {"duration": 2} if worklogattr.mode(cfg)[0] == "off" else {}
+    parts = {"duration": 3}
     return B.rule_version(attribution=worklogattr.RULES_V, pr_policy=worklogpolicy.effective(cfg)["value"] or "none",
                           **parts)
 
