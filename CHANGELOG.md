@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- The [database graph](docs/database.md#the-workspace) shows columns and foreign keys again when the database server
+  describes tables as text lines. Table descriptions you already have are read once more; the saved files don't change.
+  The routines and triggers that write a table are found again too. A shortened answer stays unknown.
+- [`mcp.database.schema_map`](docs/configuration.md#database-scope) accepts `"database/schema"`, so a schema name that several
+  connections have, such as SQL Server's `dbo`, can be approved on one connection.
 - [Team notes](docs/sharing.md) adds guided folder and Git setup, manual and optional scheduled refresh,
   ticket sharing presets, ranked Markdown search and reviewed Claude answers with source links.
   Optional debugging hints link to shared investigations. My progress and PBC review show distinct

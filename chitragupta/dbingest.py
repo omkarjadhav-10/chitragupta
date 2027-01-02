@@ -368,6 +368,7 @@ def source_state(src, card_at, now, has_data, max_age_days=7):
 def ingest_card(run, conn, rec):
     """One schema card (mcpjobs.card_record's format) -> nodes, members, edges, evidence, claims (module doc).
     Returns a skip reason or ""."""
+    from . import mcpjobs
     entry = run.conn_entry(conn)
     if entry is None:
         return "connection %s is not approved" % conn
@@ -381,8 +382,7 @@ def ingest_card(run, conn, rec):
     env = entry["env"]
     card = rec.get("card") if isinstance(rec.get("card"), dict) else {}
     srcs = rec.get("sources") if isinstance(rec.get("sources"), dict) else {}
-    rows = [r for r in rec.get("describe") or [] if isinstance(r, dict) and isinstance(r.get("name"), str) and r["name"]] \
-        if isinstance(rec.get("describe"), list) else []
+    rows = [r for r in mcpjobs.describe_rows(rec.get("describe"), schema) if isinstance(r.get("name"), str) and r["name"]]
     at = str(rec.get("fetched_at") or "")
     states = {"describe": source_state(srcs.get("describe"), at, run.now, bool(rows)),
               "triggers": source_state(srcs.get("triggers"), at, run.now, bool(card.get("triggers"))),
@@ -988,7 +988,8 @@ def run(cfg=None, force=False, max_cards=MAX_CARDS, max_tickets=MAX_TICKETS, onl
         rec = common.read_json(p, None)
         if not isinstance(rec, dict):
             continue
-        fp = due(key, rec)
+        # a card whose columns are text was read without them before: taken once more
+        fp = due(key, dict(rec, describe_text=1) if isinstance(rec.get("describe"), str) else rec)
         if fp is None:
             continue
         conn = str(rec.get("connection") or conn_dir)

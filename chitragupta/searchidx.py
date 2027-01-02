@@ -299,12 +299,13 @@ def _git_units(key, tk, grepos, href, path):
 
 def _schema_columns(cards):
     """{lowercase "schema.table" and bare "table": [column names]} from the QA schema cards."""
+    from . import mcpjobs
     full, bare = {}, {}
     for rec in cards:
         if not isinstance(rec, dict):
             continue
         name = str(rec.get("table") or "").lower()
-        cols = [c.get("name") for c in rec.get("describe") or [] if isinstance(c, dict) and c.get("name")]
+        cols = [c.get("name") for c in mcpjobs.describe_rows(rec.get("describe")) if c.get("name")]
         if not name or not cols:
             continue
         full.setdefault(name, cols)

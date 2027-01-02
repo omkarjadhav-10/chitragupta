@@ -82,6 +82,23 @@ class SchemaWriters(Isolated, unittest.TestCase):
         self.assertIn(json.dumps(mcpjobs.writers_sql("postgres", "shop", "orders")), task)
         self.assertIn(json.dumps(mcpjobs.writers_sql("postgres", "shop", "docs")), task)
 
+    def test_statement_sent_with_escaped_quotes_is_the_same_one(self):
+        calls = self.calls([WRITER])
+        for c in calls:
+            sql = c["input"].get("sql")
+            if sql:
+                c["input"]["sql"] = sql.replace('"', '\\"')
+        self.assertTrue(any('\\"' in (c["input"].get("sql") or "") for c in calls))
+        self.run_job(calls)
+        rec = self.card()
+        self.assertEqual([w["name"] for w in rec["card"]["writers"]], ["shop.set_order_total"])
+        self.assertFalse(rec["sources"]["writers"]["error"])
+        for c in calls:  # any other change: still unknown
+            if c["input"].get("sql"):
+                c["input"]["sql"] = c["input"]["sql"].replace("LIMIT 20", "LIMIT 5")
+        self.run_job(calls)
+        self.assertEqual(self.card()["sources"]["writers"]["error"], "no writers result")
+
     def test_same_fixture_twice_same_writers(self):
         self.run_job(self.calls([WRITER, READER, OTHER, BARE_SAME, BARE_OTHER]))
         c1 = self.card()["card"]
@@ -117,6 +134,43 @@ class SchemaWriters(Isolated, unittest.TestCase):
         rec = self.card()
         self.assertEqual([c["name"] for c in rec["describe"]], ["id", "total"])
         self.assertTrue(rec["card"]["found"])
+
+    def test_query_answers_in_csv(self):
+        from chitragupta import mcpjobs
+        rows = lambda text, **k: mcpjobs._query_rows(dict({"result": text, "is_error": False}, **k))  # noqa: E731
+        text = '2 row(s) in 5ms\n\ntable_name,trigger_name,function_src\norders,trg_a,\norders,trg_b,"SET x = \'a, b\'\nEND"\n'
+        self.assertEqual(rows(text), [{"table_name": "orders", "trigger_name": "trg_a", "function_src": None},
+                                      {"table_name": "orders", "trigger_name": "trg_b", "function_src": "SET x = 'a, b'\nEND"}])
+        self.assertEqual(rows("1 row(s) in 5ms\n\nname,src\nf,SELECT a[1]\n"), [{"name": "f", "src": "SELECT a[1]"}])
+        self.assertEqual(rows("0 row(s) in 5ms\n\nname,src\n"), [])
+        self.assertEqual(rows('1 row(s) in 5ms\n\n[{"name": "f"}]'), [{"name": "f"}])
+        self.assertEqual(rows("0 row(s) in 5ms\n\n[]"), [])
+        for unknown in ("1 row(s) in 5ms\n\nname,src\nf,BEGIN UPDATE...[+900 chars]\n",  # cut: may hide a write
+                        "1 row(s) in 5ms \u00b7 1 cell(s) cut to 300 chars\n\nname,src\nf,\"BEGIN\nUPD\u2026[+900 chars]\"\n",
+                        '1 row(s) in 5ms\n\n[{"name": "f", "src": "BEGIN UPD\u2026[+900 chars]"}]',
+                        "2 row(s) in 5ms\n\nname,src\nf,x\n", "1 row(s) in 5ms\n\nname,src\nf\n", "connection refused", "a,b\n1,2\n"):
+            self.assertIsNone(rows(unknown), unknown)
+        self.assertIsNone(rows(text, is_error=True))
+
+    def test_describe_lines_read_as_rows(self):
+        from chitragupta import mcpjobs
+        text = ("orders\n  - id: bigint [PK, NOT NULL]\n  - customer_id: bigint [FK -> customers.id]\n"
+                "  - rev: integer [PK, FK -> shop_core.revisions.rev, NOT NULL]\n  - email: character varying [PHI]\n"
+                "  - total: numeric(10, 2) [NOT NULL]\n  - tags: text[]\n  - reset_password: **** varying")
+        rows = {r["name"]: r for r in mcpjobs.describe_rows(text, "shop")}
+        self.assertEqual(list(rows), ["id", "customer_id", "rev", "email", "total", "tags", "reset_password"])
+        self.assertEqual([rows["id"][k] for k in ("dataType", "nullable", "isPrimaryKey", "isForeignKey", "isPhiField")],
+                         ["bigint", False, True, False, False])
+        self.assertEqual((rows["customer_id"]["references"], rows["customer_id"]["nullable"]), ("shop.customers.id", True))
+        self.assertEqual(rows["rev"]["references"], "shop_core.revisions.rev")  # another schema is named: kept
+        self.assertTrue(rows["email"]["isPhiField"])
+        self.assertEqual((rows["total"]["dataType"], rows["tags"]["dataType"]), ("numeric(10, 2)", "text[]"))
+        self.assertEqual(rows["reset_password"]["dataType"], "")  # masked when the card was saved: unknown, not "****"
+        self.assertNotIn("references", rows["id"])
+        given = [{"name": "id", "references": "customers.id"}]
+        self.assertEqual(mcpjobs.describe_rows(given, "shop"), given)  # rows are never changed
+        for other in (None, "", "connection refused", {"columns": []}, 3):
+            self.assertEqual(mcpjobs.describe_rows(other, "shop"), [])
 
     def test_writer_gone_from_a_good_run_is_marked_not_dropped(self):
         self.run_job(self.calls([WRITER]))
