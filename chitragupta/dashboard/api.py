@@ -5,10 +5,8 @@ data/calendar.json, data/qa-trace, data/catalog.json, data/db-schema, tickets/<T
 .worklog/cache/mcp-status.json, .worklog/raw and .worklog/logs. Nothing is written, no model and no MCP server is
 called. Results are plain JSON-ready dicts.
 """
-import csv
 import datetime as _dt
 import hashlib
-import io
 import json
 import os
 import re
@@ -29,35 +27,7 @@ FINDING_KINDS = ["root_cause", "finding", "how_it_works", "fix", "decision", "ri
 ITEM_FIELDS = ("id", "kind", "title", "detail", "date", "time", "confidence", "evidence", "status", "superseded_by",
                "subject", "closed_by", "review", "archived", "ref", "sent", "phase", "state")
 
-_cache = {}
-_cache_lock = threading.Lock()
-
-
-# --------------------------------------------------------------------------- cached reads
-
-def _stat_key(path):
-    try:
-        st = os.stat(path)
-        return st.st_mtime_ns, st.st_size
-    except OSError:
-        return None
-
-
-def read_json_cached(path, default=None):
-    """JSON file contents, re-parsed only when mtime/size change. Callers must not mutate the result."""
-    key = _stat_key(path)
-    if key is None:
-        return {} if default is None else default
-    with _cache_lock:
-        hit = _cache.get(path)
-        if hit and hit[0] == key:
-            return hit[1]
-    data = common.read_json(path, {} if default is None else default)
-    with _cache_lock:
-        if len(_cache) > 4000:
-            _cache.clear()
-        _cache[path] = (key, data)
-    return data
+from .readcache import _cache, _cache_lock, _stat_key, read_json_cached
 
 
 def _listdir(path):
@@ -640,13 +610,12 @@ def _read_capped(path, limit=README_MAX):
 
 # --------------------------------------------------------------------------- today
 
-def day_data(day):
-    return read_json_cached(common.hp("data", "days", day[:4], day + ".json"))
+def time_breakdown(day, cfg=None, offset=0, limit=40):
+    from .timebreakdown import time_breakdown as explain
+    return explain(day, cfg, offset, limit)
 
 
-def _title(key):
-    tk = read_json_cached(common.hp("data", "tickets", key + ".json"))
-    return store.display_title(tk or {})
+from .dayreports import _title, day_data
 
 
 def saved_worklog(day):
@@ -703,15 +672,19 @@ def _lanes(blocks):
     per = {}
     for b in blocks or []:
         key = b.get("ticket") or ""
-        lane = per.setdefault(key, {"ticket": key, "title": _title(key) if key else "", "minutes": 0.0, "spans": []})
+        if key not in per:
+            per[key] = {"ticket": key, "title": _title(key) if key else "", "minutes": 0.0, "spans": []}
+        lane = per[key]
         lane["minutes"] += float(b.get("minutes") or 0)
         for s, e in b.get("spans") or []:
             if s and e:
                 lane["spans"].append((s, e))
     out = []
+    from ..timeengine import rounded_minutes
+    rounded = rounded_minutes({key: lane["minutes"] for key, lane in per.items()})
     for lane in per.values():
         lane["spans"] = [[common.hhmm(s), common.hhmm(e)] for s, e in sorted(lane["spans"])]
-        lane["minutes"] = int(round(lane["minutes"]))
+        lane["minutes"] = rounded[lane["ticket"]]
         out.append(lane)
     out.sort(key=lambda l: (-l["minutes"], l["ticket"] == "", l["ticket"]))
     return out
@@ -766,7 +739,7 @@ def day(date, cfg=None, preview=True):
 def _day_view(day, cfg, preview=True):
     """The builder today() and day() share. `preview=False` skips the preview and the lanes (both come from the
     same activity blocks, which need an Agent)."""
-    from .. import timesheet as T
+    from .. import jirapost, timesheet as T
     dd = day_data(day) or {}
     rows = []
     for key, slot in (dd.get("tickets") or {}).items():
@@ -783,6 +756,7 @@ def _day_view(day, cfg, preview=True):
            "commits": len(dd.get("commits") or []), "worklog_saved": saved,
            "commit_list": _commit_list(dd), "sessions": _sessions(dd),
            "preview_buttons": configstore.on(cfg, "dashboard.preview_buttons"),
+           "has_post_draft": os.path.isfile(jirapost.draft_path(day)),
            "jira_on": bool(((cfg.get("mcp") or {}).get("jira") or {}).get("enabled"))}
     blocks, pv = [], {}
     if preview:
@@ -855,15 +829,6 @@ def _day_git(day, dd, keys):
 
 # --------------------------------------------------------------------------- timesheet
 
-def _iso_week(day):
-    y, w, _ = _dt.date.fromisoformat(day).isocalendar()
-    return "%04d-W%02d" % (y, w)
-
-
-def _period(day, period):
-    return _iso_week(day) if period == "week" else day[:7]
-
-
 def all_days(limit_days=400, today_day=None):
     """[(day, day-json)] for the newest `limit_days` day files."""
     root = common.hp("data", "days")
@@ -880,147 +845,8 @@ def all_days(limit_days=400, today_day=None):
     return [(d, read_json_cached(p)) for d, p in files]
 
 
-def calendar_days(cal=None):
-    cal = cal if cal is not None else read_json_cached(common.hp("data", "calendar.json"))
-    out = []
-    for kind in ("leave", "half_day", "holiday", "workday"):
-        for day, name in sorted(((cal or {}).get(kind) or {}).items()):
-            out.append({"date": day, "kind": kind, "name": name if isinstance(name, str) else ""})
-    manual = []
-    for day, lst in sorted(((cal or {}).get("time") or {}).items()):
-        for m in lst or []:
-            manual.append({"date": day, "ticket": m.get("ticket"), "start": m.get("start"), "minutes": m.get("minutes"),
-                           "text": m.get("text")})
-    out.sort(key=lambda r: r["date"], reverse=True)
-    manual.sort(key=lambda r: r["date"], reverse=True)
-    return out, manual
-
-
-PERIOD_KEY = {"week": re.compile(r"^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$"), "month": re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")}
-
-
-def timesheet(period="week", limit=12, cfg=None, only=None):
-    """Minutes per ticket per ISO week (YYYY-Www) or month (YYYY-MM), newest `limit` periods; calendar entries.
-    `only` (a YYYY-Www or YYYY-MM key of that period kind) keeps just that one period, recorded or not; ValueError
-    when it doesn't match the period kind."""
-    period = "month" if period == "month" else "week"
-    if only is not None and not PERIOD_KEY[period].match(str(only)):
-        raise ValueError("bad %s (%s)" % (period, "YYYY-Www" if period == "week" else "YYYY-MM"))
-    per = {}  # period -> ticket -> minutes
-    titles = {}
-    for day, dd in all_days():
-        p = _period(day, period)
-        bucket = per.setdefault(p, {})
-        for key, slot in ((dd or {}).get("tickets") or {}).items():
-            bucket[key] = bucket.get(key, 0) + int((slot or {}).get("minutes") or 0)
-        other = sum(int((v or {}).get("minutes") or 0) for v in ((dd or {}).get("other") or {}).values())
-        if other:
-            bucket[""] = bucket.get("", 0) + other
-    cal_rows, manual = calendar_days()
-    for m in manual:  # time logged by hand (inbox `time:` lines) counts too
-        try:
-            p = _period(m["date"], period)
-        except (TypeError, ValueError):
-            continue
-        if m.get("ticket"):
-            b = per.setdefault(p, {})
-            b[m["ticket"]] = b.get(m["ticket"], 0) + int(m.get("minutes") or 0)
-    periods = [only] if only else sorted(per, reverse=True)[:max(1, int(limit))]
-    keys = sorted({k for p in periods for k in per.get(p, {})}, key=lambda k: (k == "", k))
-    for k in keys:
-        if k:
-            titles[k] = _title(k)
-    rows = []
-    for k in keys:
-        cells = {p: per.get(p, {}).get(k, 0) for p in periods}
-        rows.append({"ticket": k, "title": titles.get(k, "") if k else "Other work (no ticket)", "minutes": cells,
-                     "total": sum(cells.values())})
-    rows.sort(key=lambda r: (r["ticket"] == "", -r["total"], r["ticket"]))
-    totals = {p: sum(per.get(p, {}).values()) for p in periods}
-    in_range = [c for c in cal_rows if periods and _period(c["date"], period) in periods]
-    return {"period": period, "periods": periods, "rows": rows, "totals": totals,
-            "calendar": in_range if periods else cal_rows[:30], "manual": manual[:50]}
-
-
-def timesheet_csv(period="week", limit=104, only=None):
-    """The timesheet in long format; `only` limits it to one week or month (see timesheet())."""
-    ts = timesheet(period, limit, only=only)
-    buf = io.StringIO()
-    w = csv.writer(buf, lineterminator="\r\n")
-    w.writerow(["period", "ticket", "title", "minutes", "hours"])
-    for p in sorted(ts["periods"]):
-        for r in ts["rows"]:
-            m = r["minutes"].get(p, 0)
-            if m:
-                w.writerow([p, r["ticket"] or "(no ticket)", _csv_safe(r["title"]), m, "%.2f" % (m / 60.0)])
-    for c in sorted(ts["calendar"], key=lambda c: c["date"]):
-        w.writerow([c["date"], "(%s)" % c["kind"].replace("_", " "), _csv_safe(c["name"]), "", ""])
-    return buf.getvalue()
-
-
-def _csv_safe(s):
-    """Keep spreadsheet apps from treating a cell as a formula."""
-    s = s or ""
-    return ("'" + s) if s[:1] in ("=", "+", "-", "@") else s
-
-
-# --------------------------------------------------------------------------- calendar (year heatmap)
-
-CALENDAR_MAX_DAYS = 400
-CALENDAR_MAX_TITLES = 200  # a week or month names its tickets; a year-long range leaves the titles out
-
-
-def _date_arg(s, name):
-    try:
-        return _dt.date.fromisoformat(s)
-    except (TypeError, ValueError):
-        raise ValueError("bad %s date (YYYY-MM-DD): %r" % (name, str(s)[:40]))
-
-
-def calendar(frm=None, to=None, cfg=None):
-    """Minutes per day and per ticket with each day's kind and target, for a year heatmap, plus `titles` (ticket ->
-    title, for up to 200 tickets in the range). Default range: the 365 days ending today; longer ranges keep their
-    last 400 days. ValueError on a malformed or reversed range.
-    kind: workday | weekend | leave | half_day | holiday | extra_workday (a calendar `workday:` on a day off)."""
-    from .. import timesheet as T
-    cfg = cfg or common.load_config()
-    end = _date_arg(to, "to") if to else _dt.date.fromisoformat(_today(cfg))
-    start = _date_arg(frm, "from") if frm else end - _dt.timedelta(days=364)
-    if start > end:
-        raise ValueError("from is after to")
-    start = max(start, end - _dt.timedelta(days=CALENDAR_MAX_DAYS - 1))
-    ts = T.settings(cfg)
-    hours = T.day_minutes(ts) / 60.0
-    cal = read_json_cached(common.hp("data", "calendar.json")) or {}
-    days = []
-    d = start
-    while d <= end:
-        iso = d.isoformat()
-        dd = day_data(iso) or {}
-        per = {}
-        for key, slot in (dd.get("tickets") or {}).items():
-            per[key] = per.get(key, 0) + int((slot or {}).get("minutes") or 0)
-        other = sum(int((v or {}).get("minutes") or 0) for v in (dd.get("other") or {}).values())
-        for m in ((cal.get("time") or {}).get(iso)) or []:  # time logged by hand counts too
-            if isinstance(m, dict) and m.get("ticket"):
-                per[m["ticket"]] = per.get(m["ticket"], 0) + int(m.get("minutes") or 0)
-        kind = T.day_kind(iso, cal, ts)
-        note = ""
-        for src in ("leave", "holiday", "half_day", "workday"):
-            v = (cal.get(src) or {}).get(iso)
-            if v is not None:
-                note = v if isinstance(v, str) else ""
-                break
-        if kind == "workday" and iso in (cal.get("workday") or {}) and T.WEEKDAYS[d.weekday()] not in ts["workdays"]:
-            kind = "extra_workday"
-        target = T.daily_target(kind, ts)
-        days.append({"date": iso, "minutes": sum(per.values()) + other, "tickets": {k: v for k, v in per.items() if v},
-                     "kind": kind, "note": note, "target": target})
-        d += _dt.timedelta(days=1)
-    keys = sorted({k for r in days for k in r["tickets"] if k})
-    return {"from": start.isoformat(), "to": end.isoformat(), "hours_per_day": int(hours) if hours == int(hours) else hours,
-            "workdays": list(ts.get("workdays") or []), "days": days,
-            "titles": {k: _title(k) for k in keys} if len(keys) <= CALENDAR_MAX_TITLES else {}}
+from .dayreports import (CALENDAR_MAX_DAYS, CALENDAR_MAX_TITLES, PERIOD_KEY, _csv_safe, _date_arg, _iso_week,
+                         _period, calendar, calendar_days, timesheet, timesheet_csv)
 
 
 # --------------------------------------------------------------------------- knowledge (catalog + DB link map)

@@ -87,7 +87,7 @@ async function launch() {
   await ap.goto(base);
   const mode = () => ap.evaluate(() => document.documentElement.getAttribute('data-theme'));
   const canvas = () => ap.evaluate(() => getComputedStyle(document.body).backgroundColor);
-  check(await mode() === 'dark' && await canvas() === 'rgb(23, 22, 28)', 'fresh browser defaults to Dusk on a light system');
+  check(await mode() === 'dark' && await canvas() === 'rgb(23, 22, 27)', 'fresh browser defaults to Dusk on a light system');
   await ap.evaluate(() => localStorage.setItem('cg-theme', 'light'));
   await ap.reload();
   check(await mode() === 'light' && await canvas() === 'rgb(248, 246, 242)', 'saved Light is preserved');
@@ -97,7 +97,7 @@ async function launch() {
   await ap.goto(base);
   check(await mode() === 'system' && await canvas() === 'rgb(248, 246, 242)', 'saved System follows a light system');
   await ap.emulateMedia({ colorScheme: 'dark' });
-  check(await canvas() === 'rgb(23, 22, 28)', 'System follows a live system theme change');
+  check(await canvas() === 'rgb(23, 22, 27)', 'System follows a live system theme change');
   await ap.waitForSelector('#page-title');
   await ap.getByRole('button', { name: 'Theme: system. Switch to light', exact: true }).click();
   await ap.reload();

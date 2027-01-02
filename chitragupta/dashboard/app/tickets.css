@@ -184,3 +184,72 @@
   .scene, .tk-nav, .tk-phases, .ticket-tools { display: none; }
   .tk-banner { color-scheme: light; background: white; color: black; --ink: black; --ink-2: black; }
 }
+
+.tickets-desk .tk-banner, .ticket-desk .tkhead .tk-banner { display: flex; flex-direction: column; justify-content: center; align-items: start; }
+.tickets-desk .tk-banner p { margin: 0; color: var(--ink-2); line-height: 24px; }
+.tickets-desk .tk-banner .btn { min-height: 32px; padding: 0; color: var(--accent); }
+.tk-links { box-shadow: inset 0 -1px var(--rule); }
+.tickets-desk .tk-phases { padding-top: 0; gap: 0 24px; border-bottom: none; }
+.tk-links .tk-phases button { min-height: 56px; font-size: var(--fs-m); padding: 0; }
+.tk-links .tk-phases button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-ink); }
+.tk-links .tk-phases .tk-n { background: transparent; }
+.tk-links .tk-dot { display: none; }
+.tickets-desk .ticket-tools { margin: 24px 0 0; }
+.tickets-desk #ticket-options:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,320px),1fr)); gap: 24px 32px; padding: 24px; border-radius: 16px; background: var(--surface); }
+.tickets-desk #ticket-options select { background: var(--sunk); width: 100%; min-height: 48px; }
+.ticket-desk .tkbar { display: flex; align-items: center; gap: 24px; }
+.ticket-desk .tkbar .tabs { min-width: 0; }
+.ticket-desk .tkbar .h-link { color: var(--ink-3); font-size: var(--fs-m); }
+@media (min-width: 960px) {
+  .tickets-desk .tk-banner, .ticket-desk .tkhead .tk-banner { min-height: 128px; padding: 16px 32px; }
+  .tickets-desk .tk-banner h1, .ticket-desk .tkhead .tk-banner h1, .ticket-desk .tkhead .tk-banner .title { margin: 0; font: 500 var(--fs-2xl)/48px var(--serif); letter-spacing: -1.1px; }
+  .ticket-desk .tk-banner h1:has(.title) .tk-key { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; }
+  .ticket-desk .tk-banner .primary { min-height: 40px; margin-top: 8px; padding-inline: 16px; }
+  .ticket-desk .tk-states { min-height: 48px; font-size: var(--fs-s); margin: 0; color: var(--ink-3); }
+  .ticket-desk .tk-overview { grid-template-columns: minmax(0, 1fr) 368px; gap: 48px; }
+  .ticket-desk .tk-resume { padding: 0; background: transparent; border: 0; }
+  .ticket-desk .tk-activity { border: 0; }
+  .ticket-desk :is(.tk-resume-h,.tk-activity h2) { font: 600 var(--fs-l)/32px var(--sans); margin-bottom: 16px; }
+  .tickets-desk .ticket-filters { align-items: center; gap: 16px; }
+  .tickets-desk .ticket-tools #tk-q { background: var(--sunk); min-height: 48px; font-size: var(--fs-m); }
+  .tickets-desk .tk-map { margin-left: auto; }
+  .tickets-desk .tablewrap { background: none; border: 0; border-radius: 0; }
+  .tickets-desk .dt th { background: var(--canvas); }
+  .tickets-desk .dt td { height: 80px; padding-block: 8px; }
+  .tickets-desk .tk-row-h { display: grid; grid-template-columns: 96px 1fr; padding: 0; gap: 4px 16px; align-items: center; }
+  .tickets-desk .tk-row-h .tk-orb { display: none; }
+  .tickets-desk .tk-row-h .tk-row-k { grid-column: 1; color: var(--ink-3); font: var(--fs-s)/24px var(--mono); }
+  .tickets-desk .tk-row-k span { display: none; }
+  .tickets-desk .tk-row-t { grid-column: 2; font-weight: 600; }
+  .tickets-desk .tk-row-h ~ * { margin-left: 112px; }
+}
+
+.tickets-desk .pagehead.tk-banner { display: flex; flex-direction: column; align-items: start; justify-content: center; gap: 0; min-height: 128px; margin-bottom: 24px; }
+.tk-banner p a { color: inherit; text-decoration: none; }
+.tk-banner p a:hover { text-decoration: underline; }
+.stage-filter { position: relative; }
+.stage-filter summary { display: flex; align-items: center; min-height: 56px; gap: 8px; cursor: pointer; color: var(--ink-3); }
+.stage-filter div { position: absolute; z-index: 6; min-width: 192px; left: 0; background: var(--surface); border-radius: 8px; padding: 8px; box-shadow: var(--shadow-pop); }
+.stage-filter button[data-phase] { min-height: 40px; padding-inline: 12px; }
+@media (max-width: 700px) {
+  .ticket-desk .tkhead .tk-banner h1 { width: 100%; max-width: none; }
+  .stage-filter div { inset-inline: auto 0; }
+}
+@media (min-width: 960px) {
+  .ticket-desk .tkhead-row { min-height: 40px; }
+  .tickets-desk .tk-banner .scene { width: 528px; opacity: .88; }
+  .tickets-desk .ticket-tools { margin-top: 0; }
+  .tickets-desk .tk-phases { gap: 32px; }
+  .tickets-desk .tk-row-sum { font-size: var(--fs-s); line-height: 24px; color: var(--ink-3); }
+  .ticket-desk .tkbar { justify-content: start; gap: 32px; }
+  .ticket-desk .tkbar .tabs { flex: 0 1 auto; gap: 32px; }
+  .ticket-desk .tkbar .tabs [role="tab"] { padding-inline: 0; }
+}
+
+@media (min-width: 1100px) {
+  .tickets-desk .ticket-filters .tk-search { flex: 0 1 488px; margin: 0; }
+  .ticket-filters .tk-order { width: 136px; }
+  .tickets-desk .ticket-filters .tk-map { margin-left: auto; }
+  .tickets-desk .ticket-filters .extra-cols span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tickets-desk .ticket-filters .extra-cols { width: 40px; padding: 0; justify-content: center; }
+}

@@ -706,22 +706,22 @@ def hours_table(mode, day):
     for d in days:
         if col_of(d) not in cols:
             cols.append(col_of(d))
-    per, other = {}, {}
-    for d in days:
-        dd = read_day(d)
-        for t, slot in (dd.get("tickets") or {}).items():
-            m = (slot or {}).get("minutes") or 0
-            if m:
-                per.setdefault(t, {})[col_of(d)] = per.get(t, {}).get(col_of(d), 0) + m
-        o = sum((s or {}).get("minutes") or 0 for s in (dd.get("other") or {}).values())
-        if o:
-            other[col_of(d)] = other.get(col_of(d), 0) + o
+    from .timeviews import DayTotals
+    cal = common.read_json(common.hp("data", "calendar.json"), {}) or {}
+    reader = DayTotals(common.load_config(), cal)
+    buckets, warnings = reader.periods(days, col_of, read_day)
+    per = {}
+    for col, totals in buckets.items():
+        for key, minutes in totals.items():
+            if minutes:
+                per.setdefault(key, {})[col] = minutes
+    other = per.pop("", {})
     rows = [(t, st.ticket(t).get("title") or "", v, sum(v.values())) for t, v in per.items()]
     rows.sort(key=lambda r: (-r[3], r[0]))
     if other:
         rows.append(("(no ticket)", "", other, sum(other.values())))
-    cal = common.read_json(common.hp("data", "calendar.json"), {}) or {}
-    notes = []
+    notes = [(d, "manual overlap unknown" if info["overlap_unknown"] else "manual conflict to review")
+             for d, info in warnings.items()]
     for key, label in (("leave", "leave"), ("half_day", "half day"), ("holiday", "holiday"), ("workday", "working day")):
         for d in sorted(cal.get(key) or {}):
             if d in days:
@@ -751,7 +751,7 @@ def cmd_hours(a):
         sys.stdout.write(buf.getvalue())
         return 0
     out("# Hours per ticket, %s" % label)
-    out("_Approximate: from Claude Code activity (data/days). Hours, one decimal._")
+    out("_Captured activity with manual adjustments. Hours, one decimal._")
     out()
     if not rows:
         out("_Nothing tracked in this period._")
@@ -769,7 +769,7 @@ def cmd_hours(a):
         out("Calendar: " + "; ".join("%s %s" % (d, lab) for d, lab in notes))
     if manual:
         out()
-        out("Logged by hand (time: lines, not in the table):")
+        out("Manual entries used in the table (original amounts):")
         for d, m in manual:
             out("- %s %s %s %s" % (d, m.get("ticket"), T.jira_dur(m.get("minutes") or 0), m.get("text") or ""))
     return 0

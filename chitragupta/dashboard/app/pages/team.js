@@ -190,8 +190,8 @@ export function TeamPage({ route }) {
   const res = useApi('/api/team-notes');
   const d = res.data;
   useEffect(() => { document.title = 'Team notes · Chitragupta'; pageKeys.set({}); }, []);
-  return html`<${Desk} className="tn-desk">
-    <${PageHead} scene="team" title="Team notes" sub=${d?.destinations.length ? plural(d.notes.length, 'shared note') : 'Share fixes, investigations and test steps.'} />
+  return html`<${Desk} className="tn-desk team-desk">
+    <${PageHead} scene="team" title="Team notes" sub=${d?.destinations.length ? plural(d.notes.length, 'shared note') : 'Share fixes, investigations and test steps.'}><a class="btn" href="#/companion?view=handoff">Prepare handoff</a></${PageHead}>
     <${Load} res=${res} lines=${5}>${data => data.destinations.length ?
       html`<${Library} key=${JSON.stringify([data.destinations, data.author, data.notes.map(n => n.dir)])} data=${data} reload=${res.reload} params=${route.params} />` :
       html`<${Setup} data=${data} reload=${res.reload} />`}</${Load}>

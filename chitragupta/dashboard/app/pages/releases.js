@@ -285,6 +285,40 @@ function Active({ rows, board }) {
   </details>`;
 }
 
+// Readiness is recorded locally. A past date alone cannot tell us that a release shipped.
+function ReleaseOverview({ ov }) {
+  const rows = ov.groups.flatMap(group => group.tickets);
+  const pending = rows.filter(r => !r.ready);
+  const [ready, setReady] = useState(!pending.length);
+  const urgent = ov.overdue.length + ov.unresolved.length;
+  const message = urgent ? plural(urgent, 'ticket') + ' overdue or without a release date'
+    : pending.length ? plural(pending.length, 'ticket') + ' to review before release' : 'Ready for release';
+  return html`<section class="rw-overview" aria-label="Release overview">
+    <div class="rw-brief"><${Icon} name="release" size=${24} />
+      <div><strong>${message}</strong><p>${urgent ? 'Review the release dates before continuing.'
+        : pending.length ? nextAction(pending[0]) : 'All scheduled tickets have passed their checks.'}</p></div>
+      <button class="h-link" type="button" onClick=${() => setParams({ view: 'review' })}>
+        Review evidence <${Icon} name="right" size=${16} /></button></div>
+    <div class="h-tabs"><nav aria-label="Release readiness">
+      <button type="button" aria-current=${!ready ? 'page' : null} onClick=${() => setReady(false)}>Upcoming　${pending.length}</button>
+      <button type="button" aria-current=${ready ? 'page' : null} onClick=${() => setReady(true)}>Ready　${rows.length - pending.length}</button>
+    </nav></div>
+    ${ov.groups.map(g => {
+      const shown = g.tickets.filter(r => !!r.ready === ready);
+      return shown.length ? html`<section key=${g.id} class="rw-batch">
+        <div class="h-section"><h2>${g.release || 'Release'}</h2>
+          <button type="button" class="h-link" onClick=${() => setParams({ view: 'review', release: g.id })}>Review release <${Icon} name="right" size=${16} /></button></div>
+        <p>${fmtDay(g.planned_date)} · ${plural(shown.length, 'ticket')}</p>
+        ${shown.map(r => html`<a class="rw-item" key=${r.key} href=${'#/releases?month=' + ov.month + '&ticket=' + encodeURIComponent(r.key)}>
+          <${Icon} name=${r.ready ? 'ok' : 'branch'} size=${24} />
+          <span><strong>${r.title || 'Untitled ticket'}</strong><small>${r.key} · ${r.status || 'No status'}</small></span>
+          <${ReadyStatus} ready=${r.ready} started=${r.tracked} /><${Icon} name="right" size=${16} /></a>`)}
+      </section>` : null;
+    })}
+    ${!rows.some(r => !!r.ready === ready) && html`<p>${ready ? 'No tickets have passed all checks yet.' : 'No scheduled tickets need review.'}</p>`}
+  </section>`;
+}
+
 function Board({ ov, route, reload }) {
   const [filter, setFilter] = useState(0);
   const [search, setSearch] = useState('');
@@ -296,6 +330,8 @@ function Board({ ov, route, reload }) {
   const next = ov.schedule.find(g => g.date >= ov.today);
   const groups = id && ov.groups.some(g => g.id === id) ? ov.groups.filter(g => g.id === id) : ov.groups;
   const rows = groups.flatMap(g => g.tickets);
+  const overview = ov.enabled && ov.groups.some(g => g.tickets.length);
+  if (overview && !ticket && !id && route.params.view !== 'review') return html`<${ReleaseOverview} ov=${ov} />`;
   const q = search.trim().toLowerCase();
   const match = r => (!assigned || r.assigned) && (!q || [r.key, r.title, r.status, r.release, ...r.work.items.map(i => i.label),
     ...r.personal.flatMap(c => [c.repo, c.sha, c.subject, ...Object.values(c.targets)]),
@@ -311,6 +347,8 @@ function Board({ ov, route, reload }) {
   const firstToPlan = !rows.length && !ticket && other.find(([, list]) => list.some(match))?.[0];
   return html`
     ${!ov.enabled ? html`<${Enable} reload=${reload} />` : null}
+    ${overview && html`<button type="button" class="h-link" onClick=${() => setParams({ view: '', ticket: '', release: '' })}>
+      <${Icon} name="left" size=${16} /> Back to releases</button>`}
     <section class="rw-summary" aria-label="Release readiness">
       <div class="rw-top">
         <div><p class="rw-eyebrow"><${Icon} name="release" size=${17} />${date ? (delta < 0 ? 'Last scheduled' : 'Upcoming release') : 'Release calendar'}</p>
@@ -380,7 +418,10 @@ export function ReleasesPage({ route }) {
   const d = res.data;
   const ym = want || (d && d.month) || thisMonth();
   const now = d && d.today ? d.today.slice(0, 7) : thisMonth();
-  const to = (m) => { if (MONTH_RE.test(m || '')) setParams({ month: m, ticket: '', release: '' }); };
+  const reviewing = route.params.view === 'review' || route.params.ticket || route.params.release;
+  const to = m => {
+    if (MONTH_RE.test(m || '')) setParams({ month: m, ticket: '', release: '', view: reviewing ? 'review' : '' });
+  };
   useEffect(() => { document.title = 'Releases · Chitragupta'; }, []);
   useEffect(() => {
     pageKeys.set({ p: { label: 'Previous month', run: () => to(shiftMonth(ym, -1)) }, n: { label: 'Next month', run: () => to(shiftMonth(ym, 1)) } });
@@ -394,14 +435,17 @@ export function ReleasesPage({ route }) {
   }, [d, ym, want, route.params.ticket]);
   const prev = shiftMonth(ym, -1), next = shiftMonth(ym, 1);
   return html`<${Desk} className="releases-desk">
-    <${PageHead} scene="releases" title="Releases" sub=${monthName(ym)}>
-      <div class="month-actions">
+    <${PageHead} scene="releases" title="Releases" sub=${html`<label class="release-month">
+      <${Icon} name="day" size=${16} />${monthName(ym)}<${Icon} name="down" size=${16} />
+      <input aria-label="Select release month" type="month" value=${ym} onChange=${e => to(e.currentTarget.value)}
+        onClick=${e => e.currentTarget.showPicker?.()} /></label>`}>
+      ${(reviewing || (d && (!d.enabled || !d.groups.some(g => g.tickets.length)))) && html`<div class="month-actions">
         <button type="button" class="btn quiet" onClick=${() => to(prev)} aria-label=${'Previous month: ' + monthName(prev)}><${Icon} name="left" /><span class="mlabel">${monthName(prev)}</span></button>
         <label class="field"><span class="sr">Show a month</span>
           <input type="month" value=${ym} onChange=${(e) => to(e.currentTarget.value)} /></label>
         <button type="button" class="btn quiet" onClick=${() => to(next)} aria-label=${'Next month: ' + monthName(next)}><span class="mlabel">${monthName(next)}</span><${Icon} name="right" /></button>
         ${ym !== now ? html`<button type="button" class="btn" onClick=${() => to(now)}>This month</button>` : null}
-      </div>
+      </div>`}
     </${PageHead}>
     <${Load} res=${res} lines=${8}>${ov => html`<${Board} key=${ov.month} ov=${ov} route=${route} reload=${res.reload} />`}</${Load}>
   </${Desk}>`;

@@ -5,6 +5,7 @@ what may be sent; this projection records what the local evidence says, even whe
 """
 import datetime as dt
 import json
+from bisect import bisect_right
 from collections import defaultdict
 from functools import lru_cache
 
@@ -300,16 +301,16 @@ def resolve(day, cfg, intervals, controls, cal, official=(), mode="off", ev=None
 def _manual_windows(rows, manual, day, cfg, ev, mode):
     """An explicit time window owns only the captured time it intersects.
     Keep the original adjustment intact, including minutes outside capture."""
-    windows = []
-    for m in manual:
-        if T.hhmm_ok(m.get("start")) and m.get("minutes", 0) > 0:
-            start = common.workday_instant(day, m["start"], cfg)
-            windows.append((start, start + dt.timedelta(minutes=m["minutes"]), m["ticket"]))
+    from .timeviews import adjustments
+    windows, _ = adjustments(day, manual, cfg)
     if not windows:
         return rows
+    _, owners = T.union_minutes(windows, segments=True)
+    starts = [a for a, _, _ in owners]
     out = []
     for part in W.split_at(rows, sorted({t for a, b, _ in windows for t in (a, b)})):
-        keys = sorted({k for a, b, k in windows if a <= part["start"] and part["end"] <= b})
+        i = bisect_right(starts, part["start"]) - 1
+        keys = owners[i][2] if i >= 0 and part["end"] <= owners[i][1] else []
         if keys:
             key = keys[0] if len(keys) == 1 else None
             state, reason = _jira(part, key, (), mode, ev)
@@ -330,10 +331,8 @@ def summary(rows, manual, day, cfg, ev, mode):
     grouped = defaultdict(list)
     for r in rows:
         grouped[bucket(r)].append(r)
-    whole = {k: int(v + 1e-8) for k, v in mins.items()}
-    total = round(sum(mins.values()))
-    for k in sorted(mins, key=lambda k: (-(mins[k] - whole[k]), str(k)))[:max(0, total - sum(whole.values()))]:
-        whole[k] += 1
+    whole = T.rounded_minutes(mins)
+    total = sum(whole.values())
     entries = []
     for k, minutes in whole.items():
         if not minutes:

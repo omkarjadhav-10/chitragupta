@@ -39,7 +39,7 @@ from . import store as storemod  # noqa: E402
 from . import timesheet  # noqa: E402
 from .redact import redact  # noqa: E402
 # Keep the existing imports used by replay, migration and worklog readers.
-from .sessionevents import (BLOCK_GAP_MIN, CONTINUE_S, _before_resume, _more_todos, attribute, blocks_minutes,
+from .sessionevents import (BLOCK_GAP_MIN, CONTINUE_S, _before_resume, _more_todos, attribute, blocks_minutes, captured,
                             dedupe_recovered, fallback_keys, migrate_raw_keys, parse_lines, prompt_facts, raw_day,
                             raw_files, raw_key, raw_path, read_lines, time_intent, time_only_sids)
 from .store import Store  # noqa: E402
@@ -52,10 +52,12 @@ TICK_BUDGET_S = 15 * 60  # one tick's model work (extraction, day close, MCP job
 SCHEDULER_LIMIT_S = 20 * 60  # Task Scheduler and systemd stop a run after this (install.py, scheduler.py)
 HARD_LIMIT_S = SCHEDULER_LIMIT_S - 90  # an extraction call starts only when its whole timeout still fits before this
 # (hard_limited), and a message only when there is time to send it
-PR_READS_S = 5 * 60  # branch tracking asks for no more branches' PRs one by one this long into a run ...
-BRANCH_BUDGET_S = 8 * 60  # ... and starts no more ticket checks after this, so the rest of the run (up to about 10
-# minutes with model work) still fits before the scheduler's stop; the tickets left over come first in the next run.
-# A message that becomes due meanwhile ends both at once (message_first)
+REPOS_BUDGET_S = 5 * 60  # branch tracking reads no more repositories this long into a run ...
+BRANCH_BUDGET_S = 8 * 60  # ... it starts no more ticket checks (delivery and release) after this ...
+ACTIVITY_BUDGET_S = 10 * 60  # ... and the activity ledger takes no more repositories after this, so the rest of the run
+# (up to about 10 minutes with model work) still fits before the scheduler's stop. What is left over comes first in the
+# next run. A message that becomes due meanwhile ends each of them at once (message_first)
+PART_MIN_S = 60  # a run whose model calls took longer than that still gives each of these parts this long (part_end)
 BRANCH_SAVE_S = 60  # the ticket checks are saved this often, so a run stopped midway loses a minute's work, not all of it
 INBOX_RETRIES = 3  # an inbox line that fails this often is given up (health jira_worklog.invalid_inbox)
 MESSAGE_ROUNDS = 3  # how often one run stops its slow steps to send what is due (message_first)
@@ -307,6 +309,32 @@ def _seed_of(path):
     name = os.path.basename(path)
     return prev_day_seed(day, name[:-6]) if name.endswith(".jsonl") else []
 
+
+def read_day(day, cfg, rule, files=None, note=None):
+    """The work day's captured raw events with their turn's ticket. Each session's previous work-day tail
+    (prev_day_seed) is attribution context only: a turn that crossed day_starts_at keeps its ticket.
+    `files`: their content read already (worklogcache.raw). `note`: called with the raw events, before any rule."""
+    evs, seed = [], []
+    if files is not None:
+        for fn, data in files["day"].items():
+            evs += parse_lines(data or b"")[0]
+            old = files["before"].get(fn) or b""
+            seed += _seed(len(old), lambda start, old=old: _tail_lines(old[max(0, start - 1):], start))
+    else:
+        dp = common.wl("raw", day)
+        try:
+            names = os.listdir(dp)
+        except OSError:
+            return evs
+        for fn in sorted(names):
+            if fn.endswith(".jsonl"):
+                e, _ = read_lines(os.path.join(dp, fn), 0)
+                evs += e
+                seed += prev_day_seed(day, fn[:-6])
+    if note:
+        note(evs + seed if seed else evs)
+    return attribute(captured(dedupe_recovered(evs), cfg, rule), cfg.get("ticket_prefixes") or [], cfg,
+                     seed=captured(dedupe_recovered(seed), cfg, rule))
 
 class SessionReferences:
     """Agent.ingest's writer of sessionproof.Index. The rows and the index's own read offsets go to disk together, before
@@ -636,36 +664,7 @@ class Agent:
         return attribute(both, self.prefixes, self.cfg, seed=seed)[len(before):], off
 
     def _captured(self, evs, keep_time=True):
-        """Raw events under today's capture rules (common.capture_mode, memoized per folder for this run): events
-        whose folder is now ignored or out of scope are dropped; events from a now time-only folder keep only the
-        timestamp and the ticket their prompt named (keep_time=False drops them too, for extraction and fallbacks).
-        Rules only ever narrow what was written, so a removed marker simply lets the events back in."""
-        out, modes = [], {}  # modes: by folder as written, so a file's thousand events look one folder up once
-        for ev in evs:
-            where = ev.get("cwd") or ev.get("repo_root")
-            if ev.get("_time") or not where:
-                if keep_time or not ev.get("_time"):
-                    out.append(ev)
-                continue
-            if where not in modes:
-                modes[where] = self.capture_rule(where)
-            mode = modes[where]
-            if mode == "full":
-                out.append(ev)
-            elif mode == "time" and keep_time:
-                row = {"ts": ev.get("ts"), "event": ev.get("event"), "session_id": ev.get("session_id"),
-                       "source": ev.get("source"), "ticket": None, "_time": True}
-                if ev.get("event") == "user-prompt":  # what common.time_row_ticket keeps, from the full row
-                    t, src, wi = prompt_facts(ev, self.prefixes, self.cfg)
-                    row["ticket"] = t
-                    if t:
-                        row["ticket_src"] = src
-                    if wi[0]:
-                        row["intent"] = [wi[0], wi[1], list(wi[2])]
-                    if common.is_cg_command((ev.get("payload") or {}).get("prompt")):
-                        row["_cg"] = True
-                out.append(row)
-        return out
+        return captured(evs, self.cfg, self.capture_rule, keep_time)
 
     def capture_rule(self, where):
         """common.capture_mode of a folder, memoized for this run."""
@@ -693,85 +692,34 @@ class Agent:
             self.state.pop("carry_todos", None)
 
     def day_events(self, day, files=None, note=None):
-        """The work day's captured raw events with their turn's ticket. Each session's previous work-day tail
-        (prev_day_seed) is attribution context only: a turn that crossed day_starts_at keeps its ticket.
-        `files`: their content read already (worklogcache.raw). `note`: called with the raw events, before any rule."""
-        evs, seed = [], []
-        if files is not None:
-            for fn, data in files["day"].items():
-                evs += parse_lines(data or b"")[0]
-                old = files["before"].get(fn) or b""
-                seed += _seed(len(old), lambda start, old=old: _tail_lines(old[max(0, start - 1):], start))
-        else:
-            dp = common.wl("raw", day)
-            try:
-                names = os.listdir(dp)
-            except OSError:
-                return evs
-            for fn in names:
-                if fn.endswith(".jsonl"):
-                    e, _ = read_lines(os.path.join(dp, fn), 0)
-                    evs += e
-                    seed += prev_day_seed(day, fn[:-6])
-        if note:
-            note(evs + seed)
-        return attribute(self._captured(dedupe_recovered(evs)), self.prefixes, self.cfg,
-                         seed=self._captured(dedupe_recovered(seed)))
+        return read_day(day, self.cfg, self.capture_rule, files, note)
+
+    def captured_spans(self, day, evs, detail=False):
+        from .capturetime import spans
+        return spans(day, evs, self.cfg, detail)
 
     def recompute_minutes(self, day):
         """Minutes per ticket (and per no-ticket repo/branch group) of a work day, from its raw events: turn intervals
         with a short tail (timesheet.active_intervals; session-start/end are not activity), unioned across sessions,
         overlapping time split evenly between the tickets active then (timesheet.union_minutes). Ticket and group
         minutes that are no longer there (a group whose time moved to a ticket, events now ignored) go to 0."""
-        evs = self.day_events(day)
+        observed = False
+
+        def saw_records(rows):
+            nonlocal observed
+            observed = any(common.workday(ts, self.cfg) == day for r in rows
+                           if isinstance(r.get("ts"), str) and (ts := common.parse_ts(r["ts"])))
+
+        evs = self.day_events(day, note=saw_records)
         if not evs:
+            # Retention, an incomplete first line or a read failure is not a
+            # deliberate exclusion. Never erase a saved day without evidence.
+            if not observed:
+                return
             self._zero_minutes(day)
             return
-        dd = self.store.day(day)
-        per_t, where = {}, {}
-        for ev in evs:
-            ts = common.parse_ts(ev.get("ts"))
-            t = ev.get("_t")
-            if ts and t and ev.get("event") not in ("session-start", "session-end"):
-                per_t.setdefault(t, []).append(ts)
-                where.setdefault(t, set()).add(storemod.group_key(ev.get("repo_root"), ev.get("branch")))
-
-        def key(e):  # a turn without a ticket counts for its repo/branch group (never for time-only rows)
-            if e.get("_t") or e.get("_time"):
-                return e.get("_t")
-            return ("other", storemod.group_key(e.get("repo_root"), e.get("branch")))
-        tail, idle = time_params(self.cfg)
-        mins = timesheet.union_minutes(timesheet.active_intervals(evs, tail, idle, key=key))
-        for t, slot in dd["tickets"].items():  # recomputed from raw: a ticket that lost its turns loses its time
-            if t not in per_t and slot.get("minutes"):
-                slot["minutes"] = 0
-                tl = self.store.ticket(t)["timeline"].get(day)
-                if tl:
-                    tl["minutes"] = 0
-                self.store.touch_ticket(t)
-        for t, stamps in per_t.items():
-            first = min(stamps)
-            repo = next((e.get("repo_root") for e in evs if e.get("_t") == t and e.get("repo_root")), None)
-            branch = next((e.get("branch") for e in evs if e.get("_t") == t and e.get("branch")), None)
-            slot = self.ensure_tslot(day, t, repo, branch)
-            slot["minutes"] = int(round(mins.get(t, 0)))
-            slot["where"] = sorted(where.get(t, []))
-            slot.setdefault("first_time", first.strftime("%H:%M"))
-            tk = self.store.ticket(t)
-            tl = tk["timeline"].setdefault(day, {"minutes": 0, "line": ""})
-            tl["minutes"] = slot["minutes"]
-            if not tl.get("line"):
-                tl["line"] = "worked in " + ", ".join(slot["where"])
-            self.store.touch_ticket(t)
-        for k, m in mins.items():
-            if isinstance(k, tuple) and m >= 1:
-                slot = dd["other"].setdefault(k[1], {"minutes": 0, "items": {}, "queries": {}, "apis": {}, "tables": {},
-                                                     "integrations": {}, "files_changed": [], "what_i_did": []})
-                slot["minutes"] = int(round(m))
-        for g, slot in (dd.get("other") or {}).items():  # a group that lost its time (it moved to a ticket) has none
-            if isinstance(slot, dict) and slot.get("minutes") and mins.get(("other", g), 0) < 1:
-                slot["minutes"] = 0
-        self.store.touch_day(day)
+        from .capturetime import apply_rollup
+        apply_rollup(day, evs, self.cfg, self.store, self.ensure_tslot)
 
     def _zero_minutes(self, day):
         """recompute_minutes for a day with no captured events left: every ticket and group row keeps 0 minutes."""
@@ -862,9 +810,23 @@ class Agent:
         until = common.parse_ts((self.health.get("store_failed") or {}).get("next"))
         return bool(until and until > common.now() and not self.force)
 
-    def past(self, seconds):
-        """This run started more than `seconds` ago."""
-        return time.monotonic() - getattr(self, "started", time.monotonic()) >= seconds
+    def part_end(self, seconds):
+        """When a part that may go on until `seconds` into the run has to stop (time.monotonic()). It gets PART_MIN_S at
+        least, so no part waits for a run without long model calls, but not past the tick's time budget (time_up)."""
+        now = time.monotonic()
+        return min(max(getattr(self, "started", now) + seconds, now + PART_MIN_S), getattr(self, "deadline", float("inf")))
+
+    def late(self, seconds):
+        """The stop signal of such a part, asked before each repository and branch: its time is over, or a message is due
+        (looked up once a second at most: it reads the last days' sheets)."""
+        end, asked = self.part_end(seconds), [float("-inf"), False]
+
+        def late():
+            now = time.monotonic()
+            if now < end and now - asked[0] >= 1:
+                asked[:] = now, self.message_due()
+            return now >= end or asked[1]
+        return late
 
     def deferred(self, what, why="tick time budget used"):
         common.log("agent", "%s: %s left for the next run" % (why, what))
@@ -1413,7 +1375,7 @@ class Agent:
     def _tracker(self):
         return gittrack.Tracker(self.cfg, self.state, self.store, health=self.health, alive=self.owned,
                                 active_ticket=lambda ts: self.active_ticket_within(ts, 2 * 3600),
-                                late=lambda: self.past(PR_READS_S) or self.message_due())
+                                late=self.late(REPOS_BUDGET_S))
 
     def run_branches(self):
         cfg, st = self.cfg, self.state
@@ -1425,9 +1387,13 @@ class Agent:
         self.git_events = []
         before = {n: {b: dict(r) for b, r in gittrack.RepoData(n).branches.items()} for n in gittrack.all_repo_names()}
         rx = tr.refresh()
+        if tr.left:
+            self.deferred("%d repositories" % len(tr.left), *self._why_now())
         self.store.reload_branches()
         self.health["pr_sources"] = gittrack.pr_source_rows(cfg, rx)  # Health / Settings: which PR source, last refresh
         for name, r in rx.items():
+            if r.kept:
+                continue  # nothing new was read
             key = common.norm_path(r.path)
             # first sight of a repo: record current branches, but only log activity from the start of today
             if key not in baseline:
@@ -1460,10 +1426,12 @@ class Agent:
         left = st.get("branches_left") if isinstance(st.get("branches_left"), dict) else {}  # by the last run
         self.git_force |= set(left.get("force") or [])
         waiting = {t: i for i, t in enumerate(left.get("tickets") or [])}
-        due = set(linked) & (recent | tr.changed_tickets | tr.delivery_due | self.git_force | set(waiting))
+        owed = set(waiting) - set(left.get("release") or [])
+        due = set(linked) & (recent | tr.changed_tickets | tr.delivery_due | self.git_force | owed)
         rel_keys = set()
         if release.enabled(cfg):  # release tracking: resolve each ticket's release branch first, so the check uses it
             rel_keys = release.candidates(self.store, cfg) | due | self.git_force
+            rel_keys = {t for t in rel_keys if not common.is_placeholder(t) and not gittrack.ignored(cfg, t)}
             due |= release.refresh(self.store, rx, cfg, rel_keys, phase="resolve", give_way=self.message_due) & set(linked)
         replaced = gittrack.replaced_names(cfg, rx)  # folder names two checkouts share now: old entries, never updated
         kept = {}
@@ -1477,33 +1445,36 @@ class Agent:
         for t in sorted(set(kept) - due):
             if delivery.retire(self.store, t, kept[t]):
                 self._touch_today(t)
-        # your own decisions first, then what the last run left (in its order), then the rest: every ticket gets its turn
-        todo = sorted(due, key=lambda t: (t not in self.git_force, waiting.get(t, len(waiting)), t))
-        saved = time.monotonic()
+        # your own decisions first, then what the last run left (in its order), then the rest: every ticket gets its turn.
+        # The release check comes right after the ticket's delivery check, never without it: it judges what that one found
+        todo = sorted(due | rel_keys, key=lambda t: (t not in self.git_force, waiting.get(t, len(waiting)), t not in due, t))
+        saved, end = time.monotonic(), self.part_end(BRANCH_BUDGET_S)
         for i, t in enumerate(todo):
-            if i and self.past(BRANCH_BUDGET_S):
-                self.deferred("the branch checks of %d tickets" % (len(todo) - i))
-                break
-            if i and self.message_due():
-                self.deferred("the branch checks of %d tickets" % (len(todo) - i), "a message is due")
+            if i and (time.monotonic() >= end or self.message_due()):
+                self.deferred("the branch checks of %d tickets" % (len(todo) - i), *self._why_now())
                 break
             if time.monotonic() - saved >= BRANCH_SAVE_S:
-                self._branches_left(todo[i:])
+                self._branches_left(todo[i:], due)
                 tr.save_answers(rx)
                 self.save_cfg()  # before the checkpoint marks the inbox line that changed it as read
                 self.checkpoint()
                 saved = time.monotonic()
             try:
-                self._branch_ticket(t, linked[t], rx, kept.get(t) or ())
+                if t in due:
+                    self._branch_ticket(t, linked[t], rx, kept.get(t) or ())
+                if t in rel_keys:
+                    release.refresh(self.store, rx, cfg, [t], phase="evaluate")
             except Exception:  # one ticket never holds up the ones after it
                 common.log("agent", "branch check of %s failed: %s" % (t, traceback.format_exc()))
         else:
             i = len(todo)
-        self._branches_left(todo[i:])
-        if rel_keys:
-            release.refresh(self.store, rx, cfg, rel_keys, phase="evaluate", give_way=self.message_due)
+        self._branches_left(todo[i:], due)
         tr.save_answers(rx)
         self.git_force = set()
+
+    def _why_now(self):
+        """Why a part stops here, for the log: nothing to add when its time is over."""
+        return ["a message is due"] if self.message_due() else []
 
     def _branch_ticket(self, t, mine, rx, replaced):
         """One ticket's branches, PRs and delivery, from its (repository, branch) pairs `mine`."""
@@ -1518,10 +1489,13 @@ class Agent:
         if delivery.retire(self.store, t, replaced) or changed:
             self._touch_today(t)
 
-    def _branches_left(self, tickets):
-        """state.json's queue of the tickets whose branch check this run has not done yet: the next run begins there."""
+    def _branches_left(self, tickets, due):
+        """state.json's queue of the tickets whose checks this run has not done yet: the next run begins there. The ones
+        that aren't `due` are owed their release check only (`release`)."""
         if tickets:
-            self.state["branches_left"] = {"tickets": list(tickets), "force": sorted(self.git_force & set(tickets))}
+            left = {"tickets": list(tickets), "force": sorted(self.git_force & set(tickets))}
+            only = [t for t in tickets if t not in due]
+            self.state["branches_left"] = dict(left, release=only) if only else left
         else:
             self.state.pop("branches_left", None)
 
@@ -1539,6 +1513,12 @@ class Agent:
         if sig not in [(x.get("ts"), x.get("repo_name"), x.get("text")) for x in dd["branch_activity"]]:
             dd["branch_activity"].append(rec)
             self.store.touch_day(day)
+
+    def _activity(self):
+        _mod("activity").tick(self.store, self.cfg, self.state, late=self.late(ACTIVITY_BUDGET_S))
+        left = self.state.get("activity_left")
+        if left:
+            self.deferred("your commits and PRs of %d repositories" % len(left), *self._why_now())
 
     # ------------------------------------------------------------------ day close
     def close_days(self):
@@ -1897,7 +1877,8 @@ class Agent:
         if self.git_force:
             left = self.state.get("branches_left") if isinstance(self.state.get("branches_left"), dict) else {}
             self.git_force |= set(left.get("force") or [])
-            self._branches_left(sorted(self.git_force) + [t for t in left.get("tickets") or [] if t not in self.git_force])
+            tickets = sorted(self.git_force) + [t for t in left.get("tickets") or [] if t not in self.git_force]
+            self._branches_left(tickets, self.git_force | set(tickets) - set(left.get("release") or []))
 
     # ------------------------------------------------------------------ main
     def _timed(self, name, fn, *args, **kwargs):
@@ -1946,7 +1927,7 @@ class Agent:
         if self.message_first():
             return
         self._guarded("profile", "profile", lambda: _mod("profile").tick(self.store, self.cfg, self.state))  # identity changes, context line
-        self._guarded("activity", "activity", lambda: _mod("activity").tick(self.store, self.cfg, self.state))  # your commits and PRs (progress)
+        self._guarded("activity", "activity", self._activity)  # your commits and PRs (progress)
         if self.message_first():
             return
         if configstore.on(self.cfg, "artifacts.enabled"):  # off: queued files wait until it's back on

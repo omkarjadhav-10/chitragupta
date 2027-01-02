@@ -18,18 +18,28 @@ module.exports = async (browser, base, check, shots) => {
     await bugs.locator('summary').first().waitFor();
     check((await bugs.innerText()).includes('TimeoutError') && await bugs.locator('strong').first().innerText() === '3 tickets',
       'insights groups recurring bugs by distinct tickets');
+    const choose = name => page.getByRole('button', { name, exact: true }).click();
+    const period = days => page.getByLabel('Date range').selectOption(days);
+    await choose('Changed modules');
     const modules = page.locator('.ins-modules');
     check((await modules.innerText()).includes('shop-api/src/PaymentClient.java'), 'insights names the repository and path');
+    await choose('Investigations');
     const investigations = page.locator('.ins-investigations');
     check((await investigations.innerText()).includes('Check payment state') && (await investigations.innerText()).includes('refund balance'),
       'a sent query and a repeated question both appear');
+    await choose('Recurring bugs');
+    check(!await modules.count() && await bugs.locator('details[open]').count() === 1,
+      'Insights focuses on one section with the first recurring bug expanded');
     if (shots) {
       require('fs').mkdirSync(shots, { recursive: true });
       await page.screenshot({ path: require('path').join(shots, 'insights.png'), fullPage: true });
     }
     const timeout = bugs.locator('summary').filter({ hasText: 'TimeoutError' });
     await timeout.press('Enter');
+    check(!await bugs.getByRole('link').count(), 'keyboard closes supporting tickets');
+    await timeout.press('Enter');
     check(await bugs.getByRole('link').count() === 3, 'keyboard opens supporting tickets');
+    await choose('Changed modules');
     await page.getByRole('button', { name: 'Folders' }).click();
     await modules.getByText('shop-api/src/', { exact: true }).waitFor();
     check(await modules.locator('strong').innerText() === '4 tickets' && page.url().includes('by=folders'),
@@ -39,21 +49,24 @@ module.exports = async (browser, base, check, shots) => {
       check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'expanded insights fit ' + width);
       if (shots && width === 390) await page.screenshot({ path: require('path').join(shots, 'phone.png'), fullPage: true });
     }
-    await page.getByRole('button', { name: '7 days' }).click();
+    await period('7');
     await bugs.getByText('2 tickets').first().waitFor();
+    await choose('Investigations');
     check(!((await investigations.innerText()).includes('refund balance')) && page.url().includes('days=7'),
       'shorter period removes investigations with only one remaining ticket');
+    await choose('Changed modules');
     await modules.locator('summary').first().click();
     await modules.getByRole('link', { name: 'ABC-1002' }).click();
     await page.locator('#code-files[open]').waitFor();
     check((await page.locator('#code-files').innerText()).includes('PaymentClient.java'), 'file evidence opens on the ticket');
     await page.goBack();
+    await choose('Investigations');
     await investigations.locator('summary').first().click();
     await investigations.getByRole('link', { name: 'ABC-1002' }).click();
     await page.locator('.step[id^=q-]').waitFor();
     check(page.url().includes('open=queries&item=q-'), 'query evidence opens on the ticket');
     await page.goBack();
-    await timeout.click();
+    await timeout.waitFor();
     await bugs.getByRole('link', { name: 'ABC-1002' }).click();
     await page.locator('#all-findings[open]').waitFor();
     check(page.url().includes('item=i-') && (await page.locator('#all-findings').innerText()).includes('TimeoutError'), 'bug evidence opens on the ticket');
@@ -64,7 +77,7 @@ module.exports = async (browser, base, check, shots) => {
       days: '90', from: '2026-08-01', to: '2026-10-29', partial: true,
       bugs: empty, files: empty, folders: empty, investigations: empty,
     } }));
-    await page.getByRole('button', { name: '90 days' }).click();
+    await period('90');
     await page.getByText('No repeated patterns in this period').waitFor();
     check(await page.locator('.ins-warning').isVisible() && !await page.locator('.ins-pattern').count(),
       'a partial empty report clears the previous results and explains the gap');

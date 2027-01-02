@@ -12,7 +12,7 @@ Chitragupta preserves a persistent memory of engineering work: what happened, wh
 
 The `cg` Claude Code plugin produces daily notes, ticket histories, reusable requests, database flows, artifacts, timesheets, and a knowledge base. Users access these through explicit `/cg:` commands, a local dashboard, and an automatic recall skill backed by read-only MCP tools.
 
-Slack, Jira, database MCPs, and Git hosts are optional integrations. The core works without them. Evening worklogs are composed locally and optionally sent as a Slack DM to the user. Jira access remains read-only with one exception: when `mcp.jira.worklog_post` is on, `/cg:worklog-post <day> <hash>`, typed by the user, adds the reviewed draft's worklog entries (`jirapost.py`; the typed-command gate in `safety/approval.py`, one pinned `jira_add_worklog` job per entry under the `jira-worklog-post` guard profile, a posted ledger against double posts).
+Slack, Jira, database MCPs, and Git hosts are optional integrations. The core works without them. Evening worklogs are composed locally and optionally sent as a Slack DM to the user. The only Jira write is adding a reviewed worklog. `jirapost.py` accepts typed command approval or a separately enabled, single-entry dashboard confirmation (`dashboard/jiraactions.py`, `safety/approval.py`). Both paths check the review, existing worklogs and posted ledger before a pinned `jira_add_worklog` job. Dashboard edits share the posting draft and leave the evening message unchanged.
 
 [Local worklogs](worklog-planning.md#local-worklog) replay the durable hook and transcript events,
 Git checkout history, day records and calendar in `localworklog.py`. The dashboard and `cli worklog local`
@@ -67,7 +67,7 @@ A05: `deliveryhistory.py` decides whether a target still holds a change. `Repo.h
 
 The Knowledge Connections tab builds a one-hop diagram from the local catalog and ticket-scoped endpoint traces. Normal extraction and explicit DB flow blocks record a route registration, handler definition and individually cited table accesses. The first binding on an existing ticket saves the original ticket under `.worklog/backups/endpoint-traces/`. The ticket DB flow and dashboard share the same relevance projection for these traces. Tickets in the map link to the Evidence Graph for requirement-level traces. The Evidence Graph also renders a ticket’s catalog neighborhood when Jira supplies no requirements.
 
-The Horizon dashboard opens on one suggestion from `/api/home`. It uses the same ranking and scope as My progress and skips historical activity bucketing. Companion is checked for a fallback task on workdays with no ranked action. Active tickets, Worklog and More actions load on demand. Only the selected preview subscribes to updates. Active tickets reads a saved list through `/api/home?view=tickets`; only the background run searches Jira, every three hours (the A10 paragraph below). Jira filters by `assignee = currentUser()` and the returned account ID must match a confirmed profile identity for that site. Background cursor changes only reread local data. Newer Jira cards and completions can invalidate results even without a local ticket record. This search leaves worklog eligibility and ticket history unchanged. Other page modules load when their routes open. See [Using the Horizon dashboard](dashboard-navigation.md).
+The Horizon dashboard opens on one suggestion from `/api/home`. It uses the same ranking and scope as My progress and skips historical activity bucketing. Companion is checked for a fallback task on workdays with no ranked action. Active tickets, Worklog and More actions load on demand. Only the selected preview subscribes to updates. Active tickets reads a saved list through `/api/home?view=tickets`; only the background run searches Jira, every three hours by default or on request (the A10 paragraph below). Jira filters by `assignee = currentUser()` and the returned account ID must match a confirmed profile identity for that site. Background cursor changes only reread local data. Newer Jira cards and completions can invalidate results even without a local ticket record. This search leaves worklog eligibility and ticket history unchanged. Other page modules load when their routes open. See [Using the Horizon dashboard](dashboard-navigation.md).
 
 `dashboard.api._home_overview` reads saved day totals and at most two follow-up titles. The workday boundary and `jira_worklog.send_at` determine when to refresh. The dashboard requests `/api/history` only on History. It reuses Ticket Map's visibility and contribution rules without building graph edges. Local SVG scenes live in `dashboard/app/scenes/` and `horizon.svg`. `horizon.css` controls the header artwork and delayed loading feedback. The `horizonStates` browser case checks day transitions, cancellation and appearance preferences.
 
@@ -289,7 +289,7 @@ record it can and raises at the end, also when a read failed earlier (`Store.unr
 offsets. `run_branches` works through a queue (`git_force`, then `state.branches_left` in its order, then the rest),
 checkpoints every `BRANCH_SAVE_S`, stops at `BRANCH_BUDGET_S` after at least one ticket and leaves the rest in
 `branches_left`; it saves a pending config change first, because the checkpoint marks the inbox line behind it as read.
-A `Tracker` gets `late` (no more by-name PR reads after `PR_READS_S`) and `alive` (`owned`, before each repository). Its
+A `Tracker` gets `late` (see "nothing runs without a limit" below) and `alive` (`owned`, before each repository). Its
 `facts` (`gitfacts.Facts`) answer `Repo.is_ancestor`, `containing` and `deliveryhistory.verify` across clones and runs:
 put only answers about full commit ids in it, never one about a branch name, from a failed call or a shallow clone.
 Each checkpoint notes the tickets and days whose pages are still to be written (`state.unrendered`); use
@@ -342,6 +342,27 @@ sheet's optional `retry_at` (`RETRY_MIN`), a failed request for it `request_retr
 counts, the day's own while that message is still to go out (`_owed`). The worklog's step can run twice in a run now, so `worklogrefresh.work` has a day measured again (`JiraWorklog.measure_again`) when its files changed since.
 Tests: `tests/test_message_first.py`.
 
+Unreleased (nothing runs without a limit): `Agent.part_end(seconds)` says when a part of a run has to stop, counted from
+the run's start: at least `PART_MIN_S` from now, never past `TICK_BUDGET_S`. `Agent.late(seconds)` makes the stop signal
+for a loop from it, which is also True once a message is due. Give one to every new step that loops over repositories,
+keep what is left in `state.json`, and start there next time.
+- `Tracker.refresh` (`REPOS_BUDGET_S`) keeps `state.repos_left`: `repos` in the order of the next run and `cut`, the one
+  it stopped in (not fetched again at once: a remote that doesn't answer would eat every run). `Repo.cut` marks it. The
+  others come back through `Tracker.kept`: current refs, stored branches and PRs, `Repo.kept` set, no events. They stay in
+  `rx` on purpose. Without them their tickets would fall out of `branches_left`, Health would lose their PR source, and
+  release branches would read as gone.
+- A ticket's release check runs right after its delivery check, in the same queue. It must never run for a ticket whose
+  delivery check waits: old cells with a fresh fetch time read as "confirmed missing". `branches_left.release` names the
+  tickets owed their release check only, so that waiting there doesn't make an idle ticket due for a delivery check.
+- `activity.tick` (`ACTIVITY_BUDGET_S`) keeps `state.activity_left`, the paths left over.
+- Ask git once for what many tickets or branches need. `release.PrHeads` reads the commits of all qa / uat PR heads of a
+  repository in one `git log` and answers every ticket from memory. A failed read is an error for every ticket, never "it
+  carries nothing", and a head the clone doesn't have yet gets no answer. It avoids `--topo-order`: with it, one commit
+  from a computer with a wrong clock hides everything behind it. `Repo.behind` counts for all branches in one call. When
+  only the parent's tip in a branch record's `_sig` moved, `commit_facts` isn't run, except when the confirmed emails
+  (`_who`) changed. `delivery.update_ticket` copies a new `behind` into the ticket without checking it again.
+- Tests: `tests/test_slow_steps.py` (one of them lets every git call take ten seconds), `tests/test_branch_step.py`.
+
 The `/cg:trace` command applies the same ticket visibility check as `/cg:ticket` and `/cg:branches` before reading saved database evidence.
 
 `/cg:check` rejects malformed ticket arguments before invoking the branch-check engine, preventing a mistyped ticket from becoming an all-ticket check.
@@ -356,6 +377,12 @@ status and assignee; `parse_moment` also reads the server's `YYYY-MM-DD HH:MM:SS
 before it publishes. `select_keys` keeps the caller's order under the 40-key cap. The version-1 fields are a
 conservative view for `worklogattr.Evidence` (`legacy_issue`), kept until that reader uses `jiraevidence.load`. Tests:
 `tests/test_a02_jira_evidence.py`; the contract: [changes/A02.md](changes/A02.md).
+
+Unreleased (large MCP answers): above about 50,000 characters, whatever `MAX_MCP_OUTPUT_TOKENS` says, Claude Code puts
+a 2 KB notice in the `tool_result` block and the answer in a file, which is gone once the job's process exits.
+`mcpjobs.parse_stream` then reads the text from the same stream line's `tool_use_result` (`_streamed`), and only a
+notice without it is a lost result (`lost_result`). The checks around a Jira post (`worklog_check=True`) take inline
+text only, so they hold the entry instead. Tests: `tests/test_ticket_map_data.py`.
 
 <!-- A04 --> Unreleased (PR links and observations): `prlink.py` is the one pure decision which ticket a PR is for (`resolve`
 over the source ref, the whole title, the configured prefixes and unlinked keys; `of_item` for stored rows, legacy
@@ -419,12 +446,13 @@ background run (each file read once, the writer lock only for a file that lacks 
 and access: `tests/test_a09_planner_performance.py`. See [the change note](changes/A09.md).
 
 <!-- A10 --> Unreleased (Home's assigned tickets): `assignment_sync.py` owns the saved list
-(`.worklog/cache/jira-active.json`), the one check every 10,800 seconds and the planner requests; it replaces the check on
+(`.worklog/cache/jira-active.json`), a background check every 180 minutes by default and the planner requests. This replaces the check on
 open of PR #39. `plan(cfg, now, health)` is the one decision `KBJobs.tick` and the page share: setup, fresh, running,
 failed (5, 15, 60 minutes), paused, budget, offline or due. `run` is called right after `worklog_refresh`, above
 `EVENING_RESERVE`, through `_job("jira", ...)`. A failed or unproven search never replaces rows; a partial one keeps the
 earlier rows it did not mention with their older `seen_at`; another binding (accounts, projects, source, done statuses)
-shows nothing. The dashboard only reads (`view`) and writes requests (`planner-add` → `queue`); `imports` reads the card
+shows nothing. [Time and assignment changes](time-and-sync.md) describes the newer explicit
+`assignment-refresh` request, processed by the same job. The dashboard reads (`view`) and writes requests (`assignment-refresh` to `request_refresh` and `planner-add` → `queue`); `imports` reads the card
 with `mcpjobs.jira_card(..., verify=)`, which refuses it before anything is saved, then uses `KBJobs.apply_card`. The list
 and the requests are never worklog or PR evidence. Tests: `tests/test_a10_home_sync.py`; the contract:
 [changes/A10.md](changes/A10.md).

@@ -104,8 +104,8 @@ export function HealthPage({ status: res }) {
       const md = s.models || {};
       const problems = healthIssues(s);
       return html`
-      <${PageHead} scene="health" title="Health" sub=${fmtDay(s.day) + ' · checked ' + fmtTs(s.now)}>
-        ${s.readiness ? html`<${CopyButton} text=${s.readiness.export} label="Copy diagnostics" what="the diagnostics: codes, versions and times only" />` : null}</${PageHead}>
+      <${PageHead} scene="health" title="Health" sub=${html`<a class="h-link" href="#/settings?group=connections"><${Icon} name="settings" size=${16} />Connection settings<${Icon} name="right" size=${16} /></a>`}>
+      </${PageHead}>
       <section class="health-summary" aria-labelledby="health-summary-title">
         <h2 id="health-summary-title">${problems.length ? problems.length === 1 ? 'One issue to review.' : problems.length + ' issues to review.' : 'No current problems reported.'}</h2>
         <p class="muted">${problems.length ? 'Your worklog stays on this machine.' : 'Capture, background runs and enabled integrations are monitored here. Optional integrations may be switched off.'}</p>
@@ -113,6 +113,16 @@ export function HealthPage({ status: res }) {
         ${problems.map((p, i) => html`<article class="health-problem" key=${i}><h3>${p.title}</h3><p>${p.detail}</p>
           <p class="health-links">${p.href !== '#/health' ? html`<a href=${p.href}>Review setup</a> · ` : null}<a href="#/settings?group=connections">Repair in Settings<span class="sr">: ${p.title}</span></a></p></article>`)}
       </section>
+      <div class="h-section"><h2>Sources</h2><span class="small muted">Checked ${fmtTs(s.now)}</span></div>
+      ${[
+        ['Local capture', s.paused ? 'Paused' : hk == null ? 'No events' : hk <= 1440 ? 'Recording' : 'Quiet', hk == null ? '' : ago(hk), '#/settings?group=capture'],
+        ['Background runs', tk == null ? 'Never ran' : tk <= 15 ? 'Running' : tk <= 60 ? 'Late' : 'Stopped', tk == null ? '' : ago(tk), '#/setup'],
+        ['Slack', ss[1], last?.at ? fmtTs(last.at) : '', '#/settings?group=connections'],
+        ['Safety checks', blocks ? plural(blocks, 'block') : sf.enforced ? 'Enabled' : 'Check settings', 'Last 24 hours', '#/settings']
+      ].map(([label, state, detail, link]) => html`<a class="context-row" key=${label} href=${link}>
+        <${Icon} name="health" size=${20} /><span>${label}<small>${detail}</small></span>${state}<${Icon} name="right" size=${16} /></a>`)}
+      <div class="h-section"><h2>Diagnostics</h2><a class="h-link" href="#/context-budget">Context budget ›</a></div>
+      ${s.readiness ? html`<${CopyButton} text=${s.readiness.export} label="Copy diagnostics" what="the diagnostics: codes, versions and times only" />` : null}
       <${Reveal} className="health-details" label="All components and diagnostics">
       <p class="small"><${CopyButton} text=${pageText(s)} label="Copy this page as text" what="this page, with its names and paths" /> <span class="muted">Contains names, paths and error texts.</span></p>
       <div class="grid" style="margin-bottom:28px">

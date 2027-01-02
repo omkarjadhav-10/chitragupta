@@ -439,6 +439,17 @@ def share_ticket(body):
     return 200, out
 
 
+@action("assignment-refresh", cap=64)
+def assignment_refresh(body):
+    """Queue only. No provider, task launcher or worklog action on the request thread."""
+    from .. import assignment_sync
+    if body:
+        return 400, {"error": "This action takes no arguments."}
+    status, out = assignment_sync.request_refresh(common.load_config(), common.now())
+    record_action("assignment-refresh", status == 200, out.get("state", "deferred"))
+    return status, out
+
+
 @action("planner-add", cap=256)
 def planner_add(body):
     """Add to planner: ask the next background run to add one ticket of Home's list to your tickets. Only a small request
@@ -454,3 +465,4 @@ def planner_add(body):
 
 
 from . import dbactions  # noqa: E402,F401 — registers the database workspace's db-* actions
+from . import jiraactions  # noqa: E402,F401 — registers the worklog editor and confirmation actions

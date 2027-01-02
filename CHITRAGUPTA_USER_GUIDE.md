@@ -339,6 +339,9 @@ copy (`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli …`).
   `prune`. When a worklog message is due (20:00 has passed, a `resend:`, a correction), it goes first: `ingest` →
   commits and `inbox.md` → `worklog`, then the rest. A run already going sends it when its current step ends
   ([details](docs/scheduling.md#when-the-evening-message-goes-out)).
+- **Too much for one run:** repositories, ticket checks and the activity ledger stop 5, 8 and 10 minutes into a run. The
+  next run goes on with what is left over
+  ([details](docs/scheduling.md#when-there-is-more-to-do-than-one-run-can-finish)).
 - **Skips:** `skipped-busy` if another run holds the lock (e.g. `/cg:check`), `skipped-upgrade` during an upgrade.
 - **What changes:** the whole data home; the data-home Git repo is committed; daily notes pushed every 30 min if
   `github_remote` is set and the repo is private.
@@ -374,10 +377,10 @@ copy (`py -3 "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" cli …`).
   (a weekend, a day with nothing tracked) sends one. `resend:` takes today or the last 3 days; before 20:00 it sends
   today so far and the 20:00 message still follows.
 - **What changes:** `inbox.md` immediately; `data\timesheets\<day>.json` and the daily note later; one Slack DM to you.
-  Chitragupta doesn't write these to Jira by itself: you copy the entries into Jira, or review them with
-  `/cg:worklog <day>` (one entry per ticket, with a hash; `edit` to correct one) and, with `mcp.jira.worklog_post`
-  on (`setup jira-worklog-post on`), type `/cg:worklog-post <day> <hash>` yourself to add them as Jira worklogs: the
-  one Jira write, refused for any other turn, a changed draft or an entry already in Jira
+  To add a worklog, use `/cg:setup jira-worklog-post dashboard`, then **Worklog → Day → Review for Jira**.
+  Choose a ticket, edit its description or request a rewrite, and enter the start time and actual duration.
+  Choose **Save and review**, check the values, then **Post to Jira**. You can still copy entries or review
+  a draft with `/cg:worklog <day>` and type `/cg:worklog-post <day> <hash>` yourself
   ([docs/worklog-planning.md](docs/worklog-planning.md#posting-reviewed-worklogs-to-jira)).
 - **Verify:** `cli log` prints the added line; after a tick `/cg:today` shows it.
 - **If wrong:** "Not added" means the line failed the grammar; ambiguous requests should make Claude ask. Relative

@@ -82,6 +82,17 @@ class CrossTicketCap(Pipeline):
         self.pick("active: %s 09:00 %s in %s" % (D, A, REPO))
         return fj
 
+    def test_read_only_breakdown_keeps_the_posted_hour_frozen(self):
+        from chitragupta import jirapost
+        from chitragupta.dashboard import api
+        fj = self.reassign_hour()
+        before = jirapost.load_ledger()
+        detail = api.time_breakdown(D)
+        self.assertEqual(detail["receipted"], 60)
+        self.assertEqual(detail["remaining"], 0)
+        self.assertEqual(jirapost.load_ledger(), before)
+        self.assertEqual(sent(fj), [(C, "1h", "09:00")])
+
     def test_reassigned_hour_split_between_two_tickets_is_not_posted_again(self):
         fj = self.reassign_hour()
         self.turn("s2", 9, 0, 60, "feature/ABC-1002-rules", repo=WT2)

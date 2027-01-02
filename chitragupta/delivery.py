@@ -863,7 +863,7 @@ def update_ticket(store, key, rx, cfg, now=None, force=False):
     g = tk.get("git") if isinstance(tk.get("git"), dict) else {}
     repos = dict(g.get("repos") or {})
     sigs = dict(g.get("sigs") or {})
-    changed = False
+    changed = counted = False
     for name, r in rx.items():
         has = any(b.get("ticket") == key for b in r.data.branches.values())
         if not has:
@@ -879,12 +879,18 @@ def update_ticket(store, key, rx, cfg, now=None, force=False):
             old = repos[name]
             if not _unread(old, r) and not any(a.get("kind") == "gap" for a in old.get("alerts") or []) or (
                     "gap_fetch" in old and old["gap_fetch"] == _gap_fetch(r)):
+                for b in old.get("branches") or []:  # how far it is behind decides nothing: no new check for that number
+                    n = (r.data.branches.get(b.get("branch")) or {}).get("behind")
+                    if n != b.get("behind"):
+                        b["behind"], counted = n, True
                 continue
         repos[name] = compute(r, key, tk, cfg, now)
         sigs[name] = sg
         changed = True
     if not changed:
-        return False
+        if counted:
+            store.touch_ticket(key)
+        return counted
     tk["git"] = _record(repos, sigs)
     store.touch_ticket(key)
     return True

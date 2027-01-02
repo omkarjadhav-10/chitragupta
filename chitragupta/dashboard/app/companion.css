@@ -124,3 +124,50 @@
   .cmp-layout.solo .cmp-card > .cmp-task-details:not([open]) { grid-area: 1 / 2 / 3 / 3; margin-top: 0; }
   .cmp-layout.solo .cmp-card > .cmp-task-details[open] { grid-column: 1 / -1; }
 }
+
+.companion-desk .scenic-head > .landscape { min-height: 144px; }
+.companion-desk .cmp-layout.solo { max-width: none; }
+.companion-desk .cmp-taskbar { background: var(--surface); padding: 16px 24px; border-radius: 12px; min-height: 96px; }
+.companion-desk .cmp-main h2 { font: 600 var(--fs-l)/32px var(--sans); }
+.companion-desk .cmp-main [id^="cmp-panel-handoff"] { padding: 24px 32px; background: var(--surface); border-radius: 16px; }
+
+.companion-desk .cmp-focus { background: var(--surface); padding: 16px 24px; border-radius: 12px; min-height: 96px; }
+.companion-desk .cmp-focus .sec-head { margin-bottom: 8px; }
+.companion-desk .cmp-card { padding: 16px 0; min-height: 80px; border-bottom: 1px solid var(--rule); }
+.companion-desk .cmp-handoff [data-section="copy"], .companion-desk .cmp-drafts { border-radius: 16px; background: var(--surface); padding: 24px 32px; }
+.companion-desk .cmp-handoff h3 { font: 600 var(--fs-l)/32px var(--sans); }
+.companion-desk .cmp-handoff .cmp-pre { background: var(--sunk); padding: 24px; border-radius: 8px; }
+@media (min-width: 960px) {
+  .companion-desk .cmp-cards .cmp-card { display: grid; grid-template-columns: minmax(0,1fr) 248px; align-items: center; column-gap: 32px; }
+  .companion-desk .cmp-pick { justify-content: start; gap: 16px; }
+  .companion-desk .cmp-card .cmp-title { font-size: var(--fs-m); }
+}
+
+@media (min-width: 960px) {
+  .companion-desk .scenic-head .landscape:has(.sub br) { padding-block: 16px; min-height: 144px; }
+  .companion-desk .scenic-head .sub .h-link { min-height: 32px; }
+  .companion-desk .cmp-layout.solo .cmp-focus { border-radius: 16px; padding: 24px; }
+  .companion-desk .cmp-layout.solo .cmp-next { margin: 0; gap: 16px; }
+  .companion-desk .cmp-layout.solo .cmp-next .primary { margin-left: auto; }
+  .companion-desk .cmp-layout.solo .cmp-planner { margin-top: 24px; }
+  .companion-desk .cmp-layout.solo .cmp-group h3 { font-size: var(--fs-l); margin: 16px 0; }
+  .companion-desk .cmp-layout.solo .cmp-card { padding-block: 16px; min-height: 80px; }
+}
+
+
+.companion-desk .cmp-drafts .h-tabs { margin: 8px 0 24px; }
+.companion-desk .cmp-drafts > pre.cmp-pre { max-height: none; padding: 24px 0; background: transparent; font: 400 var(--fs-m)/24px var(--sans); }
+.companion-desk .cmp-drafts > .btnline { margin-block: 16px; gap: 16px; }
+
+.companion-desk .cmp-status:empty { margin: 0; min-height: 0; }
+.companion-desk:has(.cmp-draft-lead) .scenic-head { margin-bottom: 8px; }
+.companion-desk .cmp-return + .scenic-head .landscape a { min-height: 32px; }
+.cmp-draft-lead { margin-bottom: 32px; }
+.companion-desk .cmp-draft-lead .cmp-drafts { padding: 0; background: none; display: flex; flex-direction: column; }
+.cmp-draft-lead .cmp-drafts .h-tabs { order: -1; margin-top: 0; }
+.cmp-draft-lead .cmp-drafts > .sec-head { background: var(--surface); border-radius: 16px 16px 0 0; margin: 0; padding: 24px 32px 0; }
+.cmp-draft-lead .cmp-drafts > p:first-of-type { background: var(--surface); padding: 8px 32px 16px; margin: 0; color: var(--ink-3); }
+.companion-desk .cmp-draft-lead .cmp-drafts > pre.cmp-pre { margin: 0; padding: 16px 32px 32px; border-radius: 0 0 16px 16px; background: var(--surface); }
+@media (max-width: 600px) {
+  .companion-desk .cmp-draft-lead .cmp-drafts > :is(pre.cmp-pre,p:first-of-type,.sec-head) { padding-inline: 16px; }
+}

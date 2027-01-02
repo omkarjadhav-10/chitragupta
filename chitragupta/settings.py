@@ -134,6 +134,9 @@ STATIC = [
        affects="Which ticket a prompt's time and findings go to"),
     _i("mcp.jira.cards", "Ticket cards", "Read each day's tickets from Jira (title, status, summary) for the ticket "
        "pages.", "bool", "jira", default_value=True),
+    _i("mcp.jira.assignment_refresh_minutes", "Active ticket refresh (minutes)",
+       "Minimum time between scheduled Jira assignment checks. Background reads respect the worklog reserve.",
+       "int", "jira", min=15, max=1440, default_value=180),
     _i("mcp.jira.evening", "Evening facts", "Before the 8 PM message, read what's already logged in Jira that day so it "
        "isn't logged twice.", "bool", "jira", default_value=True),
     _i(worklogpolicy.KEY, "Pull request rule for Jira time", "What automatic worklog time needs before it can go to Jira. "
@@ -143,9 +146,11 @@ STATIC = [
        choices=[[worklogpolicy.STRICT, "Strict: both development statuses need my PR of that day"],
                 [worklogpolicy.COMPLETED_ONLY, "Only Development Completed needs my PR of that day"]],
        affects="Which measured time reaches a Jira worklog entry. Open drafts need a new review"),
-    _i("mcp.jira.worklog_post", "Post reviewed worklogs to Jira", "Lets /cg:worklog-post add the draft entries you "
-       "reviewed to Jira as worklogs, only when you type that command with the draft's hash. The one Jira write; "
-       "changed only with /cg:setup (`setup jira-worklog-post on|off`).", "bool", "jira", editable=False,
+    _i("mcp.jira.worklog_post", "Post reviewed worklogs to Jira", "Enable the typed /cg:worklog-post command "
+       "through /cg:setup. Posting adds worklogs only.", "bool", "jira", editable=False, default_value=False),
+    _i("dashboard.jira_worklog_post", "Post from Worklog", "Confirm one reviewed Jira entry at a time. "
+       "Use /cg:setup jira-worklog-post dashboard to enable both posting methods. "
+       "Choose on for the command alone or off to disable both.", "bool", "jira", editable=False,
        default_value=False),
     _i("mcp.database.enabled", "Use the database MCP", "Schema cards, the QA trace and the link map.", "bool", "database",
        needs="database"),

@@ -10,8 +10,8 @@ Draft  data/jira/worklog-drafts/<day>.json, built deterministically from the day
        its entries and its review basis (worklogbalance.review_basis: the scope it was made under and the worklogs of
        yours it took off), and a range's hash covers its days' drafts. Hashes are always recomputed from the content, so
        any edit, by `worklog edit` or by hand, changes them. Building, showing and editing a draft never call Jira.
-Post   only with the typed command's approval (safety.approval.consume), only when mcp.jira.worklog_post is true and
-       Jira is on, and only when the hash you typed is the draft's hash now, all read under the agent lock. Then one
+Post   only with a typed command (safety.approval.consume) or a single-entry dashboard confirmation (take_review),
+       only when posting and Jira are on and the reviewed hash still matches, under the agent lock. Then one
        read-only job reads the issues' existing worklogs (jira_get_worklog); an entry already in the posted ledger, or
        already in Jira (same start to the minute and the same time spent), is skipped; an entry whose review did not
        count what Jira holds now is held, and the read is kept for the next review (data/jira/_preflight/<day>.json);
@@ -40,6 +40,8 @@ from .worklogresponses import (COMPLETE, MAX_REASON, PAGEABLE, PARTIAL, UNREADAB
                                duplicate_of, parse_existing, parse_minutes, read_outcome, receipt_outcome)
 
 SETTING = "mcp.jira.worklog_post"
+DASHBOARD_SETTING = "dashboard.jira_worklog_post"
+DASHBOARD_OFF = "Enable dashboard posting with /cg:setup jira-worklog-post dashboard."
 POST_TOOL = "jira_add_worklog"
 READ_TOOL = "jira_get_worklog"
 MAX_RANGE_DAYS = 14
@@ -79,6 +81,11 @@ def state(cfg):
     if not mcpjobs.enabled(cfg or {}, "jira"):
         return "jira-off"
     return "on" if configstore.get(cfg or {}, SETTING) is True else "off"
+
+
+def dashboard_enabled(cfg):
+    """A CLI-only opt-in from an existing install does not authorize the dashboard."""
+    return state(cfg) == "on" and configstore.get(cfg, DASHBOARD_SETTING) is True
 
 
 def resolve_day(tok, cfg):
@@ -204,7 +211,7 @@ def rules(cfg):
     """The version of the rules a review is made under (worklogbalance.rule_version), the pull request rule in effect
     included: another choice asks for a new review of every open draft and leaves what was posted alone."""
     from . import worklogattr, worklogpolicy
-    parts = {"duration": 2} if worklogattr.mode(cfg)[0] == "off" else {}
+    parts = {"duration": 3}
     return B.rule_version(attribution=worklogattr.RULES_V, pr_policy=worklogpolicy.effective(cfg)["value"] or "none",
                           **parts)
 
@@ -1363,11 +1370,32 @@ def _merge_wins(wins):
     return out
 
 
+def clean_comment(comment, key, *, dashboard=False):
+    """Validate before saving or asking for wording. Never echo a rejected dashboard line."""
+    from . import jiraworklog
+    lines = [ln.strip() for ln in str(comment).replace("\r", "").split("\n") if ln.strip()]
+    if not lines:
+        raise DraftError("the comment is empty")
+    for ln in lines:
+        why = jiraworklog.line_ok(ln, key)
+        if dashboard and (MASKED.search(ln) or not ln.isprintable()):
+            why = "masked value or control character"
+        if why:
+            if dashboard:
+                raise DraftError("Check the description (%s). Use plain sentences of up to 40 words per line." % why)
+            raise DraftError("comment line %r: %s (worklog comments are plain sentences)" % (ln[:60], why))
+        if ln == jiraworklog.ADD_DESCRIPTION:
+            raise DraftError("write what you did instead of the placeholder")
+    text = "\n".join(lines)
+    if len(text) > MAX_COMMENT:
+        raise DraftError("the comment is over %d characters" % MAX_COMMENT)
+    return text
+
+
 def edit(day, key, cfg, time_spent=None, start=None, comment=None, drop=False, restore=False):
     """Change one entry of the saved draft (its hash and the draft's change with it). `key`: KEY, or KEY#2 for a
     follow-up entry. `restore` undoes your drop and edits of that entry: it comes back as the worklog measures it.
     -> the draft."""
-    from . import jiraworklog
     d = load(day)
     if not d:
         raise DraftError("no draft for %s yet: show it first (/cg:worklog %s)" % (day, day))
@@ -1428,19 +1456,7 @@ def edit(day, key, cfg, time_spent=None, start=None, comment=None, drop=False, r
     if changed:  # you said when it was (with attribution on, the next build checks an unset start again)
         e.pop("needs_timing", None)
     if comment is not None:
-        lines = [ln.strip() for ln in str(comment).replace("\r", "").split("\n") if ln.strip()]
-        if not lines:
-            raise DraftError("the comment is empty")
-        for ln in lines:
-            why = jiraworklog.line_ok(ln, k)
-            if why:
-                raise DraftError("comment line %r: %s (worklog comments are plain sentences)" % (ln[:60], why))
-            if ln == jiraworklog.ADD_DESCRIPTION:
-                raise DraftError("write what you did instead of the placeholder")
-        text = "\n".join(lines)
-        if len(text) > MAX_COMMENT:
-            raise DraftError("the comment is over %d characters" % MAX_COMMENT)
-        e["comment"] = text
+        e["comment"] = clean_comment(comment, k)
         e.pop("needs_comment", None)
         changed.add("comment")
     e["edited"] = sorted(before | changed)
@@ -1660,8 +1676,14 @@ def _tries(g):
     return {(r.get("hash"), r.get("status"), r.get("at")) for r in (g or {}).get("recs") or []}
 
 
-def _reviewed(args, cfg):
-    """The drafts the typed hash approves, read under the agent lock. -> (drafts, None) or (None, why not)."""
+def review_revision(draft, entry, group):
+    """A second tab must review again after an uncertain attempt, even when the draft hash stayed the same."""
+    return _h([draft["hash"], entry["hash"], bool(entry.get("needs_comment")), bool(entry.get("needs_timing")),
+               (group or {}).get("state"), sorted(_tries(group), key=repr)])
+
+
+def _reviewed(args, cfg, *, dashboard=False):
+    """The drafts the reviewed hash approves, read under the agent lock. -> (drafts, None) or (None, why not)."""
     from . import worklogattr
     drafts = []
     for day in days_of(args["from"], args["to"], cfg):
@@ -1679,7 +1701,7 @@ def _reviewed(args, cfg):
     if any(not B.token(d.get("basis")) for d in drafts):
         return None, ("this draft was reviewed before Chitragupta kept what a review counted: show it again with "
                       "/cg:worklog and review it before posting")
-    if worklogattr.measured(cfg):  # the rules apply at post time too: a stale draft is brought in line first
+    if dashboard or worklogattr.measured(cfg):  # also refresh today's unmeasured dashboard draft before posting
         drafts = ensure_range([d["day"] for d in drafts], cfg, stored=False)  # from the sources, no stored timeline
     elif any(legacy_basis(d["day"], d, cfg, src)["token"] != d["basis"]["token"] for d in drafts):
         return None, ("your worklogs in Jira changed since you reviewed the draft: show it again with /cg:worklog and "
@@ -1697,7 +1719,7 @@ def _reviewed(args, cfg):
                   "/cg:worklog and review it before posting" % (now_h, args["hash"]))
 
 
-def _boundary(day, e, basis):
+def _boundary(day, e, basis, dashboard=False):
     """The last look before an add: posting still on, the reviewed scope still the scope, the ticket still in it, and
     the saved draft still holding this very entry. -> (why not, True when nothing else of this command may start
     either), or (None, False)."""
@@ -1705,6 +1727,8 @@ def _boundary(day, e, basis):
     cfg = common.load_config()
     if state(cfg) != "on":
         return OFF[state(cfg)], True
+    if dashboard and not dashboard_enabled(cfg):
+        return DASHBOARD_OFF, True
     what = B.scope_changes(basis["scope"], scope(day, cfg))
     if what:
         return SCOPE_CHANGED % ", ".join(what), True
@@ -1744,8 +1768,9 @@ def _against_review(e, day, rows, basis, groups, known, cfg, attributed):
     return out
 
 
-def post(args, gate=None, wait_s=60):
+def post(args, gate=None, wait_s=60, *, confirmation=None):
     """`cli worklog post`: args {"from", "to", "hash"} exactly as typed (safety.approval.parse_post_args).
+    For the dashboard, only a one-time confirmation is accepted. All arguments come from its server-side review.
     -> {"ok", "error", "results": [{day, issue_key, entry, time_spent, started, status, worklog_id, why}]}.
     status: posted | skipped-already-posted (ledger) | skipped-duplicate (already in Jira) | needs-description (no
     comment yet: nothing sent) | needs-timing (no start yet: nothing sent) | unknown (sent, Jira's answer lost:
@@ -1761,9 +1786,9 @@ def post(args, gate=None, wait_s=60):
     from .safety import approval
     t0 = _clock()
     st = state(common.load_config())
-    if st != "on":
+    if confirmation is None and st != "on":
         return {"ok": False, "error": OFF[st], "results": []}
-    if gate is None:  # the Bash tool's session id (Claude Code sets it): only this session's approval counts
+    if confirmation is None and gate is None:  # CLI: only this session's typed approval counts
         sid = os.environ.get(approval.SESSION_ENV) or ""
 
         def gate(a):
@@ -1771,11 +1796,21 @@ def post(args, gate=None, wait_s=60):
 
     def go(a):
         cfg = common.load_config()
-        why = OFF.get(state(cfg)) or gate(args)[0]
-        if why:
-            return {"ok": False, "error": why, "results": []}
+        request = args
+        if confirmation is not None:
+            review = approval.take_review(confirmation)
+            if not review or args is not None or gate is not None:
+                return {"ok": False, "error": "This confirmation expired or was used. Review the entry again.", "results": []}
+            if not dashboard_enabled(cfg):
+                return {"ok": False, "error": DASHBOARD_OFF, "results": []}
+            day, draft_hash, selected, revision = review
+            request = {"from": day, "to": day, "hash": draft_hash}
+        else:
+            why = OFF.get(state(cfg)) or gate(args)[0]
+            if why:
+                return {"ok": False, "error": why, "results": []}
         try:
-            drafts, why = _reviewed(args, cfg)
+            drafts, why = _reviewed(request, cfg, dashboard=confirmation is not None)
         except DraftError as ex:
             why = str(ex)
         if why:
@@ -1784,6 +1819,13 @@ def post(args, gate=None, wait_s=60):
         basis = {d["day"]: d["basis"] for d in drafts}
         attributed = worklogattr.measured(cfg)
         groups = {d["day"]: ledger_groups(d["day"]) for d in drafts}
+        if confirmation is not None:
+            # Verify the whole review basis first. Narrow *before* collecting keys for the read or any add.
+            d = drafts[0]
+            chosen = [e for e in d["entries"] if entry_id(e) == selected]
+            if len(chosen) != 1 or review_revision(d, chosen[0], groups[day].get(parse_entry_id(selected))) != revision:
+                return {"ok": False, "error": "The entry changed. Review it again.", "results": []}
+            drafts = [dict(d, entries=chosen)]
         results, todo = [], []
         for d in drafts:
             for e in d["entries"]:
@@ -1887,7 +1929,7 @@ def post(args, gate=None, wait_s=60):
                 continue
             why = seen["hold"] and seen["hold"] + REVIEW
             if not why:
-                why, everything = _boundary(day, e, basis[day])
+                why, everything = _boundary(day, e, basis[day], dashboard=confirmation is not None)
                 if everything:
                     stop = moved = why
             if why:

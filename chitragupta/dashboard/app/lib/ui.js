@@ -76,7 +76,7 @@ export function Status({ kind, children, quiet }) {
 // ------------------------------------------------------------------ copy
 // Success is shown only once the clipboard confirms it; focus stays on the button. When the clipboard refuses, the
 // text appears beside the button, selectable, so it can still be copied by hand.
-export function CopyButton({ text, label, what, quiet, primary, kbd }) {
+export function CopyButton({ text, label, what, quiet, primary, kbd, onCopied }) {
   const [done, setDone] = useState(false);
   const [failed, setFailed] = useState(false);
   const timer = useRef(0);
@@ -86,6 +86,7 @@ export function CopyButton({ text, label, what, quiet, primary, kbd }) {
     copyText(text == null ? '' : String(text)).then(() => {
       setDone(true);
       setFailed(false);
+      if (onCopied) onCopied(text);
       toast('Copied' + (what ? ' ' + what : '') + ' to the clipboard', 'ok');
       clearTimeout(timer.current);
       timer.current = setTimeout(() => setDone(false), 1600);

@@ -14,7 +14,7 @@ Today refreshes automatically when the background tracker saves changes. A confi
 
 Open a preview when you need it. Only one opens at a time. Select it again or press **Escape** inside the preview to close it.
 
-- **Active tickets** shows the unfinished tickets assigned to the account signed in through your Jira connection, as Jira gave them at the last check. The background sync checks every three hours. Opening, reloading or leaving the panel open never asks Jira and costs nothing. See [When Active tickets is checked](#when-active-tickets-is-checked).
+- **Active tickets** shows the unfinished tickets assigned to the account signed in through your Jira connection, as Jira gave them at the last check. The background sync checks every three hours by default. Opening, reloading or leaving the panel open never asks Jira and costs nothing. See [When Active tickets is checked](#when-active-tickets-is-checked).
 - **Worklog** compares tracked time with your draft or saved Jira entries. The longer bar marks the larger total. Choose a date to review a recent worklog. The highlighted date opens the live view.
 - **More actions** shows additional steps and delivery alerts. **View progress and sources** opens the activity breakdown.
 
@@ -24,14 +24,16 @@ Press **c** on Today to copy the current Jira message even with the preview clos
 
 ### When Active tickets is checked
 
-One background check runs every three hours, right after the reads your worklog needs. It uses one read of the daily MCP budget and never those kept for your worklog: three for the evening and, with Jira-aware attribution on, up to three more for your tickets' status during the day. The first line of the panel says when Jira was checked and when it can be checked next.
+Choose **Refresh Jira** for an earlier check on the next eligible background run. A recent result is reused for five minutes. Further clicks share one queued request. The list stays visible under the same account and project settings. [Scheduling](scheduling.md#refresh-assigned-tickets) explains the retry delays and the 15 to 1440 minute setting.
+
+The scheduled check runs every three hours by default, right after the reads your worklog needs. It uses one read of the daily MCP budget and never those kept for your worklog: three for the evening and, with Jira-aware attribution on, up to three more for your tickets' status during the day. The first line of the panel says when Jira was checked and when it can be checked next.
 
 | The panel says | Meaning |
 |---|---|
 | *Checked 09:00. Next check after 12:00.* | The list is up to date |
 | *Partial results* | Jira did not return or confirm every ticket. A ticket the last check left out stays, marked with when it was last seen |
 | *The next check is due* | It runs with the next background sync. The list stays until then |
-| *The last check failed* | The list is the one from the time shown. The next tries come after 5, 15 and then every 60 minutes |
+| *The last check failed* | The list is the one from the time shown. Retries normally wait 5, 15 and then 60 minutes. Authentication failures and rate limits can require a longer wait |
 | *The rest of today's Jira reads are kept for your worklog* | The ordinary part of the daily budget is used. The next check comes with the next work day, or when you raise `mcp.daily_call_budget` |
 | *The Jira connection failed* | The background sync leaves the server alone for up to two hours |
 | *Jira has not been checked yet* | First use, or your Jira account, connection or projects changed. A list made under other settings is never shown |
@@ -64,13 +66,22 @@ In **Search**, the first eight matches appear together. Narrow the list by resul
 
 **Companion** opens with a suggestion and the Daily Planner. Use **Task details** for plan context and repository attempts. When a task is open, **Change task** brings back the planner. **Updates** shows the alerts behind the count in the header.
 
-**Releases** keeps overdue tickets, unresolved dates and pending stages visible. Expand a ticket for the command and evidence behind its next step.
+**Releases** summarizes checks for the month. **Upcoming** lists tickets awaiting review. **Ready** means the recorded checks passed. Use **Review evidence** to inspect delivery by repository, search for a commit, filter assignments or open the checklist. A reminder link takes you straight to its ticket.
 
 ## Review time
 
-[See a sample worklog with a time discrepancy](images/dashboard-worklog.png)
+Use **Day**, **Week** or **Month** in **Worklog** to change periods. Open the date next to the heading to move to a different period.
 
-In **Worklog**, use **Day**, **Week** or **Month** to change the period. The day view shows a progress dial when a target applies. The time beside it includes any hours over the target. If the totals disagree, **Why the totals differ** explains the calculation when the underlying reasons are available. **Compare activity and entries** opens the detailed timeline. The weekly ticket breakdown includes its CSV download. The month previews the most recent three days that need review and offers the full list.
+- [Day](images/dashboard-worklog.png) compares recorded time, the Jira draft or saved entries, and unassigned minutes. **Why the totals differ** explains discrepancies when the reasons are available. **Compare activity and entries** opens the timeline.
+- [Week](images/dashboard-worklog-week.png) compares each day and breaks down hours by ticket. Choose a day to open its entries. Expand the breakdown to see a ticket across days.
+- [Month](images/dashboard-worklog-month.png) previews the selected date beside the calendar. Hover over a date or focus it with the keyboard to see each ticket and any unassigned time. Open the day for its entries or choose **View week**. A question mark indicates missing time and a plus sign indicates a partial day. Below the calendar you can review flagged days, mark days off and see period totals.
+
+**Download CSV** exports the selected week or month.
+
+In **Day**, select **Review for Jira** to [edit a ticket's description and time](images/dashboard-jira-worklog.png).
+You can compare a rewrite with the original and save the local draft. To submit, first
+[enable dashboard posting](worklog-planning.md#posting-reviewed-worklogs-to-jira), then choose **Save and review**
+and **Post to Jira** for the ticket you checked. [See the phone layout](images/dashboard-jira-worklog-mobile.png).
 
 **My progress** starts with the day's numbers. Expand an item for active tickets, milestones or source coverage. **History** shows your recorded ticket hours, distinct active days and dated completions. Select a month to open its worklog or a recently completed ticket to revisit the work. Unassigned time stays in Worklog. The weekly summary follows the totals. Open **Personal records** to compare days.
 
@@ -78,7 +89,7 @@ In **Worklog**, use **Day**, **Week** or **Month** to change the period. The day
 
 ## Explore evidence
 
-Open [Engineering insights](dashboard.md#engineering-insights) to find bugs, changed files and investigations that recur across your tickets. Choose a date range, then expand a pattern to open the evidence. If only folders recur, the page selects **Folders** automatically.
+Open [Engineering insights](dashboard.md#engineering-insights) to find bugs, changed files and investigations that recur across your tickets. Choose a date range and a section. The first recurring bug opens with its evidence. Expand other patterns to see matching tickets. If only folders recur, the page selects **Folders** automatically.
 
 Choose a requirement in **Evidence graph** to see its trace. **What changed** loads the journal. A shared requirement link opens its trace directly. **Ticket map** has a key for stage symbols and connections. **Knowledge** includes a searchable index, expandable request fields and integration notes. **Knowledge → Database** searches recorded tables, shows saved SQL and code references, and opens saved flows and investigations. Press **g** then **b** to go there directly.
 

@@ -2,7 +2,7 @@
 name: setup
 description: Set up or repair Chitragupta - pick the data home, confirm ticket prefixes, repos and Bruno collections, install the runtime, scheduled task, recall skill and CLAUDE.md block, connect Slack, Jira and a database MCP, then run doctor.
 disable-model-invocation: true
-argument-hint: "[--home <folder>]"
+argument-hint: "[--home <folder> | jira-worklog-post dashboard|on|off]"
 allowed-tools:
   - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" setup check *)
   - Bash("${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" setup ready *)
@@ -27,6 +27,17 @@ hooks:
 Setup is idempotent: re-running it repairs or upgrades an install and never changes recorded data. Keep it to a few short exchanges. Write every command with the literal path below; shell variables don't survive between commands.
 
 Launcher: `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook"`
+
+## Change worklog posting on an existing installation
+
+If `$ARGUMENTS` is exactly one of the three requests below, run only the matching launcher command, report
+its result and stop. Keep every other setting unchanged. Never pass arbitrary arguments to the launcher.
+
+- `jira-worklog-post dashboard` → `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" setup jira-worklog-post dashboard` enables **Post to Jira** after a single-entry review in Worklog and enables the typed command.
+- `jira-worklog-post on` → `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" setup jira-worklog-post on` enables only the typed `/cg:worklog-post` command.
+- `jira-worklog-post off` → `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" setup jira-worklog-post off` disables both.
+
+These commands never post a worklog. Posting still requires a connected Jira MCP.
 
 ## 1. What is already known
 
@@ -57,7 +68,7 @@ Report what it did in a few lines. If it fails, show the error and stop.
 `"${CLAUDE_PLUGIN_ROOT}/bin/cg-hook" setup mcp-status --json`
 
 - **Slack** (the 20:00 Jira-worklog DM). If missing, offer `setup add-slack`: it prepares a folder for background jobs only and prints the one `claude mcp add --scope local …` command plus a one-time browser sign-in. Chitragupta never writes Claude Code's settings itself, so the user runs that command (in a terminal in the printed folder) — walk them through it; don't run it for them. When signed in, run `setup slack-user` to store their Slack user ID, then offer `setup slack-test` (one short DM to themselves) to confirm it works. Without Slack the evening worklog is still composed and saved in the daily note, just not sent.
-- **Jira** (a server that runs the `mcp-atlassian` package, whatever its name): used for ticket titles, the requirements on ticket cards and to subtract time already logged in Jira. The `jira` row names the existing Claude Code server in use and why (`resolution.how`: `auto` when it is the only such server, which needs nothing from them; `explicit` when they chose it). Never ask them to rename, edit or add an MCP server for Chitragupta. Only when the row's status is `ambiguous`, show its `choices` (with each candidate's scope and Jira host from `resolution.candidates`), ask which one, then run that `setup use-jira <server>` command; never pick one for them. When it is `scope`, the server exists only in one project: say so and offer the `setup use-jira <server> --project "<folder>"` command from the detail. If it reports the official Atlassian remote server (`unsupported`), say it is present but not supported by v0.1.0 jobs. Without Jira, titles come from branch names. With Jira connected, mention that `/cg:worklog-post` can add the worklog drafts they review to Jira (Chitragupta's one Jira write; only when they type the command with the draft's hash) and that it is off; only if they ask for it, run `setup jira-worklog-post on` (`off` turns it off again).
+- **Jira** (a server that runs the `mcp-atlassian` package, whatever its name): used for ticket titles, the requirements on ticket cards and to subtract time already logged in Jira. The `jira` row names the existing Claude Code server in use and why (`resolution.how`: `auto` when it is the only such server, which needs nothing from them; `explicit` when they chose it). Never ask them to rename, edit or add an MCP server for Chitragupta. Only when the row's status is `ambiguous`, show its `choices` (with each candidate's scope and Jira host from `resolution.candidates`), ask which one, then run that `setup use-jira <server>` command; never pick one for them. When it is `scope`, the server exists only in one project: say so and offer the `setup use-jira <server> --project "<folder>"` command from the detail. If it reports the official Atlassian remote server (`unsupported`), say it is present but not supported by v0.1.0 jobs. Without Jira, titles come from branch names. With Jira connected, explain that adding reviewed worklogs is off by default. Only change it if they ask. Offer the three modes above and use the exact command they choose.
 - **Database MCP** (QA worked examples in DB flows, schema facts): if candidate servers are listed, ask which one (or none), then `setup use-database <server>`. Never pick one for them.
 - **Git host MCP** (`git_host`: an Azure DevOps or GitHub MCP server): only needed for repos whose host CLI (`az`, `gh`) isn't installed; then PRs are read through that server's read tools only, one budgeted job per repo per refresh. If the row says `detected`, ask whether to use it (or not), then `setup use-git-host <server>`; it reports the read tools it allows (every other tool of that server stays blocked). Never pick one for them.
 

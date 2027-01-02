@@ -10,7 +10,7 @@ Release tracking answers five questions per ticket, with the evidence behind eac
 
 It builds on [branch tracking](branch-tracking.md): the same branches, PRs and delivery check, pinned to the branch that ships the ticket's Jira release. The scheduled agent uses the existing read-only Jira jobs and can fetch remote-tracking refs. Your working tree, Git host and Jira issues stay unchanged. Branch names and commands it shows are suggestions for you to review and run yourself.
 
-It is off until you turn it on: `"releases": {"enabled": true}` in `<home>/.worklog/config.json`, or **Track releases** on the dashboard's Settings page (group *Releases & UAT*).
+It is off until you turn it on: `"releases": {"enabled": true}` in `<home>/.worklog/config.json`, or **Track releases** on the dashboard's Settings page (group *Releases & UAT*). With many tickets, the first pass after that can take a few background runs. Each one saves what it checked, and the next one goes on from there.
 
 ## My tickets and commits
 
@@ -146,7 +146,7 @@ For each affected repository, from the delivery check's evidence (ancestry, same
 
 A merged PR proves that merge, not that later commits arrived or that anything was deployed. Commits pushed after a PR merged, reverted commits and conflict-resolved cherry-picks keep their own status.
 
-**PRs** are listed per destination (release, QA, UAT) with state, dates and notes such as *closed unmerged; superseded by #12* or *followed by #14*. A shared QA integration PR is linked to every ticket whose commits its head carries (same commit or same patch), marked *shared, carries 1/1*; it is never credited as ownership of those tickets and never invented for a ticket it doesn't carry.
+**PRs** are listed per destination (release, QA, UAT) with state, dates and notes such as *closed unmerged; superseded by #12* or *followed by #14*. A shared QA integration PR is linked to every ticket whose commits its head carries (same commit or same patch), marked *shared, carries 1/1*; it is never credited as ownership of those tickets and never invented for a ticket it doesn't carry. A colleague's PR can be listed before its commits are fetched: it is looked at again after the next fetch.
 
 **Development or integration.** Each of the ticket's branches is classified first. An *integration* branch carries the ticket's commits without being named for it (linked by commit message or patch), or starts from `qa` / `uat` and is named or used as one (a `qa` / `uat` token in its last name segment, or a PR back into that base). Everything else is a *development* branch, whatever it started from, and is checked against the resolved release branch. A PR is classified by its source: from a base branch it is a promotion, from an integration branch it is integration, otherwise it is the ticket's development work.
 

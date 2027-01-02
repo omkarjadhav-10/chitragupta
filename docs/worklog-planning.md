@@ -15,9 +15,9 @@ table includes daily and ticket totals, existing versus additional time, skipped
 Proposed starts respect lunch and existing entries; timezone conversions preserve the actual instant instead
 of applying a fixed previous-day rule. Unverified rows stay out of the proposed total.
 
-The recall skill keeps Jira read-only. The approved table is a manual handoff marked **Prepared; not submitted**,
-not an automatic Jira upload; to have Chitragupta add the entries, review them with `/cg:worklog` and type
-`/cg:worklog-post` yourself (below). Approval alone does not resend Slack. Local corrections use the existing
+The recall skill keeps Jira read-only. Its plan is a manual handoff marked **Prepared; not submitted**.
+To add entries, [review them in Worklog or use the typed command](#posting-reviewed-worklogs-to-jira).
+Approval alone does not resend Slack. Local corrections use the existing
 `/cg:log` directive grammar; copying the whole plan into extra-time lines can double-count automatic time.
 
 ## Local worklog
@@ -367,9 +367,37 @@ checkouts with `--against`.
 
 ## Posting reviewed worklogs to Jira
 
-Chitragupta's one Jira write: it adds the worklog entries you reviewed, only when you type the post command yourself.
-It is off until you turn it on in `/cg:setup` (`setup jira-worklog-post on`, which sets `mcp.jira.worklog_post`), and
-it needs the Jira MCP (`mcp.jira.enabled`).
+Chitragupta can add a worklog to a Jira issue. Posting is off by default and requires a connected
+`mcp-atlassian` Jira server with permission to log work. Choose a mode in Claude Code.
+
+| Command | What it enables |
+| --- | --- |
+| `/cg:setup jira-worklog-post dashboard` | Single-entry confirmation in Worklog and the typed command |
+| `/cg:setup jira-worklog-post on` | The typed command alone, including on installations that already enabled it |
+| `/cg:setup jira-worklog-post off` | Local review and editing only |
+
+### Review one entry in the dashboard
+
+1. Open **Worklog → Day**, choose the date and select **Review for Jira**. Pick a ticket. Check the
+   assignment and replace any estimated time with the time you actually spent. Enter a local start
+   and a duration such as `45m` or `1h 30m` (1 minute to 16 hours).
+2. Edit **Work description** by hand or choose **Rephrase with Claude**. This sends just the selected
+   wording to Claude and counts against the daily model budget. Compare it with the original and choose
+   **Use suggestion** or **Keep mine**. You can still edit the result. Use plain sentences, up to 40
+   words per line and 1,000 characters in total. Remove secrets, file names and other ticket IDs.
+3. Choose **Save and review**. Check the ticket, date, UTC offset, start, duration and description.
+   **Back to edit** lets you make changes. Closing the review leaves the saved draft on this machine.
+   With posting disabled, choose **Save draft**. Both paths share the local draft with `/cg:worklog`.
+   The activity timeline, clipboard message and evening Slack delivery stay unchanged.
+4. Choose **Post to Jira** to add just this entry. Chitragupta first checks Jira for an existing match.
+   Return to **Review for Jira** to see the worklog ID, or choose **Next entry** to review another ticket.
+   Make any corrections to an already posted worklog in Jira itself.
+
+If the five-minute confirmation expires or the draft changes, reload the entries and review again.
+If the result is uncertain, check the issue in Jira. **Review again** keeps the original values so
+the next duplicate check can find a worklog that Jira received. No background task submits or retries entries.
+
+### Review a draft with the typed command
 
 1. **Review the draft.** `/cg:worklog` (today), `/cg:worklog 2026-12-01`, or `/cg:worklog --from 2026-12-01 --to
    2026-12-05` (at most 14 days). The draft comes from the day's worklog: the composed evening message, else the same
@@ -551,3 +579,14 @@ folder alias includes all matching reads, while an exact canonical repository ID
 or checkout path selects its own coverage. An unknown remote identity cannot
 verify a PR; a partial read cannot establish absence. The positive authored-PR
 rule and configured workday boundary are unchanged.
+
+## Understand the day's total
+
+Open Worklog → Day → **How was my time calculated?**. Expand a block to inspect its time and source.
+Session windows include reading allowances. Overlap is counted once and gaps have already been excluded.
+The Week and Month totals include manual adjustments. Timed entries take priority inside their windows,
+while untimed entries add their full duration. A conflicting ticket stays unassigned for the shared window.
+Overlapping manual lines are held from the Jira draft until corrected. Review the original entries, then
+use `/cg:log untime: 2026-11-04 10:45 30m ABC-1002` to remove an incorrect entry and add its replacement
+with `/cg:log time:`. A missing timeline leaves the historical amounts in place and marks overlap as unknown.
+See [time and assignment changes](time-and-sync.md) for examples and limits.

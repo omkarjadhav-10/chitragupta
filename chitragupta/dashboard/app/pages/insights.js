@@ -17,10 +17,10 @@ function ticketLink({ key, source, id }) {
   return href('tickets', key, source === 'bug' ? {} : { item: id ? 'i-' + id : 'all-findings' });
 }
 
-function Pattern({ row, scale, module, years }) {
+function Pattern({ row, scale, module, years, featured }) {
   const date = day => years ? when(day) : fmtDay(day, true);
   const recent = row.count > row.evidence.length;
-  return html`<li><details class="ins-pattern">
+  return html`<li><details class="ins-pattern" open=${featured}>
     <summary>
       <span class=${module ? 'ins-name mono' : 'ins-name'}>${row.label}</span>
       <span class="ins-meter" aria-hidden="true"><span style=${{ width: 100 * row.count / scale + '%' }}></span></span>
@@ -49,7 +49,7 @@ function Section({ id, title, icon, summary, data, scale, years, children }) {
       ${children}
     </div>
     ${rows.length ? html`<ol>${rows.map((r, i) => html`<${Pattern} key=${i + '-' + r.label}
-      row=${r} scale=${scale} years=${years} module=${id === 'modules'} />`)}</ol>` : html`<p class="ins-empty">No matches across two or more tickets.</p>`}
+      row=${r} scale=${scale} years=${years} featured=${id === 'bugs' && i === 0} module=${id === 'modules'} />`)}</ol>` : html`<p class="ins-empty">No matches across two or more tickets.</p>`}
     ${data.rows.length > 3 ? html`<button class="btn quiet ins-show" type="button" aria-expanded=${String(expanded)}
       onClick=${() => setExpanded(!expanded)}>${expanded ? 'Show fewer' : data.more ? 'Show top ' + data.rows.length
         : 'Show all ' + data.rows.length}<${Icon} name=${expanded ? 'up' : 'down'} size=${15} /></button>` : null}
@@ -57,6 +57,8 @@ function Section({ id, title, icon, summary, data, scale, years, children }) {
 }
 
 function Insights({ data, grouping }) {
+  const [current, select] = useState(data.bugs.rows.length ? 'bugs'
+    : data.files.rows.length || data.folders.rows.length ? 'modules' : 'investigations');
   const fallback = !data.files.rows.length && data.folders.rows.length ? 'folders' : 'files';
   const by = ['files', 'folders'].includes(grouping) ? grouping : fallback;
   const years = !data.from || data.from.slice(0, 4) !== data.to.slice(0, 4);
@@ -73,18 +75,22 @@ function Insights({ data, grouping }) {
   const scale = Math.max(...[data.bugs, data[by], data.investigations].map(section => section.rows[0]?.count || 1));
   return html`<div>
     ${warning}
-    <p class="ins-intro">Each ticket counts once per pattern. Open a row to see the supporting tickets.</p>
-    <${Section} id="bugs" title="Recurring bugs" icon="history" data=${data.bugs} scale=${scale} years=${years}
-      summary="Similar error messages, root causes and bug reports. Check the tickets to confirm a shared cause." />
-    <${Section} id="modules" title="Frequently modified modules" icon="branch" data=${data[by]} scale=${scale} years=${years}
+    <div class="h-tabs"><nav aria-label="Insights">
+      ${[['bugs', 'Recurring bugs'], ['modules', 'Changed modules'], ['investigations', 'Investigations']].map(([id, title]) =>
+        html`<button type="button" key=${id} aria-current=${current === id ? 'page' : null} onClick=${() => select(id)}>${title}</button>`)}
+    </nav></div>
+    ${current === 'bugs' && html`<${Section} id="bugs" title="Recurring bugs" icon="history" data=${data.bugs} scale=${scale} years=${years}
+      summary="Similar error messages, root causes and bug reports. Check the tickets to confirm a shared cause." />`}
+    ${current === 'modules' && html`<${Section} id="modules" title="Frequently modified modules" icon="branch" data=${data[by]} scale=${scale} years=${years}
       summary="Files marked as changed, grouped by repository. Dates show when each path was last recorded.">
       <div class="seg" role="group" aria-label="Group changes by">
         ${['files', 'folders'].map(id => html`<button type="button" key=${id} aria-pressed=${String(by === id)}
           onClick=${() => setParams({ by: id })}>${id === 'files' ? 'Files' : 'Folders'}</button>`)}
       </div>
-    </${Section}>
-    <${Section} id="investigations" title="Repeated investigations" icon="search" data=${data.investigations} scale=${scale} years=${years}
-      summary="Matching questions, findings, reproduction steps or queries with the same structure." />
+    </${Section}>`}
+    ${current === 'investigations' && html`<${Section} id="investigations" title="Repeated investigations" icon="search" data=${data.investigations} scale=${scale} years=${years}
+      summary="Matching questions, findings, reproduction steps or queries with the same structure." />`}
+    <a class="h-link" href="#/context-budget">Review token usage<${Icon} name="arrow" size=${16} /></a>
   </div>`;
 }
 
@@ -95,12 +101,11 @@ export function InsightsPage({ route }) {
   const data = res.data?.days === days && !res.error && !res.loading ? res.data : null;
   const range = data && (data.from ? when(data.from) + ' – ' + when(data.to) : 'All history');
   return html`<${Desk} className="ins-desk">
-    <${PageHead} scene="insights" title="Engineering insights" sub=${range && 'Your ticket history · ' + range}>
-      <div class="seg" role="group" aria-label="Date range">
-        ${periods.map(n => html`<button type="button" key=${n} aria-pressed=${String(n === days)}
-          onClick=${() => setParams({ days: n })}>${n === 'all' ? 'All time' : n + ' days'}</button>`)}
-      </div>
-    </${PageHead}>
+    <${PageHead} scene="insights" title="Engineering insights" sub=${html`<label class="ins-period" title=${range}>
+      <${Icon} name="day" size=${16} />
+      <select aria-label="Date range" value=${days} onChange=${e => setParams({ days: e.currentTarget.value })}>
+        ${periods.map(n => html`<option key=${n} value=${n}>${n === 'all' ? 'All time' : 'Last ' + n + ' days'}</option>`)}
+      </select></label>`} />
     <${Load} res=${{ ...res, data }} lines=${6}>${d => html`<${Insights} key=${days} data=${d} grouping=${route.params.by} />`}</${Load}>
   </${Desk}>`;
 }

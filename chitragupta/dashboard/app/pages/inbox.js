@@ -6,11 +6,11 @@ import { PageHead } from '../lib/ui.js';
 import { TaskInbox } from '../lib/work-inbox.js';
 
 export function InboxPage() {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState('');
   useEffect(() => { document.title = 'Task inbox · Chitragupta'; }, []);
   return html`<${Desk} className="inbox-desk">
-    <${PageHead} scene=${editing ? 'capture' : 'inbox'} title="Task inbox"
-      sub="Keep requests from calls and messages here until they have a ticket." />
+    <${PageHead} scene=${editing ? 'capture' : 'inbox'} title=${editing || 'Task inbox'}
+      sub=${editing ? '' : 'Keep work from calls and messages here until it has a ticket.'} />
     <${TaskInbox} onDetails=${setEditing} />
   </${Desk}>`;
 }

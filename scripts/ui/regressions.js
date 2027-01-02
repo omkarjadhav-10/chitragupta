@@ -28,6 +28,40 @@ async function stubAssignments(page) { await serveList(page, () => savedList());
 const moveCursor = (page, value) => page.evaluate(async v => (await import('/app/lib/core.js')).cursor.set(v), value);
 
 const cases = {
+  async timeDetails(browser, base, check, shots) {
+    for (const theme of ['light', 'dark']) {
+      const page = await browser.newPage();
+      try {
+        let reads = 0;
+        page.on('request', r => { if (r.url().includes('/api/time-breakdown')) reads++; });
+        await page.goto(base + '?theme=' + theme + '#/worklog');
+        const open = page.locator('.time-details summary').first();
+        await open.waitFor();
+        check(!reads, 'time details load only when expanded');
+        await open.press('Enter');
+        await page.locator('.time-info').waitFor({ timeout: 8000 });
+        check(reads === 1 && (await page.locator('.time-info').innerText()).includes('Rounding remainder'), 'single detailed read');
+        for (const width of [320, 390, 768, 900, 1280, 1440]) {
+          await page.setViewportSize({ width, height: 840 });
+          check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'time details fit ' + theme + width);
+        }
+        const item = page.locator('.time-block summary').first();
+        if (await item.count()) {
+          await item.press('Enter');
+          check(await page.locator('.time-block[open]').count() === 1, 'inspect a timed window');
+        }
+        if (shots && theme === 'light') {
+          require('fs').mkdirSync(shots, { recursive: true });
+          // Keep the sticky header above the panel when capturing the full timeline.
+          await page.setViewportSize({ width: 1440, height: 2000 });
+          await page.evaluate(() => { document.activeElement.blur(); window.scrollTo(0, 0); });
+          await page.locator('.time-details').screenshot({ path: require('path').join(shots, 'time-details.png'), animations: 'disabled' });
+        }
+      } finally { await page.close(); }
+    }
+  },
+
+  jiraReview: require('./jira-review.js'),
   pbc: require('./pbc.js'),
   teamNotes: require('./team-notes.js'),
   insights: require('./insights.js'),
@@ -261,6 +295,44 @@ const cases = {
       check(!errors.length, 'debugging stays local and read-only ' + errors.join(' '));
     } finally { await page.close(); }
   },
+  async assignmentRequest(browser, base, check, shots) {
+    for (const theme of ['light', 'dark']) {
+      const page = await browser.newPage({ viewport: { width: 320, height: 800 } });
+      try {
+        let sync = 'success', calls = 0;
+        await serveList(page, () => savedList(sync === 'failed' ? 'stale' : 'fresh',
+          { sync, attempted_at: new Date(Date.now() - (sync === 'success' ? HOUR : 0)).toISOString(), refresh_available: sync === 'success',
+            failure_message: sync === 'failed' ? 'Check the connection in Settings.' : '' }));
+        await page.route('**/api/actions/assignment-refresh', r => {
+          calls++;
+          sync = 'queued';
+          return r.fulfill({ json: { ok: true, state: sync } });
+        });
+        await page.goto(base + '?theme=' + theme + '#/today');
+        await page.locator('#quick-tickets').click();
+        const refresh = page.getByRole('button', { name: 'Refresh Jira' });
+        await refresh.press('Enter');
+        await page.getByText(/Queued for the next background/).waitFor({ timeout: 3500 });
+        check(await refresh.isDisabled() && calls === 1, 'queue locks a repeated click');
+        for (const [state, label] of [['running', 'Refreshing Jira'], ['failed', 'Refresh failed'], ['success', 'Up to date']]) {
+          sync = state;
+          await moveCursor(page, 'assignment-' + state);
+          await page.locator('.assignment-refresh').getByText(new RegExp(label)).waitFor({ timeout: 3500 });
+          check(await page.locator('.daily-tickets li').count() === 2, 'cached list stays visible ' + state);
+        }
+        for (const width of [320, 390, 768, 900, 1280, 1440]) {
+          await page.setViewportSize({ width, height: 800 });
+          check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'assignment controls fit ' + theme + width);
+        }
+        check(await refresh.isEnabled() && calls === 1, 'recovery re-enables manual refresh');
+        if (shots && theme === 'light') {
+          require('fs').mkdirSync(shots, { recursive: true });
+          await page.locator('.daily-tickets').screenshot({ path: require('path').join(shots, 'assignment-refresh.png'), animations: 'disabled' });
+        }
+      } finally { await page.close(); }
+    }
+  },
+
   async activeTickets(browser, base, check) {
     // The saved list shows at once. Opening, closing, reloading, focus, a due check and changes elsewhere only read.
     const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
@@ -614,6 +686,55 @@ const cases = {
       check(await page.locator('.tickets-desk .tablewrap').evaluate(el => el.scrollWidth <= el.clientWidth + 1),
         'the ticket and its action fit together at 320 px');
     } finally { await ctx.close(); }
+  },
+  async horizonLayouts(browser, base, check) {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+    const box = async (selector, ...expected) => {
+      const { x, y, width, height } = await page.locator(selector).boundingBox();
+      const actual = [x, y, width, height];
+      check(actual.every((n, i) => Math.abs(n - expected[i]) <= 1),
+        selector + ' matches the Horizon desktop frame (' + actual.join(', ') + ')');
+    };
+    try {
+      // Fixed December fixture keeps weekday alignment and the number of calendar rows stable.
+      await page.clock.setFixedTime(new Date('2026-12-17T12:00:00'));
+      // The browser clock does not freeze the API server's calendar. Keep the day
+      // layout on a workday even when CI runs on a weekend or holiday.
+      await page.route(/\/api\/(?:today|day\/[^/?]+)(?:\?.*)?$/, async route => {
+        const data = await (await route.fetch()).json();
+        await route.fulfill({ json: { ...data, day_kind: 'workday', target_minutes: 480 } });
+      });
+      await page.route('**/api/calendar?*', async route => {
+        const data = await (await route.fetch()).json();
+        for (const d of data.days) {
+          Object.assign(d, { minutes: 0, tickets: {}, note: '', kind: 'workday', target: 480 });
+          if (d.date === '2026-12-17') Object.assign(d, { minutes: 380, tickets: { 'ABC-1002': 220, 'ABC-1008': 125 } });
+          if (d.date === '2026-12-16') Object.assign(d, { minutes: 400, tickets: { 'ABC-1001': 400 } });
+        }
+        await route.fulfill({ json: data });
+      });
+      await page.goto(base + '?theme=dark#/worklog?view=month&month=2026-12');
+      await page.locator('.selected-date').waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      await box('.wl-nav.period-month', 208, 112, 1024, 128);
+      await box('.h-tabs', 208, 248, 1024, 56);
+      await box('.h-month .heat', 208, 328, 664, 480);
+      await box('.selected-date', 912, 328, 320, 448);
+      const split = await page.locator('.day-split').innerText();
+      check(split.includes('ABC-1002') && split.includes('Unassigned') && split.includes('35m'),
+        'month shows the balance after assigned time');
+      const previous = page.locator('.heat a[href*="2026-12-16"]');
+      await previous.focus();
+      await page.locator('.selected-date .btn[href*="2026-12-16"]').waitFor();
+      check((await page.locator('.day-split').innerText()).includes('ABC-1001'), 'focusing a day updates its breakdown');
+      await page.locator('.selected-date .h-link').click();
+      await page.locator('.hour-bars').waitFor();
+      await box('.wl-nav.period-week', 208, 112, 1024, 128);
+      check(await page.locator('.hour-bars .week-day').count() === 4, 'the current week shows Monday through Thursday');
+      await page.locator('.wl-views a').first().click();
+      await page.locator('.daily-metrics').waitFor();
+      await box('.daily-metrics', 208, 256, 1024, 144);
+    } finally { await page.close(); }
   },
   async horizonStates(browser, base, check) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
@@ -1871,6 +1992,7 @@ const cases = {
       await waitForKey(latest.key);
       check(!page.url().includes('page=2'), 'last active sorts across pages and returns to page one');
       const phase = expected.find(t => t.status_stage !== latest.status_stage).status_stage;
+      if (phase !== 'done') await page.locator('.stage-filter summary').click();
       await page.locator('.tk-phases [data-phase="' + phase + '"]').click();
       await page.locator('.tk-row-h[data-phase="' + phase + '"]').waitFor();
       check(await rows.count() === 1 && page.url().includes('phase=' + phase), 'status groups filter the entire list');
@@ -2273,6 +2395,9 @@ const cases = {
     try {
       const page = await ctx.newPage();
       await page.goto(base + '#/releases');
+      await page.locator('.rw-item').first().waitFor();
+      check(await page.locator('.rw-brief').isVisible(), 'release checks lead the overview');
+      await page.getByRole('button', { name: 'Review evidence', exact: true }).click();
       await page.locator('.relrow').first().waitFor();
       const ov = await (await page.request.get(base + 'api/releases')).json();
       const heads = await page.locator('.relgroup h2').allInnerTexts();
@@ -2357,7 +2482,7 @@ const cases = {
       await page.waitForFunction((m) => location.hash.includes('month=' + m), month);
       check(true, 'previous month and This month move the month in the address');
       await page.goto(base + '#/releases?month=2026-13');
-      await page.locator('.relscope').waitFor();
+      await page.locator('.rw-brief, .relscope').first().waitFor();
       check(await page.locator('.errorbox').count() === 0, 'a malformed month in the address falls back to the current month');
       await page.goto(base + '#/tickets/ABC-1001');
       await page.locator('.ticket-context > summary').click();
