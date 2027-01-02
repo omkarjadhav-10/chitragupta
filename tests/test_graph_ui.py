@@ -93,8 +93,25 @@ class Page(unittest.TestCase):
         self.assertNotIn("runAction", js)
         self.assertNotIn("write(", js)
         self.assertEqual(sorted(set(re.findall(r"'(/api/[a-z/]+)", js))), ["/api/graph", "/api/tickets"])
-        for text in (js, read("graph.css")):
+        evidence = read("pages/evidence.js")
+        for word in ("fetch(", "runAction", "write("):
+            self.assertNotIn(word, evidence)
+        self.assertEqual(sorted(set(re.findall(r"'(/api/[a-z/]+)", evidence))), ["/api/tickets/"])   # key findings; the list goes through graphPath
+        for text in (js, evidence, read("graph.css")):
             self.assertEqual(re.findall(r"(?i)(?:https?:)?//[a-z0-9.-]+\.[a-z]{2,}", text), [])
+
+    def test_recorded_evidence_covers_every_kind_and_is_never_called_coverage(self):
+        from chitragupta import graphexplorer
+        js, page = read("pages/evidence.js"), read("pages/graph.js")
+        kinds = re.search(r"const KINDS = \[(.*?)\];", js, re.S).group(1)
+        self.assertEqual(sorted(re.findall(r"\['([a-z_]+)', '[A-Za-z ]+', '[a-z]+'\]", kinds)), sorted(graphexplorer._KINDS))
+        for text in ("it is not implementation or verification coverage", "Status not captured", "Result not captured",
+                     "not counted as test runs", "this ticket", "No recorded date"):
+            self.assertIn(text, js)
+        self.assertIn("=== 403) denied(ticket)", js)   # findings outside the profile clear the ticket too
+        for text in ("Where it stands", "Recorded evidence", "How to add them"):
+            self.assertIn(text, page)
+        self.assertIn('"kind", "scope", "proposal"', read("../server.py"))
 
     def test_every_state_has_its_own_text(self):
         js = read("pages/graph.js")

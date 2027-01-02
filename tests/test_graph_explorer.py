@@ -1,9 +1,10 @@
 """End-to-end reads of the synthetic published index, with scope and parity checks."""
 import json
 import os
+import unittest
 from unittest import mock
 
-from chitragupta import graphexplorer as ex, graphmodel, graphviews as gv
+from chitragupta import common, graphexplorer as ex, graphmodel, graphviews as gv
 from tests import graphfixture as fx
 from tests.test_graph_views import A, FILTER, ViewBase
 
@@ -208,3 +209,154 @@ class Explorer(ViewBase):
         rows, reason = ex._interval({"window": "wording"}, [entry], {"generation": "p"}, "r")
         self.assertIsNone(rows)
         self.assertIn("retention", reason)
+
+
+class RecordedEvidence(ViewBase):
+    """`investigate`: every record on a ticket, here one whose Jira card has no acceptance criteria."""
+    KEY = "ABC-1002"
+
+    def setUp(self):
+        super().setUp()
+        from chitragupta import gitcmd
+        common.write_json(common.hp("data", "git", gitcmd.repo_key("shop"), "repo.json"),
+                          fx.repo_json(os.path.join(common.home(), "clones", "shop")))
+        fx.write_card(common.home(), self.KEY, [])
+
+    def record(self, commits=(), files=(), tests=None, prs=(), shared=()):
+        self.put(self.KEY, commits={c["sha"]: c for c in commits}, files={f["path"]: f for f in files}, tests=tests or {},
+                 git={"repos": {"shop": {"repo": "shop", "prs": list(prs), "rows": [], "branches": []}}},
+                 release={"repos": {"shop": {"shared": list(shared)}}})
+        self.sync()
+
+    def find(self, **args):
+        params = dict(ticket=self.KEY, view="investigate", **args)
+        out = ex.read(params)
+        with mock.patch.dict(os.environ, {gv.READS_ENV: "full"}):
+            self.assertEqual(out, ex.read(params))
+        self.assertLessEqual(ex.cv._size(out), ex.cv.MAX_BYTES)
+        return out
+
+    def run_of(self, tid, command, status="passed", at="2026-01-05T12:00:00+00:00", **more):
+        return dict({"id": tid, "at": at, "day": "2026-01-05", "session": "sess-1", "command": command, "status": status}, **more)
+
+    def test_newest_first_across_offsets_and_undated_last(self):
+        self.record(commits=[fx.commit_rec(1, "Half past eleven, UTC", date="2026-01-06T23:30:00+00:00"),
+                             fx.commit_rec(2, "Two in the morning, UTC", date="2026-01-06T20:00:00-06:00"),
+                             fx.commit_rec(3, "Two days before", date="2026-01-04T09:00:00Z"),
+                             fx.commit_rec(4, "No date", date="0001-01-01T00:00:00Z")])
+        self.assertEqual([i["label"] for i in self.find(kind="commit")["items"]],
+                         ["Two in the morning, UTC", "Half past eleven, UTC", "Two days before", "No date"])
+
+    def test_the_list_counts_what_the_summary_counts(self):
+        self.record(commits=[fx.commit_rec(1, "Add the filter"), fx.commit_rec(2, "Cover the filter")],
+                    files=[fx.file_rec("src/orders/list.py")],
+                    tests={"t1": self.run_of("t1", "python -m unittest tests.test_shop"),
+                           "t2": self.run_of("t2", "mvn -pl shop test-compile", status="unknown")})
+        summary = self.read(ticket=self.KEY)["evidence"]["totals"]
+        every = self.find()
+        self.assertEqual(summary["test_runs"]["not_tests"], 1)
+        self.assertEqual(every["not_tests"], 1)
+        for name, kind in gv.INVENTORY:
+            self.assertTrue(summary[name]["total"], name)
+            self.assertEqual(every["totals"][kind], summary[name]["total"], name)
+            one = self.find(kind=kind)
+            self.assertEqual((one["total"], len(one["items"])), (summary[name]["total"],) * 2, name)
+            self.assertEqual(one["totals"], every["totals"])   # every tab's count comes with any tab
+        self.assertEqual(every["total"], sum(every["totals"].values()))
+
+    def test_one_item_per_commit_and_only_commands_that_run_tests(self):
+        sha = "a66b691363155a104159f3aa3b8320bd59baa114"
+
+        def node(nid, kind, label, at, repo="azure:host.test/acme/Shop/shop-api", **attrs):
+            return {"id": nid, "type": kind, "label": label, "lifecycle": "current", "observed_at": at, "attrs": attrs,
+                    "repo_id": repo, "location": "", "workflow": "", "source_ref": ""}
+        nodes = {n["id"]: n for n in (
+            node("c1", "commit", "Fill the copy", "2026-01-05T09:00:00Z", sha=sha, sha_basis="full", short=sha[:9]),
+            node("c2", "commit", "Fill the copy", "2026-01-05T09:00:00Z", sha=sha[:9], sha_basis="prefix", short=sha[:9]),
+            node("t1", "test_run", "unknown: cd /src/shop && mvn -B -pl shop test > t.log 2>&1", "2026-01-06T09:00:00Z",
+                 status="unknown", counts={"total": 62, "failed": 0, "errors": 0}),
+            node("t2", "test_run", "unknown: mvn -pl shop test-compile", "2026-01-06T10:00:00Z", status="unknown"),
+            node("t3", "test_run", "unit tests (attempt 1)", "2026-01-06T11:00:00Z", status="failed", source="ci"))}
+        reader = ex.graphquery.Whole({"nodes": nodes, "edges": []}, None)
+        extra, items, total = ex.investigate(reader, {}, {}, {}, 0, False)
+        self.assertEqual([i["id"] for i in items], ["t3", "t1", "c1"])   # a CI check is named, not a command
+        self.assertEqual((total, extra["not_tests"], extra["totals"]["commit"], extra["totals"]["test_run"]), (3, 1, 1, 2))
+        held = gv._inventory({"nodes": nodes}, False)["totals"]
+        self.assertEqual((held["commits"]["total"], held["test_runs"]["total"], held["test_runs"]["not_tests"]), (1, 2, 1))
+        run = items[1]
+        self.assertEqual((run["label"], run["counts"], run["attrs"]["status"], run["repository"]),
+                         ("unknown: mvn -B -pl shop test", "62 run, 0 failed, 0 errors", "unknown", "shop-api"))
+        nodes["t1"]["repo_id"] = "path:c:/clones/private/shop"   # a local folder is not a repository name
+        self.assertEqual(ex.investigate(reader, {"kind": "test_run"}, {}, {}, 0, False)[1][1]["repository"], "")
+
+    def test_shared_pull_requests_are_counted_and_listed_apart(self):
+        self.record(prs=[fx.pull_request(7)],
+                    shared=[{"number": 90, "title": "January release", "state": "merged", "source": "release/2026.01",
+                             "target": "main", "carries": 2, "of": 3, "role": "main", "created_at": "2026-01-09T09:00:00+00:00"}])
+        every = self.find(kind="pull_request")
+        self.assertEqual((every["totals"]["pull_request"], every["totals"]["shared"], every["total"]), (1, 1, 2))
+        numbers = lambda out: [i["attrs"]["number"] for i in out["items"] if i["type"] == "pull_request"]
+        self.assertEqual(numbers(self.find(kind="pull_request", scope="own")), [7])
+        self.assertEqual(numbers(self.find(scope="own")), [7])
+        shared = self.find(scope="shared")
+        self.assertEqual((numbers(shared), shared["total"]), ([90], 1))
+        a = shared["items"][0]["attrs"]
+        self.assertEqual((a["target"], a["source"], a["carries"], a["of"], a["state"]),
+                         ("main", "release/2026.01", 2, 3, "merged"))
+        for bad in ({"scope": "mine"}, {"kind": "branch"}):
+            with self.assertRaises(ValueError):
+                self.find(**bad)
+        with self.assertRaises(ValueError):
+            ex.read({"ticket": self.KEY, "view": "gaps", "scope": "own"})
+
+    def test_search_and_pages(self):
+        self.record(commits=[fx.commit_rec(n, "Step %03d" % n, date="2026-01-05T%02d:%02d:00+00:00" % (n // 60, n % 60))
+                             for n in range(1, 121)], files=[fx.file_rec("src/orders/list.py")], prs=[fx.pull_request(7)])
+        rows, cursor, held = [], None, None
+        while True:
+            page = self.find(kind="commit", query="STEP", **({"cursor": cursor} if cursor else {}))
+            self.assertEqual((page["offset"], page["total"]), (len(rows), 120))
+            rows += page["items"]
+            cursor = page["next_cursor"]
+            if not cursor:
+                break
+            held = cursor
+        self.assertEqual([i["label"] for i in rows], ["Step %03d" % n for n in range(120, 0, -1)])
+        for other in ({"kind": "commit"}, {"kind": "commit", "query": "step 1"},
+                      {"kind": "commit", "query": "STEP", "scope": "own"}, {"query": "STEP"}):
+            with self.assertRaises(ValueError):   # a cursor belongs to the filters it was made for
+                self.find(cursor=held, **other)
+        self.assertEqual([i["label"] for i in self.find(query=rows[3]["attrs"]["short"])["items"]], ["Step 117"])
+        self.assertEqual([i["type"] for i in self.find(query="orders/LIST.py")["items"]], ["code_change"])
+        self.assertEqual([i["type"] for i in self.find(query="#7")["items"]], ["pull_request"])
+        none = self.find(query="nothing like this")
+        self.assertEqual((none["items"], none["total"], none["totals"]["commit"]), ([], 0, 120))
+        with self.assertRaises(ValueError):
+            self.find(query="x" * 121)
+
+    def test_privacy_shows_and_finds_no_hidden_text(self):
+        self.record(commits=[fx.commit_rec(1, "Secret subject")], files=[fx.file_rec("src/orders/list.py")],
+                    tests={"t1": self.run_of("t1", "python -m unittest tests.test_orders")},
+                    prs=[dict(fx.pull_request(7), title="Secret title")])
+        private = self.find(privacy=True)
+        self.assertEqual(private["totals"], self.find()["totals"])
+        for hidden in ("Secret", "src/orders", "test_orders", "feature/", "acme", "main"):
+            self.assertNotIn(hidden, json.dumps(private["items"]))
+        self.assertLessEqual({k for i in private["items"] for k in i["attrs"]}, set(ex._SAFE_ATTRS))
+        for query in ("secret", "orders", "feature/"):   # a search can't confirm what is hidden
+            self.assertTrue(self.find(query=query)["total"], query)
+            self.assertEqual(self.find(query=query, privacy=True)["total"], 0, query)
+        self.assertEqual(self.find(query="#7", privacy=True)["total"], 1)
+
+    def test_a_location_outside_the_profile_is_not_counted(self):
+        self.record(commits=[fx.commit_rec(1, "Add the filter")],
+                    files=[fx.file_rec("src/a.py", repo_root=self.repo)])
+        self.assertEqual(self.find()["totals"]["code_change"], 1)
+        with self.without(self.repo):
+            out = self.find()
+            self.assertEqual(out["totals"]["code_change"], 0)
+            self.assertNotIn("src/a.py", json.dumps(out))
+
+
+if __name__ == "__main__":
+    unittest.main()

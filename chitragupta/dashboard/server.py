@@ -599,7 +599,7 @@ class Handler(BaseHTTPRequestHandler):
             from .. import graphviews
             args = {"view": q("view") or "summary", "ticket": q("ticket")}
             for name in ("requirement", "workflow", "cursor", "basis", "node", "query", "filter",
-                         "queue", "window", "start", "end", "kind", "proposal"):
+                         "queue", "window", "start", "end", "kind", "scope", "proposal"):
                 if q(name):
                     args[name] = q(name)
             if q("since"):

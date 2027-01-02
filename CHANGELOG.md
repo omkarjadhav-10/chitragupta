@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Evidence graph](docs/evidence-graph.md#a-ticket-without-acceptance-criteria) is useful on tickets without acceptance
+  criteria. It opens with where the ticket stands and its key findings, then lists every recorded commit, pull request,
+  file, test run and release fact by day, with a search and a count per kind. Release PRs that only carry the ticket
+  are counted apart. Test runs without a captured outcome show their counts. CI checks now count as test runs.
+  The ticket's title heads the page, the start page shows what each ticket has on record, and the connection map can
+  show one kind at a time. Tickets with requirements keep their trace, filters and links.
 - The [database graph](docs/database.md#the-workspace) shows columns and foreign keys again when the database server
   describes tables as text lines. Table descriptions you already have are read once more; the saved files don't change.
   The routines and triggers that write a table are found again too. A shortened answer stays unknown.

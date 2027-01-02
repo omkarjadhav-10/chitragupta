@@ -277,29 +277,78 @@ async function launch() {
       snapshot: { ...noReq.snapshot, state: 'current', reason: 'empty', completeness: 'unavailable', gaps: [] },
       source_diagnostic: { ...(noReq.source_diagnostic || {}), state: 'current', reason: 'empty', as_of_build: false,
         reason_text: 'Jira card read; it has no recognizable acceptance criteria', gaps: [] },
-      evidence: { note: 'ticket-level evidence', totals: { commits: { total: 4, current: 4 }, code_changes: { total: 1, current: 1 },
-        test_runs: { total: 1, current: 1, not_tests: 1 } },
-      recent: { commits: [evItem('gm_1', 'commit', 'ABC-1002 Retry the checkout call', { short: '0000002aa' }, { at: '2026-01-06T09:00:00+00:00' }),
-        evItem('gm_2', 'commit', 'ABC-1002 Log the timeout', { short: '0000002bb' }, { at: '2026-01-05T09:00:00+00:00' }),
-        evItem('gm_3', 'commit', 'ABC-1002 Add the timeout test', { short: '0000002cc' }, { at: '2026-01-04T09:00:00+00:00' })],
-      code_changes: [evItem('gc_1', 'code_change', 'src/checkout/client.py', { state: 'committed' }, { at: '2026-01-06T09:00:00+00:00' })],
-      test_runs: [evItem('gx_1', 'test_run', 'passed: python -m unittest tests.test_checkout', { status: 'passed' },
-        { at: '2026-01-06T10:00:00+00:00', counts: '12 run, 12 passed' })] } } };
+      next_action: 'the Jira card (read 2026-01-05T16:03:53+05:30) has no recognizable acceptance criteria: then refresh the card: `run.py agent jira-card ABC-1002`' };
+    const evReal = await (await sp.request.get(base + 'api/graph?view=investigate&ticket=ABC-1002')).json();
+    const day = (d, h) => '2026-01-0' + d + 'T' + h + ':00:00+00:00';
+    const evItems = [
+      evItem('gq_1', 'pull_request', '#12 ABC-1002 Retry the checkout call', { number: 12, state: 'merged', target: 'main', source: 'feature/ABC-1002' }, { at: day(7, '09') }),
+      evItem('gx_1', 'test_run', 'passed: python -m unittest tests.test_checkout', { status: 'passed' }, { at: day(6, '10'), counts: '12 run, 12 passed' }),
+      evItem('gx_2', 'test_run', 'unknown: mvn -o test -pl services/checkout', { status: 'unknown' }, { at: day(6, '09'), counts: '778 run, 0 failed, 0 errors' }),
+      evItem('gm_1', 'commit', 'ABC-1002 Retry the checkout call', { short: '0000002aa' }, { at: day(6, '08'), repository: 'shop-api' }),
+      evItem('gm_2', 'commit', 'ABC-1002 Log the timeout', { short: '0000002bb' }, { at: day(5, '09') }),
+      evItem('gc_1', 'code_change', 'services/checkout/src/client.py', { state: 'committed' }, { at: '2026-01-05' }),
+      evItem('gl_1', 'release_evidence', 'UAT deployment: unknown', { fact: 'deployment', environment: 'uat', state: 'unknown' }, { at: '' }),
+      ...[90, 91].map((n) => evItem('gq_' + n, 'pull_request', '#' + n + ' January release', { number: n, state: 'merged', target: 'main', source: 'release/2026.01', shared: true, carries: 2, of: 3 }, { at: day(8, '09') }))];
+    const evTotals = { commit: 2, pull_request: 1, code_change: 1, test_run: 2, release_evidence: 1, observation: 0, shared: 2 };
+    await sp.route(view('investigate'), (r) => {
+      const q = new URL(r.request().url()).searchParams, text = (q.get('query') || '').toLowerCase();
+      const items = evItems.filter((i) => (q.get('kind') === 'all' || i.type === q.get('kind')) && (q.get('scope') === 'shared') === !!i.attrs.shared && i.label.toLowerCase().includes(text));
+      return r.fulfill({ json: { ...evReal, items, total: items.length, totals: evTotals, not_tests: 1, next_cursor: null } });
+    });
+    const finding = (id, kind, title, extra) => ({ id, kind, title, detail: 'Why it happens.', date: '2026-01-05', time: '10:00', confidence: 'confirmed', status: 'current', ...extra });
+    await sp.route((u) => u.pathname === '/api/tickets/ABC-1002' && u.searchParams.get('section') === 'findings', (r) => r.fulfill({ json: { key: 'ABC-1002', section: 'findings', findings: [
+      finding('d1', 'decision', 'One retry only'), finding('c0', 'root_cause', 'An earlier theory', { status: 'superseded' }), finding('c2', 'root_cause', 'Another ticket', { review: { why: 'maybe not this ticket' } }),
+      finding('n1', 'finding', 'A plain note'), finding('c1', 'root_cause', 'The gateway answers too late')] } }));
     await sp.unroute(view('summary'));
     await sp.route(view('summary'), (r) => r.fulfill({ json: emptyEnv }));
     await sp.goto(base + '?r=empty#/graph?ticket=ABC-1002');
-    const evShown = await sp.locator('.egx-evidence').waitFor({ timeout: 10000 }).then(() => true, () => false);
+    const evShown = await sp.locator('.egx-row').first().waitFor({ timeout: 10000 }).then(() => true, () => false);
     const src = evShown ? await sp.locator('.egx-source').innerText() : '';
     check(/Jira card read · no acceptance criteria/.test(src) && await sp.locator('.egx-source .status.ok').count() === 0,
       'graph: a card read without criteria is not shown as a success');
     check(await sp.locator('.egx-behind').count() === 1 && await sp.locator('.egx-source .status.warn').count() === 0,
       'graph: with no requirements and an unchanged card, behind is said quietly');
-    check(await sp.getByRole('heading', { name: 'Evidence on this ticket', exact: true }).count() === 1
-      && await sp.locator('.egx-evidence .egx-col').count() === 3, 'graph: no requirements: the ticket-level evidence is listed by kind');
-    const evText = evShown ? await sp.locator('.egx-trace').innerText() : '';
-    check(/ABC-1002 Retry the checkout call/.test(evText) && /The 3 most recent of 4/.test(evText) && /12 run, 12 passed/.test(evText)
+    check(await sp.getByRole('heading', { name: 'Recorded evidence', exact: true }).count() === 1
+      && (await sp.locator('.egx-explorer [role=tab]').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()).join('|') === 'All 7|Commits 2|Pull requests 1|Files 1|Tests 2|Release 1',
+      'graph: no requirements: the ticket-level evidence is listed by kind, empty kinds are left out');
+    const evText = evShown ? await sp.locator('.egx-explorer').innerText() : '';
+    check(/ABC-1002 Retry the checkout call/.test(evText) && /12 run, 12 passed/.test(evText)
       && /not counted as test runs/.test(evText) && /not implementation or verification coverage/.test(evText),
-      'graph: the evidence cards say what was recorded and that it is not coverage');
+      'graph: the evidence says what was recorded and that it is not coverage');
+    const unknownRun = evShown ? await sp.locator('.egx-row', { hasText: 'services/checkout' }).filter({ hasText: 'mvn' }).innerText() : '';
+    check(/778 run, 0 failed, 0 errors/.test(unknownRun) && /Status not captured/.test(unknownRun) && !/passed|unknown/i.test(unknownRun),
+      'graph: a run without a captured status shows its counts and never claims it passed');
+    check((await sp.locator('.egx-day h3').allInnerTexts()).map((t) => t.replace(/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) /, '')).join('|') === '7 Jan 2026|6 Jan 2026|5 Jan 2026|No recorded date',
+      'graph: the evidence is grouped by day, undated last');
+    check((await sp.locator('.egx-findings li > a').allInnerTexts()).join('|') === 'The gateway answers too late|One retry only',
+      'graph: key findings start with the root cause and leave out superseded, uncertain and plain ones');
+    const notice = sp.locator('.egx-notice');
+    check(!/jira-card|T16:03/.test(await sp.locator('.egx-stands').innerText()), 'graph: the command to add criteria stays folded');
+    await notice.locator('summary').click();
+    check(/jira-card ABC-1002/.test(await notice.innerText()) && !/T16:03/.test(await notice.innerText()), 'graph: How to add them shows the command, with a readable time');
+    const carriers = sp.locator('.egx-carriers');
+    check(/2 release PRs that carry this ticket/.test(await carriers.innerText()) && !await carriers.locator('.egx-row').count(), 'graph: release PRs that only carry the ticket are counted apart');
+    await carriers.locator('summary').click();
+    await carriers.locator('.egx-row').first().waitFor();
+    check(await carriers.locator('.egx-row').count() === 2, 'graph: and are listed on request');
+    const rowBtn = sp.locator('.egx-row-btn').first();
+    await rowBtn.focus();
+    await sp.keyboard.press('Enter');
+    check(await rowBtn.getAttribute('aria-expanded') === 'true' && /feature\/ABC-1002 → main/.test(await sp.locator('.egx-row-more:not([hidden])').innerText())
+      && await sp.getByRole('button', { name: 'What could this affect?' }).count() === 1, 'graph: Enter opens a record in place, with its impact');
+    await sp.keyboard.press('Escape');
+    check(await rowBtn.getAttribute('aria-expanded') === 'false' && await rowBtn.evaluate((el) => el === document.activeElement), 'graph: Escape closes it and keeps focus');
+    await sp.getByRole('tab', { name: /^Tests/ }).click();
+    await sp.waitForFunction(() => /ev=test_run/.test(location.hash) && document.querySelectorAll('.egx-explorer .egx-row').length === 2);
+    await sp.reload();
+    await sp.locator('.egx-row').first().waitFor();
+    check(await sp.getByRole('tab', { name: /^Tests/ }).getAttribute('aria-selected') === 'true' && await sp.locator('.egx-row').count() === 2, 'graph: the chosen kind survives a reload');
+    await sp.getByLabel('Search recorded evidence').fill('mvn');
+    await sp.getByText('1 match', { exact: true }).waitFor();
+    check(await sp.locator('.egx-row').count() === 1, 'graph: the search narrows the chosen kind');
+    await sp.getByLabel('Search recorded evidence').fill('');
+    await sp.getByRole('tab', { name: /^All/ }).click();
+    await sp.waitForFunction(() => !/ev=/.test(location.hash) && document.querySelectorAll('.egx-explorer .egx-row').length === 7);
     check(await sp.getByText('Select a requirement to see what supports it, layer by layer.').count() === 0,
       'graph: no requirements: no prompt to select one');
     check(await noScroll(sp), 'graph: no horizontal scroll with the ticket evidence');

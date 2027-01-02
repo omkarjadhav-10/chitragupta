@@ -131,8 +131,8 @@ export function Load({ res, lines, children }) {
 }
 
 // Native disclosure for optional views. Controls with local edits can stay mounted after the first open.
-export function Reveal({ label, hint, children, className = '', keep = false }) {
-  const [open, setOpen] = useState(false);
+export function Reveal({ label, hint, children, className = '', keep = false, initial = false }) {
+  const [open, setOpen] = useState(!!initial);
   const [visited, setVisited] = useState(false);
   return html`<details class=${'reveal ' + className} open=${open} onToggle=${e => {
     setOpen(e.currentTarget.open);

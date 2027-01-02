@@ -1219,15 +1219,32 @@ const cases = {
         'queue opens a requirement, history and review work, copy exactly matches preview');
       await page.goto(base + '?new-ticket#/graph?ticket=ABC-1001');
       await page.getByText('Investigate impact',{exact:true}).click();
-      await page.getByLabel('Investigate by source').selectOption('commit');
-      await page.locator('.egx-cite').filter({hasText:'Fix order total'}).getByRole('button').click();
+      await page.getByRole('tab', {name:/^Commits/}).click();
+      await page.locator('.egx-row').filter({hasText:'Fix order total'}).getByRole('button').click();
+      await page.getByRole('button', {name:'What could this affect?'}).click();
       await page.getByText(/Impact is unknown/).waitFor();
       check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
         'unmapped impact remains unknown and fits mobile');
       await page.route('**/api/graph?view=review*', route => route.fulfill({status:403,json:{error:'Scope changed',revoke:true}}));
       await page.getByText('Review before PR',{exact:true}).click();
       await page.locator('.egx-revoked').waitFor();
-      check(!await page.locator('.egx-req,.egx-cite').count(), 'a denied detail clears the whole ticket');
+      check(!await page.locator('.egx-req,.egx-cite,.egx-row,.egx-states').count()
+        && await page.locator('#page-title').innerText() === 'Evidence graph', 'a denied detail clears the whole ticket');
+      // The evidence list and the findings of a ticket without requirements clear it in the same way.
+      for (const [name, match] of [['evidence', '**/api/graph?view=investigate*'], ['findings', '**/api/tickets/ABC-1002?section=findings']]) {
+        await page.unrouteAll();
+        await page.route('**/api/tickets', async route => {
+          const json = await (await route.fetch()).json();
+          for (const t of json.tickets) if (t.key === 'ABC-1002') t.counts = { ...t.counts, findings: 1 };
+          await route.fulfill({json});
+        });
+        await page.goto(base + '?denied-' + name + '#/graph?ticket=ABC-1002');
+        await page.locator('.egx-explorer').waitFor();
+        await page.route(match, route => route.fulfill({status:403,json:{error:'Scope changed',revoke:true}}));
+        await page.reload();
+        await page.locator('.egx-revoked').waitFor();
+        check(!await page.locator('.egx-explorer,.egx-findings,.egx-states').count(), 'denied ' + name + ' clear a ticket without requirements');
+      }
       check(!errors.length, 'explorer is local and read-only ' + errors.join(', '));
     } finally { await page.close(); }
   },
@@ -1337,9 +1354,13 @@ const cases = {
       await page.route('**/api/tickets', route => route.fulfill({ json: { tickets:
         Array.from({ length: 220 }, (_, i) => ({ key: 'ABC-' + (1000 + i) })) } }));
       await page.goto(base + '?picker#/graph');
+      await page.getByRole('searchbox', { name: 'Search tickets' }).fill('abc-1219');
+      await page.locator('.egx-recent[href="#/graph?ticket=ABC-1219"]').waitFor();
+      check(!await page.locator('.egx-picker').count(), 'the start page finds tickets beyond the first 200, without a second list');
+      await page.goto(base + '?switch#/graph?ticket=ABC-1001');
       await page.locator('.egx-picker option[value="ABC-1219"]').waitFor({ state: 'attached' });
-      check(true, 'the picker includes tickets beyond the first 200');
-      const table = name => ({ name, db: 'shop', columns: [], tickets: [] });
+      check(await page.getByLabel('Choose a ticket').inputValue() === 'ABC-1001', 'an open ticket can switch to any other');
+      const table = name => ({ name, db: 'shop', columns: [], tickets: name === 'shop.items' ? ['ABC-1002'] : [] });
       const rel = (from, to) => ({ from, to, kind: 'join', tickets: ['ABC-1002'] });
       const catalog = { tables: ['shop.orders', 'archive.orders', 'shop.items'].map(table), apis: [], writers: [],
         integrations: [], relations: [rel('shop.orders.id', 'items.order_id'), rel('archive.orders.id', 'orders.id')] };
@@ -1347,6 +1368,14 @@ const cases = {
       await page.goto(base + '#/graph?ticket=ABC-1002');
       await page.locator('.kn-map').waitFor();
       check(await page.locator('.kn-origin h3').innerText() === 'ABC-1002', 'a ticket without criteria shows its recorded connections');
+      const kinds = page.getByRole('group', { name: 'Show connections to' });
+      const every = await page.locator('.kn-neighbor').count();
+      await kinds.getByRole('button', { name: /^Tables/ }).click();
+      const types = await page.locator('.kn-neighbor .kn-type').allInnerTexts();
+      check(types.length > 0 && types.length < every && types.every(t => t.trim() === 'Table')
+        && await kinds.getByRole('button', { name: /^Tables/ }).getAttribute('aria-pressed') === 'true', 'the map can show one kind of connection');
+      await kinds.getByRole('button', { name: /^All/ }).click();
+      check(await page.locator('.kn-neighbor').count() === every, 'and all of them again');
       // Database uses the scoped table endpoint. The customer relation exists with and without
       // the QA hierarchy. Python's test_dbmap covers rejection of ambiguous bare names.
       await page.goto(base + '#/knowledge?tab=db&table=shop.orders');
