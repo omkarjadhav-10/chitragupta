@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- The [installation guide](README.md#supported-platforms) lists supported operating systems and shows how to
+  connect local Codex, Gemini CLI, read-only MCP clients and custom editors to the same worklog.
+
 - [Time calculations](docs/time-and-sync.md#how-the-minutes-are-calculated) no longer count a timed manual entry twice while
   you work or on days saved before the new rounding. The total stays the same before and after a background run.
 - Overlapping manual entries on the same ticket become one entry in the Jira draft. Only entries on different tickets are

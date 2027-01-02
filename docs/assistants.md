@@ -17,49 +17,34 @@ even when two clients choose the same session ID.
    including configured extraction, artifact collection and sync. **The assistant
    you enable can send recalled ticket text to its model.** Enable hooks only
    where that is appropriate.
-3. Merge the handlers below into the client's settings. Keep other handlers
-   and register each command only once. On Windows replace the command with
-   e.g. `py -3 -I \"C:/Users/you/.chitragupta/runtime/run.py\" hook codex`
-   inside the JSON string, using your actual path and adapter. Use the path
-   under your own runtime directory if you changed it.
+3. Follow the [connection instructions](../README.md#connect-another-assistant) for each client.
+   The examples use the default runtime folder. If you changed it, adjust the path to
+   `run.py` in each command. Keep existing handlers and register each command only once.
 
-No settings are changed automatically. To stop capture and automatic recall in
-one client, remove its handlers and restart it. Claude Code needs no change.
+Chitragupta leaves other clients' settings alone. You can [disconnect one assistant](../README.md#uninstall)
+without uninstalling the plugin or removing your worklog.
 
 ## Codex
 
-For [local Codex hooks](https://developers.openai.com/codex/hooks/), use
-`$CODEX_HOME/hooks.json` (normally `~/.codex/hooks.json`). Review and trust the
-commands in `/hooks`. These command hooks require local execution.
-
-```json
-{
-  "hooks": {
-    "SessionStart": [{"hooks": [{"type":"command","command":"python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook codex","timeout":3}]}],
-    "UserPromptSubmit": [{"hooks": [{"type":"command","command":"python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook codex","timeout":3}]}],
-    "PostToolUse": [{"matcher": "^(Bash|PowerShell|apply_patch|exec_command|Read|Edit|Write|mcp__.*)$", "hooks": [{"type":"command","command":"python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook codex","timeout":3}]}],
-    "Stop": [{"hooks": [{"type":"command","command":"python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook codex","timeout":3}]}],
-    "SessionEnd": [{"hooks": [{"type":"command","command":"python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook codex","timeout":3}]}]
-  }
-}
-```
+Copy the [Codex configuration for your OS](../README.md#codex) into `$CODEX_HOME/hooks.json`
+(normally `~/.codex/hooks.json`). In the CLI, open `/hooks` to review and trust the commands.
+[Local Codex hooks](https://developers.openai.com/codex/hooks/) use timeouts in seconds.
 
 ## Gemini CLI
 
-In [Gemini CLI settings](https://geminicli.com/docs/hooks/reference/), merge
-these entries into `~/.gemini/settings.json`. Timeouts here are milliseconds.
+Merge the [Gemini CLI configuration for your OS](../README.md#gemini-cli) into
+`~/.gemini/settings.json`. Check the five `cg-` entries in `/hooks panel`.
+[Gemini CLI hooks](https://geminicli.com/docs/hooks/reference/) use timeouts in milliseconds.
 
-```json
-{
-  "hooks": {
-    "SessionStart": [{"hooks": [{"type":"command","command":"python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook gemini","timeout":3000,"name":"cg-SessionStart"}]}],
-    "BeforeAgent": [{"hooks": [{"type":"command","command":"python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook gemini","timeout":3000,"name":"cg-BeforeAgent"}]}],
-    "AfterTool": [{"matcher": "^(read_file|write_file|replace|run_shell_command|mcp_.*)$", "hooks": [{"type":"command","command":"python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook gemini","timeout":3000,"name":"cg-AfterTool"}]}],
-    "AfterAgent": [{"hooks": [{"type":"command","command":"python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook gemini","timeout":3000,"name":"cg-AfterAgent"}]}],
-    "SessionEnd": [{"hooks": [{"type":"command","command":"python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook gemini","timeout":3000,"name":"cg-SessionEnd"}]}]
-  }
-}
-```
+## Event mapping
+
+| Codex | Gemini CLI | Chitragupta event |
+| --- | --- | --- |
+| `SessionStart` | `SessionStart` | `session-start` |
+| `UserPromptSubmit` | `BeforeAgent` | `user-prompt` |
+| `PostToolUse` | `AfterTool` | `post-tool` |
+| `Stop` | `AfterAgent` | `stop` |
+| `SessionEnd` | `SessionEnd` | `session-end` |
 
 ## Recall
 
@@ -72,18 +57,11 @@ ticket records over 2 MiB give no automatic context. A new finding can take
 until the next successful tick to appear. Hook replies carry background data
 only. They never approve a command, change a title or run a task.
 
-For on-demand recall, clients supporting stdio MCP can start the existing
-[read-only server](mcp.md) independently of capture. For example, in Codex
-run the following once, then ask it to use `get_ticket` for `ABC-1001` or
-`search` for a previous investigation.
-
-```sh
-codex mcp add chitragupta -- python3 -I "$HOME/.chitragupta/runtime/run.py" mcp
-```
-
-In another MCP client use `python3` with arguments `-I`, the absolute path of
-`run.py` and `mcp`. Removing hooks leaves any separately configured MCP access
-in place. Claude Code's own plugin already registers this server.
+For on-demand recall, [connect the read-only server](../README.md#other-mcp-clients) independently
+of capture. The [Codex](../README.md#codex) and [Gemini CLI](../README.md#gemini-cli) instructions
+include terminal commands for this. Try [`get_ticket`](mcp.md#tools) for `ABC-1001` or `search` for
+a previous investigation. Removing hooks leaves separately configured MCP access in place.
+Claude Code's plugin already registers this server.
 
 ## Other assistants and the v1 event format
 

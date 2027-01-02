@@ -1,5 +1,9 @@
 # Install
 
+Use this setup once for the shared worklog on Windows, macOS or Linux. After `/cg:setup`, connect
+[local Codex](../README.md#codex), [Gemini CLI](../README.md#gemini-cli), [other MCP clients](../README.md#other-mcp-clients)
+or a [custom editor](../README.md#custom-editors-and-scripts). The Claude Code plugin already includes its own hooks and MCP server.
+
 ## Requirements
 
 - Windows with Git Bash, macOS or Linux. On Linux, use a systemd user session or a running cron service with `crontab`. See [hook and scheduler checks](scheduling.md#check-the-plugin-hooks).
