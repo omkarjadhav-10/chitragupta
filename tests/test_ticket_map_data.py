@@ -1,7 +1,8 @@
 """Why the personal ticket map was empty, fixed at each source: large Jira results arrive inline (MAX_MCP_OUTPUT_TOKENS)
-and a lost one is named; a Jira server still connecting is retried later that evening; the Jira account lookup unwraps
-its result and falls back to "me"; cards ask for the assignee and resolution date and old cards are read again once; the
-map falls back to a done card and explains an empty page. Synthetic data only (ABC-…, *.acme.test)."""
+or are read from the stream, and a lost one is named; a Jira server still connecting is retried later that evening; the
+Jira account lookup unwraps its result and falls back to "me"; cards ask for the assignee and resolution date and old
+cards are read again once; the map falls back to a done card and explains an empty page. Synthetic data only (ABC-…,
+*.acme.test)."""
 import json
 import os
 import types
@@ -16,16 +17,22 @@ SRV = "jira"
 NOTICE = ("Error: result (72,435 characters) exceeds maximum allowed tokens. Output has been saved to "
           "C:\\Users\\dev\\.claude\\projects\\sandbox\\s1\\tool-results\\mcp-jira-jira_search-1.txt.\n"
           "Format: JSON with schema: {result: string}")
+# what Claude Code shows instead of a result over about 50,000 characters, whatever MAX_MCP_OUTPUT_TOKENS says
+MOVED = ("<persisted-output>\nOutput too large (52.6KB). Full output saved to: C:\\Users\\dev\\.claude\\projects\\"
+         "sandbox\\s1\\tool-results\\toolu_1.txt\n\nPreview (first 2KB):\n%s\n...\n</persisted-output>")
 
 
 def transcript(calls, status="connected"):
-    """stream-json of `calls` [(tool, input, content)] on the Jira server, ending in {"done": true}."""
+    """stream-json of `calls` [(tool, input, content[, tool_use_result])] on the Jira server, ending in {"done": true}.
+    """
     ev = [{"type": "system", "subtype": "init", "tools": [], "mcp_servers": [{"name": SRV, "status": status}]}]
-    for i, (tool, inp, content) in enumerate(calls):
+    for i, (tool, inp, content, *whole) in enumerate(calls):
         ev.append({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "t%d" % i, "name": "mcp__%s__%s" % (SRV, tool), "input": inp}]}})
         ev.append({"type": "user", "message": {"content": [
             {"type": "tool_result", "tool_use_id": "t%d" % i, "content": content}]}})
+        if whole:
+            ev[-1]["tool_use_result"] = whole[0]
     ev.append({"type": "result", "subtype": "success", "usage": {"input_tokens": 5, "output_tokens": 1},
                "total_cost_usd": 0.0, "result": '{"done": true}'})
     return "\n".join(json.dumps(e) for e in ev)
@@ -114,6 +121,62 @@ class Jobs(JiraBase):
         res = mcpjobs.parse_stream(transcript([("jira_search", {}, NOTICE), ("jira_get_issue", {}, '"saved"')]))
         self.assertEqual([c["oversized"] for c in res["calls"]], [True, False])
         self.assertEqual(mcpjobs.tool_results(res, "jira_search"), [])
+
+    def test_a_result_moved_to_a_file_is_read_from_the_stream(self):
+        """Over about 50,000 characters the model gets a preview and the file is gone with the job, but the stream line
+        keeps the whole answer. So the evening's search and history are all there."""
+        from chitragupta import common, mcpjobs
+        rows = dict(SEARCH, issues=SEARCH["issues"] + [
+            {"key": "ABC-%d" % n, "id": str(n), "comments": [], "worklog": {"worklogs": []}, "summary": "case " * 60}
+            for n in range(2001, 2201)])
+        found, moves = wrapped(rows), wrapped(CHANGES)
+        self.assertGreater(len(found), 50000)
+        self.reply = transcript([
+            ("jira_search", {}, MOVED % found[:2000], {"content": found, "structuredContent": {"result": "…"}}),
+            ("jira_batch_get_changelogs", {}, MOVED % moves[:80], {"content": moves})])
+        health = {}
+        facts = self.evening(health=health)
+        self.assertEqual([c["to"] for c in facts["status_history"]], ["Done"])
+        rec = common.read_json(common.hp("data", "jira", "_evening", "2026-03-10.json"))
+        self.assertIsNotNone(rec["changelogs"])
+        self.assertIsNone(rec.get("changelogs_error"))
+        self.assertEqual((health["mcp"].get("job_errors") or {}).get("jira-evening"), None)
+        res = mcpjobs.parse_stream(self.reply)
+        self.assertEqual([(c["result"], c["is_error"], c["oversized"]) for c in res["calls"]],
+                         [(found, False, False), (moves, False, False)])
+
+    def test_only_the_whole_answer_stands_in_for_the_notice(self):
+        from chitragupta import mcpjobs
+        text, notice = wrapped(CHANGES), MOVED % "{"
+        for name, whole, got in (
+                ("text", text, text), ("text blocks", {"content": [{"type": "text", "text": text}]}, text),
+                ("only text blocks", [{"type": "text", "text": text}], text),
+                ("only the notice again", {"content": notice}, None), ("the other notice", NOTICE, None),
+                ("no content", {"structuredContent": {}}, None), ("empty", {"content": ""}, None), ("null", None, None),
+                ("an unknown shape", {"content": {"text": text}}, None), ("a number", 7, None)):
+            with self.subTest(name):
+                call, = mcpjobs.parse_stream(transcript([("jira_search", {}, notice, whole)]))["calls"]
+                self.assertEqual((call["result"], call["oversized"]), (got or notice, got is None))
+        both = [json.loads(line) for line in transcript([("jira_search", {}, notice, {"content": text}),
+                                                         ("jira_get_issue", {}, notice)]).splitlines()]
+        both[2]["message"]["content"] += both.pop(4)["message"]["content"]  # two answers on one line: whose text is it?
+        res = mcpjobs.parse_stream("\n".join(json.dumps(e) for e in [both[0], both[1], both[3], both[2]] + both[4:]))
+        self.assertEqual([c["oversized"] for c in res["calls"]], [True, True])
+
+    def test_a_large_error_read_from_the_stream_stays_an_error(self):
+        from chitragupta import mcpjobs
+        said = "Error calling tool: " + "gateway " * 9000
+        lines = [json.loads(x) for x in transcript([("jira_search", {}, MOVED % said[:2000], said)]).splitlines()]
+        lines[2]["message"]["content"][0]["is_error"] = True
+        res = mcpjobs.parse_stream("\n".join(json.dumps(x) for x in lines))
+        self.assertEqual([(c["result"], c["is_error"], c["oversized"]) for c in res["calls"]], [(said, True, False)])
+        self.assertEqual(mcpjobs.tool_results(res, "jira_search"), [])
+
+    def test_an_answer_in_full_is_taken_as_the_model_saw_it(self):
+        from chitragupta import mcpjobs
+        seen = wrapped(SEARCH)
+        call, = mcpjobs.parse_stream(transcript([("jira_search", {}, seen, {"content": "something else"})]))["calls"]
+        self.assertEqual((call["result"], call["oversized"]), (seen, False))
 
     # ---- 2. a server still connecting
     def test_pending_server_is_transient_and_answered_tools_count_as_connected(self):

@@ -918,6 +918,12 @@ class PreflightTests(PostFlowTests):
                     call = mcpjobs.parse_stream(stream, worklog_check=True)["calls"][0]
                 saved.assert_not_called()
                 self.assertEqual(call["result"], expected)
+        moved = {"type": "tool_result", "tool_use_id": "read", "content": "Full output saved to: C:\\t\\r.txt"}
+        stream = "\n".join(json.dumps(line) for line in (
+            {"type": "assistant", "message": {"content": [use]}},
+            {"type": "user", "message": {"content": [moved]}, "tool_use_result": {"content": "[]"}}))
+        call = mcpjobs.parse_stream(stream, worklog_check=True)["calls"][0]
+        self.assertTrue(call["oversized"])  # the check before a post takes inline text only: this issue is held
 
     def test_broken_block_is_local_to_its_issue(self):
         from chitragupta import jirapost
