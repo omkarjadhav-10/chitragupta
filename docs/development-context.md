@@ -355,6 +355,12 @@ before it publishes. `select_keys` keeps the caller's order under the 40-key cap
 conservative view for `worklogattr.Evidence` (`legacy_issue`), kept until that reader uses `jiraevidence.load`. Tests:
 `tests/test_a02_jira_evidence.py`; the contract: [changes/A02.md](changes/A02.md).
 
+Unreleased (large MCP answers): above about 50,000 characters, whatever `MAX_MCP_OUTPUT_TOKENS` says, Claude Code puts
+a 2 KB notice in the `tool_result` block and the answer in a file, which is gone once the job's process exits.
+`mcpjobs.parse_stream` then reads the text from the same stream line's `tool_use_result` (`_streamed`), and only a
+notice without it is a lost result (`lost_result`). The checks around a Jira post (`worklog_check=True`) take inline
+text only, so they hold the entry instead. Tests: `tests/test_ticket_map_data.py`.
+
 <!-- A04 --> Unreleased (PR links and observations): `prlink.py` is the one pure decision which ticket a PR is for (`resolve`
 over the source ref, the whole title, the configured prefixes and unlinked keys; `of_item` for stored rows, legacy
 included) and what its last sighting proves (`standing`, `approval`, `coverage`). `activity.collect_prs` numbers each good

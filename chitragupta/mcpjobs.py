@@ -253,15 +253,29 @@ def _persisted(content):
 
 _DELETE_REFUSED = []  # the refusal is logged once per process
 
-# Claude Code's notice for a tool result it moved to a file instead of passing inline (over MAX_MCP_OUTPUT_TOKENS).
+
+def _streamed(line):
+    """Full text of the one tool result on a stream line whose block holds only Claude Code's notice: `tool_use_result`
+    keeps what the tool answered. None when the line has no full text (the field's shape is Claude Code's own)."""
+    got = line.get("tool_use_result")
+    got = got.get("content") if isinstance(got, dict) else got
+    if isinstance(got, list):
+        got = "\n".join(str(x.get("text") or "") for x in got if isinstance(x, dict))
+    answers = [c for c in line["message"]["content"] if isinstance(c, dict) and c.get("type") == "tool_result"]
+    return got if len(answers) == 1 and isinstance(got, str) and got and not oversized(got) else None
+
+
+# Claude Code's notice for a tool result it moved to a file instead of passing inline: over MAX_MCP_OUTPUT_TOKENS, or
+# over about 50,000 characters whatever that limit says.
 _OVERSIZED = re.compile(r"exceeds maximum allowed tokens", re.I)
 _OVERSIZED_CHARS = re.compile(r"result \(([\d,]+) characters\)", re.I)
-MAX_OUTPUT_TOKENS_DEFAULT = 150000  # mcp.max_output_tokens: large Jira results arrive inline, not in a saved file
+MAX_OUTPUT_TOKENS_DEFAULT = 150000  # mcp.max_output_tokens
 
 
 def max_output_tokens(cfg):
     """MAX_MCP_OUTPUT_TOKENS for a job's claude process (mcp.max_output_tokens, 25,000..1,000,000). Jobs run without
-    session persistence, so a result Claude Code saves to a file is gone once the process exits: it must come inline."""
+    session persistence, so a result Claude Code saves to a file is gone once the process exits. It also saves one over
+    about 50,000 characters, whatever this says: the stream still has its text (_streamed)."""
     try:
         v = int(((cfg or {}).get("mcp") or {}).get("max_output_tokens") or MAX_OUTPUT_TOKENS_DEFAULT)
     except (TypeError, ValueError, AttributeError):
@@ -276,8 +290,8 @@ def oversized(content):
 
 
 def lost_result(res, tool_suffix):
-    """A specific reason when a call of `tool_suffix` came back only as the oversized notice and its saved copy could
-    not be read (jobs keep no session folder), else None."""
+    """A specific reason when a call of `tool_suffix` came back only as the oversized notice and neither its saved copy
+    (jobs keep no session folder) nor the stream had the text, else None."""
     for c in res.get("calls") or []:
         if str(c.get("name") or "").endswith("__" + tool_suffix) and c.get("oversized"):
             m = _OVERSIZED_CHARS.search(str(c.get("result") or ""))
@@ -352,11 +366,11 @@ def parse_stream(text, *, worklog_check=False):
                         content = "\n".join(x.get("text", "") for x in content if isinstance(x, dict))
                     err = bool(c.get("is_error"))
                     full = None if worklog_check else _persisted(content)
-                    lost = False
                     if full is not None:  # Claude Code saved a large result to a file: take it raw from there
                         content, err = full, False
-                    elif oversized(content):  # only the notice, and the saved copy is gone: not data
-                        lost = True
+                    elif not worklog_check and oversized(content):  # that file is gone: the line still has the text
+                        content = _streamed(d) or content
+                    lost = full is None and oversized(content)  # only the notice: not data
                     target = by_id[c["tool_use_id"]]
                     if worklog_check and target.get("is_error") is not None:
                         target.update(result=None, is_error=True, oversized=True)
@@ -427,7 +441,7 @@ def run(job, servers, reads, writes, task, schema, cfg, health, day=None, max_tu
     cfg_path = os.path.join(common.wl("cache", "mcp"), job + ".json")
     common.write_json(cfg_path, merged)
     env_extra = dict(common.INTERNAL_ENV, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
-                     MAX_MCP_OUTPUT_TOKENS=str(max_output_tokens(cfg)))  # large results inline, never a lost file
+                     MAX_MCP_OUTPUT_TOKENS=str(max_output_tokens(cfg)))
     env_extra[common.DB_PIN_ENV] = os.path.abspath(pin) if pin else ""  # never inherited from this process
     env_extra[common.JIRA_POST_PIN_ENV] = os.path.abspath(post_pin) if post_pin else ""  # nor this one
     for name in refs:
