@@ -586,7 +586,10 @@ Open Worklog → Day → **How was my time calculated?**. Expand a block to insp
 Session windows include reading allowances. Overlap is counted once and gaps have already been excluded.
 The Week and Month totals include manual adjustments. Timed entries take priority inside their windows,
 while untimed entries add their full duration. A conflicting ticket stays unassigned for the shared window.
-Overlapping manual lines are held from the Jira draft until corrected. Review the original entries, then
+Overlapping manual lines on one ticket become one draft entry with both descriptions, and the shared minutes count once.
+Overlapping lines on different tickets are held from the Jira draft until corrected. Review the original entries, then
 use `/cg:log untime: 2026-11-04 10:45 30m ABC-1002` to remove an incorrect entry and add its replacement
 with `/cg:log time:`. A missing timeline leaves the historical amounts in place and marks overlap as unknown.
+Activity recorded since the last background run is included when a day has a timed entry, so its total can be a few minutes
+ahead of the recorded time.
 See [time and assignment changes](time-and-sync.md) for examples and limits.

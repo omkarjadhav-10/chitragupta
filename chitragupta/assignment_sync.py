@@ -49,7 +49,7 @@ _QUEUE = threading.Lock()
 _CHECK = threading.Lock()
 MANUAL_GAP = 300
 FAILURES = {
-    "auth": "Confirm the Jira account and reconnect Jira in Settings.",
+    "auth": "Confirm the Jira account and reconnect Jira in Settings, then refresh.",
     "rate": "Jira rate limit reached. Wait for the next retry.",
     "offline": "Jira or its MCP server is offline. Check the connection in Settings.",
     "timeout": "Jira timed out. A retry is scheduled.",
@@ -75,6 +75,11 @@ def _queued(binding, lst, now):
                 and req.get("generation") == lst["generation"] and (not lst["tried_at"] or at > lst["tried_at"]))
 
 
+def _signed_out(lst):
+    """The last check failed on the sign-in. Only you can fix that, so your own request doesn't wait for the retry."""
+    return lst["state"] == "failed" and lst["failure"] == "auth"
+
+
 def request_refresh(cfg, now):
     """One bounded, expiring intent. An attempt at or after the request consumes it, even on failure."""
     with _QUEUE:
@@ -87,7 +92,7 @@ def request_refresh(cfg, now):
         if code == "fresh" and not elapsed(lst["at"], now, MANUAL_GAP):
             return 200, {"ok": True, "duplicate": True, "state": "fresh"}
         why = code
-        if code == "fresh":
+        if code == "fresh" or code == "failed" and _signed_out(lst):
             why = held_back(cfg, now, common.read_json(common.wl("health.json"), {}))[0]
         elif code == "due":
             why = ""
@@ -242,7 +247,9 @@ def plan(cfg, now, health):
     lst = saved(binding)
     out = {"binding": binding, "message": "", "list": lst, "code": "due", "next_at": None}
     out["queued"] = _queued(binding, lst, now)
-    if lst["state"] and lst["next_at"] and now < lst["next_at"] and not (lst["tried_at"] and now < lst["tried_at"]):
+    asked = out["queued"] and _signed_out(lst)
+    if not asked and lst["state"] and lst["next_at"] and now < lst["next_at"] and not (
+            lst["tried_at"] and now < lst["tried_at"]):
         ends = lst["tried_at"] + _dt.timedelta(seconds=RUN_S) if lst["tried_at"] else now
         if lst["state"] == "running" and now < ends:
             return dict(out, code="running", next_at=min(ends, lst["next_at"]))
@@ -375,7 +382,8 @@ def view(cfg, now, health=None, read=common.read_json):
     failure = lst["failure"] or ("interrupted" if lst["state"] == "running" and code != "running" else "")
     out.update(sync="running" if code == "running" else "queued" if queued else "failed" if code == "failed"
                else "success" if code == "fresh" else code, failure=failure, failure_message=FAILURES.get(failure, ""),
-               attempted_at=lst["tried_at"] and _iso(lst["tried_at"]), refresh_available=code in ("due", "fresh") and not queued)
+               attempted_at=lst["tried_at"] and _iso(lst["tried_at"]),
+               refresh_available=not queued and (code in ("due", "fresh") or code == "failed" and _signed_out(lst)))
     if queued:
         out["refresh_in"] = 15
     failed = lst["failures"] > (1 if code == "running" else 0)

@@ -33,7 +33,7 @@ The scheduled check runs every three hours by default, right after the reads you
 | *Checked 09:00. Next check after 12:00.* | The list is up to date |
 | *Partial results* | Jira did not return or confirm every ticket. A ticket the last check left out stays, marked with when it was last seen |
 | *The next check is due* | It runs with the next background sync. The list stays until then |
-| *The last check failed* | The list is the one from the time shown. Retries normally wait 5, 15 and then 60 minutes. Authentication failures and rate limits can require a longer wait |
+| *The last check failed* | The list is the one from the time shown. Retries normally wait 5, 15 and then 60 minutes. Authentication failures and rate limits can require a longer wait. After you reconnect Jira, **Refresh Jira** checks again without that wait |
 | *The rest of today's Jira reads are kept for your worklog* | The ordinary part of the daily budget is used. The next check comes with the next work day, or when you raise `mcp.daily_call_budget` |
 | *The Jira connection failed* | The background sync leaves the server alone for up to two hours |
 | *Jira has not been checked yet* | First use, or your Jira account, connection or projects changed. A list made under other settings is never shown |

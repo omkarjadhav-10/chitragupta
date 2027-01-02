@@ -82,9 +82,9 @@ def time_breakdown(day, cfg=None, offset=0, limit=40):
         if not saved and evidence:
             provisional = a.jwl.local_worklog(day, until)["minutes"] or None
     windows, additions = timeviews.adjustments(day, (cal.get("time") or {}).get(day) or [], cfg)
-    totals, info = E.combined(saved, raw, windows, additions)
-    measured = E.by_ticket(E.rounded_minutes(E.union_minutes(raw)))
-    retained = any(saved.get(k, 0) != measured.get(k, 0) for k in saved.keys() | measured.keys())
+    live = timeviews.unread(day, a.state)
+    totals, info = E.combined(saved, raw, windows, additions, live)
+    retained = not E.explains(saved, raw, live)
     union = T._merged((x, y) for x, y, _ in raw)
     raw_seconds = sum((y - x).total_seconds() for x, y, _ in raw)
     unique = sum((y - x).total_seconds() for x, y in union)

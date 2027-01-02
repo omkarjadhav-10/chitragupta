@@ -69,6 +69,24 @@ class Requests(Http, Home):
         self.assertNotIn("SecretExample", json.dumps(self.view()))
         self.assertEqual(len(self.keys()), 2)
 
+    def test_refresh_after_reconnecting_does_not_wait_for_the_retry(self):
+        self.tick(9)
+        self.clock(9, 6)
+        self.request()
+        answer = self.jira.page
+        self.jira.page = {"error": "HTTP 401"}
+        self.tick(9, 10)
+        self.assertEqual((self.view()["sync"], self.view()["failure"]), ("failed", "auth"))
+        self.tick(9, 20)
+        self.assertEqual(self.jira.count(), 2)  # the scheduled retry still waits an hour
+        self.assertTrue(self.view()["refresh_available"])
+        self.jira.page = answer
+        self.assertEqual(self.request()[1]["state"], "queued")
+        self.assertTrue(self.request()[1]["duplicate"])
+        self.assertEqual((self.view()["sync"], self.view()["refresh_available"]), ("queued", False))
+        self.tick(9, 25)
+        self.assertEqual((self.jira.count(), self.view()["sync"]), (3, "success"))
+
     def test_duplicate_and_invalid_results_keep_the_last_good_rows(self):
         self.tick(9)
         original = self.keys()

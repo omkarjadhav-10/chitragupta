@@ -2,9 +2,9 @@
 import datetime as dt
 import os
 import re
-from functools import lru_cache
+from functools import cached_property, lru_cache
 
-from . import common, timeengine as engine, timesheet as T
+from . import common, sessionevents, timeengine as engine, timesheet as T
 
 
 def saved_minutes(dd):
@@ -29,6 +29,24 @@ def adjustments(day, rows, cfg):
     return windows, additions
 
 
+def unread(day, state):
+    """True when the day's raw files hold bytes the background run hasn't read into the saved day (`state`:
+    state.json's contents, None when it can't be read: nothing is assumed then)."""
+    if state is None:
+        return False
+    sessions = state.get("sessions") or {}
+    try:
+        with os.scandir(common.wl("raw", day)) as found:
+            sizes = {f.name[:-6]: f.stat().st_size for f in found if f.name.endswith(".jsonl")}
+    except OSError:
+        return False
+    for sid, size in sizes.items():
+        files = (sessions.get(sid) or {}).get("files") or {}
+        if size > int((files.get(sessionevents.raw_key(day, sid)) or {}).get("read") or 0):
+            return True
+    return False
+
+
 class DayTotals:
     """A request owns one lazy reader and one calendar snapshot. No process-wide event cache."""
     def __init__(self, cfg, cal):
@@ -36,15 +54,24 @@ class DayTotals:
         self.manual = cal.get("time") or {}
         self.rule = lru_cache(maxsize=128)(lambda path: common.capture_mode(path, cfg))
 
+    @cached_property
+    def _state(self):  # read once, and only for a day with a timed correction
+        try:
+            state = common.read_json(common.wl("state.json"), {}, strict=True)
+        except (OSError, ValueError):
+            return None
+        return state if isinstance(state, dict) else None
+
     def day(self, day, dd):
         saved = saved_minutes(dd or {})
         windows, additions = adjustments(day, self.manual.get(day) or (), self.cfg)
-        spans = []
+        spans, live = [], False
         if windows and sum(saved.values()) and os.path.isdir(common.wl("raw", day)):
             from .agent import read_day
             from .capturetime import spans as captured_spans
+            live = unread(day, self._state)
             spans = captured_spans(day, read_day(day, self.cfg, self.rule), self.cfg)
-        return engine.combined(saved, spans, windows, additions)
+        return engine.combined(saved, spans, windows, additions, live)
 
     def periods(self, dates, period_of, read):
         per, warnings = {}, {}
