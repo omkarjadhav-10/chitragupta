@@ -33,6 +33,8 @@ STATES = ("present", "partial", "missing", "unknown", "not_started", "not_applic
 UAT_STATES = ("required", "not_required", "unknown")
 MAX_HISTORY = 10
 MAX_SHARED_PRS = 40
+SHARED_HEADS = 120      # the newest qa / uat PRs of a repository whose heads are read together (PrHeads) ...
+SHARED_COMMITS = 20000  # ... and at most this many of their commits
 
 DEFAULTS = {
     "enabled": False,
@@ -1333,10 +1335,98 @@ def _prs_by_role(x, view):
     return out
 
 
+def _pr_time(p):
+    return p.get("merged_at") or p.get("created_at") or ""
+
+
+def _pr_head(repo, p):
+    """The commit a PR's branch ends at (when it was merged, if that is known), or None."""
+    rec = repo.data.branches.get(p.get("source") or "") or {}
+    return p.get("head_at_merge") or p.get("head") or rec.get("remote_tip") or rec.get("tip")
+
+
+class PrHeads:
+    """The commits that the heads of a repository's newest qa / uat PRs hold. Read from git once per refresh, for all of
+    these PRs and every ticket: `git log` per ticket and PR took thousands of calls to answer the same thing."""
+
+    def __init__(self, repo, roles):
+        prs = [p for p in repo.data.prs.values() if repo.role(p.get("target") or "") in roles]
+        prs.sort(key=_pr_time, reverse=True)
+        self.repo = repo
+        self.heads = list(dict.fromkeys(h for h in (_pr_head(repo, p) for p in prs) if h))[:SHARED_HEADS]
+        self.bits = self.since = None
+        self.error = ""
+
+    def _log(self, args, heads):
+        """Raises OSError when git can't say (never taken for "they hold nothing"), then for every ticket after it, too:
+        git isn't asked again in this refresh."""
+        from . import gitro
+        if not self.error:
+            rc, so, se = gitro.run(self.repo.cfg, self.repo.path, ["log", "--ignore-missing"] + args + heads, timeout=90)
+            if rc == 0:
+                return so
+            self.error = "git log of the PR heads: %s" % (se or "failed").strip()[:200]
+        raise OSError(self.error)
+
+    def bit(self, head):
+        """The head's bit in what holding() answers, or None: this clone doesn't have it. The Git host lists a
+        colleague's PR before its commits are fetched."""
+        if self.bits is None:
+            here = set(self._log(["--no-walk", "--format=%H"], self.heads).split()) if self.heads else set()
+            self.bits = {h: 1 << i for i, h in enumerate(self.heads) if h in here}
+        return self.bits.get(head)
+
+    def _read(self, since):
+        """Every commit of the heads since `since` (a date): `holds` {commit: the bits of the heads that hold it} and
+        `same` {subject: [(commit, date)]}, merges left out."""
+        from .redact import redact
+        so = self._log(["-n", str(SHARED_COMMITS), "--since=%sT00:00:00" % since,
+                        "--format=%H%x1f%P%x1f%cI%x1f%s%x1e"], list(self.bits))
+        parents, self.same = {}, {}
+        for rec in so.split("\x1e"):
+            p = rec.strip("\n").split("\x1f")
+            if len(p) > 3:
+                parents[p[0]] = p[1].split()
+                if len(parents[p[0]]) < 2:  # subjects as branch tracking keeps them (Repo.commits)
+                    self.same.setdefault(redact(p[3].strip())[:200], []).append((p[0], p[2][:10]))
+        holds = {sha: self.bits.get(sha, 0) for sha in parents}
+        again = True
+        while again:  # newest first, so one pass is enough, except where a clock was wrong
+            again, done = False, set()
+            for sha in holds:
+                done.add(sha)
+                for up in parents[sha]:
+                    if up in holds and holds[sha] & ~holds[up]:
+                        holds[up] |= holds[sha]
+                        again = again or up in done
+        self.holds, self.since = {sha[:9]: bits for sha, bits in holds.items()}, since
+
+    def holding(self, rows, since):
+        """{row id: the bits of the heads that hold the row}: one of its commits, or a commit since `since` with its
+        subject and patch."""
+        if self.since is None:
+            self._read(since)
+        elif since < self.since:  # an older ticket: once more, now far enough back for every ticket
+            self._read(min(since, self.repo.history_since()[:10]))
+        out, like = {}, {}
+        for r in rows:
+            out[r["id"]] = 0
+            for sha in r.get("shas") or []:
+                out[r["id"]] |= self.holds.get((sha or "")[:9], 0)
+            like[r["id"]] = [sha for sha, at in self.same.get(r.get("subject")) or [] if at >= since]
+        ask = [sha for shas in like.values() for sha in shas]
+        pids = self.repo.patch_ids(ask) if ask else {}
+        for rid, shas in like.items():
+            for sha in shas:
+                if (pids.get(sha) or "")[:12] == rid:
+                    out[rid] |= self.holds[sha[:9]]
+        return out
+
+
 def shared_prs(x, repo, roles, cache):
     """PRs into a qa / uat target from branches that aren't this ticket's, whose head carries the ticket's commits
     (same sha, or same patch-id with the same subject). A shared integration PR is linked to every ticket it
-    carries, never credited with ownership. `cache` {pr@head@rows: [row ids]} avoids re-reading heads."""
+    carries, never credited with ownership. `cache` {pr@head@rows: [row ids]} keeps the answers for later runs."""
     rows = x.get("rows") or []
     used = cache.setdefault("_used", [])
     del used[:]
@@ -1345,18 +1435,26 @@ def shared_prs(x, repo, roles, cache):
     own = {b.get("branch") for b in x.get("branches") or []}
     since = min(r.get("date") or "" for r in rows)[:10]
     rsig = hashlib.sha1("|".join(sorted(r.get("id") or "" for r in rows)).encode()).hexdigest()[:8]
-    out = []
+    out, held = [], None
     cands = [p for p in repo.data.prs.values() if p.get("source") not in own and repo.role(p.get("target") or "") in roles
-             and (p.get("merged_at") or p.get("created_at") or "9999")[:10] >= since]
-    cands.sort(key=lambda p: p.get("merged_at") or p.get("created_at") or "", reverse=True)
+             and (_pr_time(p) or "9999")[:10] >= since]
+    cands.sort(key=_pr_time, reverse=True)
     for p in cands[:MAX_SHARED_PRS]:
-        rec = repo.data.branches.get(p.get("source") or "") or {}
-        head = p.get("head_at_merge") or p.get("head") or rec.get("remote_tip") or rec.get("tip")
+        head = _pr_head(repo, p)
         if not head:
             continue
         ck = "%s@%s@%s" % (p.get("number"), head[:12], rsig)
         if ck not in cache:
-            cache[ck] = _carried(repo, head, rows, since)
+            if roles not in repo.shared:
+                repo.shared[roles] = PrHeads(repo, roles)
+            heads = repo.shared[roles]
+            bit = heads.bit(head)
+            if bit is None:
+                continue  # asked again in the next run, never kept as "carries nothing"
+            if held is None:
+                d = common.parse_ts(since + "T00:00:00")
+                held = heads.holding(rows, (d - _dt.timedelta(days=3)).date().isoformat() if d else since)
+            cache[ck] = [r["id"] for r in rows if held[r["id"]] & bit]
         used.append(ck)
         carried = cache[ck]
         if carried:
@@ -1365,23 +1463,6 @@ def shared_prs(x, repo, roles, cache):
                         "merged_at": p.get("merged_at"), "url": p.get("url"), "role": repo.role(p.get("target") or ""),
                         "shared": True, "carries": len(carried), "of": len(rows), "src": p.get("src")})
     return out
-
-
-def _carried(repo, head, rows, since):
-    d = common.parse_ts(since + "T00:00:00")
-    lo = (d - _dt.timedelta(days=3)).date().isoformat() if d else since
-    log = repo.commits(["--since=" + lo, head], merges=False, limit=1000)
-    have = {c["sha"][:9] for c in log}
-    got = [r["id"] for r in rows if any((s or "")[:9] in have for s in r.get("shas") or [])]
-    rest = [r for r in rows if r["id"] not in got]
-    if rest:
-        subj = {r.get("subject") for r in rest}
-        near = [c for c in log if c["subject"] in subj]
-        pids = repo.patch_ids([c["sha"] for c in near]) if near else {}
-        for r in rest:
-            if any(c["subject"] == r.get("subject") and (pids.get(c["sha"]) or "")[:12] == r["id"] for c in near):
-                got.append(r["id"])
-    return got
 
 
 _INTEGRATION_TOKEN = re.compile(r"(?i)(?:^|[/_.-])(qa|uat|integration|int|sync|merge)(?:$|[/_.-])")
@@ -1806,8 +1887,10 @@ def refresh(store, rx, cfg, keys=None, now=None, phase="resolve", give_way=lambd
         return set()
     from .store import Store
     keys = set(keys if keys is not None else candidates(store, cfg, now))
-    views = {n: RepoView(n, cfg, repo=r) for n, r in (rx or {}).items()}
-    sib = sibling_index(store, views) if phase == "resolve" else None
+    views, sib = {}, None
+    if phase == "resolve":
+        views = {n: RepoView(n, cfg, repo=r) for n, r in (rx or {}).items()}
+        sib = sibling_index(store, views)
     out = set()
     for t in sorted(keys):
         if common.is_placeholder(t) or gitcmd.ignored(cfg, t):

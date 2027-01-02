@@ -61,6 +61,25 @@ A file that can be read but is **damaged** (not valid JSON) is copied to `.workl
 
 Text files don't have to be UTF-8. UTF-16 files with a byte order mark are read as such, and a line that isn't UTF-8 is read in the system's older code page. Pages Chitragupta writes are always UTF-8.
 
+## When there is more to do than one run can finish
+
+Windows and systemd end a run after 20 minutes. Reading repositories takes most of a run, above all when the network is slow, the computer is short of memory or a base branch has just moved. So these three parts have a time limit, counted from the start of the run:
+
+| Part | Stops after | Left over, in `state.json` |
+|---|---|---|
+| Repositories: fetch, branches, pull requests | 5 minutes | `repos_left` |
+| Tickets: the delivery check, then [release tracking](releases.md), one ticket after the other | 8 minutes | `branches_left` |
+| Your commits and pull requests for [progress](progress.md) | 10 minutes | `activity_left` |
+
+- The next run begins with what was left over. `.worklog/logs/agent.log` says how much it was.
+- When model calls before them took longer, each part still gets a minute, unless the run is already 15 minutes old.
+- Each repository is saved when it is done, the ticket checks every minute. A run that is stopped all the same loses only what it was doing at that moment.
+- A worklog message that is due ends all three at once ([when the evening message goes out](#when-the-evening-message-goes-out)).
+
+**A repository that is left over** keeps what its last read found. Its tickets are still checked: with the branches and pull requests on record, against the base branches your clone has now. Nothing is reported missing because a repository was left out. A new branch, commit or pull request shows after one of the next runs. The time of its last fetch stays as it was, so release tracking still says when its data is old. A repository that was never read before appears after its first read, which can take more than one run when it has hundreds of branches.
+
+`/cg:check` has no such limit: it reads what you ask for at once.
+
 ## When the evening message goes out
 
 The first background run after `jira_worklog.send_at` (20:00) sends the day's message, before the steps that can take minutes:

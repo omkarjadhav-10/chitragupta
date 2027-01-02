@@ -18,6 +18,12 @@ class Killed(BaseException):
     """The scheduler ends the process: nothing after this point runs."""
 
 
+def no_time(name="BRANCH_BUDGET_S"):
+    """Every run is late for this part: it gets no minute of its own either."""
+    from chitragupta import agent
+    return mock.patch.multiple(agent, **{name: 0, "PART_MIN_S": 0})
+
+
 class Step(TrackingCase):
     """Three tickets, each with its own pushed branch. ABC-1003 was last worked on months ago: only its changed branch
     brings it into the step, so a run that leaves it out must hand it on."""
@@ -66,8 +72,7 @@ class Step(TrackingCase):
         return [t for t in KEYS if (common.read_json(store.ticket_path(t)) or {}).get("git")]
 
     def test_a_late_run_leaves_the_rest_to_the_next_ones(self):
-        from chitragupta import agent
-        with mock.patch.object(agent, "BRANCH_BUDGET_S", 0):  # every run is late: one ticket each
+        with no_time():  # one ticket each
             self.tick()
             self.assertEqual(self.checked(), KEYS[:1])
             self.assertEqual(self.state()["branches_left"]["tickets"], KEYS[1:])
@@ -96,11 +101,11 @@ class Step(TrackingCase):
         self.assertEqual(self.checked(), KEYS)
 
     def test_a_message_that_becomes_due_ends_the_release_checks(self):
-        """Every ticket with a release has one before and one after the branch checks. The message waits for one of them at
-        most, and the next run goes through all the tickets."""
+        """Every ticket with a release has one before the branch checks and one right after its own. The message waits for
+        one of them at most. The next run goes through all the tickets, the second time from where this one stopped."""
         from chitragupta import agent, release
         write_config(self.home, dict(self.config, releases={"enabled": True}))
-        for phase in ("resolve", "evaluate"):
+        for phase, then in (("resolve", KEYS), ("evaluate", KEYS[1:] + KEYS[:1])):
             due, done, real = [], [], getattr(release, phase)
 
             def step(store, key, *rest):
@@ -114,7 +119,67 @@ class Step(TrackingCase):
                 self.assertEqual(done, KEYS[:1])
                 due.clear()
                 self.tick()
-                self.assertEqual(done, KEYS[:1] + KEYS)
+                self.assertEqual(done, KEYS[:1] + then)
+
+    def released(self):
+        """The tickets whose release check is on disk."""
+        from chitragupta import common, store
+        return [t for t in KEYS if ((common.read_json(store.ticket_path(t)) or {}).get("release") or {}).get("computed_at")]
+
+    def test_a_stopped_run_keeps_the_release_checks_it_made(self):
+        """They were saved only when all of them were done: a run stopped before that started again with the first one."""
+        from chitragupta import agent, release
+        write_config(self.home, dict(self.config, releases={"enabled": True}))
+        real, done = release.evaluate, []
+
+        def evaluate(store, key, *rest):
+            if len(done) == 2:
+                raise Killed()
+            done.append(key)
+            return real(store, key, *rest)
+        with mock.patch.object(release, "evaluate", evaluate), mock.patch.object(agent, "BRANCH_SAVE_S", 0):
+            with self.assertRaises(Killed):
+                self.tick()
+            self.assertEqual(self.released(), KEYS[:2])
+            self.assertEqual(self.state()["branches_left"]["tickets"], KEYS[2:])
+            done[:] = []
+            with self.assertRaises(Killed):
+                self.tick()
+            self.assertEqual(done, [KEYS[2], T])
+        self.assertEqual(self.released(), KEYS)
+
+    def test_a_ticket_is_never_judged_ahead_of_its_branch_check(self):
+        """Its release check reads what the delivery check found. When that waits, a fresh fetch would make an old "not
+        there yet" look like a fact."""
+        from chitragupta import release
+        write_config(self.home, dict(self.config, releases={"enabled": True}))
+        real = release.evaluate
+
+        def evaluate(store, key, *rest):
+            self.asked.append((key, "release"))
+            return real(store, key, *rest)
+        with no_time(), mock.patch.object(release, "evaluate", evaluate):
+            self.tick()
+            self.tick()
+        self.assertEqual(self.asked, [(T, False), (T, "release"), (KEYS[1], False), (KEYS[1], "release")])
+
+    def test_an_idle_ticket_left_over_is_owed_its_release_check_only(self):
+        """Nobody worked on ABC-1003 for months: waiting in the queue is no reason to check its delivery again."""
+        from chitragupta import release
+        write_config(self.home, dict(self.config, releases={"enabled": True}))
+        self.tick()
+        real, judged = release.evaluate, []
+
+        def evaluate(store, key, *rest):
+            judged.append(key)
+            return real(store, key, *rest)
+        self.asked[:] = []
+        with no_time(), mock.patch.object(release, "evaluate", evaluate):
+            self.tick()
+            self.assertEqual(self.state()["branches_left"], {"tickets": KEYS[1:], "force": [], "release": KEYS[2:]})
+            self.tick()
+            self.tick()
+        self.assertEqual((judged, [t for t, _ in self.asked]), (KEYS, KEYS[:2]))
 
     def test_a_stopped_run_keeps_the_tickets_it_checked(self):
         from chitragupta import agent, common
@@ -135,19 +200,21 @@ class Step(TrackingCase):
         self.assertEqual(self.checked(), KEYS)
 
     def test_your_own_decision_comes_first_and_is_not_forgotten(self):
-        from chitragupta import agent
-        with mock.patch.object(agent, "BRANCH_BUDGET_S", 0):
+        with no_time():
             self.tick(force=KEYS[1:])
             self.assertEqual(self.state()["branches_left"], {"tickets": [KEYS[2], T], "force": [KEYS[2]]})
             self.tick()
         self.assertEqual(self.asked, [(KEYS[1], True), (KEYS[2], True)])
 
     def test_one_failing_ticket_does_not_hold_up_the_others(self):
+        write_config(self.home, dict(self.config, releases={"enabled": True}))
+
         def fail(key):
             if key == T:
                 raise ValueError("no such thing")
         self.tick(fail)
         self.assertEqual(self.checked(), KEYS[1:])
+        self.assertEqual(self.released(), KEYS[1:])  # nor is it judged without its check
 
 
 class LostLock(Isolated, unittest.TestCase):

@@ -631,17 +631,26 @@ def _age(iso, now):
     return (now - t).total_seconds() if t else float("inf")
 
 
-def tick(store, cfg, state, now=None, run=None, force=False):
-    """The background step: each in-scope repository's ledger, a repository's failure never blocking the others."""
+def tick(store, cfg, state, now=None, run=None, force=False, late=None):
+    """The background step: each in-scope repository's ledger, a repository's failure never blocking the others. Once
+    `late()` is True no further one is read: the ones left over (state's activity_left) come first in the next run."""
     now = now or common.now()
     pol = profile.Policy(cfg)
     sig, window = profile.signature(cfg), profile.window_start(cfg, profile.day_of(now, cfg))
-    out = {}
-    for path in pol.p["repos"]:
+    out, left, before = {}, [], state.get("activity_left")
+    turn = {p: i for i, p in enumerate(before if isinstance(before, list) else [])}
+    for path in sorted(pol.p["repos"], key=lambda p: turn.get(p, len(turn))):
         if not (os.path.isdir(os.path.join(path, ".git")) or os.path.isfile(os.path.join(path, ".git"))):
+            continue
+        if late and late():
+            left.append(path)
             continue
         try:
             out[path] = refresh_repo(cfg, pol, sig, window, path, now, run=run, force=force)
         except Exception as e:  # noqa: BLE001
             common.log("agent", "activity failed for %s: %s" % (path, e))
+    if left:
+        state["activity_left"] = left
+    else:
+        state.pop("activity_left", None)
     return out
