@@ -351,7 +351,7 @@ def _inspect(cfg, groups, issues, alive, failures):
 
 def sync(agent, manual=False):
     """Run under the existing single writer before lengthy enrichment can exhaust the tick."""
-    from .kbjobs import reserve
+    from .kbjobs import enrichment_reserve
     cfg, now = agent.cfg, common.now()
     if not release.enabled(cfg):
         return
@@ -390,7 +390,7 @@ def sync(agent, manual=False):
             if manual:
                 with mcpjobs.asked_for():
                     update()
-            elif mcpjobs.budget_left(agent.health, cfg, day) > reserve(cfg, day):
+            elif mcpjobs.budget_left(agent.health, cfg, day) > enrichment_reserve(cfg, day):
                 agent.jobs._job("jira", update)
         if data.get("jira_at") == old.get("jira_at") and not data.get("warning"):
             data["warning"] = "Jira refresh deferred. Using cached assignments."
@@ -401,7 +401,7 @@ def sync(agent, manual=False):
             cat = release.catalog(project)
             if _age(cat.get("fetched_at"), now) < max_age:
                 continue
-            if mcpjobs.budget_left(agent.health, cfg, day) > reserve(cfg, day):
+            if mcpjobs.budget_left(agent.health, cfg, day) > enrichment_reserve(cfg, day):
                 try:
                     agent.jobs._job("jira", mcpjobs.jira_versions, project, cfg, agent.health)
                 except mcpjobs.JobError as exc:

@@ -423,6 +423,102 @@ class Schedule(Home):
 # =============================================================================== AC03: budget, partial, newer evidence
 
 class Limits(Home):
+    def test_early_release_reads_leave_room_after_an_overnight_wait(self):
+        from chitragupta import agent, kbjobs, personalrelease
+        self.tick(12)
+        self.clock(9, 0, NEXT)
+        self.cfg.update(git_author_emails=["test@acme.test"], releases={"enabled": True})
+        self.save_cfg()
+        self.spend(5, NEXT)
+        a = agent.Agent()
+        with mock.patch.object(personalrelease, "_search") as search:
+            personalrelease.sync(a)
+            search.assert_not_called()
+        self.assertEqual(kbjobs.enrichment_reserve(a.cfg, NEXT), 5)
+        self.jira.rows = [issue("ABC-1006")]
+        a.jobs.tick()
+        agent.save_state(a)
+        self.assertEqual((self.keys(), self.spent(NEXT)), (["ABC-1006"], 6))
+        self.assertEqual(kbjobs.enrichment_reserve(a.cfg, NEXT), 4)
+        self.tick(12, day=NEXT)
+        self.assertEqual((self.jira.at(), self.spent(NEXT)), (["12:00", "09:00", "12:00"], 7))
+
+    def test_no_assignment_reserve_without_a_usable_connection(self):
+        from chitragupta import kbjobs
+        self.assertEqual(kbjobs.enrichment_reserve(self.cfg, D), 5)
+        self.source["status"] = "missing"
+        self.assertEqual(kbjobs.enrichment_reserve(self.cfg, D), 3)
+        self.source["status"] = "resolved"
+        self.cfg["dashboard"] = {"preview_buttons": False}
+        self.assertEqual(kbjobs.enrichment_reserve(self.cfg, D), 3)
+
+    def test_busy_card_queue_leaves_room_for_the_next_search(self):
+        from chitragupta import kbjobs
+        # Three evening jobs, four earlier jobs and three ordinary jobs left at 09:00.
+        self.spend(4)
+        with mock.patch.object(kbjobs.KBJobs, "jira_wanted", return_value=["ABC-1003", "ABC-1004"]):
+            self.tick(9)
+            self.tick(10)
+            self.assertEqual((self.jira.count("jira-card-"), self.spent()), (1, 6))
+            self.jira.rows = [issue("ABC-1002", "In Review"), issue("ABC-1005")]
+            self.tick(12)
+        self.assertEqual(self.jira.at(), ["09:00", "12:00"])
+        self.assertEqual(self.keys(), ["ABC-1002", "ABC-1005"])
+        self.assertEqual(self.row("ABC-1002")["status"], "In Review")
+        self.assertEqual(self.spent(), 7)
+
+    def test_the_last_slot_is_free_when_the_next_search_is_tomorrow(self):
+        from chitragupta import kbjobs
+        self.spend(5)
+        with mock.patch.object(kbjobs.KBJobs, "jira_wanted", return_value=["ABC-1003"]):
+            self.tick(1, day=NEXT)  # 01:00 + three hours is exactly the workday boundary
+        self.assertEqual((self.jira.count(), self.jira.count("jira-card-"), self.spent()), (1, 1, 7))
+
+    def test_the_room_follows_your_interval(self):
+        """Checked once a day, the list needs no room for a second search today."""
+        from chitragupta import assignment_sync as sync
+        kept = []
+        for minutes in (180, 1440):
+            self.cfg["mcp"]["jira"]["assignment_refresh_minutes"] = minutes
+            kept.append(sync.reads_kept(self.cfg, D))
+        self.save_cfg()
+        self.tick(9)
+        for minutes in (180, 1440):
+            self.cfg["mcp"]["jira"]["assignment_refresh_minutes"] = minutes
+            kept.append(sync.reads_kept(self.cfg, D))
+        self.assertEqual(kept, [2, 1, 1, 0])  # before today's first search, then after it
+
+    def test_a_refresh_you_asked_for_gets_its_room(self):
+        from chitragupta import assignment_sync as sync
+        self.cfg["mcp"]["jira"]["assignment_refresh_minutes"] = 1440
+        self.save_cfg()
+        self.tick(9)
+        self.clock(9, 6)
+        self.assertEqual(sync.reads_kept(self.cfg, D), 0)
+        self.assertEqual(sync.request_refresh(self.cfg, self.now)[1]["state"], "queued")
+        self.assertEqual(sync.reads_kept(self.cfg, D), 1)
+        self.tick(9, 10)
+        self.assertEqual((self.jira.count(), sync.reads_kept(self.cfg, D)), (2, 0))
+
+    def test_budget_blocked_list_recovers_on_increase_or_workday_rollover(self):
+        self.cfg["day_starts_at"] = "07:00"
+        self.save_cfg()
+        self.tick(12)
+        self.spend(7)
+        self.tick(16)
+        v = self.view()
+        self.assertEqual(v["budget"], {"limit": 10, "remaining": 3, "reserved": 3})
+        self.assertEqual(v["next_due_at"], iso(NEXT, 7, 0))
+        self.save_cfg(daily_call_budget=11)
+        self.assertEqual(self.view()["reason"], "due")
+        self.tick(16, 5)
+        self.assertEqual((self.jira.count(), self.spent()), (2, 8))
+        self.tick(6, 59, NEXT)
+        self.assertEqual(self.view()["reason"], "budget")
+        self.jira.rows = [issue("ABC-1006")]
+        self.tick(7, 0, NEXT)
+        self.assertEqual((self.jira.count(), self.keys(), self.spent(NEXT)), (3, ["ABC-1006"], 1))
+
     def test_ten_units_with_seven_spent(self):
         self.tick(9)
         self.spend(7)
@@ -444,6 +540,14 @@ class Limits(Home):
         v = self.view()
         self.assertEqual((v["state"], v["current"], v["next_due_at"]), ("budget", [], iso(NEXT, 4, 0)))
         self.assertEqual(self.jira.jobs, [])
+
+    def test_empty_run_limit_is_reported_without_changing_the_counters(self):
+        from chitragupta import common
+        common.write_json(common.wl("health.json"), {"mcp": {"empty": {D: 10}, "calls": {D: 1}}})
+        before = self.tree()
+        self.assertEqual(self.view()["budget"], {"limit": 10, "remaining": 0, "reserved": 3})
+        self.assertEqual(self.tree(), before)
+        self.assertFalse(self.jira.jobs)
 
     def test_a_full_page_is_partial_and_an_omission_completes_nothing(self):
         self.tick(9)
@@ -577,6 +681,16 @@ class WorklogFirst(WithWorklog):
         self.turn("s1", 9, 0, 30, "feature/ABC-1001-cache")
         self.tick(D, 9, 40)
         self.assertEqual([j for _, j in self.server.jobs][:2], ["jira-worklog-tickets", SEARCH])
+
+    def test_repeated_work_does_not_burn_the_afternoon_reads_in_the_morning(self):
+        self.spend(2)
+        for hour in range(9, 13):
+            self.turn("s%d" % hour, hour, 0, 30, "feature/ABC-1001-cache")
+            self.tick(D, hour, 40)
+        self.assertEqual(self.server.at(), ["09:40", "12:40"])
+        self.assertEqual(self.jira_server.at, ["09:40"])
+        self.tick(D, 14, 0)
+        self.assertEqual(self.jira_server.at, ["09:40", "14:00"])
 
 
 # =============================================================================== AC04: Add to planner

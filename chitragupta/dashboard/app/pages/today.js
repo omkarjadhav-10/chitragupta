@@ -170,7 +170,16 @@ export function nextCheck(t) {
     case 'fresh': return 'Next check after ' + at + '.';
     case 'failed': return 'Next try after ' + at + '.';
     case 'running': return 'A check is running now.';
-    case 'budget': return 'The rest of today’s Jira reads are kept for your worklog. Next check after ' + at + '.';
+    case 'budget': {
+      const b = t.budget;
+      if (b && b.limit <= b.reserved) {
+        return 'The daily MCP job budget (' + b.limit + ') cannot cover a ticket check after the worklog reserve (' + b.reserved + ').';
+      }
+      const why = !b ? 'The remaining reads are kept for your worklog.'
+        : b.remaining === 0 ? 'The daily limit of ' + b.limit + ' MCP jobs has been reached.'
+        : b.remaining + ' of ' + b.limit + ' daily MCP jobs left, all reserved for your worklog.';
+      return why + ' Next check after ' + at + '.';
+    }
     case 'offline': return 'The Jira connection failed. Next try after ' + at + '.';
     case 'paused': return 'Recording is paused. Checks go on when you resume it.';
     default: return 'The next check is due and runs with the next background sync, normally within five minutes.';
@@ -181,6 +190,7 @@ function checkedText(t) {
   if (t.state === 'setup') return t.message;
   if (t.state === 'stale') return 'The last check failed. This is the list from ' + fmtTs(t.checked_at) + '. ' + nextCheck(t);
   if (!t.checked_at) return (t.reason === 'failed' ? 'The first check failed. ' : 'Jira has not been checked yet. ') + nextCheck(t);
+  if (t.reason === 'budget') return 'Showing your Jira assignments from ' + fmtTs(t.checked_at) + '. ' + nextCheck(t);
   return 'Assigned to you · Checked ' + fmtTs(t.checked_at) + '. ' + nextCheck(t);
 }
 
@@ -248,7 +258,8 @@ function MyTickets() {
       <span class="today-browse"><a href="#/tickets">Browse tickets <${Icon} name="arrow" size=${16} /></a></span></div>
     ${error ? html`<p class="small" role="status">${tickets ? 'Couldn’t read the list again. This is what was shown last.' : 'Active tickets unavailable.'}
       <button type="button" class="btn" onClick=${reload}>Retry</button></p>` : null}
-    ${tickets ? html`<p class="small muted" role="status" data-state=${tickets.state}>${tickets.state === 'stale' ? html`<${Icon} name="warn" size=${15} /> ` : null}${checkedText(tickets)}</p>`
+    ${tickets ? html`<p class="small muted" role="status" data-state=${tickets.state}>${['stale', 'budget'].includes(tickets.state) ? html`<${Icon} name="warn" size=${15} /> ` : null}${checkedText(tickets)}
+      ${tickets.reason === 'budget' ? html` <a href="#/settings?group=models">Review daily MCP job budget</a>` : null}</p>`
       : loading ? html`<p class="small muted" role="status">Reading tickets…</p>` : null}
     <${AssignmentRefresh} tickets=${tickets} reload=${reload} />
     ${note || tickets?.adding ? html`<p class="small" role="status">${note} ${tickets.adding?.reason ? 'Adding to the planner waits. ' + held : ''}</p>` : null}

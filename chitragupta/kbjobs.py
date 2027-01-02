@@ -41,6 +41,12 @@ def reserve(cfg, day):
     return EVENING_RESERVE + status_reads_kept(cfg, day)
 
 
+def enrichment_reserve(cfg, day):
+    """What automatic cards, releases, PRs and database jobs leave for the worklog and Active tickets."""
+    from . import assignment_sync
+    return reserve(cfg, day) + assignment_sync.reads_kept(cfg, day)
+
+
 # the nightly backup skips these, by their path in the data home: raw capture, logs, locks, the sandbox, a database
 # job's pin, call ledger and transient raw buffer (cache/db-jobs) and the migration backups (already copies)
 BACKUP_SKIP_DIRS = frozenset(".worklog/" + d for d in ("raw", "sandbox", "logs", "locks", "cache/db-jobs", "backups"))
@@ -250,9 +256,9 @@ class KBJobs:
         from . import worklogattr
         if mcpjobs.enabled(self.cfg, "jira") and worklogattr.active(self.cfg):
             self.worklog_refresh(today, st, left)  # first: the evening message depends on it
-        keep = reserve(self.cfg, today)  # after that read: the ones below leave the evening's part and the reads still kept
         from . import assignment_sync
         assignment_sync.run(self, left)  # Home's list: after the worklog's own read, before the enrichment below
+        keep = enrichment_reserve(self.cfg, today)  # the next search can change after today's first one
         if mcpjobs.enabled(self.cfg, "jira") and configstore.on(self.cfg, "mcp.jira.cards") and left() > keep:
             self._job("jira", lambda: self.jira_cards(today, limit=min(2, left() - keep)))
             self.jira_completion_batch(today, st, left)
@@ -286,10 +292,16 @@ class KBJobs:
         """The regular attribution read of a tick, when it is due and the budget beyond the evening's part allows it. Once
         only the reads kept for it are left there, they are spread over the day (worklogrefresh.plan). -> jobs run (0 or
         1)."""
-        from . import worklogrefresh as R
+        from . import assignment_sync, worklogrefresh as R
         try:
             spare = left() - EVENING_RESERVE
-            plan = R.plan(self.a, today, st, spread=spare if 0 < spare <= status_reads_kept(self.cfg, today) else 0)
+            # An assignment slot isn't spare capacity for hourly repeats. Pace the worklog's own
+            # reads as usual once only protected jobs remain. New tickets and moves still go first.
+            kept = status_reads_kept(self.cfg, today)
+            spread = 0
+            if kept and 0 < spare <= kept + assignment_sync.reads_kept(self.cfg, today):
+                spread = min(spare, kept)
+            plan = R.plan(self.a, today, st, spread=spread)
         except Exception:  # noqa: the other jobs still run; the next tick decides again
             common.log("agent", "attribution read could not be planned: " + traceback.format_exc())
             self.a.health.setdefault("jira_worklog", {})["jira_read"] = {
@@ -425,7 +437,7 @@ class KBJobs:
         cs = st.get("completions") if isinstance(st.get("completions"), dict) else {}
         if cs.get("day") != today:
             cs = {"day": today, "calls": 0, "checked": []}
-        if int(cs.get("calls") or 0) >= COMPLETION_CALLS_PER_DAY or left() <= reserve(self.cfg, today):
+        if int(cs.get("calls") or 0) >= COMPLETION_CALLS_PER_DAY or left() <= enrichment_reserve(self.cfg, today):
             return 0
         checked = set(cs.get("checked") or [])
         want = [k for k in self.jira_completion_wanted() if k not in checked][:mcpjobs.COMPLETION_BATCH]

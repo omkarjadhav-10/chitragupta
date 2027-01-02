@@ -435,8 +435,9 @@ proven stretch as In Development, `_not_dev` is the only place that holds or par
 without a proof is pending until the ticket's history was read past the day's end: only pending time makes `check_settled`
 correct a sent day. A late start cannot select a ticket in an unrelated worktree. Commit and PR proof must fall on the same work day
 and precede the first development or completed status. A changed rule changes `RULES_V` (6). `kbjobs.reserve` is what every job but the attribution read
-leaves in the daily budget: `EVENING_RESERVE` plus `status_reads_kept`; a new job or a "can it run" text uses it, never
-`EVENING_RESERVE`. `worklogrefresh.plan(spread=...)` spaces the last kept reads until the evening message.
+leaves in the daily budget: `EVENING_RESERVE` plus `status_reads_kept`. Only the Active tickets search and the planner
+requests go down to it. Every other automatic job, and its "can it run" text, uses `kbjobs.enrichment_reserve`, which adds
+`assignment_sync.reads_kept`. Never use `EVENING_RESERVE` alone. `worklogrefresh.plan(spread=...)` spaces the last kept reads until the evening message.
 `_waiting_for_move` checks for pending moves before sending and after the work day ends, even without new activity.
 `_select` gives the requested day priority and `refresh_warning` reports incomplete reads without discarding good rows.
 `mcpjobs.asked_for()` marks this thread's jobs as asked for, counted in `manual_calls` like the CLI's `MCP_MANUAL`; never
@@ -457,7 +458,9 @@ and access: `tests/test_a09_planner_performance.py`. See [the change note](chang
 (`.worklog/cache/jira-active.json`), a background check every 180 minutes by default and the planner requests. This replaces the check on
 open of PR #39. `plan(cfg, now, health)` is the one decision `KBJobs.tick` and the page share: setup, fresh, running,
 failed (5, 15, 60 minutes), paused, budget, offline or due. `run` is called right after `worklog_refresh`, above
-`EVENING_RESERVE`, through `_job("jira", ...)`. A failed or unproven search never replaces rows; a partial one keeps the
+`kbjobs.reserve`, through `_job("jira", ...)`. Automatic enrichment, including early release and PR reads, uses
+`kbjobs.enrichment_reserve` to keep room for scheduled searches within the same daily limit.
+A failed or unproven search never replaces rows; a partial one keeps the
 earlier rows it did not mention with their older `seen_at`; another binding (accounts, projects, source, done statuses)
 shows nothing. [Time and assignment changes](time-and-sync.md) describes the newer explicit
 `assignment-refresh` request, processed by the same job. The dashboard reads (`view`) and writes requests (`assignment-refresh` to `request_refresh` and `planner-add` → `queue`); `imports` reads the card

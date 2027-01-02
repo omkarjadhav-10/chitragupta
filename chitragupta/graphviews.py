@@ -592,7 +592,8 @@ def _jira_state(key, cfg, card):
         "how": res.get("how"), "detail": cv.safe(res.get("reason"), 400),
         "candidates": sorted({c["server"] for c in res.get("candidates") or [] if c.get("compatible")})[:10],
         "enabled": bool(d.get("enabled")), "cards": bool(configstore.on(cfg, "mcp.jira.cards")),
-        "budget_left": left, "reserve": kbjobs.reserve(cfg, today), "queue": queue, "backoff": backoff,
+        "budget_left": left, "reserve": kbjobs.reserve(cfg, today),
+        "enrichment_reserve": kbjobs.enrichment_reserve(cfg, today), "queue": queue, "backoff": backoff,
         "job": {"at": job.get("at"), "rc": job.get("rc"), "calls": job.get("calls")} if job else None,
         "job_error": job_error, "server_state": server_state, "last_ok": d.get("last_ok"),
         "observations": sorted(observations, key=lambda o: str(o["at"] or ""), reverse=True)[:5],
@@ -631,6 +632,8 @@ def _fetch_action(key, jira):
         return "budget", "today's MCP job budget is used up (%d left, %d kept for the worklog): the card is " \
                          "fetched on a later work day while %s is still active, or %s" % (
                              jira["budget_left"], jira["reserve"], key, cmd)
+    if jira["budget_left"] is not None and jira["budget_left"] <= jira["enrichment_reserve"]:
+        return "budget", "the remaining MCP jobs are reserved for the worklog and Active tickets. " + cmd
     q = jira["queue"]
     if q["state"] == "inactive":
         return "outside_queue", "%s has no recorded activity in the last %d work days, so background card jobs don't " \

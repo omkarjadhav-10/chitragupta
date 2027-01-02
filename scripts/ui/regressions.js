@@ -11,6 +11,7 @@ function savedList(state = 'fresh', more) {
   const none = state === 'first_use' || state === 'setup';
   return { state, reason, message: '', current: none ? [] : [ticket(1), ticket(2)], count: none ? 0 : 2, hidden: 0,
     partial: state === 'partial', checked_at: none ? null : checked.toISOString(), complete_at: null, adding: null,
+    budget: state === 'budget' ? { limit: 10, remaining: 5, reserved: 5 } : undefined,
     generation: none ? '' : 'a'.repeat(16), next_due_at: next ? next.toISOString() : null,
     refresh_in: next ? Math.ceil((next - now) / 1000) : null, ...more };
 }
@@ -371,7 +372,7 @@ const cases = {
     const page = await browser.newPage();
     try {
       const says = { fresh: /Next check after/, partial: /Partial results/, stale: /The last check failed\. This is the list from .*Next try after/s,
-        waiting: /due and runs with the next background sync/, budget: /kept for your worklog\. Next check after/,
+        waiting: /due and runs with the next background sync/, budget: /Showing your Jira assignments from .*5 of 10 daily MCP jobs left, all reserved for your worklog\. Next check after/,
         first_use: /has not been checked yet.*next background sync/s, setup: /Confirm your Jira account/ };
       let list;
       await serveList(page, () => list);
@@ -390,6 +391,22 @@ const cases = {
       await page.getByText(/Not in the last check\. Seen/).waitFor({ timeout: 3000 });
       check(await page.getByText(/1 ticket is hidden/).isVisible() && !await page.getByRole('button', { name: /Add to planner/ }).count(),
         'a ticket the last check left out is labelled and cannot be added');
+      list = savedList('budget', { budget: { limit: 10, remaining: 0, reserved: 3 } });
+      await moveCursor(page, 'exhausted');
+      await page.getByText(/daily limit of 10 MCP jobs has been reached/).waitFor({ timeout: 3000 });
+      const budget = page.getByRole('link', { name: 'Review daily MCP job budget' });
+      list = savedList('fresh', { current: [ticket(3)], count: 1 });
+      await moveCursor(page, 'recovered');
+      await page.locator('.daily-tickets .daily-key').filter({ hasText: 'ABC-1003' }).waitFor({ timeout: 3000 });
+      check(!await budget.count() && await page.locator('.daily-tickets li').count() === 1,
+        'a successful background check replaces the old list and clears the budget warning');
+      list = savedList('budget', { budget: { limit: 3, remaining: 3, reserved: 3 } });
+      await moveCursor(page, 'small-limit');
+      await page.getByText(/cannot cover a ticket check/).waitFor({ timeout: 3000 });
+      await budget.click();
+      await page.locator('#g-models').waitFor({ timeout: 3000 });
+      check(await page.locator('#g-models').getByText('Daily MCP job budget', { exact: true }).isVisible(),
+        'the budget link opens the section containing the daily limit');
     } finally { await page.close(); }
   },
   async busyTickets(browser, base, check) {
