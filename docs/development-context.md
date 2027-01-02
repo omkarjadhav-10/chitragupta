@@ -287,7 +287,7 @@ record it can and raises at the end, also when a read failed earlier (`Store.unr
 offsets. `run_branches` works through a queue (`git_force`, then `state.branches_left` in its order, then the rest),
 checkpoints every `BRANCH_SAVE_S`, stops at `BRANCH_BUDGET_S` after at least one ticket and leaves the rest in
 `branches_left`; it saves a pending config change first, because the checkpoint marks the inbox line behind it as read.
-A `Tracker` gets `late` (no more by-name PR reads after `PR_READS_S`) and `alive` (`owned`, before each repository). Its
+A `Tracker` gets `late` (see "nothing runs without a limit" below) and `alive` (`owned`, before each repository). Its
 `facts` (`gitfacts.Facts`) answer `Repo.is_ancestor`, `containing` and `deliveryhistory.verify` across clones and runs:
 put only answers about full commit ids in it, never one about a branch name, from a failed call or a shallow clone.
 Each checkpoint notes the tickets and days whose pages are still to be written (`state.unrendered`); use
@@ -339,6 +339,27 @@ that one, after a timeout, waits for every program the stopped one had started a
 sheet's optional `retry_at` (`RETRY_MIN`), a failed request for it `request_retry_at`; `due_days` waits for the one that
 counts, the day's own while that message is still to go out (`_owed`). The worklog's step can run twice in a run now, so `worklogrefresh.work` has a day measured again (`JiraWorklog.measure_again`) when its files changed since.
 Tests: `tests/test_message_first.py`.
+
+Unreleased (nothing runs without a limit): `Agent.part_end(seconds)` says when a part of a run has to stop, counted from
+the run's start: at least `PART_MIN_S` from now, never past `TICK_BUDGET_S`. `Agent.late(seconds)` makes the stop signal
+for a loop from it, which is also True once a message is due. Give one to every new step that loops over repositories,
+keep what is left in `state.json`, and start there next time.
+- `Tracker.refresh` (`REPOS_BUDGET_S`) keeps `state.repos_left`: `repos` in the order of the next run and `cut`, the one
+  it stopped in (not fetched again at once: a remote that doesn't answer would eat every run). `Repo.cut` marks it. The
+  others come back through `Tracker.kept`: current refs, stored branches and PRs, `Repo.kept` set, no events. They stay in
+  `rx` on purpose. Without them their tickets would fall out of `branches_left`, Health would lose their PR source, and
+  release branches would read as gone.
+- A ticket's release check runs right after its delivery check, in the same queue. It must never run for a ticket whose
+  delivery check waits: old cells with a fresh fetch time read as "confirmed missing". `branches_left.release` names the
+  tickets owed their release check only, so that waiting there doesn't make an idle ticket due for a delivery check.
+- `activity.tick` (`ACTIVITY_BUDGET_S`) keeps `state.activity_left`, the paths left over.
+- Ask git once for what many tickets or branches need. `release.PrHeads` reads the commits of all qa / uat PR heads of a
+  repository in one `git log` and answers every ticket from memory. A failed read is an error for every ticket, never "it
+  carries nothing", and a head the clone doesn't have yet gets no answer. It avoids `--topo-order`: with it, one commit
+  from a computer with a wrong clock hides everything behind it. `Repo.behind` counts for all branches in one call. When
+  only the parent's tip in a branch record's `_sig` moved, `commit_facts` isn't run, except when the confirmed emails
+  (`_who`) changed. `delivery.update_ticket` copies a new `behind` into the ticket without checking it again.
+- Tests: `tests/test_slow_steps.py` (one of them lets every git call take ten seconds), `tests/test_branch_step.py`.
 
 The `/cg:trace` command applies the same ticket visibility check as `/cg:ticket` and `/cg:branches` before reading saved database evidence.
 
