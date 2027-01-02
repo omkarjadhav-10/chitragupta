@@ -44,7 +44,9 @@ def native_event(assistant, data):
         payload = {"reason": data.get("reason")}
     else:
         return {}
+    from .eventproof import metadata
     return {"version": 1, "assistant": assistant, "event": event, "session_id": data.get("session_id"),
+            **metadata(data),
             "cwd": data.get("cwd"), "payload": payload}
 
 
@@ -97,7 +99,8 @@ def _tools(payload, cwd, cfg):
     tool = TOOLS.get(tool, tool)
     response = payload.get("response")
     result = response if isinstance(response, dict) else {}
-    if result.get("error") or result.get("isError") or result.get("is_error") or result.get("success") is False:
+    from .eventproof import outcome
+    if outcome(result) != "successful" and tool not in ("Bash", "PowerShell"):
         return
     cmd = args.get("command") or args.get("cmd")
     if tool in ("Bash", "PowerShell"):
@@ -164,7 +167,13 @@ def capture(data, cfg, record):
             record(event, {"session_id": session, "cwd": cwd}, cfg, common, mode=mode, external=True)
         return ""
     for inp in _fields(event, payload, cwd, cfg):
-        inp.update(session_id=session, cwd=cwd, agent_type="assistant:" + assistant)
+        from .eventproof import metadata
+        ids = metadata(data)
+        # One patch can describe many files. Keep each file distinct.
+        if payload.get("tool") == "apply_patch":
+            ids.pop("tool_use_id", None)
+            ids.pop("source_id", None)
+        inp.update(session_id=session, cwd=cwd, agent_type="assistant:" + assistant, **ids)
         ev = record(event, inp, cfg, common, mode=mode, external=True)
         if not ev:
             break

@@ -14,6 +14,9 @@ _PH = re.compile(r"(?<![:\w]):[A-Za-z_]\w*|\?")
 _ARG = re.compile(r'"(?:sql|query)"\s*:\s*"((?:[^"\\]|\\.)*)', re.S)
 _CUT = " …[truncated]"
 _SQLISH = re.compile(r"(?i)\b(select|with|insert|update|delete|merge|exec|explain|show|describe)\b")
+_CLIENT = re.compile(r"""(?ix)^\s*(?:[^\s;&|]*[/\\])?
+    (?:psql|sqlcmd|mysql|mariadb|sqlite3|duckdb|clickhouse-client|sqlplus|invoke-sqlcmd)
+    (?:\.exe)?\s+""")
 MIN_LITERAL = 12  # a pattern needs this much fixed text to match inside a command line
 
 
@@ -58,21 +61,37 @@ def loose(text):
     return re.sub(r"\s*([=<>!(),;])\s*", r"\1", p).strip().rstrip("; ")
 
 
-def sent_statements(events):
+def _database_call(tool, cfg):
+    """A query-shaped argument to a search, draft or approval tool is not execution."""
+    if not tool.startswith("mcp__"):
+        return False
+    server, sep, role = tool[5:].rpartition("__")
+    if not sep or not server:
+        return False
+    if cfg:
+        from . import mcpconfig
+        if server == mcpconfig.configured_name(cfg, "database") and role == mcpconfig.db_tool(cfg, "query"):
+            return True
+    return role.lower() in ("query", "run_query", "execute_query", "execute_sql", "run_sql",
+                            "sql_query", "query_database", "execute_statement")
+
+
+def sent_statements(events, cfg=None):
     """[{key, loose, cli, truncated, ref}] for the SQL the events sent (post-tool events only)."""
+    from .eventproof import completed
     out = []
     for e in events or []:
-        if e.get("event") != "post-tool":
+        if not completed(e):
             continue
         p = e.get("payload") or {}
         ki = p.get("input") or {}
         tool = p.get("tool") or ""
-        if tool.startswith("mcp__") and ki.get("arguments"):
+        if ki.get("arguments") and _database_call(tool, cfg):
             sql, cut = mcp_sql(ki["arguments"])
             if sql:
                 out.append({"key": kbnorm.sql_key(sql), "loose": loose(sql), "cli": False, "truncated": cut,
                             "ref": e.get("_ref"), "time": common.hhmm(e.get("ts")), "line": e.get("_ln")})
-        elif ki.get("command") and _SQLISH.search(ki["command"]):
+        elif ki.get("command") and _CLIENT.match(ki["command"]) and _SQLISH.search(ki["command"]):
             out.append({"key": "", "loose": loose(ki["command"]), "cli": True, "truncated": False, "ref": e.get("_ref"), "time": common.hhmm(e.get("ts")), "line": e.get("_ln")})
     return out
 

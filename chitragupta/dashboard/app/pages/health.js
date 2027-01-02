@@ -131,6 +131,11 @@ export function HealthPage({ status: res }) {
             html`<${CaptureToggle} paused=${!!s.paused} onDone=${res.reload} />`]} />
         <${Card} id="h-tick" title="Background runs" status=${tk == null ? html`<${Status} kind="bad">Never ran</${Status}>` : tk <= 15 ? html`<${Status} kind="ok">Running</${Status}>` : tk <= 60 ? html`<${Status} kind="warn">Late</${Status}>` : html`<${Status} kind="bad">Stopped</${Status}>`}
           big=${tk == null ? '—' : ago(tk)} lines=${[s.tick.last_tick ? 'Last run ' + fmtTs(s.tick.last_tick) : '', s.tick.last_tick_ok ? 'Last good run ' + fmtTs(s.tick.last_tick_ok) : '',
+            s.processing?.pending ? 'Sessions awaiting an AI summary · ' + s.processing.pending : '',
+            s.processing?.retrying ? 'Summaries waiting to retry · ' + s.processing.retrying : '',
+            s.processing?.recovered ? 'Events recovered last run · ' + s.processing.recovered : '',
+            s.processing?.deferred ? 'Some activity is delayed. If it persists, check free space and run /cg:doctor.' : '',
+            s.processing?.damaged || s.processing?.unresolved ? 'Some records could not be recovered. Check the day before posting.' : '',
             Object.keys(s.tick.last_hour || {}).length ? 'Last hour: ' + Object.entries(s.tick.last_hour).map(([k, v]) => v + ' ' + k).join(', ') : '',
             tk != null && tk > 60 ? 'Check the background job below, or run /cg:doctor.' : '']} />
         <${Card} id="h-push" title="Daily push" status=${!pu.remote_set ? html`<${Status} kind="off">Off</${Status}>` : pu.error ? html`<${Status} kind="bad">Failing</${Status}>` : pu.minutes_ago == null ? html`<${Status} kind="wait">Not yet</${Status}>` : html`<${Status} kind="ok">Working</${Status}>`}

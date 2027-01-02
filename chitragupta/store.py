@@ -310,8 +310,14 @@ def merge_extraction(store, res, ctx, prefixes, only=None):
         t = valid_ticket(t, known) if t else None
         return None if t and common.is_parent_ticket(t, cfg) else t  # a parent issue never gets items
 
+    def evidence_line(row):
+        line = row.get("line")
+        if type(line) is int and line > 0 and ("line_times" not in ctx or line in ctx["line_times"]):
+            return line
+        return None
+
     def origin(row, sent=None):
-        line = row.get("line") if type(row.get("line")) is int else None
+        line = evidence_line(row)
         when = (sent or {}).get("time") or (ctx.get("line_times") or {}).get(line) or hhmm_of(row.get("time")) or ctx.get("time", "")
         tt, tsrc = turn_of(ctx, when)
         explicit = resolve(row.get("ticket"))
@@ -388,7 +394,7 @@ def merge_extraction(store, res, ctx, prefixes, only=None):
         if kind == "how_it_works" and it.get("phase") in PHASES:
             rec["phase"] = it["phase"]
         # the raw line the model named, else the line of the turn the item happened in (its prompt line)
-        ref = raw_ref(day, sid, it.get("line")) or raw_ref(day, sid, turn_line(ctx, it.get("time")))
+        ref = raw_ref(day, sid, evidence_line(it)) or raw_ref(day, sid, turn_line(ctx, it.get("time")))
         if ref:
             rec["ref"] = ref
         if t:  # K8: maybe another ticket's (or the worklog tool's own) note: flagged for review, never moved

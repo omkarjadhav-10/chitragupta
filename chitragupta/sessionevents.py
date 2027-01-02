@@ -12,13 +12,16 @@ BLOCK_GAP_MIN = 20  # the old block model (blocks_minutes), kept for reference
 
 # --------------------------------------------------------------------------- raw reading
 
-def read_lines(path, start, end=None):
+def read_lines(path, start, end=None, *, base=None, stats=None):
     """Complete JSON lines of a raw file between byte offsets, each tagged with its 1-based line number in the file
     ("_ln", the item "ref" an extraction points at). Returns (events, new_offset)."""
     try:
         with open(path, "rb") as f:
             # Line references keep their original numbering, without reading the
             # already-checkpointed prefix into one large object.
+            if base is not None:
+                f.seek(start)
+                return _read_stream(f, start, end, base, stats)
             remaining, base = start, 0
             while remaining > 0:
                 buf = f.read(min(65536, remaining))
@@ -26,8 +29,10 @@ def read_lines(path, start, end=None):
                     return [], start
                 remaining -= len(buf)
                 base += buf.count(b"\n")
-            return _read_stream(f, start, end, base)
+            return _read_stream(f, start, end, base, stats)
     except OSError:
+        if stats is not None:
+            stats["unreadable"] = True
         return [], start
 
 
@@ -36,7 +41,7 @@ def parse_lines(data, base=0):
     return _read_stream(io.BytesIO(data), 0, None, base)
 
 
-def _read_stream(stream, offset, end, number):
+def _read_stream(stream, offset, end, number, stats=None):
     events = []
     while end is None or offset < end:
         raw = stream.readline(-1 if end is None else end - offset)
@@ -48,12 +53,31 @@ def _read_stream(stream, offset, end, number):
             continue
         try:
             event = json.loads(raw.decode("utf-8", "replace"))
-        except ValueError:
-            continue
-        if isinstance(event, dict):
-            event.setdefault("_ln", number)
+        except (ValueError, RecursionError):
+            event = None
+        if valid_row(event):
+            event["_ln"] = number
             events.append(event)
+        elif stats is not None:
+            stats["malformed"] = stats.get("malformed", 0) + 1
+    if stats is not None:
+        stats["lines"] = number
     return events, offset
+
+
+def valid_row(row):
+    if not isinstance(row, dict) or not isinstance(row.get("payload", {}), dict):
+        return False
+    if type(row.get("compared_through", 0)) is not int:
+        return False
+    if not all(row.get(k) is None or isinstance(row.get(k), str) for k in
+               ("event", "ts", "cwd", "repo_root", "branch", "session_id", "event_id", "tool_use_id", "prompt_id")):
+        return False
+    payload = row.get("payload", {})
+    args = payload.get("input", {})
+    return (isinstance(args, dict) and all(isinstance(args.get(k, ""), str)
+            for k in ("file_path", "content", "command")) and isinstance(payload.get("outcome", {}), dict)
+            and all(isinstance(payload.get(k, ""), str) for k in ("tool", "prompt", "message")))
 
 
 def raw_files():
@@ -140,7 +164,7 @@ def time_only_sids():
 CONTINUE_S = 1800  # a follow-up continues the previous turn within 30 minutes of Claude's answer to it
 
 
-def attribute(events, prefixes, cfg=None, seed=()):
+def attribute(events, prefixes, cfg=None, seed=(), *, context=None):
     """One ticket per session turn. Notifications continue the previous turn from any source within 30 minutes;
     short unnamed typed prompts continue only its own-words chain. Otherwise use prompt -> branch -> general carry.
     The 30 minutes run from the previous turn's last answer (its last stop event), else from its start, never from a
@@ -254,12 +278,31 @@ def attribute(events, prefixes, cfg=None, seed=()):
         return (at is not None, at)
 
     seeded = set()
+    # Save step's state without message text. The caller checks the raw prefix,
+    # scope, Jira parents, configuration and temporal order before reuse.
+    state = {"turn": turn, "carry": carry, "own": own, "branch": own_branch,
+             "previous": previous, "named": named, "explicit": explicit, "intent": intent,
+             "began": began, "ctx": ctx}
+    if context:
+        for name, mapping in state.items():
+            mapping.update(context[name])
+        for sid, prior in list(previous.items()):
+            previous[sid] = {k: common.parse_ts(v) if k in ("at", "answered") else v for k, v in prior.items()}
+        for sid, (kind, refs) in list(intent.items()):
+            intent[sid] = (kind, tuple(refs))
+        cg.update(context["cg"])
+        seeded.update(context["seeded"])
     for ev in sorted(seed or (), key=instant):
         step(ev)
     seeded.update(ev.get("session_id") for ev in seed or ())
-    carry.clear()  # the previous work day's general carry stays there
+    if not context:
+        carry.clear()  # the previous work day's general carry stays there
     for ev in sorted(events, key=instant):
         step(ev)
+    if context is not None:
+        context.update(state, cg=sorted(cg), seeded=sorted(seeded))
+        context["previous"] = {sid: {k: v.isoformat() if k in ("at", "answered") and v else v
+                                     for k, v in prior.items()} for sid, prior in previous.items()}
     return events
 
 
@@ -320,6 +363,8 @@ def captured(evs, cfg, rule, keep_time=True):
         elif mode == "time" and keep_time:
             row = {"ts": ev.get("ts"), "event": ev.get("event"), "session_id": ev.get("session_id"),
                    "source": ev.get("source"), "ticket": None, "_time": True}
+            if "_ln" in ev:
+                row["_ln"] = ev["_ln"]
             if ev.get("event") == "user-prompt":  # what common.time_row_ticket keeps, from the full row
                 t, src, wi = prompt_facts(ev, cfg.get("ticket_prefixes") or [], cfg)
                 row["ticket"] = t
@@ -333,32 +378,8 @@ def captured(evs, cfg, rule, keep_time=True):
     return out
 
 def dedupe_recovered(evs):
-    """Drop transcript-recovered copies of events the hooks also captured (the same session, event, prompt text or
-    tool call, within two minutes), so a recovered transcript never adds a second turn. Hook copies win."""
-    recovered = {e.get("session_id") for e in evs if e.get("source") == "transcript"}
-    if not recovered:  # the usual day: nothing was recovered, nothing to compare
-        return evs
-    hooked = {}
-    for e in evs:
-        if e.get("source") != "transcript" and e.get("session_id") in recovered:
-            hooked.setdefault(_dup_key(e), []).append(common.parse_ts(e.get("ts")))
-    if not hooked:
-        return evs
-    out = []
-    for e in evs:
-        if e.get("source") == "transcript":
-            t = common.parse_ts(e.get("ts"))
-            if t and any(h and abs((h - t).total_seconds()) <= 120 for h in hooked.get(_dup_key(e), ())):
-                continue
-        out.append(e)
-    return out
-
-
-def _dup_key(e):
-    p = e.get("payload") if isinstance(e.get("payload"), dict) else {}
-    what = p.get("prompt") if e.get("event") == "user-prompt" else json.dumps(
-        [p.get("tool"), p.get("input")], sort_keys=True, default=str)
-    return (e.get("session_id"), e.get("event"), str(what or "")[:500])
+    from .eventproof import distinct
+    return distinct(evs)
 
 
 def fallback_keys(dd, sid):
@@ -380,7 +401,8 @@ def _more_todos(have, new):
 def _before_resume(e, rs):
     """An event a day stopped midway already covered (Agent._resume_at): read then, and before the resume point."""
     at, t = common.parse_ts(rs.get("ts")), common.parse_ts(e.get("ts"))
-    return bool(e.get("_ln") and e["_ln"] <= int(rs.get("ln") or 0) and at and t and t < at)
+    return bool(e.get("_ln") and e["_ln"] <= int(rs.get("ln") or 0) and at and t and
+                (t < at or t == at and e["_ln"] < int(rs.get("first_line") or 0)))
 
 
 def blocks_minutes(stamps):

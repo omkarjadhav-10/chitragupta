@@ -142,7 +142,7 @@ def number(evs):
     seen, count, out = {}, {}, []
     for e in evs:
         sid = e.get("session_id")
-        same = seen.setdefault((sid, e.get("event"), e.get("ts")), [])
+        same = seen.setdefault((sid, e.get("event"), e.get("ts"), e.get("event_id")), [])
         if any(e.get("payload") == x.get("payload") and e.get("branch") == x.get("branch") for x in same):
             continue
         same.append(e)

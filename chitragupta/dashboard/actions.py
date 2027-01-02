@@ -58,6 +58,8 @@ def capture_pause(body):
 def capture_resume(body):
     p = common.wl("PAUSED")
     if os.path.exists(p):
+        from .. import reconcile
+        reconcile.resume()
         paths.delete(p, caller="dashboard")
     record_action("capture-resume", True)
     return 200, {"ok": True, "paused": False}

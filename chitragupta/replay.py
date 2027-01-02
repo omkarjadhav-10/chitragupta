@@ -212,6 +212,9 @@ def new_call(**kw):
 
 def calls_from_event(ev, ticket):
     """Deterministic calls from one captured post-tool event (Bash/PowerShell HTTP command)."""
+    from .eventproof import completed
+    if (ev.get("source") == "transcript" or "execution" in ev) and not completed(ev):
+        return []
     p = ev.get("payload") or {}
     ki = p.get("input") or {}
     cmd = ki.get("command") or ""
@@ -219,7 +222,7 @@ def calls_from_event(ev, ticket):
         return []
     oc = (p.get("outcome") or {}).get("http") or {}
     assistant = common.session_assistant(ev.get("session_id"))
-    reqs = apicalls.parse_command(cmd, ev.get("cwd"), oc.get("files") or {}, read_files=assistant == "claude")
+    reqs = apicalls.parse_command(cmd, ev.get("cwd"), oc.get("files") or {}, read_files=assistant == "claude" and ev.get("source") != "transcript")
     sts = oc.get("statuses") or []
     out = []
     for i, r in enumerate(reqs):
@@ -232,6 +235,8 @@ def calls_from_event(ev, ticket):
                             response_body=oc.get("body") if len(reqs) == 1 else None,
                             outcome=apicalls.outcome_of(st, oc.get("transport_error")) if oc else "unknown",
                             executed=True, evidence="command at %s" % common.hhmm(ev.get("ts")), idx=i))
+        if ev.get("event_id"):
+            out[-1]["id"] = common.stable_id(out[-1]["id"], ev["event_id"])
     return out
 
 

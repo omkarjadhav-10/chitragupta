@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Session recovery](docs/session-reliability.md) checks for missing prompts, replies and completed tools
+  even when earlier hooks succeeded. Failed or unconfirmed transcript tools cannot verify an edit or SQL.
+- Health shows delayed processing and recovery counts. Short completed exchanges can receive summaries.
+  Repeated reads in one turn take less space in model input. A private, disposable cache speeds up
+  attribution and daily minutes on eligible appends. Existing history needs no conversion.
 - The [database graph](docs/database.md#the-workspace) shows columns and foreign keys again when the database server
   describes tables as text lines. Table descriptions you already have are read once more; the saved files don't change.
   The routines and triggers that write a table are found again too. A shortened answer stays unknown.

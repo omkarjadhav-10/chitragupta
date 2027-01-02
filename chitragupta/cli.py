@@ -205,6 +205,8 @@ def cmd_resume(a):
     if not os.path.exists(p):
         out("Not paused.")
         return 0
+    from . import reconcile
+    reconcile.resume()
     paths.delete(p)
     out("Resumed. Capture starts again with the next Claude Code event.")
     return 0
