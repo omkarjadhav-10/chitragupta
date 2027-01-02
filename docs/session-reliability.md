@@ -98,8 +98,9 @@ sequenceDiagram
   the folders in your settings.
   Removing a marker cannot reconstruct a skipped interval from the raw file.
 * Pause and resume through the existing commands or dashboard. `capture-resumed` stores up to
-  64 exclusion windows. Older windows collapse to a conservative cutoff. An unreadable marker
-  stops reconciliation. Directly deleting `PAUSED` between ticks loses the interval information.
+  64 exclusion windows. Older windows collapse to a conservative cutoff. A marker that cannot be
+  read now stops reconciliation. A damaged one is replaced by a cutoff at the current time, so
+  unread work from before that moment is not recovered. Directly deleting `PAUSED` between ticks loses the interval information.
 * Native IDs take priority. Otherwise recovery compares normalized input, event type, session,
   folder and occurrence time within 120 seconds, consuming one occurrence at a time.
   Two different known native IDs cannot match by text alone. Late hook rows are compared
@@ -113,8 +114,9 @@ sequenceDiagram
   against its checksum, directory and current rules. Unmatched results, expired references
   and evictions are counted. Inactive pending references expire after 30 days. A result
   preceding its invocation cannot verify success. An explicit error, rejection, cancellation
-  or nonzero exit vetoes a success signal. An opaque result without positive evidence stays
-  unknown. A completed hook remains valid under the existing post-tool contract. A historical
+  or nonzero exit vetoes a success signal. Without an explicit flag, the structured result Claude
+  Code writes for that tool is the success signal. An opaque result without positive evidence stays
+  unknown: the call is kept as activity, proves nothing, and gives way to a later hook that confirms it. A completed hook remains valid under the existing post-tool contract. A historical
   transcript invocation without result proof cannot verify a new edit or sent statement.
 * The tool result body is transient. Tests retain bounded status and counts, HTTP captures
   can retain status codes, and PR creation can retain recognized links. A successful process
@@ -180,7 +182,9 @@ citations and independent Git, test or provider records.
    disposable turns database alone can be moved aside. Leave state, raw files, tickets,
    drafts, notes and ledgers in place. A missing index costs replay time.
 4. On disk errors, restore free space and check access. The agent backs off from five minutes
-   up to six hours. A forced tick can retry. An interrupted append can leave a partial final
+   up to six hours. A forced tick can retry. An event whose processing fails three times, or
+   eight times on disk errors, is left out of ticket features so the later ones can go on. Its raw
+   line and time stay, and Health counts it for seven days. An interrupted append can leave a partial final
    line. Preserve the original and verify source evidence before repairing it. A damaged
    state file needs the last known good private checkpoint. Do not reset offsets to zero.
 5. For a rollback, stop the worker and restore the previous plugin generation. A matched

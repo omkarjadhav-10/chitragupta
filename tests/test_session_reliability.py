@@ -431,3 +431,135 @@ class Pipeline(AttrCase):
         self.assertFalse(sqlsent.sent_statements(rows))
         cfg = {"mcp": {"database": {"server": "acme", "tools": {"query": "ask_db"}}}}
         self.assertEqual(len(sqlsent.sent_statements(rows, cfg)), 1)
+
+    def bare(self, n, content, details=None):
+        """A tool result as Claude Code often writes a successful one: no `is_error`."""
+        r = self.result(n, content=content)
+        del r["message"]["content"][0]["is_error"]
+        return dict(r, toolUseResult=details) if details is not None else r
+
+    def test_success_without_an_error_flag_is_recovered(self):
+        rows_text = [{"type": "text", "text": "[{\"id\": 1}]"}]
+        self.write(self.msg(0, "ABC-1001"),
+                   self.tool(1), self.bare(1, "The file has been updated", {"filePath": "shop.py", "structuredPatch": []}),
+                   self.tool(3, "Write", file_path="new.py"),
+                   self.bare(3, "File created", {"type": "create", "filePath": "new.py", "content": "x"}),
+                   self.tool(5, "mcp__database__query", sql="select id from shop.orders"),
+                   self.bare(5, rows_text, rows_text),
+                   self.tool(7, "Bash", command="psql -c 'select name from shop.items'"),
+                   self.bare(7, "1 row", {"stdout": "1 row", "stderr": "", "interrupted": False}))
+        rows = self.rows()
+        self.assertEqual(kbnorm.edited_files(rows), ["shop.py", "new.py"])
+        self.assertEqual(len(sqlsent.sent_statements(rows)), 2)
+        self.assertNotIn("unknown", self.a.health["reconciliation"])
+
+    def test_failure_without_an_error_flag_is_not_success(self):
+        failed = [{"type": "text", "text": "MCP error -32000: relation does not exist"}]
+        self.write(self.msg(0, "ABC-1001"),
+                   self.tool(1), self.bare(1, "<tool_use_error>String not found</tool_use_error>", "Error: String not found"),
+                   self.tool(3, "mcp__database__query", sql="select id from shop.orders"), self.bare(3, failed, failed),
+                   self.tool(5, "Bash", command="psql -c 'select 1 from shop.items'"),
+                   self.bare(5, "", {"stdout": "", "stderr": "", "interrupted": True}))
+        self.assertEqual([e["event"] for e in self.rows()], ["user-prompt"])
+
+    def test_inconclusive_call_is_kept_without_being_proof(self):
+        self.write(self.msg(0, "ABC-1001"), self.tool(1), self.bare(1, "private output"))
+        rows = self.rows()
+        self.assertEqual([e.get("execution") for e in rows], [None, "unknown"])
+        self.assertEqual(kbnorm.edited_files(rows), [])
+        self.assertIn("no proof of success", "\n".join(extract.build_digests(rows, {}, [], {})))
+        self.assertNotIn("private output", self.raw.read_text())
+        self.a.ingest()
+        # The hook that confirms the same call arrives late, with its native ID or without one.
+        self.raw_row(1, "", event="post-tool", tool_use_id="call-1", execution="successful",
+                     payload={"tool": "Edit", "input": {"file_path": "shop.py"}})
+        with mock.patch.object(self.a.features, "_on_event") as feature:
+            self.a.ingest()
+            feature.assert_called_once()
+        rows = self.a.day_events(self.day)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(kbnorm.edited_files(rows), ["shop.py"])
+
+    def test_unidentified_hook_still_proves_an_inconclusive_call(self):
+        self.write(self.msg(0, "ABC-1001"), self.tool(1), self.bare(1, "private output"))
+        self.rows()
+        self.raw_row(1, "", event="post-tool", payload={"tool": "Edit", "input": {"file_path": "shop.py"}})
+        rows = self.a.day_events(self.day)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(kbnorm.edited_files(rows), ["shop.py"])
+
+    def poison(self, error):
+        real = self.a.features._on_event
+
+        def on_event(day, sid, session, ev):
+            if (ev.get("payload") or {}).get("prompt") == "poison":
+                raise error
+            return real(day, sid, session, ev)
+        return mock.patch.object(self.a.features, "_on_event", on_event)
+
+    def test_one_bad_event_does_not_hold_back_its_session(self):
+        self.a.force = True
+        for n, text in enumerate(("ABC-1001 one", "poison", "ABC-1002 three")):
+            self.raw_row(n, text)
+        with self.poison(ValueError("bad")):
+            for _ in range(2):
+                self.a.ingest()
+                self.assertEqual(next(iter(self.a.state["sessions"]["s1"]["files"].values()))["read"], 0)
+            self.a.ingest()
+        f = next(iter(self.a.state["sessions"]["s1"]["files"].values()))
+        self.assertEqual((f["read"], f["left_out"]), (self.raw.stat().st_size, 1))
+        self.assertNotIn("ingest_failure", f)
+        self.assertEqual(len(self.a.day_events(self.day)), 3)  # its raw line and its time stay
+        with mock.patch.object(common, "now", return_value=self.at):
+            self.a.update_health()
+        self.assertEqual(self.a.health["processing"]["skipped"], 1)
+
+    def test_disk_errors_get_more_tries_than_a_bad_event(self):
+        self.a.force = True
+        self.raw_row(0, "poison")
+        with self.poison(OSError("disk full")):
+            for _ in range(agent.EVENT_IO_TRIES - 1):
+                self.a.ingest()
+                self.assertEqual(next(iter(self.a.state["sessions"]["s1"]["files"].values()))["read"], 0)
+            self.a.ingest()
+        self.assertEqual(next(iter(self.a.state["sessions"]["s1"]["files"].values()))["left_out"], 1)
+
+    def test_sql_clients_behind_other_commands(self):
+        q = "select id from shop.orders"
+
+        def sent(cmd):
+            e = {"event": "post-tool", "source": "hook", "payload": {"tool": "Bash", "input": {"command": cmd}}}
+            return sqlsent.find(q, sqlsent.sent_statements([e])) is not None
+        for cmd in ("psql -c '%s'", "cd api && psql -c '%s'", "PGPASSWORD=x psql -c '%s'", "sudo -u pg psql -c '%s'",
+                    "docker exec -it -e A=b db psql -c '%s'", "docker compose exec db psql -c '%s'",
+                    "kubectl exec -n shop pod-1 -- psql -c '%s'", "mysql --user=app -e '%s'", "timeout 30 psql -c '%s'", "env A=b psql -c '%s'",
+                    "docker exec db sh -c \"psql -c '%s'\"", "rows=$(psql -c '%s')", "echo '%s' | psql shop",
+                    "psql shop <<'EOF'\nset x=1;\n%s;\nEOF", "psql 2>&1 -c '%s'", "# don't stop\npsql -c '%s'",
+                    "$env:PGPASSWORD='x'; & 'C:\\Program Files\\pg\\bin\\psql.exe' -c '%s'", "(cd api; psql -c '%s')",
+                    "psql \\\n  -c '%s'", "for d in a b; do psql $d -c '%s'; done"):
+            self.assertTrue(sent(cmd % q), cmd)
+        for cmd in ("echo '%s'", "echo \"psql -c '%s'\"", "grep '%s' psql.log", "git commit -m \"psql; %s\"",
+                    "echo '%s' && psql -c 'select 1 from shop.items'", "cat <<EOF > q.sql\npsql -c '%s'\nEOF",
+                    "psql -c 'select 1 from shop.items' # %s", "docker logs psql '%s'"):
+            self.assertFalse(sent(cmd % q), cmd)
+
+    def test_failed_mcp_text_from_a_hook_is_not_a_sent_query(self):
+        parts = [{"type": "text", "text": "Error: relation does not exist"}]
+        for response in (parts, {"content": parts}):
+            self.assertIsNone(hook._record("post-tool", {
+                "cwd": self.root, "session_id": "s1", "tool_name": "mcp__database__query",
+                "tool_input": {"sql": "select id from shop.orders"}, "tool_response": response}, self.a.cfg, common))
+
+    def test_damaged_pause_marker_cannot_block_resume_or_recovery(self):
+        from chitragupta import cli
+        marker = Path(common.wl("capture-resumed"))
+        later = self.at + dt.timedelta(seconds=5)
+        for paused, run in ((True, lambda: cli.cmd_resume(None)), (False, lambda: self.a.safety_net(False))):
+            common.write_text(str(marker), "garbage\n")
+            if paused:
+                common.write_text(common.wl("PAUSED"), self.at.isoformat())
+            with mock.patch.object(common, "now", return_value=later):
+                run()
+            self.assertFalse(Path(common.wl("PAUSED")).exists())
+        self.write(self.msg(1, "unknown privacy"), self.msg(9, "after"))
+        self.assertEqual([e["payload"]["prompt"] for e in self.rows()], ["after"])

@@ -1,6 +1,12 @@
 # Session reliability engineering report
 
-## Decision
+## Status
+
+This report describes the working tree before it was merged with `main`, and its counts, timings and
+decision belong to that tree. Later changes are covered by the regression tests, not by the
+measurements below. The CI result of the pull request decides whether the merged code can ship.
+
+## Decision at the time
 
 **Hold production rollout.** Partial recovery, evidence filtering and incremental replay have
 synthetic coverage. The workspace still has scanner findings and failing integration tests.

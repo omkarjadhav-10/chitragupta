@@ -16,6 +16,10 @@ MAX_RECORDS = 2000
 GRACE = 180
 
 
+class DamagedPauses(common.Unreadable):
+    """The pause marker was read, but its times make no sense."""
+
+
 def _pauses():
     """Old single timestamps mean 'exclude everything up to here'."""
     periods = []
@@ -23,14 +27,26 @@ def _pauses():
         parts = line.split()
         values = [common.parse_ts(v) for v in parts]
         if len(parts) not in (1, 2) or not all(values) or values[0] > values[-1]:
-            raise common.Unreadable("capture resume time is damaged")
+            raise DamagedPauses("capture resume time is damaged")
         periods.append((values[0] if len(values) == 2 else None, values[-1]))
     return periods
 
 
+def _known_pauses():
+    """The pause intervals. When the marker is damaged nothing says which earlier work was private, so everything up to
+    now is excluded and recovery goes on from here. A marker that can't be read now is left alone (Unreadable)."""
+    try:
+        return _pauses()
+    except DamagedPauses:
+        common.log("agent", "capture-resumed was damaged: recovery excludes everything before now")
+        end = common.now()
+        common.write_text(common.wl("capture-resumed"), end.isoformat() + "\n")
+        return [(None, end)]
+
+
 def resume():
     """Publish the exclusion before releasing PAUSED, including pauses between ticks."""
-    periods = _pauses()
+    periods = _known_pauses()
     start = common.parse_ts(common.read_text(common.wl("PAUSED"), strict=True).strip())
     end = common.now()
     periods.append((start if start and start <= end else None, end))
@@ -117,7 +133,7 @@ def _result(stream, ref, sid, block, rec, allowed, stats):
         stats["malformed"] += 1
         return
     details = rec.get("toolUseResult")
-    status = eventproof.result_status(block, details)
+    status = eventproof.result_status(block, details, tool)
     stats[status] += 1
     ki = sources._tool_key_input(tool, ti)
     if ki is None:
@@ -154,7 +170,8 @@ def _result(stream, ref, sid, block, rec, allowed, stats):
             ev["payload"]["outcome"] = {"http": {"statuses": apicalls.statuses(text)[:10]}}
         elif status == "successful" and hook._PR_CREATE.search(cmd):
             ev["payload"]["outcome"] = hook._outcome(tool, ti, text, use["cwd"], redact)
-    if status == "successful" or ev["payload"].get("outcome", {}).get("test"):
+    # An inconclusive call is still activity. Its "unknown" execution keeps it from proving anything.
+    if status in ("successful", "unknown") or ev["payload"].get("outcome", {}).get("test"):
         return _finish(ev)
 
 
@@ -354,7 +371,7 @@ def scan(a, paused):
     first = not a.state.get("transcripts_baselined")
     if first:
         a.state["transcript_since"] = common.now().isoformat()
-    pauses = _pauses()
+    pauses = _known_pauses()
     floor = common.parse_ts(a.state.get("transcript_since"))
     if a.state.get("transcript_since") and not floor:
         raise common.Unreadable("transcript baseline is damaged")

@@ -135,6 +135,7 @@ export function HealthPage({ status: res }) {
             s.processing?.retrying ? 'Summaries waiting to retry · ' + s.processing.retrying : '',
             s.processing?.recovered ? 'Events recovered last run · ' + s.processing.recovered : '',
             s.processing?.deferred ? 'Some activity is delayed. If it persists, check free space and run /cg:doctor.' : '',
+            s.processing?.skipped ? 'Events that could not be processed, last 7 days · ' + s.processing.skipped : '',
             s.processing?.damaged || s.processing?.unresolved ? 'Some records could not be recovered. Check the day before posting.' : '',
             Object.keys(s.tick.last_hour || {}).length ? 'Last hour: ' + Object.entries(s.tick.last_hour).map(([k, v]) => v + ' ' + k).join(', ') : '',
             tk != null && tk > 60 ? 'Check the background job below, or run /cg:doctor.' : '']} />

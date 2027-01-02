@@ -75,9 +75,20 @@ class Features:
             self.store.touch_day(day)
 
     # ------------------------------------------------------------------ per event
-    def on_events(self, day, sid, session, events):
+    def on_events(self, day, sid, session, events, give_up=None):
+        """`give_up(exc)`: True when an event that keeps failing is left out instead of holding back the ones after it.
+        Returns how many were left out."""
+        left_out = 0
         for ev in sorted(events, key=lambda e: common.parse_ts(e.get("ts")) or common.now()):
-            self._on_event(day, sid, session, ev)
+            try:
+                self._on_event(day, sid, session, ev)
+            except Exception as exc:
+                if not give_up or not give_up(exc):
+                    raise
+                left_out += 1
+                common.log("agent", "features left out %s line %s after repeated failures (%s)"
+                           % (day, ev.get("_ln"), type(exc).__name__))
+        return left_out
 
     def _on_event(self, day, sid, session, ev):
         t = self.ticket_of(ev, session)

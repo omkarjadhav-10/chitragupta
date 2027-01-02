@@ -30,6 +30,11 @@ def outcome(*records):
     """Explicit negative results win even when a wrapper itself returned successfully."""
     failed = False
     for r in records:
+        # An MCP response is a list of content parts, either bare or under "content".
+        parts = r.get("content") if isinstance(r, dict) else r
+        if isinstance(parts, list) and any(isinstance(x, dict) and isinstance(x.get("text"), str)
+                                           and _ERROR.match(x["text"][:256].lstrip()) for x in parts):
+            failed = True
         if isinstance(r, str) and _ERROR.match(r[:256].lstrip()):
             failed = True
         if not isinstance(r, dict):
@@ -49,12 +54,33 @@ def outcome(*records):
     return "failed" if failed else "successful"
 
 
-_ERROR = re.compile(r"^(?:<tool_use_error>|error(?:\s*:|\s+executing)|permission denied|"
+_ERROR = re.compile(r"^(?:<tool_use_error>|mcp error\b|error(?:\s*:|\s+executing)|permission denied|"
                     r"(?:command )?exit code\s*[:=]?\s*[1-9]|(?:the )?user (?:denied|rejected)|"
                     r"(?:operation|request) (?:cancelled|canceled|denied)|access denied)", re.I)
 
 
-def result_status(block, details):
+def _recognized(tool, details, content):
+    """Claude Code often leaves `is_error` out of a successful result. Its structured `toolUseResult` is the proof then:
+    each tool has its own shape, written only when the call completed. Checked after every sign of failure."""
+    if tool.startswith("mcp__"):
+        return isinstance(details, (dict, list)) and bool(details) and bool(content)
+    if not isinstance(details, dict):
+        return False
+    if tool in ("Edit", "MultiEdit", "Write"):
+        return (isinstance(details.get("filePath"), str) and bool(details["filePath"])
+                and (isinstance(details.get("structuredPatch"), list) or details.get("type") in ("create", "update")))
+    if tool == "NotebookEdit":
+        return isinstance(details.get("notebook_path"), str) and "new_source" in details
+    if tool == "Read":
+        return isinstance(details.get("file"), dict)
+    if tool in ("Bash", "PowerShell"):
+        return isinstance(details.get("stdout"), str) and details.get("interrupted") is False
+    if tool == "WebFetch":
+        return type(details.get("code")) is int and 200 <= details["code"] < 300
+    return False
+
+
+def result_status(block, details, tool=""):
     """Absence of failure in an opaque result body is insufficient evidence."""
     content = block.get("content")
     parts = content if isinstance(content, list) else [content]
@@ -70,7 +96,7 @@ def result_status(block, details):
                 or value.get("success") is True or value.get("status") in ("success", "completed")
                 or any(value.get(k) in (0, "0") for k in ("exitCode", "exit_code", "returncode"))):
             return "successful"
-    return "unknown"
+    return "successful" if _recognized(tool, details, content) else "unknown"
 
 
 def completed(e):
@@ -167,18 +193,29 @@ class Matches:
         return True
 
 
+def _proves(new, old):
+    """A later copy that confirms a call whose recovered result was inconclusive."""
+    return old.get("event") == "post-tool" and old.get("execution") == "unknown" and completed(new)
+
+
 def distinct(rows):
-    """First native delivery owns the citation. Pair otherwise unidentifiable copies one-to-one."""
-    seen, kept, groups = set(), [], {}
+    """First native delivery owns the citation, unless only a later one proves the call. Pair otherwise
+    unidentifiable copies one-to-one."""
+    seen, kept, groups = {}, [], {}
     for row in rows:
         key = identity(row)
         if key:
             if key in seen:
+                if _proves(row, kept[seen[key]]):
+                    kept[seen[key]] = None
+                    seen[key] = len(kept)
+                    kept.append(row)
                 continue
-            seen.add(key)
+            seen[key] = len(kept)
         kept.append(row)
         if row.get("source") == "transcript":
             groups.setdefault(row.get("session_id"), Matches())
+    kept = [row for row in kept if row is not None]
     if not groups:
         return kept
     # Line numbers are local to a session file. A recovered event already compared
@@ -195,5 +232,6 @@ def distinct(rows):
             m = groups[sid]
             if not m.recovered(row):
                 other = hooks.get((sid, m.paired))
-                drop.add(other if row.get("event_id") and other is not None and other > i else i)
+                later = row.get("event_id") and other is not None and other > i
+                drop.add(other if later and not _proves(kept[other], row) else i)
     return [row for i, row in enumerate(kept) if i not in drop]

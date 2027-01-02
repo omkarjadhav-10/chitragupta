@@ -14,6 +14,7 @@ import copy
 import datetime as _dt
 import json
 import os
+import sqlite3
 import sys
 import time
 import traceback
@@ -310,6 +311,19 @@ def _seed_of(path):
     return prev_day_seed(day, name[:-6]) if name.endswith(".jsonl") else []
 
 
+EVENT_TRIES = 3     # an event the features can't process is left out on this try ...
+EVENT_IO_TRIES = 8  # ... or on this one (about ten hours) when the disk or a busy file may be the cause
+
+
+def _give_up(tries):
+    """Features.on_events: may a failing event be left out on this try? Its raw line and its time stay."""
+    def decide(exc):
+        if isinstance(exc, LockLost):
+            return False
+        return tries >= (EVENT_IO_TRIES if isinstance(exc, (OSError, sqlite3.Error)) else EVENT_TRIES)
+    return decide
+
+
 class IncompleteDay(common.Unreadable):
     """One missing input must not turn another session into the entire saved day."""
 
@@ -514,12 +528,14 @@ class Agent:
             if not self.force and retry.get("next", 0) > time.time():
                 continue
             start = f["read"]
+            left_out = 0
             try:
                 evs, new_off = self._read_turns(path, start, publish=True)
                 if new_off == start:
                     continue  # partial line, or a temporary read failure
                 if evs:
-                    self.features.on_events(day, sid, s, [dict(e) for e in evs if not e.get("_time")])
+                    left_out = self.features.on_events(day, sid, s, [dict(e) for e in evs if not e.get("_time")],
+                                                       _give_up(retry.get("count", 0) + 1))
             except LockLost:
                 raise
             except Exception as exc:
@@ -529,6 +545,8 @@ class Agent:
                 common.log("agent", "session ingestion deferred (%s)" % type(exc).__name__)
                 continue
             f.pop("ingest_failure", None)
+            if left_out:
+                f["left_out"] = f.get("left_out", 0) + left_out
             refs.take(day, sid, path, start, new_off, evs)
             if not evs:
                 f["read"] = new_off
@@ -1770,7 +1788,10 @@ class Agent:
                             ".worklog/backups/damaged." % (len(damaged), ", ".join(damaged[-3:])))
         sessions = self.state.get("sessions") or {}
         net = h.get("reconciliation") or {}
+        week = (common.now() - _dt.timedelta(days=7)).strftime("%Y-%m-%d")
         h["processing"] = {
+            "skipped": sum(f.get("left_out", 0) for s in sessions.values() for k, f in s.get("files", {}).items()
+                           if k[:10] >= week),
             "pending": sum(1 for s in sessions.values() if s.get("pending_chars", 0) > 0),
             "retrying": sum(1 for s in sessions.values() if s.get("fail")),
             "recovered": net.get("recovered", 0),
