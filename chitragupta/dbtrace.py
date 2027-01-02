@@ -256,8 +256,7 @@ def key_fingerprint(object_id, key):
 def _card_rows(conn, schema, table):
     from . import mcpjobs
     rec = common.read_json(mcpjobs.card_path(conn, "%s.%s" % (schema, table)), None)
-    rows = rec.get("describe") if isinstance(rec, dict) else None
-    return rows if isinstance(rows, list) else None
+    return mcpjobs.describe_rows(rec.get("describe"), schema) or None if isinstance(rec, dict) else None
 
 
 def _metadata(ctx, vis, oid):

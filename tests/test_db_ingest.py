@@ -116,6 +116,33 @@ class Cards(Case):
         ev = g["evidence"][fk[0]["evidence"][0]]
         self.assertEqual((ev["kind"], ev["scope"]["connection"]), ("catalog", "qa-main"))
 
+    def test_a_card_described_in_lines_gets_its_columns_and_keys(self):
+        from chitragupta import common, dbaccess, dbstore, mcpjobs
+        self.ingest()
+        p = mcpjobs.card_path("qa-main", "shop.parcels")
+        card = {"table": "shop.parcels", "connection": "qa-main", "env": "qa", "type": "postgres",
+                "fetched_at": "2026-10-20T10:00:00+05:30", "card": {"table": "shop.parcels", "found": True},
+                "sources": {"describe": {"fetched_at": "2026-10-20T10:00:00+05:30", "error": ""}},
+                "describe": "parcels\n  - id: bigint [PK, NOT NULL]\n  - order_id: bigint [FK -> orders.id, NOT NULL]\n"
+                            "  - label: character varying [PHI]"}
+        common.write_json(p, card)
+        key = "card:qa-main/shop.parcels"
+        # as an earlier version left it: fingerprinted, without columns
+        srcs = dbstore.read_file("sources")
+        gen = dbaccess.AccessContext(self.cfg()).policy_generation
+        srcs["sources"][key] = {"fingerprint": dbstore.source_fingerprint(key, {"payload": card, "policy": gen}), "ok": True}
+        dbstore.write_file("sources", srcs)
+        self.assertEqual(self.ingest()["cards"], 1)
+        o = self.obj("qa-main", "shop", "parcels")
+        g = self.graph()
+        cols = {n["display"]["member"]: n["attrs"] for n in g["nodes"].values() if n.get("parent") == o["id"]}
+        self.assertEqual(set(cols), {"id", "order_id", "label"})
+        self.assertTrue(o["attrs"]["described"] and cols["id"]["primary_key"] and cols["label"]["sensitive"])
+        fk = [e for e in g["edges"].values() if e["kind"] == "foreign_key" and e["source"] == o["id"]]
+        self.assertEqual([e["target"] for e in fk], [self.obj("qa-main", "shop", "orders")["id"]])
+        self.assertEqual(rj(p), card)  # the saved card is read, never rewritten
+        self.assertEqual(self.ingest()["cards"], 0)
+
     def test_idempotent_fingerprinted_and_bounded(self):
         from chitragupta import dbstore
         first = self.ingest(max_cards=2)

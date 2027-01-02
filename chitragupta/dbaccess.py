@@ -6,8 +6,9 @@ Approved scope
       {"connections": {"qa-main": {"env": "qa", "engine": "postgres", "databases": ["shop"], "schemas": ["shop"],
                                    "case_sensitive": false, "aliases": []}}, "repos": ["<watched repo path>"]}
   Without it, a legacy scope is derived from mcp.database.connections / allowed (the env is the key there), types and
-  schema_map, with provenance "derived from mcp.database.connections"; its schema list is unknown unless schema_map
-  names the connection, and then no statement naming a schema is built for it.
+  schema_map (a schema, or "database/schema" for a name several connections have), with provenance "derived from
+  mcp.database.connections"; its schema list is unknown unless schema_map names the connection, and then no statement
+  naming a schema is built for it.
   A connection is approved only when its entry is valid, it has an explicit environment, that environment is in
   qa_data.allowed_envs, no "prod" is in its name or environment, the guard allows it (mcpjobs.db_guard_connections, the
   same derivation as allow.json), you haven't revoked it, and the connector's own inventory doesn't report another
@@ -156,7 +157,8 @@ def _entries(cfg):
         if c in out and out[c]["env"] != str(env):
             out[c]["errors"].append("connection %s is listed under two environments" % c)
             continue
-        schemas = sorted(s for s, conn in smap.items() if conn == c)
+        # "database/schema" names a schema several connections have (SQL Server's dbo): approved on this one only
+        schemas = sorted({str(s).rsplit("/", 1)[-1] for s, conn in smap.items() if conn == c})
         eng = types.get(c)
         out.setdefault(c, {"env": str(env), "engine": eng if eng in ENGINES else None, "databases": [],
                            "schemas": schemas or None, "case_sensitive": False, "aliases": [], "errors": [],

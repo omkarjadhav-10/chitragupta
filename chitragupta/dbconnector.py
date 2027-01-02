@@ -661,7 +661,8 @@ def _from_call(cid, key, rc):
     rows = mcpjobs._query_rows(rc)
     if rows is None:
         val = mcpjobs.unwrap(rc.get("result"))
-        rows = val if isinstance(val, list) else None
+        rows = val if isinstance(val, list) else \
+            mcpjobs.describe_rows(val, str((rc.get("input") or {}).get("schema") or "")) or None
         if rows is None:
             return result(cid, tool, conn, st, "error", error="result is not rows")
     return result(cid, tool, conn, st, "ok", rows=rows)

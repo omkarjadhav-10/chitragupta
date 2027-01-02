@@ -127,6 +127,26 @@ class ApprovedScope(Case):
         self.assertIn("uat-main", sc["blocked"])
         self.assertEqual(dbaccess.guard_scopes(self.cfg()), (None, None))
 
+    def test_a_schema_name_several_connections_have_is_approved_per_connection(self):
+        from chitragupta import configstore, dbaccess, mcpjobs
+        cfg = self.sc.config()
+        db = cfg["mcp"]["database"]
+        db.pop("scope")
+        db.update(connections={"qa": "qa-main"}, allowed={"qa": ["qa-billing", "qa-stock"]}, types={},
+                  schema_map={"shop": "qa-main", "billing": "qa-billing", "stock": "qa-stock"})
+        write_config(self.home, cfg)
+        before = dbaccess.approved_scope(self.cfg())["connections"]
+        change = {"mcp.database.schema_map": dict(db["schema_map"], **{"billing/dbo": "qa-billing"})}
+        configstore.update(change, "setup")
+        after = dbaccess.approved_scope(self.cfg())["connections"]
+        self.assertEqual(after["qa-billing"]["schemas"], ["billing", "dbo"])
+        self.assertEqual({c: e for c, e in after.items() if c != "qa-billing"},  # the others: exactly as before
+                         {c: e for c, e in before.items() if c != "qa-billing"})
+        self.assertEqual(mcpjobs.database_conn(self.cfg(), "qa", "Billing.dbo.Invoices"), "qa-billing")
+        self.assertEqual(mcpjobs.database_conn(self.cfg(), "qa", "dbo.Invoices"), "")  # which database? never guessed
+        configstore.undo("setup")
+        self.assertEqual(dbaccess.approved_scope(self.cfg())["connections"], before)
+
     def test_the_guard_file_and_the_scope_share_one_derivation(self):
         from chitragupta import common, dbaccess, mcpjobs
         allow = common.read_json(common.wl("mcp", "allow.json"))

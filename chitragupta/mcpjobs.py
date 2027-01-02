@@ -13,7 +13,9 @@ Its tool names come from mcp.database.tools {query, describe_table, list_tables,
 can be wired by config. Argument names (connectionId, schema, table, limit, sql) are that server's API.
 """
 import contextlib
+import csv
 import datetime as _dt
+import io
 import json
 import os
 import re
@@ -1509,16 +1511,67 @@ def _query_rows(call):
     if isinstance(r, list):
         return [x for x in r if isinstance(x, dict)]
     if isinstance(r, str):
+        if re.match(r"(?i)\s*(?:0 rows?\b|0 row\(s\)|no rows)", r):
+            return []
         i = r.find("[")
         if i >= 0:
             try:
                 v = json.loads(r[i:])
             except ValueError:
-                return None
-            return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else None
-        if re.match(r"(?i)\s*(?:0 rows?\b|0 row\(s\)|no rows)", r):
-            return []
+                return _csv_rows(r)
+            if not isinstance(v, list) or v and not any(isinstance(x, dict) for x in v):
+                return _csv_rows(r)  # a bracket inside a cell, not the rows
+            return _whole([x for x in v if isinstance(x, dict)])
+        return _csv_rows(r)
     return None
+
+
+_COUNTED_RX = re.compile(r"(?i)\s*(\d+) (?:rows?\b|row\(s\))[^\n]*\n\s*\n")
+_CUT_RX = re.compile(r"(?:\.\.\.|\u2026)\[\+\d+ chars\]$")
+
+
+def _whole(rows):
+    """The rows, or None when the server shortened a cell: a routine whose source was cut must stay unknown, never
+    "doesn't write this table"."""
+    return None if any(isinstance(v, str) and _CUT_RX.search(v) for r in rows for v in r.values()) else rows
+
+
+def _csv_rows(text):
+    """The rows of a counted CSV answer ("2 row(s) in 5ms", an empty line, a header line, the rows); an empty field is
+    None. None when it isn't one or its rows don't match the count."""
+    m = _COUNTED_RX.match(text)
+    if not m:
+        return None
+    lines = list(csv.reader(io.StringIO(text[m.end():])))
+    head, body = (lines[0], [x for x in lines[1:] if x]) if lines else ([], [])
+    if not head or len(body) != int(m[1]) or any(len(x) != len(head) for x in body):
+        return None
+    return _whole([dict(zip(head, (c or None for c in x))) for x in body])
+
+
+DESCRIBED_RX = re.compile(r"\s*- (?P<name>.+?): (?P<type>.+?)(?: \[(?P<tags>.*)\])?\s*")
+
+
+def describe_rows(desc, schema=""):
+    """A describe result as rows {name, dataType, nullable, isPrimaryKey, isForeignKey, isPhiField, references?}. Rows
+    come back as they are. The line format ("- column: type [PK, FK -> table.column, NOT NULL, PHI]") is read here, so
+    a card keeps the server's own text: that format names the schema of a key only when it is another one, so a key
+    without one gets `schema`. Anything else -> []."""
+    if isinstance(desc, list):
+        return [r for r in desc if isinstance(r, dict)]
+    out = []
+    for line in desc.splitlines() if isinstance(desc, str) else []:
+        m = DESCRIBED_RX.fullmatch(line)
+        if not m:
+            continue
+        tags = [t.strip() for t in (m["tags"] or "").split(",")]
+        row = {"name": m["name"], "dataType": "" if "****" in m["type"] else m["type"], "nullable": "NOT NULL" not in tags,
+               "isPrimaryKey": "PK" in tags, "isForeignKey": any(t.startswith("FK") for t in tags), "isPhiField": "PHI" in tags}
+        ref = next((t.split("->", 1)[1].strip() for t in tags if t.startswith("FK") and "->" in t), "")
+        if ref:
+            row["references"] = "%s.%s" % (schema, ref) if schema and ref.count(".") == 1 else ref
+        out.append(row)
+    return out
 
 
 def _merge_named(old, new, now):
@@ -1569,7 +1622,9 @@ def schema_cards(tables, cfg, health, env="qa", focus_columns=None):
             parts = t.split(".")
             query(writers_sql(ctype, parts[-2] if len(parts) > 1 else default_schema, parts[-1]), ("writers", t))
     task = ("Make ALL of these tool calls in a single turn (parallel), with exactly these arguments, then return "
-            "{\"done\": true}. Do not make any other call, do not retry, do not read saved outputs.\n" +
+            "{\"done\": true}. Do not make any other call, do not retry, do not read saved outputs. One addition: when "
+            "%s has the arguments format and maxCellChars, give every %s call format=\"json\" and maxCellChars=20000 "
+            "too.\n" % (q_tool, q_tool) +
             "\n".join("%d. %s" % (i + 1, c) for i, c in enumerate(calls)))
     res = run("database-schema", {srv: [d_tool, q_tool]}, _db(srv, d_tool, q_tool),
               _writes(srv, cfg), task, SCHEMA_DONE, cfg, health, max_turns=3, timeout=600)
@@ -1580,7 +1635,10 @@ def schema_cards(tables, cfg, health, env="qa", focus_columns=None):
     for c in res["calls"]:
         if not c["name"].endswith("__" + q_tool):
             continue
-        what = built.get(str((c.get("input") or {}).get("sql") or "").strip())  # a changed statement is unknown
+        # a changed statement is unknown; only the \" the task's JSON quoting shows may stay, as in these statements a
+        # quote stands only inside a pattern, where \" and " match the same
+        sql = str((c.get("input") or {}).get("sql") or "").strip()
+        what = built.get(sql) or built.get(sql.replace('\\"', '"'))
         if what and got.get(what) is None:
             got[what] = _query_rows(c)
     now = common.now_iso()

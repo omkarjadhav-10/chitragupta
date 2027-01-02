@@ -23,7 +23,8 @@ only against a synthetic stand-in for it; see [Known limits](#known-limits).
    capability *unsupported*: nothing is guessed.
 
 The background tick then turns schema cards, your tickets' recorded DB flows, the QA link map and mappings you
-confirmed into one canonical graph under `data/db/`. `cli db ingest` does the same on demand.
+confirmed into one canonical graph under `data/db/`. `cli db ingest` does the same on demand. A description may be rows
+or text lines (`- column: type [PK, FK -> table.column, NOT NULL, PHI]`). The card keeps the server's own answer.
 
 ## The workspace
 
