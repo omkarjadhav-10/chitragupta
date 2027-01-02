@@ -4,7 +4,7 @@ import json
 import os
 import time
 
-from . import bugmatch, common, profile, share
+from . import bugmatch, common, gitsync, profile, share
 from .safety import log, paths
 
 INTERVAL = 900
@@ -102,7 +102,7 @@ def _pull(t, cfg):
         return None if run(["rev-parse", "--verify", "-q", "HEAD"])[0] else "Check the remote branch name."
     if run(["fetch", "-q", "origin", branch])[0]:
         return "Fetch failed. Check the repository URL, branch and Git access."
-    if run(["merge", "--ff-only", "-q", "origin/" + branch])[0]:
+    if gitsync.share_fast_forward(run, branch)[0]:
         return "Cannot fast-forward. Check the local share clone for diverging commits."
     return None
 

@@ -344,6 +344,11 @@ def share_runner(repo_dir, cfg):
                                                   timeout=timeout, cfg=cfg)
 
 
+def share_fast_forward(run, branch):
+    """Fast-forward a dedicated team clone through its guarded, deadline-bound runner."""
+    return run(["merge", "--ff-only", "-q", "origin/" + branch])
+
+
 def share_clone(url, repo_dir, cfg, branch=None, timeout=300):
     options = ["--branch", branch] if branch else []
     return commands.run([common.git_exe(cfg)] + commands.HARDEN + ["clone", "-q", *options, "--", url, repo_dir],
