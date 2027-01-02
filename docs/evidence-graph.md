@@ -102,10 +102,31 @@ asks the graph; the graph never calls Resume, and the resume candidate offered n
 [Desktop diagram](images/evidence-graph.png) · [Phone trace](images/evidence-graph-phone.png)
 
 Open **Evidence graph** from the More menu (<kbd>g</kbd> <kbd>v</kbd>), from a ticket's Actions or Evidence tab,
-or from the Companion's Evidence tab. The start page shows recently active tickets. Search the visible list by
-key, title or repository. A ticket's dot and status describe its work stage. Verification is shown separately
-after you open the ticket. Use **Ticket map**, **Knowledge connections** or **Plan & verify** to continue with the
-same ticket.
+or from the Companion's Evidence tab. The start page shows recently active tickets with what each has on record.
+Search every ticket by key, title or repository. A ticket's dot and status describe its work stage. Verification is
+shown separately after you open the ticket. Use **Plan & verify**, **Ticket map** or **Knowledge connections** to
+continue with the same ticket, or the **Ticket** list to switch to another one.
+
+### A ticket without acceptance criteria
+
+The page leads with what is recorded:
+
+- **Where it stands** is the ticket's summary, how the Jira card was read and when the evidence was last updated.
+  **How to add them** explains how to get requirements. Any other reason for having none shows its next action here.
+- **Key findings** lists up to five current root causes, fixes and decisions, root causes first. Each links to the
+  finding on the ticket page.
+- **Recorded evidence** lists every commit, pull request, file, test run and release fact by day, newest first.
+  Choose a kind, or search by message, file, PR number or commit. Select a record to see its details and
+  **What could this affect?** A test run whose outcome was not captured shows its counts and says so. It is never
+  shown as passed.
+- **Release PRs that carry this ticket** holds pull requests opened for a release or a sync that contain the
+  ticket's commits. They are counted apart from the ticket's own pull requests.
+- **Connection map** shows the tables, APIs and integrations the ticket mentions. Choose a kind to show only those.
+
+This is ticket-level evidence. It is not implementation or verification coverage. The address keeps the chosen kind
+(`ev=`), so a reload or a shared link opens the same list.
+
+### A ticket with requirements
 
 - **Requirements**: each row shows the alias, the wording and the three statuses as an icon and a word; *Critical*
   marks what needs attention first. Requirements not confirmed in a task baseline and ones removed from Jira have their
@@ -141,7 +162,8 @@ same ticket.
 - **Relationships** draws recorded links, including a test run reached through several parents. Select a node
   to inspect its incoming and outgoing links. Use **Link list** for the same edges in text. Phones start in
   the list. Review the limits before drawing conclusions about missing links.
-- **Investigate impact** starts from a file, commit, test, PR or release fact. Expand **What could this affect?**
+- **Investigate impact** opens the same recorded evidence list and starts from a file, commit, test, PR or release
+  fact. Expand **What could this affect?**
   for upstream requirements and associated checks. Earlier relationships are optional. Exact paths and full
   commit IDs can connect tickets when the repository identity is strong. Ticket-level Knowledge connections
   provide the session-cited API and handler trail. Database relationships are separately scoped by the
@@ -165,6 +187,11 @@ The existing summary, trace and changes retain their CLI and MCP operations. Add
 `GET /api/graph` views are `overview`, `gaps`, `find`, `explain`, `subgraph`, `review`, `history`,
 `investigate`, `impact`, `catalog` and `suggestions`. Only overview omits the ticket. Each projection uses the
 current profile and a bounded paged response. An access denial clears the selected ticket.
+
+`investigate` takes `kind`, `scope` (`own` or `shared` pull requests) and `query`. Items come newest first across time
+zones, undated last. `totals` counts each kind as the summary's inventory does, with `shared` pull requests apart, and
+`not_tests` counts recorded commands that run no test runner. A CI check counts as a test run. In privacy mode a
+search matches only what is shown, so it can't confirm hidden text.
 
 The diagram starts with up to 50 wording revisions and follows up to six hops, 250 nodes and 500 edges.
 A partial neighborhood identifies pending nodes. Expanding one shows its direct links. Impact displays up to

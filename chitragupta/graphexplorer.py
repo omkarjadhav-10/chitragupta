@@ -6,11 +6,11 @@ from . import common, graphviews as gv, graphstore, graphquery, profile
 
 cv = gv.cv
 VIEWS = {"gaps": {"requirement", "workflow"}, "explain": {"requirement", "workflow", "node"},
-         "overview": {"queue"}, "review": set(), "catalog": set(), "investigate": {"kind"}, "suggestions": {"workflow", "proposal"},
+         "overview": {"queue"}, "review": set(), "catalog": set(), "investigate": {"kind", "query", "scope"}, "suggestions": {"workflow", "proposal"},
          "impact": {"node", "history"},
          "history": {"window", "start", "end", "workflow", "requirement"},
          "find": {"query", "filter"}, "subgraph": {"requirement", "basis", "history", "workflow", "node"}}
-EXTRA = {"query", "filter", "node", "queue", "window", "start", "end", "kind", "proposal"}
+EXTRA = {"query", "filter", "node", "queue", "window", "start", "end", "kind", "proposal", "scope"}
 
 
 def read(args):
@@ -424,16 +424,92 @@ def history(reader, args, scope, graph, offset, privacy):
 
 
 _KINDS = ("code_change", "commit", "test_run", "pull_request", "release_evidence", "observation")
+_PR_ATTRS = ("target", "source", "carries", "of")
+_SAFE_ATTRS = ("short", "status", "state", "number", "shared")   # all that privacy mode keeps of an item
+
+
+def _recorded(reader):
+    """Every recorded item of the ticket, counted as `gv._inventory` counts them: one node per commit, and a recorded
+    command that runs no test runner is not a test run. → ({kind: nodes}, {test run id: label}, commands left out)."""
+    held = reader.inventory()["nodes"].values()
+    rows = {kind: [n for n in held if n["type"] == kind] for kind in ("code_change", "commit", "test_run")}
+    rows["commit"] = gv._distinct_commits(rows["commit"])
+    labels, runs = {}, []
+    for node in rows["test_run"]:
+        labels[node["id"]], is_test = gv._test_run_label(node)
+        if is_test:
+            runs.append(node)
+    left_out, rows["test_run"] = len(rows["test_run"]) - len(runs), runs
+    rows["pull_request"] = reader.pull_requests()
+    ids = [i for i, _ in reader.browse(("release_evidence", "observation"))]
+    for node in reader.nodes(ids).values():
+        rows.setdefault(node["type"], []).append(node)
+    return {kind: rows.get(kind) or [] for kind in _KINDS}, labels, left_out
+
+
+def _newest(node):
+    """Newest first by the moment itself: recorded times mix offsets. Undated last, then by id."""
+    try:
+        at = common.parse_ts(node.get("observed_at"))
+    except (OSError, OverflowError):   # a date Windows can't show in local time, such as one before 1970
+        at = None
+    return at is None, -at.timestamp() if at else 0, node["id"]
+
+
+def _evidence_item(node, labels, privacy):
+    """A `_stub` with what tells one record from another. Privacy mode keeps ids, kinds, states, numbers, short shas
+    and times, as the summary's inventory does."""
+    item, kind, a = _stub(node, privacy), node["type"], node["attrs"]
+    attrs = gv._key_attrs(node)
+    if kind == "pull_request":
+        attrs.update({k: gv._text(a.get(k), False, 120) if isinstance(a.get(k), str) else a.get(k) for k in _PR_ATTRS})
+    if kind == "test_run":
+        item["label"] = labels[node["id"]]
+        item["counts"] = gv._counts_text(a.get("counts"))
+    if privacy:
+        attrs = {k: v for k, v in attrs.items() if k in _SAFE_ATTRS}
+        if kind in ("code_change", "test_run", "observation"):
+            item["label"] = gv.HIDDEN
+    elif not item["repository"] and node.get("repo_id") and not node["repo_id"].startswith("path:"):
+        item["repository"] = gv._repository(node["repo_id"].split(":", 1)[-1], 0)
+    item["attrs"] = {k: v for k, v in attrs.items() if v not in (None, "")}
+    return item
+
+
+def _matches(item, query):
+    """Searches only what the item shows, so privacy mode can't confirm hidden text."""
+    a = item["attrs"]
+    number = a.get("number")
+    text = [item["label"], item["repository"], a.get("short"), a.get("path"), a.get("source"), a.get("target"),
+            "#%s" % number if number is not None else ""]
+    return any(query in str(t or "").casefold() for t in text)
 
 
 def investigate(reader, args, scope, graph, offset, privacy):
-    kind = args.get("kind", "all")
+    kind, which = args.get("kind", "all"), args.get("scope", "all")
     if kind not in (*_KINDS, "all"):
         raise ValueError("Unknown evidence kind")
-    ids = reader.browse(_KINDS if kind == "all" else (kind,))
-    nodes = reader.nodes([i for i, _ in ids[offset:offset+gv.PAGE_SIZE]])
-    items = [_stub(nodes[i], privacy) for i, _ in ids[offset:offset+gv.PAGE_SIZE]]
-    return {}, items, len(ids)
+    if which not in ("all", "own", "shared"):
+        raise ValueError("Unknown evidence scope")
+    rows, labels, not_tests = _recorded(reader)
+    shared = [n for n in rows["pull_request"] if n["attrs"].get("shared")]
+    totals = {k: len(v) for k, v in rows.items()}
+    totals["pull_request"] -= len(shared)
+    if which == "shared":
+        rows = {"pull_request": shared}
+    elif which == "own":
+        rows["pull_request"] = [n for n in rows["pull_request"] if not n["attrs"].get("shared")]
+    found = sorted((n for k, v in rows.items() if kind in ("all", k) for n in v), key=_newest)
+    query = args.get("query", "").strip().casefold()
+    if query:
+        full = reader.nodes([n["id"] for n in found])
+        items = [i for i in (_evidence_item(full[n["id"]], labels, privacy) for n in found) if _matches(i, query)]
+        page, total = items[offset:offset + gv.PAGE_SIZE], len(items)
+    else:
+        window = found[offset:offset + gv.PAGE_SIZE]
+        full = reader.nodes([n["id"] for n in window])
+        page, total = [_evidence_item(full[n["id"]], labels, privacy) for n in window], len(found)
+    return {"totals": dict(totals, shared=len(shared)), "not_tests": not_tests}, page, total
 
 
 def _identity(node):

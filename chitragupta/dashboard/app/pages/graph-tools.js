@@ -2,11 +2,14 @@
 import { useEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { api, useApi, href, fmtTs, copyText, setParams } from '../lib/core.js';
 import { html } from '../lib/html.js';
+import { Reveal } from '../lib/ui.js';
+
+export function denied(ticket) {
+  window.dispatchEvent(new CustomEvent('graph-denied', { detail: ticket }));
+}
 
 function clearDenied(path, error) {
-  if (error?.status !== 403 || !path) return;
-  const ticket = new URL(path, location.href).searchParams.get('ticket') || '';
-  window.dispatchEvent(new CustomEvent('graph-denied', { detail: ticket }));
+  if (error?.status === 403 && path) denied(new URL(path, location.href).searchParams.get('ticket') || '');
 }
 
 export function useGraphApi(path) {
@@ -27,7 +30,8 @@ export function graphPath(view, ticket, options = {}) {
   return '/api/graph?' + params;
 }
 
-export function Projection({ path, children, publication }) {
+// `step` shows only that many of the first page; the same button then uncovers the rest and reads the next page.
+export function Projection({ path, children, publication, step }) {
   const res = useGraphApi(path);
   if (res.path !== path || res.loading) return html`<p role="status" class="small muted">Reading evidence…</p>`;
   if (res.error) return html`<p role="alert">${res.error.message} <button class="btn quiet" onClick=${() => res.reload()}>Retry</button></p>`;
@@ -35,12 +39,15 @@ export function Projection({ path, children, publication }) {
   if (publication && (publication.snapshot !== first.graph?.snapshot || publication.content !== first.graph?.content))
     return html`<p role="alert">Evidence changed. <button class="btn" onClick=${() => location.reload()}>Reload ticket</button></p>`;
   if (!first.items) return html`<p class="muted">This view is unavailable for the current snapshot.</p>`;
-  return html`<${Pages} key=${path + first.snapshot_id} path=${path} first=${first} render=${children} />`;
+  return html`<${Pages} key=${path + first.snapshot_id} path=${path} first=${first} render=${children} step=${step} />`;
 }
 
-function Pages({ path, first, render }) {
+function Pages({ path, first, render, step }) {
   const [state, set] = useState(first);
+  const [seen, see] = useState(step || Infinity);
+  const shown = Math.min(seen, state.items.length);
   const load = async () => {
+    if (shown < state.items.length) return see(Infinity);
     set({ ...state, busy: true });
     try {
       const next = await graphRead(path + '&cursor=' + encodeURIComponent(state.next_cursor));
@@ -50,9 +57,9 @@ function Pages({ path, first, render }) {
     } catch (error) { set({ ...state, error }); }
   };
   if (state.error) return html`<p role="alert">${state.error.message} <button class="btn quiet" onClick=${() => location.reload()}>Reload</button></p>`;
-  return html`${render(state)}
-    ${state.next_cursor ? html`<button class="btn quiet" disabled=${state.busy} onClick=${load}>
-      Load more · ${state.items.length} of ${state.total}</button>` : null}`;
+  return html`${render(shown < state.items.length ? { ...state, items: state.items.slice(0, shown) } : state)}
+    ${state.next_cursor || shown < state.items.length ? html`<button class="btn quiet" disabled=${state.busy} onClick=${load}>
+      Load more · ${shown} of ${state.total}</button>` : null}`;
 }
 
 export function Gaps({ ticket, requirement, publication }) {
@@ -309,32 +316,15 @@ export function Impact({ ticket, id, publication, initial = false }) {
   </div>`;
 }
 
-export function Investigate({ ticket, publication, counts = {} }) {
-  const [kind, choose] = useState('all');
-  const path = graphPath('investigate', ticket, { kind });
-  return html`<div class="egx-map-tools">
-    <select aria-label="Investigate by source" value=${kind} onChange=${e => choose(e.currentTarget.value)}>
-      ${[['all','All evidence'],['code_change','Files'],['commit','Commits'],['test_run','Test runs'],
-        ['pull_request','Pull requests'],['release_evidence','Releases'],['observation','Observations']]
-        .map(([v,label]) => html`<option value=${v}>${label}</option>`)}
-    </select>
-    ${[['findings','Findings'],['requests','Requests'],['queries','Queries'],['dbflow','Database flows'],['traces','Endpoint traces']]
-      .map(([tab,label]) => counts[tab] ? html`<a class="btn quiet" href=${href('tickets',ticket,{tab:tab==='traces'?'dbflow':tab})}>
-        ${label} · ${counts[tab]}</a>` : null)}
-  </div>
-  <${Projection} path=${graphPath('catalog',ticket)} publication=${publication}>${d => d.total ? html`
-    <details class="more"><summary>Database relationships (${d.total})</summary>
+export function Databases({ ticket, publication }) {
+  return html`<${Reveal} className="egx-databases" label="Database relationships" hint="Tickets that share a database table">
+    <${Projection} path=${graphPath('catalog',ticket)} publication=${publication}>${d => d.total ? html`
       <p>Related tickets share the same authorized database object. Review the evidence in <a href=${href('knowledge', '', { tab: 'db', start: 'ticket:' + ticket })}>Knowledge → Database</a>.</p>
       ${d.items.map(i => html`<div class="egx-cite"><strong>${i.object} · ${i.environment}</strong>
         <div>${i.neighbor} · ${i.kind} · ${i.basis}</div>
         ${i.tickets.map(t => html`<a class="btn quiet" href=${href('graph','',{ticket:t})}>${t}</a>`)}
-        ${i.more ? 'More related tickets omitted' : null}</div>`)}
-    </details>` : null}</${Projection}>
-  <${Projection} path=${path} publication=${publication}>${d => html`
-    ${!d.items.length ? html`<p>No recorded evidence of this kind.</p>` : null}
-    ${d.items.map(n => html`<div class="egx-cite" key=${n.id}>
-      <strong>${n.label}</strong> · ${n.type.replace(/_/g,' ')} ${n.at && fmtTs(n.at)}
-      <${Impact} ticket=${ticket} id=${n.id} publication=${publication} /></div>`)}`}</${Projection}>`;
+        ${i.more ? 'More related tickets omitted' : null}</div>`)}` : html`<p>No shared database object is recorded for this ticket.</p>`}</${Projection}>
+  </${Reveal}>`;
 }
 
 export function Suggestions({ ticket, publication }) {
