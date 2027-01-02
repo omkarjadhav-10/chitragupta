@@ -15,6 +15,7 @@ import time
 
 from . import common
 from .redact import redact
+from .eventproof import completed
 
 DIGEST_CAP = 120_000
 PER_EVENT = {"prompt": 4000, "message": 6000, "command": 600, "http": 3000, "content": 2500, "mcp": 2000}
@@ -163,6 +164,8 @@ def _line(ev):
                 line += "\n" + marker
         return line
     if e == "post-tool":
+        if not completed(ev):
+            return "[%s] TOOL %s (%s, no proof of success)" % (t, p.get("tool", ""), ev.get("execution", "unknown"))
         tool, ki = p.get("tool", ""), p.get("input") or {}
         if "command" in ki:
             lim = PER_EVENT["http"] if (p.get("outcome") or {}).get("http") else PER_EVENT["command"]
@@ -227,15 +230,30 @@ def build_digests(events, meta, candidates, already):
     ]
     head = redact("\n".join(header)) + "\n"
     turns, cur_key = [], None  # [(marker, (hhmm, ticket, src), [lines])]
+    # Only consecutive identical reads in the same turn are compressed.
+    prior_read, repeated = None, 0
     for e in events:
         if "_src" in e and (e.get("event") == "user-prompt" or (e.get("_t"), e.get("_src")) != cur_key or not turns):
             cur_key = (e.get("_t"), e.get("_src"))
             turns.append((redact(_turn_marker(e)), (common.hhmm(e.get("ts")), e.get("_t"), e.get("_src"), e.get("_ln")), []))
         elif not turns:
             turns.append(("", None, []))
-        l = _line(e)
-        if l:
-            turns[-1][2].append(redact(l))
+        p = e.get("payload") or {}
+        if completed(e) and p.get("tool") == "Read" and e.get("_ln") and not p.get("outcome"):
+            key = (len(turns), e.get("repo_root"), e.get("cwd"), e.get("branch"), p, e.get("source"))
+            if prior_read == key:
+                repeated += 1
+                turns[-1][2][-1] = "%s [read %d times through L%d]" % (first_read, repeated, e["_ln"])
+                continue
+            prior_read, repeated = key, 1
+        else:
+            prior_read = None
+        line = _line(e)
+        if line:
+            rendered = redact(line)
+            if prior_read is not None:
+                first_read = rendered
+            turns[-1][2].append(rendered)
     chunks = []
     cur = {"text": head, "turns": [], "weights": {}}
 
@@ -261,7 +279,8 @@ def build_digests(events, meta, candidates, already):
                 close()  # one turn larger than a chunk: split inside it, the TURN line repeated
                 if marker:
                     cur["text"] += marker + "\n"
-                cur["turns"].append(info)
+                ln = re.match(r"^\[[^\]]+ L(\d+)\]", l)
+                cur["turns"].append((*info[:3], int(ln[1])) if ln and info else info)
             cur["text"] += l + "\n"
             if info and info[1]:
                 cur["weights"][info[1]] = cur["weights"].get(info[1], 0) + len(l)
@@ -281,34 +300,8 @@ def with_already(chunk, already):
 
 
 def enrich_events(transcript_path, events, max_chars=20000):
-    """Intermediate assistant text from the transcript between the first and last pending event.
-    Best effort: any failure returns []."""
-    try:
-        if not transcript_path or not os.path.isfile(transcript_path) or os.path.getsize(transcript_path) > 25_000_000:
-            return []
-        from . import sources
-        tev, _, _ = sources.transcript_events(transcript_path, 0)
-        ts = [common.parse_ts(e.get("ts")) for e in events if e.get("ts")]
-        ts = [t for t in ts if t]
-        if not ts:
-            return []
-        lo, hi = min(ts), max(ts)
-        known = {(e.get("payload") or {}).get("message", "")[:200] for e in events if e.get("event") == "stop"}
-        out, total = [], 0
-        for e in tev:
-            if e["event"] != "stop":
-                continue
-            t = common.parse_ts(e.get("ts"))
-            msg = e["payload"].get("message", "")
-            if not t or t < lo or t > hi or msg[:200] in known or len(msg) < 80:
-                continue
-            total += len(msg)
-            if total > max_chars:
-                break
-            out.append({"ts": t.isoformat(timespec="seconds"), "event": "enrich", "payload": {"message": msg}})
-        return out
-    except Exception:
-        return []
+    """Compatibility hook. Reconciliation now supplies eligible messages with raw citations."""
+    return []
 
 
 # --------------------------------------------------------------------------- schema validation (subset)
@@ -493,7 +486,7 @@ def fallback_summary(events):
     cmds, files, sql = [], [], []
     for e in events:
         p = e.get("payload") or {}
-        if e.get("event") == "post-tool":
+        if completed(e):
             ki = p.get("input") or {}
             if p.get("tool") in ("Edit", "Write", "MultiEdit", "NotebookEdit") and ki.get("file_path"):
                 if ki["file_path"] not in files:

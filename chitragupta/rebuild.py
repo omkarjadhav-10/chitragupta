@@ -108,7 +108,10 @@ class Rebuild:
                     made.setdefault(it["date"], set()).add(it["session"])
         out = []
         for day, sid, path in agentmod.raw_files():
-            evs = self.a._read_turns(path, 0, keep_time=False)[0]  # today's capture rules and attribution
+            size = os.path.getsize(path)
+            evs, reached = self.a._read_turns(path, 0, size, keep_time=False)
+            if reached != size:
+                raise common.Unreadable("incomplete raw session, retry before rebuilding")
             if not any(e.get("event") in CONTENT_EVENTS for e in evs):
                 continue
             if not (self.all or any(e.get("_t") in sel for e in evs) or any(sid.startswith(p) for p in made.get(day, ()))):
@@ -117,7 +120,7 @@ class Rebuild:
             for e in evs:
                 if e.get("_ln"):
                     e["_ref"] = "raw/%s:%d" % (key, e["_ln"])
-            evs.sort(key=lambda e: e.get("ts") or "")
+            evs.sort(key=lambda e: common.parse_ts(e.get("ts")) or common.now())
             out.append({"key": key, "day": day, "sid": sid, "evs": evs})
         out.sort(key=lambda x: (x["day"], x["evs"][0].get("ts") or "", x["sid"]))
         return out
@@ -134,9 +137,7 @@ class Rebuild:
     def prepare(self, sd):
         """(ctx, chunks) of one session-day, exactly as Agent.extract_session builds them."""
         evs, sid, day = sd["evs"], sd["sid"], sd["day"]
-        s = (self.a.state.get("sessions") or {}).get(sid) or {}
-        enrich = extract.enrich_events(s.get("transcript_path"), evs) if s.get("source") == "hook" else []
-        all_evs = sorted(evs + enrich, key=lambda e: e.get("ts") or "")
+        all_evs = sorted(evs, key=lambda e: common.parse_ts(e.get("ts")) or common.now())
         cands = []
         for e in evs:
             if e.get("_t") and e["_t"] not in cands:
@@ -144,7 +145,7 @@ class Rebuild:
         last = evs[-1]
         ctx = {"day": day, "session": sid, "time": common.hhmm(evs[0].get("ts")), "repo": last.get("repo_root"),
                "branch": last.get("branch"), "candidates": cands, "edited": kbnorm.edited_files(evs),
-               "sent": sqlsent.sent_statements(evs),
+               "sent": sqlsent.sent_statements(evs, self.cfg),
                "line_times": {e["_ln"]: common.hhmm(e.get("ts")) for e in evs if e.get("_ln")}}
         meta = {"session": sid, "day": day, "repo": ctx["repo"], "branch": ctx["branch"],
                 "lines": self.a.jwl.current_lines(day, cands, common.parse_ts(evs[0].get("ts")))}

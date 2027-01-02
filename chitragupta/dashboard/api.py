@@ -1161,6 +1161,9 @@ def status(cfg=None, now=None, server=None):
     return {
         "now": now.isoformat(timespec="seconds"), "day": today_day, "home": common.home(),
         "paused": os.path.exists(common.wl("PAUSED")),
+        "processing": {k: v for k, v in (h.get("processing") or {}).items()
+                       if k in ("pending", "retrying", "recovered", "unresolved", "damaged", "deferred", "skipped")
+                       and type(v) is int and v >= 0},
         "hooks": {"last_event": hook_ts, "last_raw_event": raw_ts, "minutes_ago": _ago_minutes(hook_ts, now)},
         "tick": dict({"last_tick": h.get("last_tick"), "last_tick_ok": h.get("last_tick_ok"),
                       "minutes_ago": ago["last_tick"], "ok_minutes_ago": ago["last_tick_ok"]}, **_ticks(now)),

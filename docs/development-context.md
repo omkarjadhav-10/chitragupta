@@ -2,6 +2,14 @@
 
 This is persistent project context requested by the repository owner. Use it alongside `CLAUDE.md` when developing Chitragupta. The contributor contract defines the rules; current code and `CHANGELOG.md` establish implementation details and release status.
 
+## Session reliability
+
+[Session recovery and checkpoints](session-reliability.md) describes the raw evidence contract.
+Use `eventproof` for identity and tool completion, `reconcile` for bounded Claude transcript reads
+and `sessionevents` for common attribution. Only the tick publishes `turncache` projections.
+A cache hit must be equivalent to replay with current rules. Raw JSONL and saved JSON own history.
+Never use the projection as posting authority or recover tool outputs during a rebuild.
+
 ## Why We Build It
 
 Engineering knowledge becomes scattered across Claude Code sessions, tickets, branches, SQL queries, API requests, and investigation artifacts. Reconstructing that work wastes time and loses context between sessions.

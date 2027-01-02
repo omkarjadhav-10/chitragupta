@@ -47,7 +47,12 @@ and individual samples. The existing model ledger and spending limits remain int
 - **Folders outside `capture_scope.include_paths`, or inside `capture_scope.exclude_paths`.**
 - **The engine's own `claude -p` and git processes.** They carry `CHITRAGUPTA_INTERNAL=1`, and the hooks ignore them.
 
-A **transcript safety net** reads Claude Code's own session transcripts from the last 48 hours. It catches sessions whose hooks didn't fire, and it obeys the same rules, checked for each message's folder: nothing from an excluded or ignored folder or from Chitragupta's own folders, and only time-only lines for a session inside the data home or in your home folder itself. Because it can't see who started a transcript (another tool's background run, for example), it recovers full content only for work inside a git repo or a `capture_scope.include_paths` folder.
+A **transcript safety net** reads Claude Code's own session transcripts from the last 48 hours. It checks for missing events even in a partially recorded session, and it obeys the same rules, checked for each message's folder: nothing from an excluded or ignored folder or from Chitragupta's own folders, and only time-only lines for a session inside the data home or in your home folder itself. Because it can't see who started a transcript (another tool's background run, for example), it recovers full content only for work inside a git repo or a `capture_scope.include_paths` folder.
+
+[Recovery](session-reliability.md) rechecks directory rules at each message. Pause and resume record
+local exclusion times. A pending tool stores a hashed identifier, an invocation address and a checksum.
+The optional turn cache holds attribution metadata such as local folders, branch, ticket keys and times.
+It contains no prompt text, response bodies or file contents. Treat the entire data home as private.
 
 ## What stays local
 

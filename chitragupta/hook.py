@@ -382,7 +382,24 @@ def _record(event, inp, cfg, common, *, mode=None, external=False):
         "branch": branch, "ticket": ticket, "ticket_src": src, "agent_type": inp.get("agent_type"),
         "payload": payload,
     }
-    ev.update(extra)
+    from . import eventproof
+    ev.update(extra, processing_version=1, captured_at=ts, capture_mode="full")
+    ev.update(eventproof.metadata(inp))
+    if event == "post-tool":
+        ev["execution"] = eventproof.outcome(inp, inp.get("tool_response"))
+        if ev["execution"] != "successful":
+            # A failed runner is useful evidence. Never persist a rejected edit or a failed query.
+            test = (payload.get("outcome") or {}).get("test")
+            # A wrapper error with a successful runner is ambiguous. Preserve the
+            # existing diagnostic check and do not turn it into a failed test.
+            if not test or test.get("status") == "passed":
+                if not external and payload["tool"] in ("Bash", "PowerShell"):
+                    _debug(event, inp, payload, cfg, ticket, repo_root)
+                return
+            test["status"] = "interrupted" if ev["execution"] == "cancelled" else "failed"
+    key = eventproof.identity(ev)
+    if key:
+        ev["event_id"] = key
     day = common.workday(common.now(), cfg)
     common.append_line(common.wl("raw", day, sid + ".jsonl"), json.dumps(ev, ensure_ascii=False))
     return ev

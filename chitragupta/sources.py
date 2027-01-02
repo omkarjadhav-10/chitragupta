@@ -334,7 +334,7 @@ def _text_of(content):
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
     return ""
 
 
@@ -343,7 +343,10 @@ def _tool_key_input(name, ti):
     if name in ("Bash", "PowerShell"):
         return {"command": redact(common.truncate(str(ti.get("command", "")), 2000))}
     if name in ("Edit", "Write", "MultiEdit", "NotebookEdit", "Read"):
-        return {"file_path": ti.get("file_path") or ti.get("notebook_path") or ""}
+        item = {"file_path": ti.get("file_path") or ti.get("notebook_path") or ""}
+        if name == "Read" and isinstance(ti.get("offset"), int) and ti["offset"]:
+            item["offset"] = ti["offset"]
+        return item
     if name == "WebFetch":
         return {"url": redact(str(ti.get("url", "")))}
     if name.startswith("mcp__"):
@@ -352,58 +355,27 @@ def _tool_key_input(name, ti):
 
 
 def transcript_events(path, offset):
-    """Parse new complete lines of a transcript from `offset`. Returns (events, new_offset, meta)."""
-    events, meta = [], {}
+    """Compatibility reader, one page. The agent persists pending tool references in reconcile.scan."""
+    from collections import Counter
+    from . import reconcile
+    st = {"sid": os.path.splitext(os.path.basename(path))[0], "offset": offset}
+    pauses = reconcile._pauses()
+    cfg = common.load_config()
+
+    def allowed(rec):
+        cwd = rec.get("cwd")
+        return (isinstance(cwd, str) and os.path.isabs(cwd) and isinstance(rec.get("timestamp"), str)
+                and reconcile.permitted(common.parse_ts(rec["timestamp"]), pauses)
+                and common.capture_mode(cwd, cfg) == "full"
+                and not common.path_within(cwd, common.wl("sandbox")))
+    if os.path.exists(common.wl("PAUSED")):
+        return [], offset, {}
     try:
-        with open(path, "rb") as f:
-            f.seek(offset)
-            data = f.read()
+        rows = reconcile.page(path, st, os.path.getsize(path), allowed, Counter())
     except OSError:
-        return events, offset, meta
-    end = data.rfind(b"\n")
-    if end < 0:
-        return events, offset, meta
-    chunk, new_offset = data[: end + 1], offset + end + 1
-    for raw in chunk.splitlines():
-        try:
-            rec = json.loads(raw.decode("utf-8", "replace"))
-        except ValueError:
-            continue
-        if not isinstance(rec, dict):
-            continue
-        if rec.get("cwd") and not meta.get("cwd"):
-            meta["cwd"] = rec.get("cwd")
-        if rec.get("gitBranch"):
-            meta["branch"] = rec.get("gitBranch")
-        if rec.get("sessionId"):
-            meta["session_id"] = rec.get("sessionId")
-        t = rec.get("type")
-        ts = rec.get("timestamp")
-        if rec.get("isMeta") or rec.get("isSidechain"):
-            continue
-        msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
-        content = msg.get("content")
-        if t == "user":
-            if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
-                continue
-            txt = _text_of(content).strip()
-            if not txt or txt.startswith(("<local-command", "<command-", "Caveat:", "<system-reminder")):
-                continue
-            events.append({"ts": ts, "event": "user-prompt", "branch": rec.get("gitBranch"), "cwd": rec.get("cwd"),
-                           "payload": {"prompt": redact(common.truncate_prompt(txt, 4000))}})
-        elif t == "assistant" and isinstance(content, list):
-            for b in content:
-                if not isinstance(b, dict):
-                    continue
-                if b.get("type") == "text" and b.get("text", "").strip():
-                    events.append({"ts": ts, "event": "stop", "branch": rec.get("gitBranch"), "cwd": rec.get("cwd"),
-                                   "payload": {"message": redact(common.truncate(b["text"], 12000))}})
-                elif b.get("type") == "tool_use":
-                    ki = _tool_key_input(str(b.get("name", "")), b.get("input"))
-                    if ki is not None:
-                        events.append({"ts": ts, "event": "post-tool", "branch": rec.get("gitBranch"),
-                                       "cwd": rec.get("cwd"), "payload": {"tool": b.get("name"), "input": ki}})
-    return events, new_offset, meta
+        return [], offset, {}
+    meta = {k: rows[-1].get(k) for k in ("cwd", "branch", "session_id")} if rows else {}
+    return rows, st["offset"], meta
 
 
 def list_recent_transcripts(hours=48):

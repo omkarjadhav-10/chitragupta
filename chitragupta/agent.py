@@ -14,6 +14,7 @@ import copy
 import datetime as _dt
 import json
 import os
+import sqlite3
 import sys
 import time
 import traceback
@@ -310,6 +311,23 @@ def _seed_of(path):
     return prev_day_seed(day, name[:-6]) if name.endswith(".jsonl") else []
 
 
+EVENT_TRIES = 3     # an event the features can't process is left out on this try ...
+EVENT_IO_TRIES = 8  # ... or on this one (about ten hours) when the disk or a busy file may be the cause
+
+
+def _give_up(tries):
+    """Features.on_events: may a failing event be left out on this try? Its raw line and its time stay."""
+    def decide(exc):
+        if isinstance(exc, LockLost):
+            return False
+        return tries >= (EVENT_IO_TRIES if isinstance(exc, (OSError, sqlite3.Error)) else EVENT_TRIES)
+    return decide
+
+
+class IncompleteDay(common.Unreadable):
+    """One missing input must not turn another session into the entire saved day."""
+
+
 def read_day(day, cfg, rule, files=None, note=None):
     """The work day's captured raw events with their turn's ticket. Each session's previous work-day tail
     (prev_day_seed) is attribution context only: a turn that crossed day_starts_at keeps its ticket.
@@ -324,11 +342,18 @@ def read_day(day, cfg, rule, files=None, note=None):
         dp = common.wl("raw", day)
         try:
             names = os.listdir(dp)
-        except OSError:
+        except FileNotFoundError:
+            return evs
+        except OSError as exc:
+            if note:
+                raise IncompleteDay("cannot enumerate day") from exc
             return evs
         for fn in sorted(names):
             if fn.endswith(".jsonl"):
-                e, _ = read_lines(os.path.join(dp, fn), 0)
+                stats = {}
+                e, _ = read_lines(os.path.join(dp, fn), 0, stats=stats)
+                if note and stats.get("unreadable"):
+                    raise IncompleteDay("cannot read all sessions for the day")
                 evs += e
                 seed += prev_day_seed(day, fn[:-6])
     if note:
@@ -410,10 +435,17 @@ class Agent:
         self.cfg = common.load_config(strict=True)
         self.cfg_base = copy.deepcopy(self.cfg)  # what changed since load is all a save writes (see save_config)
         self.state = common.read_json(common.wl("state.json"), strict=True)
+        if (common.path_mark(common.wl("state.json")) == common.DAMAGED or not isinstance(self.state, dict)
+                or not isinstance(self.state.get("sessions", {}), dict)
+                or not isinstance(self.state.get("transcripts", {}), dict)):
+            raise common.Unreadable("damaged agent state, restore the last good checkpoint")
         self.health = common.read_json(common.wl("health.json"), strict=True)
         self.store = Store()
         self.store.guard = self.owned
         self.session_ended = False
+        self.health.pop("malformed_lines", None)
+        self.health.pop("incomplete_reads", None)
+        self.health.pop("projection_miss", None)
         self.day_closed = False
         self.extras = []  # commit-message extras
         self.cfg_dirty = False
@@ -456,112 +488,20 @@ class Agent:
 
     # ------------------------------------------------------------------ safety net
     def safety_net(self, paused):
-        tstate = self.state.setdefault("transcripts", {})
-        recent = sources.list_recent_transcripts(48)
-        first_run = not self.state.get("transcripts_baselined")
-        hook_sids = {sid for sid, s in self.state.get("sessions", {}).items() if s.get("source") == "hook"}
-        hook_sids |= {sid for _, sid, _ in raw_files()}
-        hook_sids |= time_only_sids()  # data-home sessions the hooks recorded time-only
-        sandbox = common.wl("sandbox")
-        modes = {}
-        for path, size, mtime in recent:
-            key = common.norm_path(path)
-            sid = os.path.splitext(os.path.basename(path))[0]
-            st = tstate.get(key)
-            if first_run or paused:
-                tstate[key] = {"offset": size, "sid": sid}
-                continue
-            if st is None:
-                st = tstate[key] = {"offset": 0, "sid": sid}
-                known = (self.state.get("sessions") or {}).get(sid) or {}
-                if known.get("source") == "transcript":  # recorded from here before, but its read position is gone
-                    st.update(captured=True, after=known.get("last_event"))
-            if sid in hook_sids and not st.get("captured"):
-                st["offset"] = size
-                continue
-            if size <= st["offset"]:
-                continue
-            # Give the SessionStart hook a grace period once, even while new messages keep updating mtime.
-            if not st.get("captured") and st["offset"] == 0:
-                now = time.time()
-                first_seen = st.setdefault("first_seen", min(mtime, now))
-                if now - first_seen < 180:
-                    continue
-            events, new_off, meta = sources.transcript_events(path, st["offset"])
-            cwd = meta.get("cwd") or st.get("cwd")
-            st["cwd"] = cwd
-            st["offset"] = new_off
-            after = common.parse_ts(st.pop("after", None))
-            if after:
-                # recorded times have whole seconds
-                events = [e for e in events if (common.parse_ts(e.get("ts")) or after).replace(microsecond=0) > after]
-            full = timed = 0
-            turn, carry, own_repo = (None, None), None, None
-            for e in events:
-                ecwd = e.get("cwd") or cwd
-                k = common.norm_path(ecwd)
-                if k not in modes:
-                    modes[k] = self._net_mode(ecwd, sandbox)
-                mode, repo_root = modes[k]
-                if not mode:
-                    continue
-                ts = common.parse_ts(e.get("ts")) or common.now()
-                day = common.workday(ts, self.cfg)
-                if mode == "time":  # like the hook: timestamp + the ticket mentioned, never content
-                    if e["event"] not in ("user-prompt", "post-tool", "stop"):
-                        continue
-                    row = {"ts": ts.isoformat(timespec="seconds"), "event": e["event"], "session_id": sid,
-                           "source": "time-only", "ticket": None}
-                    if e["event"] == "user-prompt":
-                        prompt = (e.get("payload") or {}).get("prompt", "")
-                        row.update(common.time_row_ticket(prompt, self.prefixes, self.cfg))
-                    if common.is_home_folder(ecwd):
-                        row["where"] = "home"
-                    common.append_line(common.wl("raw", day, "time", sid + ".jsonl"), json.dumps(row))
-                    timed += 1
-                    continue
-                ev = {"ts": ts.isoformat(timespec="seconds"), "event": e["event"], "session_id": sid, "source": "transcript",
-                      "transcript_path": path, "cwd": ecwd, "repo_root": repo_root,
-                      "branch": e.get("branch") or meta.get("branch"), "ticket": None, "agent_type": None,
-                      "payload": e["payload"]}
-                if e["event"] == "user-prompt":  # a turn starts: its prompt's ticket (common.ticket_for_turn)
-                    turn = common.prompt_ticket((e.get("payload") or {}).get("prompt", ""), self.prefixes, self.cfg)
-                    carry = turn[0] or carry
-                own_repo = own_repo or repo_root
-                ev["ticket"], ev["ticket_src"] = common.ticket_for_turn(self.cfg, turn[0], turn[1], ev["branch"], repo_root,
-                                                                        own_repo, carry)
-                common.append_line(common.wl("raw", day, sid + ".jsonl"), json.dumps(ev, ensure_ascii=False))
-                full += 1
-            if full or timed:
-                st["captured"] = True
-            if full:
-                days = self.state.setdefault("safety_net_days", [])
-                d = common.workday(common.now(), self.cfg)
-                if d not in days:
-                    days.append(d)
-                    self.state["safety_net_days"] = days[-10:]
-        self.state["transcripts_baselined"] = True
-        # forget transcripts not touched in 7 days, but never one recorded from here: it may be resumed later
-        cutoff = common.now().timestamp() - 7 * 86400
-        live = {common.norm_path(p) for p, _, _ in recent}
-        for k in list(tstate):
-            if k not in live:
-                try:
-                    if os.path.getmtime(k) < cutoff and not tstate[k].get("captured"):
-                        del tstate[k]
-                except OSError:
-                    del tstate[k]
+        from . import reconcile
+        reconcile.scan(self, paused)
 
-    def _net_mode(self, cwd, sandbox):
+    def _net_mode(self, cwd, sandbox, cfg=None):
         """(mode, repo root) for a transcript folder: the hook's rules (common.capture_mode), and as a fallback that
         cannot see who started a session, "full" only for work in a git repo or a configured include path."""
+        cfg = cfg or self.cfg
         if not cwd or common.path_within(cwd, sandbox):
             return None, None
-        mode = common.capture_mode(cwd, self.cfg)
+        mode = common.capture_mode(cwd, cfg)
         if mode != "full":
             return mode, None
         repo_root = common.find_repo_root(cwd)
-        inc = (self.cfg.get("capture_scope") or {}).get("include_paths") or []
+        inc = (cfg.get("capture_scope") or {}).get("include_paths") or []
         if not repo_root and not any(common.path_within(cwd, p) for p in inc):
             return None, None  # a plain folder, not a repo: who started the session is unknown
         return "full", repo_root
@@ -581,41 +521,86 @@ class Agent:
             except OSError:
                 continue
             if size <= f["read"]:
+                if size < f["read"]:
+                    self.health["incomplete_reads"] = int(self.health.get("incomplete_reads") or 0) + 1
                 continue
-            evs, new_off = self._read_turns(path, f["read"])
-            refs.take(day, sid, path, f["read"], new_off, evs)
-            f["read"] = new_off
+            retry = f.get("ingest_failure") or {}
+            if not self.force and retry.get("next", 0) > time.time():
+                continue
+            start = f["read"]
+            left_out = 0
+            try:
+                evs, new_off = self._read_turns(path, start, publish=True)
+                if new_off == start:
+                    continue  # partial line, or a temporary read failure
+                if evs:
+                    left_out = self.features.on_events(day, sid, s, [dict(e) for e in evs if not e.get("_time")],
+                                                       _give_up(retry.get("count", 0) + 1))
+            except LockLost:
+                raise
+            except Exception as exc:
+                count = min(8, retry.get("count", 0) + 1)
+                f["ingest_failure"] = {"count": count, "next": time.time() + min(21600, 150 * 2 ** count),
+                                       "reason": type(exc).__name__}
+                common.log("agent", "session ingestion deferred (%s)" % type(exc).__name__)
+                continue
+            f.pop("ingest_failure", None)
+            if left_out:
+                f["left_out"] = f.get("left_out", 0) + left_out
+            refs.take(day, sid, path, start, new_off, evs)
             if not evs:
+                f["read"] = new_off
                 continue
-            touched_days.add(day)
+            if day not in touched_days:
+                touched_days.add(day)
+                pending = self.state.setdefault("minutes_pending", [])
+                if day not in pending:
+                    pending.append(day)
             if day not in s["days"]:
                 s["days"].append(day)
-            try:
-                self.features.on_events(day, sid, s, [dict(e) for e in evs if not e.get("_time")])
-            except Exception:
-                common.log("agent", "features failed: " + traceback.format_exc())
-            for ev in evs:
+            from .eventproof import completed
+            latest = common.parse_ts(s.get("last_event"))
+            first = common.parse_ts(s.get("first"))
+            seen = common.parse_ts(self.health.get("last_hook_event"))
+            timed = [(common.parse_ts(e.get("ts")), e) for e in evs]
+            for at, ev in sorted(timed, key=lambda pair: pair[0] or common.now()):
+                newest = not latest or bool(at and at >= latest)
                 s["source"] = s.get("source") or ev.get("source")
                 if ev.get("source") == "hook":
                     s["source"] = "hook"
-                    self.health["last_hook_event"] = ev.get("ts")
-                s["first"] = s.get("first") or ev.get("ts")
-                s["last_event"] = ev.get("ts")
-                for k in ("repo_root", "branch", "cwd", "transcript_path"):
-                    if ev.get(k):
-                        s[k] = ev[k]
-                if ev.get("event") == "session-end":
-                    s["ended"] = True
-                    self.session_ended = True
-                elif ev.get("event") in ("session-start", "user-prompt"):
-                    s["ended"] = False
-                s["pending_chars"] = s.get("pending_chars", 0) + extract.event_chars(ev)
-                if ev.get("event") == "post-tool" and ev.get("repo_root"):
+                    if at and (not seen or at > seen):
+                        self.health["last_hook_event"] = ev["ts"]
+                        seen = at
+                if not first or at and at < first:
+                    first = at
+                    s["first"] = ev.get("ts")
+                if newest:
+                    latest = at
+                    s["last_event"] = ev.get("ts")
+                    for k in ("repo_root", "branch", "cwd", "transcript_path"):
+                        if ev.get(k):
+                            s[k] = ev[k]
+                    if ev.get("event") == "session-end":
+                        s["ended"] = True
+                        self.session_ended = True
+                    elif ev.get("event") in ("session-start", "user-prompt"):
+                        s["ended"] = False
+                chars = extract.event_chars(ev)
+                s["pending_chars"] = s.get("pending_chars", 0) + chars
+                if chars and not ev.get("_lookup") and not ev.get("_time"):
+                    if ev.get("event") == "user-prompt":
+                        s["pending_prompt"] = True
+                    elif ev.get("event") == "stop" or completed(ev):
+                        s["pending_answer"] = True
+                if completed(ev) and ev.get("repo_root"):
                     self.git_events.append(ev)
                 self._learn(ev)
                 t = ev.get("_t")  # the turn's ticket (common.ticket_for_turn)
                 if t and not common.is_placeholder(t):  # raw lines written before a key was a placeholder
                     recent.append([ev.get("ts"), t])
+                    if len(recent) >= 4000:
+                        recent.sort(key=lambda pair: common.parse_ts(pair[0]) or common.now())
+                        del recent[:-400]
             dd = self.store.day(day)
             meta = dd["sessions"].setdefault(sid, {})
             meta.update({"repo": os.path.basename((s.get("repo_root") or "").rstrip("/\\")), "branch": s.get("branch"),
@@ -623,10 +608,23 @@ class Agent:
                          "source": s.get("source"), "extracted": meta.get("extracted", False)})
             self._apply_carry(day)
             self.store.touch_day(day)
+            f["read"] = new_off
+        from . import turncache
+        turncache.flush(self)
         refs.finish()  # on disk before save_state moves the read offsets on
+        recent.sort(key=lambda pair: common.parse_ts(pair[0]) or common.now())
         self.state["recent_tickets"] = recent[-400:]
-        for d in touched_days:
-            self.recompute_minutes(d)
+        pending = set(self.state.get("minutes_pending", ())) | touched_days
+        self.state["minutes_pending"] = sorted(pending)
+        for d in sorted(pending):
+            try:
+                self.recompute_minutes(d)
+            except IncompleteDay:
+                self.health["incomplete_reads"] = int(self.health.get("incomplete_reads") or 0) + 1
+                continue
+            self.state["minutes_pending"].remove(d)
+        if not self.state["minutes_pending"]:
+            self.state.pop("minutes_pending", None)
         return touched_days
 
     def _learn(self, ev):
@@ -649,19 +647,43 @@ class Agent:
                 self.cfg_dirty = True
                 common.log("agent", "watching new repo %s" % repo)
 
-    def _read_turns(self, path, start, end=None, keep_time=True, order=None):
+    def _read_turns(self, path, start, end=None, keep_time=True, order=None, publish=False):
         """Captured events of a raw file between byte offsets, each with its turn's ticket (_t, _src). The file's
         earlier events are read as context, so a turn that began before `start` keeps its prompt's ticket, and so is
         the tail of the same session's previous work-day file (prev_day_seed), for a turn that crossed day_starts_at.
         `order`: applied to both lists of events before they are attributed (sessionproof.by_instant).
         Returns (events, new_offset)."""
-        before = self._captured(read_lines(path, 0, start)[0], keep_time) if start else []
-        evs, off = read_lines(path, start, end)
-        evs = self._captured(evs, keep_time)
-        seed, both = self._captured(_seed_of(path), keep_time), before + evs
+        from . import turncache
+        prior = turncache.load(self, path, start) if not order else None
+        stats = {}
+        evs, off = read_lines(path, start, end, base=prior["lines"] if prior else None, stats=stats)
+        if stats.get("unreadable") and publish:
+            raise common.Unreadable("raw session read failed")
+        if stats.get("malformed"):
+            self.health["malformed_lines"] = self.health.get("malformed_lines", 0) + stats["malformed"]
+        if not evs:
+            return [], off
+        if prior and not turncache.ordered(prior, evs):
+            prior = None
+        if prior:
+            before, seed, context = [], [], prior["state"]
+        else:
+            before, reached = read_lines(path, 0, start) if start else ([], 0)
+            if reached != start:
+                return [], start
+            seed, context = _seed_of(path), {}
+        rows = before + evs
+        both = self._captured(dedupe_recovered(rows), keep_time)
+        kept = self._captured(dedupe_recovered(seed), keep_time)
         if order:
-            both, seed = order(both), order(seed)
-        return attribute(both, self.prefixes, self.cfg, seed=seed)[len(before):], off
+            both, kept = order(both), order(kept)
+        result = attribute(both, self.prefixes, self.cfg, seed=kept, context=context)
+        if publish:
+            turncache.save(self, path, off, rows, seed, stats, context, prior, result)
+        if before:
+            first = evs[0]["_ln"]
+            result = [e for e in result if e.get("_ln", 0) >= first]
+        return result, off
 
     def _captured(self, evs, keep_time=True):
         return captured(evs, self.cfg, self.capture_rule, keep_time)
@@ -710,7 +732,8 @@ class Agent:
             observed = any(common.workday(ts, self.cfg) == day for r in rows
                            if isinstance(r.get("ts"), str) and (ts := common.parse_ts(r["ts"])))
 
-        evs = self.day_events(day, note=saw_records)
+        from . import turncache
+        evs = turncache.rollup(self, day) or self.day_events(day, note=saw_records)
         if not evs:
             # Retention, an incomplete first line or a read failure is not a
             # deliberate exclusion. Never erase a saved day without evidence.
@@ -752,10 +775,12 @@ class Agent:
             return False
         if self.force:
             return True
-        if s.get("pending_chars", 0) < trig.get("min_new_chars", 1500):
-            return False
         last = common.parse_ts(s.get("last_event"))
         idle = (now - last).total_seconds() / 60 if last else 999
+        if s.get("pending_chars", 0) < trig.get("min_new_chars", 1500):
+            # Coalesce a finished exchange once. A lookup or a lone tool is not a short session.
+            meaningful = s.get("pending_prompt") and s.get("pending_answer") and s["pending_chars"] >= 40
+            return bool(meaningful and (s.get("ended") or idle >= trig.get("idle_minutes", 10)))
         le = common.parse_ts(s.get("last_extract")) or common.parse_ts(s.get("first"))
         since = (now - le).total_seconds() / 60 if le else 999
         return s.get("ended") or idle >= trig.get("idle_minutes", 10) or since >= trig.get("max_interval_minutes", 20)
@@ -884,7 +909,10 @@ class Agent:
         by_day, keys = {}, {}
         for key, f in sorted(s["files"].items()):
             if f["read"] > f["extracted"]:
-                evs, _ = self._read_turns(raw_path(key), f["extracted"], f["read"], keep_time=False)
+                evs, reached = self._read_turns(raw_path(key), f["extracted"], f["read"], keep_time=False)
+                if reached != f["read"]:
+                    self.health["incomplete_reads"] = int(self.health.get("incomplete_reads") or 0) + 1
+                    return False
                 for e in evs:
                     if e.get("_ln"):
                         e["_ref"] = "raw/%s:%d" % (key, e["_ln"])
@@ -895,6 +923,8 @@ class Agent:
                 by_day.setdefault(day, []).extend(evs)
                 keys.setdefault(day, []).append(key)
         if not by_day:
+            s.pop("pending_prompt", None)
+            s.pop("pending_answer", None)
             s["pending_chars"] = 0
             return True
         failed = False
@@ -902,12 +932,11 @@ class Agent:
             if i and self.time_up():
                 self.deferred("extraction of session %s from %s" % (sid[:8], day))
                 return None
-            evs.sort(key=lambda e: e.get("ts") or "")
+            evs.sort(key=lambda e: common.parse_ts(e.get("ts")) or common.now())
             if not any(e.get("event") in ("user-prompt", "stop", "post-tool") for e in evs):
                 self._day_extracted(s, keys[day])
                 continue
-            enrich = extract.enrich_events(s.get("transcript_path"), evs) if s.get("source") == "hook" else []
-            all_evs = sorted(evs + enrich, key=lambda e: e.get("ts") or "")
+            all_evs = evs  # eligible assistant messages are already reconciled into raw
             cands = []
             for e in evs:
                 if e.get("_t") and e["_t"] not in cands:
@@ -917,7 +946,7 @@ class Agent:
                    "branch": last.get("branch"), "candidates": cands}
             ctx["line_times"] = {e["_ln"]: common.hhmm(e.get("ts")) for e in evs if e.get("_ln")}
             ctx["edited"] = kbnorm.edited_files(evs)  # K6a: a file is "changed" only when a tool call wrote it
-            ctx["sent"] = sqlsent.sent_statements(evs)  # K6b: a query counts as run only when one of these sent it
+            ctx["sent"] = sqlsent.sent_statements(evs, self.cfg)  # K6b: a query counts as run only when one of these sent it
             already = storemod.already_recorded(self.store, cands)
             meta = {"session": sid, "day": day, "repo": ctx["repo"], "branch": ctx["branch"],
                     "lines": self.jwl.current_lines(day, cands, common.parse_ts(evs[0].get("ts")))}
@@ -980,6 +1009,8 @@ class Agent:
             f["extracted"] = f["read"]
             f.pop("resume", None)
         s["pending_chars"] = 0
+        s.pop("pending_prompt", None)
+        s.pop("pending_answer", None)
         s["last_extract"] = common.now_iso()
         s.pop("fail", None)
         return True
@@ -1002,7 +1033,7 @@ class Agent:
         if at and top:
             for key in keys:
                 f = s["files"][key]
-                f["resume"] = {"from": f["extracted"], "ts": at, "ln": top}
+                f["resume"] = {"from": f["extracted"], "ts": at, "ln": top, "first_line": ln}
             return {"ts": at, "ln": top}
 
     def _extraction_failed(self, sid, s, day, evs, ctx, err, chunks, n):
@@ -1012,7 +1043,8 @@ class Agent:
         limit or an unreadable file says nothing about the part and doesn't count; nor does a model that can't be reached
         (signed out, offline) ever leave anything out."""
         limit = getattr(err, "limit", False)
-        msg = str(err) if isinstance(err, extract.ExtractError) else "unexpected: %r" % err
+        from .redact import redact
+        msg = redact(str(err))[:300] if isinstance(err, extract.ExtractError) else type(err).__name__
         fail = s.setdefault("fail", {"n": 0})
         fail["n"] = fail.get("n", 0) + 1
         delay = min(5 * 2 ** (fail["n"] - 1), 360)
@@ -1754,6 +1786,20 @@ class Agent:
         if damaged:
             warnings.append("Worklog recorder status: %d damaged file(s) had to be started again (%s); copies are in "
                             ".worklog/backups/damaged." % (len(damaged), ", ".join(damaged[-3:])))
+        sessions = self.state.get("sessions") or {}
+        net = h.get("reconciliation") or {}
+        week = (common.now() - _dt.timedelta(days=7)).strftime("%Y-%m-%d")
+        h["processing"] = {
+            "skipped": sum(f.get("left_out", 0) for s in sessions.values() for k, f in s.get("files", {}).items()
+                           if k[:10] >= week),
+            "pending": sum(1 for s in sessions.values() if s.get("pending_chars", 0) > 0),
+            "retrying": sum(1 for s in sessions.values() if s.get("fail")),
+            "recovered": net.get("recovered", 0),
+            "unresolved": net.get("unmatched", 0),
+            "damaged": sum(net.get(k, 0) for k in ("malformed", "oversize")) + h.get("malformed_lines", 0),
+            "deferred": sum(1 for s in sessions.values() for f in s.get("files", {}).values() if f.get("ingest_failure"))
+                        + net.get("failed_files", 0) + net.get("waiting", 0) + h.get("incomplete_reads", 0),
+        }
         h["warnings"] = warnings
         today = common.workday(common.now(), self.cfg)
         dd = self.store.day(today) if os.path.exists(storemod.day_path(today)) else None
@@ -1801,6 +1847,8 @@ class Agent:
         worklogcache.prune(before=cutoff)  # a stored timeline never outlives its raw events
         from . import contextbudget
         contextbudget.prune(common.workday(common.now(), self.cfg))
+        from . import turncache
+        turncache.prune(cutoff)
         sessionproof.prune(cutoff, self.cfg)  # nor does a session reference
 
     @staticmethod
@@ -1950,7 +1998,9 @@ class Agent:
             self.deferred("model work (the knowledge base could not be saved; retried %s)"
                           % common.hhmm((self.health.get("store_failed") or {}).get("next")))
         if not paused:
-            self._timed("ingest",self.ingest)
+            self._timed("ingest", self.ingest)
+            # Keep the established store-before-state checkpoint after the first
+            # extraction. Raw and recovered events are durable before model work.
             self._new_work(hold)
             self._guarded("pathcheck", "pathcheck", lambda: _mod("pathcheck").run(self.store, self.cfg))  # model-mentioned file paths checked against git (read-only)
             if not self.message_first():
@@ -2035,7 +2085,7 @@ def _graph_tick(cfg, touched):
     return report
 
 
-SCAN_STATE = ("inbox_hashes", "inbox_retries", "commits_seen", "last_commit_scan", "bruno_mtimes", "bruno_baselined",
+SCAN_STATE = ("blocks_seen", "minutes_pending", "inbox_hashes", "inbox_retries", "commits_seen", "last_commit_scan", "bruno_mtimes", "bruno_baselined",
               "sql_hashes", "sql_mtimes", "sql_baselined")
 
 

@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Session recovery](docs/session-reliability.md) checks for missing prompts, replies and completed tools
+  even when earlier hooks succeeded. Failed or unconfirmed transcript tools cannot verify an edit or SQL.
+  A successful result without an error flag is recognized by its structured result, and an unconfirmed call is kept
+  as activity only.
+- An event that keeps failing no longer holds back the rest of its session. It is left out after three tries, or
+  after about ten hours of disk errors, and Health counts it. A damaged pause marker no longer blocks resume.
+- SQL sent with `psql`, `mysql` and similar clients counts as run after `cd … &&`, environment variables, `sudo`,
+  `docker exec`, `kubectl exec` or `sh -c`. Text that another command only prints doesn't.
+- Health shows delayed processing and recovery counts. Short completed exchanges can receive summaries.
+  Repeated reads in one turn take less space in model input. A private, disposable cache speeds up
+  attribution and daily minutes on eligible appends. Existing history needs no conversion.
 - [Evidence graph](docs/evidence-graph.md#a-ticket-without-acceptance-criteria) is useful on tickets without acceptance
   criteria. It opens with where the ticket stands and its key findings, then lists every recorded commit, pull request,
   file, test run and release fact by day, with a search and a count per kind. Release PRs that only carry the ticket

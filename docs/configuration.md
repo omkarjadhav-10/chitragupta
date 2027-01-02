@@ -43,7 +43,7 @@ A minimal config after setup:
 | `push_interval_minutes` | int | `30` | Minimum gap between pushes. A push also happens when a session ends or a day closes. |
 | `extract_timeout_s` | int | `600` | How long one extraction call (`claude -p`) may take before it fails and is retried later. Other model calls keep 300 s (the evening condense 180 s). |
 | `raw_retention_days` | int | `30` | Raw event files older than this are pruned once they have been fully read and extracted, whether or not a GitHub remote is set (raw is never pushed). Unprocessed raw is never pruned. |
-| `extract_triggers.min_new_chars` | int | `1500` | A session is extracted once it has at least this much new text, **and** one of the next two triggers fires or the session has ended. |
+| `extract_triggers.min_new_chars` | int | `1500` | Normal minimum new text for the triggers below. An ended or idle session can qualify earlier with a prompt, an answer or completed tool, and at least 40 units in the existing content estimate. See [short exchanges](session-reliability.md#extraction). |
 | `extract_triggers.idle_minutes` | int | `10` | Extract after this many idle minutes. |
 | `extract_triggers.max_interval_minutes` | int | `20` | Extract at least this often while a session is active. |
 | `extra_sensitive_patterns` | list of regexes | `[]` | Extra patterns to mask everywhere, for example `["\\bINTERNAL-[0-9]+\\b"]`. |

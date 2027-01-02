@@ -168,7 +168,7 @@ def record(store, t, ev, day, sid):
         return None
     from .redact import redact
     oc = (p.get("outcome") or {}).get("test") or {}
-    tid = common.stable_id(t, "test", "%s|%s|%s" % (sid, ev.get("ts"), cmd))
+    tid = common.stable_id(t, "test", "%s|%s|%s" % (sid, ev.get("tool_use_id") or ev.get("ts"), cmd))
     tk = store.ticket(t)
     tests = tk.setdefault("tests", {})
     if tid in tests:

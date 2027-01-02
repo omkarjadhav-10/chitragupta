@@ -4,7 +4,7 @@
     after_extraction(res, ctx)             extraction api_calls / data_flow / table_relations / endpoint_traces / artifacts
     process_artifacts()                    queue, untracked repo files, _drop/, watch folders, ticket folders
     curate_and_generate(force)             curator (LLM) when due, then bruno/requests.md/replay.sh
-    backfill(...)                          one-off: replay retained raw logs + transcripts for the new fields
+    backfill(...)                          one-off: replay retained eligible raw logs for the new fields
 """
 import hashlib
 import json
@@ -75,18 +75,31 @@ class Features:
             self.store.touch_day(day)
 
     # ------------------------------------------------------------------ per event
-    def on_events(self, day, sid, session, events):
-        for ev in sorted(events, key=lambda e: e.get("ts") or ""):
+    def on_events(self, day, sid, session, events, give_up=None):
+        """`give_up(exc)`: True when an event that keeps failing is left out instead of holding back the ones after it.
+        Returns how many were left out."""
+        left_out = 0
+        for ev in sorted(events, key=lambda e: common.parse_ts(e.get("ts")) or common.now()):
             try:
                 self._on_event(day, sid, session, ev)
-            except Exception:
-                common.log("agent", "features.on_event failed: " + traceback.format_exc())
+            except Exception as exc:
+                if not give_up or not give_up(exc):
+                    raise
+                left_out += 1
+                common.log("agent", "features left out %s line %s after repeated failures (%s)"
+                           % (day, ev.get("_ln"), type(exc).__name__))
+        return left_out
 
     def _on_event(self, day, sid, session, ev):
         t = self.ticket_of(ev, session)
         p = ev.get("payload") or {}
         e = ev.get("event")
         if e == "post-tool":
+            from .eventproof import completed
+            if not completed(ev):
+                if t and (p.get("outcome") or {}).get("test"):
+                    testruns.record(self.store, t, ev, day, sid)
+                return
             tool, ki = p.get("tool") or "", p.get("input") or {}
             if tool in ("Bash", "PowerShell") and t:
                 for c in replay.calls_from_event(ev, t):
@@ -471,7 +484,7 @@ class Features:
 
     # ------------------------------------------------------------------ backfill
     def backfill(self, sids=None, llm=True, log=None, workers=4):
-        """Replay retained raw logs (+ transcripts for HTTP outcomes and written contents) through the new pipeline."""
+        """Replay retained eligible raw logs through the new pipeline."""
         from . import agent as agentmod
         from . import sources
         done = self.state.setdefault("upgrade01_backfill", {})
@@ -491,24 +504,25 @@ class Features:
             for day, path in parts:
                 e, _ = agentmod.read_lines(path, 0)
                 evs += e
-            evs = agentmod.attribute(self.a._captured(evs, keep_time=False), self.prefixes, self.cfg)
+            evs = agentmod.attribute(self.a._captured(agentmod.dedupe_recovered(evs), keep_time=False), self.prefixes, self.cfg)
             evs.sort(key=lambda e: e.get("ts") or "")
             if not evs:
                 done[sid] = "done"
                 continue
             s = (self.state.get("sessions") or {}).get(sid) or {}
-            tp = s.get("transcript_path") or next((e.get("transcript_path") for e in evs if e.get("transcript_path")), None)
-            enriched = transcript_tool_events(tp, evs) if tp and os.path.isfile(tp) else []
             sess = {"first": evs[0].get("ts")}
-            # deterministic: calls + artifacts (+ blocks/links in messages)
-            stream = [e for e in evs if e.get("event") != "post-tool"] + enriched if enriched else evs
-            stream.sort(key=lambda e: e.get("ts") or "")
+            stream = evs  # never open a second, unscoped source while replaying captured work
+            complete = True
             for ev in stream:
                 day = common.workday(ev.get("ts") or common.now_iso(), self.cfg)
                 try:
                     self._on_event(day, sid, sess, ev)
                 except Exception:
-                    common.log("agent", "backfill event failed: " + traceback.format_exc())
+                    common.log("agent", "backfill event failed, retry on the next backfill")
+                    complete = False
+                    break
+            if not complete:
+                continue
             # LLM jobs (run below, several at a time): only the new arrays
             cands = []
             for e in stream:
@@ -527,7 +541,7 @@ class Features:
                     for chunk in extract.build_digests(devs, meta, cands, already):
                         jobs.append((sid, dict(ctx, default=chunk.default, turns=chunk.turns), chunk))
             pending_sids.append(sid)
-            log("captured %s (%s) tickets=%s enriched=%d" % (sid[:8], parts[0][0], cands, len(enriched)))
+            log("captured %s (%s) tickets=%s" % (sid[:8], parts[0][0], cands))
         # model calls in parallel, merged in a fixed order so the result is deterministic
         from concurrent.futures import ThreadPoolExecutor
 
@@ -572,61 +586,7 @@ def artmod_links(text):
 
 
 def transcript_tool_events(path, raw_events):
-    """Rebuild post-tool events from a transcript with the new capture rules (HTTP outcome, file contents)."""
-    from . import capture
-    from . import hook
-    out = []
-    pending = {}
-    first = raw_events[0] if raw_events else {}
-    try:
-        with open(path, "rb") as f:
-            lines = f.read().splitlines()
-    except OSError:
-        return out
-    for raw in lines:
-        try:
-            rec = json.loads(raw.decode("utf-8", "replace"))
-        except ValueError:
-            continue
-        if not isinstance(rec, dict) or rec.get("isSidechain"):
-            continue
-        msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
-        content = msg.get("content")
-        if not isinstance(content, list):
-            continue
-        for b in content:
-            if not isinstance(b, dict):
-                continue
-            if rec.get("type") == "assistant" and b.get("type") == "tool_use":
-                pending[b.get("id")] = (b.get("name") or "", b.get("input") or {}, rec.get("timestamp"), rec.get("cwd"), rec.get("gitBranch"))
-            elif rec.get("type") == "user" and b.get("type") == "tool_result" and b.get("tool_use_id") in pending:
-                name, ti, ts, cwd, br = pending.pop(b["tool_use_id"])
-                if name not in ("Bash", "PowerShell", "Write", "Edit", "MultiEdit", "Artifact"):
-                    continue
-                cwd = cwd or first.get("cwd")
-                repo = common.find_repo_root(cwd) if cwd else None
-                ki = hook._key_input(name, ti, common, redact, repo)
-                resp = b.get("content")
-                if isinstance(resp, list):
-                    resp = "\n".join(x.get("text", "") for x in resp if isinstance(x, dict))
-                try:
-                    oc = hook._outcome(name, ti, resp, cwd, redact)
-                except Exception:
-                    oc = {}
-                tsx = common.parse_ts(ts)
-                ev = {"ts": tsx.isoformat(timespec="seconds") if tsx else first.get("ts"), "event": "post-tool",
-                      "session_id": first.get("session_id"), "source": "transcript", "cwd": cwd, "repo_root": repo,
-                      "branch": br or first.get("branch"), "ticket": None, "payload": {"tool": name, "input": ki}}
-                if oc:
-                    ev["payload"]["outcome"] = oc
-                out.append(ev)
-    # ticket of the nearest raw event (same session)
-    stamps = [(common.parse_ts(e.get("ts")), e.get("_t")) for e in raw_events if e.get("ts")]
-    for ev in out:
-        t0 = common.parse_ts(ev["ts"])
-        best = None
-        for ts, t in stamps:
-            if ts and t and t0 and (best is None or abs((ts - t0).total_seconds()) < best[0]):
-                best = (abs((ts - t0).total_seconds()), t)
-        ev["_t"] = best[1] if best else None
-    return out
+    """Compatibility helper. Never infer new execution evidence during a backfill."""
+    from .eventproof import completed
+    cfg = common.load_config()
+    return [e for e in raw_events if completed(e) and e.get("cwd") and common.capture_mode(e["cwd"], cfg) == "full"]
