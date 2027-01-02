@@ -697,6 +697,12 @@ const cases = {
     try {
       // Fixed December fixture keeps weekday alignment and the number of calendar rows stable.
       await page.clock.setFixedTime(new Date('2026-12-17T12:00:00'));
+      // The browser clock does not freeze the API server's calendar. Keep the day
+      // layout on a workday even when CI runs on a weekend or holiday.
+      await page.route(/\/api\/(?:today|day\/[^/?]+)(?:\?.*)?$/, async route => {
+        const data = await (await route.fetch()).json();
+        await route.fulfill({ json: { ...data, day_kind: 'workday', target_minutes: 480 } });
+      });
       await page.route('**/api/calendar?*', async route => {
         const data = await (await route.fetch()).json();
         for (const d of data.days) {
