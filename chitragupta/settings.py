@@ -238,6 +238,13 @@ STATIC = [
     _i("share.targets", "Share targets", "Where /cg:share writes bundles: an existing folder (bundles go under its "
        "shares/ folder) or a team Git repo (only shares/ is committed and pushed, never forced). Never Slack.",
        "share_targets", "share", default_value=[]),
+    _i("share.auto_sync", "Refresh Git notes automatically", "Check one configured team repository per background "
+       "run, at most every 15 minutes per destination. Never pushes.", "bool", "share", default_value=False),
+    _i("share.debug_hints", "Suggest team fixes while debugging", "Index recent shared errors locally. Matching "
+       "ticket keys can appear in Claude Code. Open Today for cause and fix details.", "bool", "share", default_value=False),
+    _i("share.call_usd", "Ask Claude reservation (USD)", "Zero keeps AI answers off. Reserve this much of the daily "
+       "model budget for each question you confirm. Local search is always free.", "number", "share", min=0, max=5,
+       default_value=0),
     _i("share.default_level", "Default level", "team keeps SQL, hosts, internal names and PR links; public removes "
        "them too and needs a deny-list.", "choice", "share", choices=[["team", "team"], ["public", "public"]],
        default_value="team"),
@@ -599,9 +606,9 @@ def check(it, value, current):
             why = commands.share_target_reason(tg)
             if why:
                 return "Target %d: %s." % (i + 1, why)
-            if tg["name"] in names:
+            if tg["name"].lower() in names:
                 return "Target %d: the name %s is used twice." % (i + 1, tg["name"])
-            names.add(tg["name"])
+            names.add(tg["name"].lower())
             if set(tg) - {"name", "kind", "path", "url", "branch", "default_level"}:
                 return "Target %d: unknown fields %s." % (i + 1, ", ".join(sorted(set(tg) - {"name", "kind", "path", "url",
                                                                                             "branch", "default_level"})))

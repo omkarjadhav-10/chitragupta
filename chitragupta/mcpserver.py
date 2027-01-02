@@ -30,7 +30,7 @@ INSTRUCTIONS = ("Chitragupta is the user's automatic worklog: tickets (findings,
 
 SECTIONS = ("brief", "findings", "requests", "queries", "dbflow", "branches", "artifacts", "timeline", "notes")
 SEARCH_TYPES = ("ticket", "finding", "query", "artifact", "api", "table", "integration", "day", "request", "branch",
-                "pr", "dblink", "knowledge")
+                "pr", "dblink", "knowledge", "team")
 PERIODS = ("week", "month", "day")
 
 
@@ -55,7 +55,7 @@ _DATE_TEXT = "YYYY-MM-DD, today, yesterday or -N"
 
 TOOLS = [
     {"name": "search",
-     "description": "Find worklog records. Use type=knowledge for how a service works and its tables across your tickets.",
+     "description": "Find records. type=knowledge for services and tables, team for shared fixes.",
      "inputSchema": {"type": "object", "properties": {
          "q": _s(), "type": _s(enum=SEARCH_TYPES), "ticket": _s(), "repo": _s(), "from": _s(_DATE), "to": _s(_DATE),
          "limit": _s(kind="integer"), "offset": _s(kind="integer"), "page": _PAGE}, "required": ["q"]}},
@@ -238,6 +238,14 @@ def _result_path(r):
 def tool_search(args, cfg):
     q = _arg(args, "q", True)
     t = _arg(args, "type")
+    if t == "team":
+        from . import teamsearch
+        if any(args.get(k) for k in ("ticket", "repo", "from", "to", "limit", "offset")):
+            raise ToolError("Team notes use only q, type and page.")
+        try:
+            return teamsearch.for_assistant(q, cfg)
+        except ValueError as e:
+            raise ToolError(str(e)) from None
     if t == "knowledge":
         from .dashboard import answers
         if any(args.get(k) for k in ("ticket", "repo", "from", "to", "limit", "offset")):

@@ -232,6 +232,10 @@ def _text(report):
             lines += ["- %s | %s%s | %s" % (n["date"], n["area"], ref, n["work"]), "  Result: " + n["impact"]]
     lines += ["", "Recorded contributions"]
     lines += ["- %s: %s" % (label, _number(report["totals"][k])) for k, label in METRICS.items()]
+    if report["team_shares"]:
+        count = len(report["team_shares"])
+        lines += ["- Shared investigation notes for %d %s (%s)" % (
+            count, "ticket" if count == 1 else "tickets", ", ".join(row["key"] for row in report["team_shares"]))]
     proof, highlights = [], []
     for g in report["groups"]:
         prs, commits = g["prs"], g["commits"]
@@ -261,7 +265,7 @@ def _text(report):
         t = report["totals"][k]
         if t["status"] not in progress.COMPLETE:
             lines.append("- %s: %d of %d days fully covered." % (label, t["complete_days"], report["days"]))
-    if not report["groups"] and not report["notes"]:
+    if not report["groups"] and not report["notes"] and not report["team_shares"]:
         lines.append("No supporting evidence is recorded for this period.")
     return "\n".join(lines) + "\n", ("\nSupporting evidence\n" + "\n".join(proof) + "\n") if proof else ""
 
@@ -278,5 +282,7 @@ def report(cfg=None, start=None, end=None, now=None, period="quarter"):
               "coverage": ctx.cov, "totals": _totals(days), "areas": list(AREAS),
               "months": [{"month": m, "totals": _totals(rows)} for m, rows in months.items()],
               "notes": _notes(start, end, months, clean), "groups": _evidence(ctx, days, clean)}
+    from . import teamnotes
+    result["team_shares"] = teamnotes.contributions(ctx.cfg, start, end)
     result["summary"], result["appendix"] = _text(result)
     return result

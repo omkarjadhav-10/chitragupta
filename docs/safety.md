@@ -81,6 +81,10 @@ The dashboard reads with GET and HEAD. It writes only through a short allowlist 
 | `relations-detect` | Proposes base relations from a watched repo's local refs (read-only git, no fetch); saves nothing | no |
 | `capture-pause`, `capture-resume` | Creates or removes the `PAUSED` file in the data home | no |
 | `scheduler-repair` | Re-registers Chitragupta's own background job when it is missing or differs (the same as `setup scheduler --repair`) | no |
+| `team-connect` | Validates and saves the first team destination and preferences under the settings lock. Cannot replace existing targets. | no |
+| `team-sync` | Refreshes one configured destination and the optional local diagnostic index. Git can clone or fast-forward a clean share clone. Never pushes. | no |
+| `team-search` | Local Markdown lookup. The POST keeps the question out of URLs. Only action status goes into history. | no |
+| `team-answer` | Checks the reviewed excerpts and reserves model budget before one tool-free Claude call. No automatic calls. | yes |
 | `share-ticket` | Shares a ticket: writes the redacted bundle to your share target, only when the scan passes (the same as `cli share KEY --yes`) | no |
 | `profile-discover` | Find my Git host accounts: refreshes the identity suggestions (`git config --get user.email` in watched repos; with `hosts`, `gh api user` / `glab api user` / `az account show`) into a cache in the data home; confirms nothing | with `jira`: one read-only Jira job (`jira_get_user_profile`), within the daily budget |
 | `reflection-save` | Saves your reflection note for one day to `data/reflections/` (local only, at most 1000 characters, secrets masked) | no |

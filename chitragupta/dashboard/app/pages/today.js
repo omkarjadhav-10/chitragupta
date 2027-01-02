@@ -417,7 +417,8 @@ function SimilarBugs({ hint }) {
     </div>
     <div id="debug-detail" hidden=${!open}>
       <div class="debug-nav">
-        <a class="tkey" href=${'#/tickets/' + encodeURIComponent(row.key)}>${row.key} <${Icon} name="arrow" size=${16} /></a>
+        <a class="tkey" href=${row.dir ? href('team', '', { target: row.target, dir: row.dir }) : '#/tickets/' + encodeURIComponent(row.key)}>
+          ${row.dir ? 'Team note · ' : ''}${row.key} <${Icon} name="arrow" size=${16} /></a>
         ${row.date ? html`<time class="small muted" datetime=${row.date}>${row.date}</time>` : null}
         ${n > 1 ? html`<div class="debug-pages small">
           <button type="button" class="btn quiet" aria-label="Previous similar bug" disabled=${!i}
@@ -433,7 +434,7 @@ function SimilarBugs({ hint }) {
         <dl>
           <dt>Root cause</dt><dd>${row.cause || 'No root cause recorded.'}
             ${row.cause ? html` <span class="small muted">(${row.confidence})</span>` : null}</dd>
-          <dt>Applied fix</dt><dd>${row.fix || 'No applied fix recorded.'}
+          <dt>${row.dir ? 'Shared fix' : 'Applied fix'}</dt><dd>${row.fix || 'No applied fix recorded.'}
             ${row.fix ? html` <${Status} kind=${row.qa || row.rerun ? 'ok' : 'off'} quiet>${verification}</${Status}>` : null}</dd>
         </dl>
       </div>

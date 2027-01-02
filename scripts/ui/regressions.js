@@ -63,6 +63,7 @@ const cases = {
 
   jiraReview: require('./jira-review.js'),
   pbc: require('./pbc.js'),
+  teamNotes: require('./team-notes.js'),
   insights: require('./insights.js'),
   async databaseLibrary(browser, base, check) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });

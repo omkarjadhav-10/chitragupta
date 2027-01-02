@@ -37,6 +37,7 @@ def main(argv=None) -> int:
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     cfg["github_remote"] = ""
     cfg["branch_fetch"] = False
+    cfg["share"] = {"targets": []}
     cfg["worklog_home"] = dst.as_posix()
     jw = cfg.setdefault("jira_worklog", {})
     jw.setdefault("slack", {})["enabled"] = False

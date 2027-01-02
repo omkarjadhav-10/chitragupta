@@ -1146,6 +1146,8 @@ def parser():
     s.add_argument("--target")
     s.add_argument("--yes", action="store_true", help="write the bundle (without it: a preview, nothing written)")
     s.add_argument("--notes", action="store_true", help="list the team notes (read-only)")
+    s.add_argument("--search", help="find shared fixes by question or diagnostic")
+    s.add_argument("--sync", action="store_true", help="refresh the selected team destination without publishing")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_share)
     s = sub.add_parser("profile", help="your developer profile: show, context, candidates, discover, confirm, check")
@@ -1368,6 +1370,22 @@ def cmd_share(a):
     the deny-list and secret scan pass; `share --notes` lists the team's bundles."""
     from . import share
     try:
+        if a.sync:
+            from . import teamnotes
+            cfg = common.load_config()
+            res = teamnotes.sync(share.resolve_target(a.target, cfg), cfg)
+            if res["ok"] and share._conf(cfg).get("debug_hints") is True:
+                teamnotes.index_hints(cfg)
+            out(json.dumps(res) if a.json else res.get("error") or "Team notes refreshed.")
+            return 0 if res["ok"] else 1
+        if a.search:
+            from . import teamsearch
+            try:
+                out(teamsearch.for_assistant(a.search, common.load_config(), a.target, a.json))
+            except ValueError as e:
+                out(str(e))
+                return 2
+            return 0
         if a.notes:
             notes = share.team_notes(a.target)
             if a.json:
@@ -1384,8 +1402,12 @@ def cmd_share(a):
         if not a.key:
             out("Name a ticket: share ABC-1001 [--sections …] [--level team|public] [--target NAME] [--yes]")
             return 2
-        res = share.share(a.key, a.sections or None, a.level, a.target) if a.yes else \
-            share.preview(a.key, a.sections or None, a.level)
+        if a.yes:
+            res = share.share(a.key, a.sections or None, a.level, a.target)
+        else:
+            targets = share.targets()
+            selected = share.resolve_target(a.target) if a.target or targets else {}
+            res = share.preview(a.key, a.sections or None, a.level or selected.get("default_level"))
     except share.ShareError as e:
         out("Not shared: %s" % e)
         return 2

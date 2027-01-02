@@ -28,6 +28,7 @@ function ShareForm({ k, onDone }) {
       setLevel(d.default_level);
       const ok = d.targets.find((t) => !t.problem);
       setTarget(ok ? ok.name : '');
+      if (ok?.default_level) setLevel(ok.default_level);
     }, setErr);
   }, [k]);
   const opts = JSON.stringify([picked, level, target]);
@@ -36,7 +37,7 @@ function ShareForm({ k, onDone }) {
   if (!info) return html`<p class="muted">Loading…</p>`;
   const usable = info.targets.filter((t) => !t.problem);
   if (!usable.length) {
-    return html`<${Empty} title="No share target yet" icon="info">Add one in Settings → Team sharing (an existing folder your team syncs, or a team Git repo).
+    return html`<${Empty} title="No share target yet" icon="info"><a href="#/team">Connect a folder or Git repository in Team notes</a>.
       ${info.targets.length ? html`<br />${info.targets.map((t) => html`<span key=${t.name}>${t.name}: ${t.problem}. </span>`)}` : null}</${Empty}>`;
   }
   const preview = () => {
@@ -47,18 +48,34 @@ function ShareForm({ k, onDone }) {
   const share = () => {
     setBusy('share');
     runAction('share-ticket', { key: k, sections: picked, level, target }).then((r) => {
-      if (r.ok) { toast('Shared to ' + r.target + (r.committed ? (r.pushed ? ' and pushed' : '; the push failed: ' + r.push_error) : ''), r.pushed === false && r.committed ? 'info' : 'ok'); onDone(); }
+      if (r.ok) {
+        if (r.committed && !r.pushed) toast('Saved locally. Push failed. Check Git access before the next share.', 'bad');
+        else if (r.recorded === false) toast('Published, but the local PBC receipt could not be saved.', 'info');
+        else toast('Shared to ' + r.target, 'ok');
+        onDone();
+      } else if (r.push_error) {
+        toast('Could not commit the note. Check your Git identity and share clone.', 'bad');
+      }
       else setPv(Object.assign({}, pv, { blocked: true, hits: r.hits || [], problems: r.problems || [] }));
     }, (e) => toast(e.message, 'bad')).finally(() => setBusy(''));
   };
   const toggle = (id) => setPicked(picked.indexOf(id) >= 0 ? picked.filter((x) => x !== id) : picked.concat([id]));
   return html`<div class="shareform">
+    <div class="btnline">
+      <button type="button" class="btn" onClick=${() => setPicked(['summary', 'findings', 'branches'])}>Bug fix and PR</button>
+      <button type="button" class="btn" onClick=${() => setPicked(['summary', 'findings', 'queries', 'dbflow'])}>Database investigation</button>
+      <button type="button" class="btn" onClick=${() => setPicked(info.sections.filter(s => s.default).map(s => s.id))}>Reset sections</button>
+    </div>
     <fieldset class="daypick"><legend>Sections</legend>${info.sections.map((s) => html`<label key=${s.id} class="check">
       <input type="checkbox" checked=${picked.indexOf(s.id) >= 0} onChange=${() => toggle(s.id)} />${s.label}</label>`)}</fieldset>
     <div class="btnline">
       <label class="filt"><span class="small">Level</span><select value=${level} onChange=${(e) => setLevel(e.currentTarget.value)}>
         ${info.levels.map((l) => html`<option key=${l} value=${l}>${l === 'team' ? 'team (SQL, hosts, internal names stay)' : 'public (those removed too)'}</option>`)}</select></label>
-      <label class="filt"><span class="small">Target</span><select value=${target} onChange=${(e) => setTarget(e.currentTarget.value)}>
+      <label class="filt"><span class="small">Target</span><select value=${target} onChange=${(e) => {
+        const name = e.currentTarget.value;
+        setTarget(name);
+        setLevel(usable.find(t => t.name === name)?.default_level || info.default_level);
+      }}>
         ${usable.map((t) => html`<option key=${t.name} value=${t.name}>${t.name} (${t.kind === 'git' ? 'Git repo' : 'folder'})</option>`)}</select></label></div>
     <p class="muted small">Never included: ${info.never.join(', ')}. Sharing never posts to Slack.</p>
     <div class="btnline"><button type="button" class="btn" disabled=${!picked.length || !!busy} onClick=${preview}>${busy === 'preview' ? 'Building…' : 'Preview'}</button>
@@ -82,9 +99,11 @@ export function TeamNote({ target, dir }) {
   const [st, setSt] = useState({ data: null, error: null });
   useEffect(() => {
     if (!dir) return;
+    let active = true;
     setSt({ data: null, error: null });
     api('/api/team-notes/note?target=' + encodeURIComponent(target) + '&dir=' + encodeURIComponent(dir))
-      .then((data) => setSt({ data, error: null }), (error) => setSt({ data: null, error }));
+      .then((data) => active && setSt({ data, error: null }), (error) => active && setSt({ data: null, error }));
+    return () => { active = false; };
   }, [target, dir]);
   if (st.error) return html`<p class="field-err">${st.error.message}</p>`;
   if (!st.data) return html`<p class="muted">Loading…</p>`;

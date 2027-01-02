@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Team notes](docs/sharing.md) adds guided folder and Git setup, manual and optional scheduled refresh,
+  ticket sharing presets, ranked Markdown search and reviewed Claude answers with source links.
+  Optional debugging hints link to shared investigations. My progress and PBC review show distinct
+  tickets you published and let you record a collaboration outcome.
+
 - [Time calculations](docs/time-and-sync.md) now keep the rounded daily total across concurrent tickets.
   Week, Month, CSV, CLI hours and MCP timesheets apply timed adjustments once. Conflicting entries need review.
   Expand **How was my time calculated?** in Worklog to inspect sessions, adjustments, estimates and Jira checks.

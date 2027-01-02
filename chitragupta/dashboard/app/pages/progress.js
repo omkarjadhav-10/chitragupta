@@ -80,6 +80,9 @@ export function ProgressPage({ route }) {
         <${MetricRow} m=${t.metrics} sources=${t.sources} />
         ${t.note ? html`<p class="small muted">${t.note}</p>` : null}
       </section>
+      ${t.team_shares?.length ? html`<p class="small"><a href="#/team">Team notes</a> · Shared work on
+        ${t.team_shares.map(s => s.key).join(', ')}. <a href=${'#/progress?view=pbc&to=' + day}>Record the impact</a></p>` : null}
+
       <div class="h-section"><h2>What changed</h2><a class="h-link" href="#/history">All history ›</a></div>
       <div class=${'mslist' + (t.profile.animations && !reduce ? ' animate' : '')}>
       ${t.celebrations.map((event, i) => html`<a class="context-row" href="#/history" key=${i}>

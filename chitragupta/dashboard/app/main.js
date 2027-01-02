@@ -23,7 +23,7 @@ const Database = lazyPage(() => import('./pages/db.js'), 'Database', ['db']);
 const CompanionPage = lazyPage(() => import('./pages/companion.js'), 'CompanionPage', ['companion']);
 const TicketMapPage = lazyPage(() => import('./pages/ticket-map.js'), 'TicketMapPage', ['ticket-map']);
 const GraphPage = lazyPage(() => import('./pages/graph.js'), 'GraphPage', ['ticket-sky', 'graph', 'knowledge']);
-const TeamPage = lazyPage(() => import('./pages/team.js'), 'TeamPage');
+const TeamPage = lazyPage(() => import('./pages/team.js'), 'TeamPage', ['team']);
 const SearchPage = lazyPage(() => import('./pages/search.js'), 'SearchPage');
 const HealthPage = lazyPage(() => import('./pages/health.js'), 'HealthPage');
 const InsightsPage = lazyPage(() => import('./pages/insights.js'), 'InsightsPage', ['insights']);
