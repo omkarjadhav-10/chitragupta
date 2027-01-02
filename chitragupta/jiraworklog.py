@@ -524,56 +524,10 @@ class JiraWorklog:
         start, end = common.day_bounds(day, self.cfg)
         tail, idle = T.time_params(self.cfg)
         evs = list(self.a.day_events(day, files, note))
-        # time-only sessions (the worklog folder, the home folder itself): ticket via the session's last mentioned one
-        for fn, data in files["time"].items():
-            rows = []
-            for line in (data or b"").decode("utf-8").splitlines():
-                try:
-                    rows.append(json.loads(line))
-                except ValueError:
-                    pass
-            sticky, named, own, intent = None, None, None, (None, ())
-            words_at = None  # your own words' last turn: its answer (stop), else its start
-            from .agent import CONTINUE_S, time_intent
-            for r in sorted(rows, key=lambda r: r.get("ts") or ""):
-                ts = common.parse_ts(r.get("ts"))
-                if r.get("event") == "user-prompt":
-                    if r.get("ticket") and not common.is_placeholder(r["ticket"]):
-                        sticky = r["ticket"]  # the session's ticket observed (knowledge), never intent by itself
-                    kind, t, refs = time_intent(r)
-                    timely = bool(ts and words_at and 0 <= (ts - words_at).total_seconds() <= CONTINUE_S)
-                    if kind in ("switch", "named"):
-                        named = (t, kind)
-                    if kind:
-                        own, intent = t, (kind, tuple(refs))
-                    elif named and sticky == named[0] and timely:
-                        # a continuation of the ticket you named, within 30 minutes of that turn (agent.attribute's
-                        # own-words chain): a plain mention, never a new switch
-                        own, intent = named[0], ("named", ())
-                    else:
-                        own, intent = None, (None, ())
-                    words_at = ts if own else None
-                elif r.get("event") == "stop" and words_at and ts:
-                    words_at = ts
-                if sticky or r.get("where") == "home":  # worklog-system sessions without a ticket are not work
-                    evs.append({"ts": r.get("ts"), "event": r.get("event"), "session_id": "time:" + fn, "_t": sticky,
-                                "_own": own, "_intent": intent[0], "_refs": intent[1], "_ctx": "time:" + fn})
-        evs = L.number(evs)
-        nav = nav_turns(evs)
-        ctls = L.controls(evs, start, end)
-        worked = L.worked(evs, nav_command)
-        # (the times number() read are not read again)
-        evs = [dict(e, ts=e["_at"]) for e in evs if not (nav and e.get("_nav"))]
-
-        def key(e):
-            sid = e.get("session_id")
-            return (e.get("_t"), e.get("_own"), e.get("_ctx") or "session:%s" % sid, sid, e.get("branch") or "",
-                    e.get("repo_root") or "", e.get("_intent"), tuple(e.get("_refs") or ()),
-                    e["_at"] if e.get("event") == "user-prompt" else None, e["_seq"])
-        return [{"kind": "turn", "start": a, "end": b, "observed": k[0], "explicit": k[1], "ctx": k[2], "session": k[3],
-                 "branch": k[4], "repo": k[5], "intent": k[6], "refs": list(k[7]), "asked": k[8],
-                 "turn": "%s|%d" % (k[3], k[9]), "worked": worked.get((k[3], k[9]))}
-                for a, b, k in T.active_intervals(evs, tail, idle, key=key)], ctls
+        observer = (self._snap or {}).get("observe_day")
+        if observer and observer[0] == day:
+            observer[1](evs)
+        return L.build_turns(evs, files["time"], start, end, tail, idle)
 
     def _intervals(self, day, until=None, jira_comments=None):
         window = (day, until)
@@ -1741,41 +1695,14 @@ def kept_minutes(held):
 
 # --------------------------------------------------------------------------- navigation-only turns
 
-_NAV = re.compile(r"^\s*(?:cd\s+\S+|git\s+(?:-C\s+\S+\s+)?(?:checkout|switch|branch(?!\s+(?:-[dDmMcC]\b|--(?:delete|move|copy)\b))|status|fetch|worktree\s+list|"
-                  r"remote(?:\s+-v)?|rev-parse\s+--abbrev-ref|stash\s+list)\b(?:(?!\s--(?:\s|$))[^;&|])*)\s*$", re.I)
-
-
 def nav_command(cmd):
-    """True for a shell command that only moves between or lists branches (checkout, switch, branch, status,
-    fetch...): every part of a chain must be one."""
-    parts = [p for p in re.split(r"&&|\|\||;", str(cmd or "")) if p.strip()]
-    return bool(parts) and all(_NAV.match(p) for p in parts)
+    from .worktimeline import nav_command as check
+    return check(cmd)
 
 
 def nav_turns(evs):
-    """Mark (`_nav`) the events of turns that only checked out, switched or listed branches: a prompt whose every tool
-    call is a nav_command (at least one). A checkout, a branch listing or an open window alone adds no time.
-    -> the number of turns marked."""
-    per = {}
-    for e in evs:
-        if e.get("event") not in ("session-start", "session-end") and e.get("ts") and not e.get("_time"):
-            per.setdefault(e.get("session_id"), []).append(e)
-    n = 0
-    for lst in per.values():
-        lst.sort(key=lambda e: str(e.get("ts")))
-        turns = []
-        for e in lst:
-            if e.get("event") == "user-prompt" or not turns:
-                turns.append([])
-            turns[-1].append(e)
-        for t in turns:
-            tools = [e for e in t if e.get("event") in ("post-tool", "pre-tool")]
-            if tools and all((e.get("payload") or {}).get("tool") in ("Bash", "PowerShell") and
-                             nav_command(((e.get("payload") or {}).get("input") or {}).get("command")) for e in tools):
-                for e in t:
-                    e["_nav"] = True
-                n += 1
-    return n
+    from .worktimeline import nav_turns as mark
+    return mark(evs)
 
 
 # --------------------------------------------------------------------------- delivery check (branch tracking)
@@ -1831,42 +1758,7 @@ def daily_section(day):
 
 # --------------------------------------------------------------------------- preview (dashboard, /cg:today, worklog-show)
 
-def _attr_row(r):
-    """An attribution row as JSON-ready data (times as HH:MM and ISO)."""
-    return {"start": r["start"].isoformat(timespec="seconds"), "end": r["end"].isoformat(timespec="seconds"),
-            "from": common.hhmm(r["start"]), "to": common.hhmm(r["end"]), "kind": r.get("kind"),
-            "observed": r.get("observed"), "ticket": r.get("ticket"), "state": r.get("state"),
-            "reason": r.get("reason"), "context": r.get("ctx"), "branch": r.get("branch") or ""}
-
-
-def preview_view(res, ts):
-    """build()'s result as plain JSON-ready data for a preview: the exact text plus the per-entry fields, the Jira
-    data's time ("Jira data as of HH:MM") and which descriptions are still condensed at 20:00. Per entry
-    `description_masked` says the public pass changed its description (never a Jira comment then) and `start_known`
-    whether its start is real (a measured `time:` line without a start shows day_start). `gross`: each ticket's measured plus manual minutes before your time already in Jira is taken off."""
-    msg = res.get("kind") == "message"
-    measured = bool(res.get("measured"))
-    entries = []
-    for e in res.get("entries") or []:
-        m = int(e.get("minutes") or 0)
-        desc = e.get("desc") or ""
-        shown = redact(desc, mode="public") if msg else desc
-        entries.append({"ticket": e.get("ticket"), "start": e.get("start_hhmm") or "", "minutes": m,
-                        "duration": T.jira_dur(m), "description": shown, "description_masked": shown != desc,
-                        "start_known": e.get("start") is not None or not measured,
-                        "manual": bool(e.get("manual")), "pending_condense": bool(e.get("pending_condense")),
-                        "needs_description": bool(e.get("needs_description"))})
-    at = res.get("facts_at")
-    return {"kind": res.get("kind"), "reason": res.get("reason"), "text": res.get("text") or "", "note": res.get("note") or "",
-            "target": res.get("target"), "tracked": res.get("tracked") or {}, "day_kind": res.get("day_kind"),
-            "entries": entries, "delivery": res.get("delivery") or "", "send_at": ts.get("send_at"),
-            "facts": bool(res.get("facts")), "facts_at": at, "facts_source": res.get("facts_source"),
-            "facts_as_of": ("Jira data as of %s" % common.hhmm(at)) if at else "",
-            "pending_condense": bool(res.get("pending_condense")), "condensed": not res.get("pending_condense"),
-            "measured": measured, "unassigned": res.get("unassigned") or 0,
-            "attribution": res.get("attribution") or {"on": False},
-            "manual_windows": res.get("manual_windows") or [],
-            "gross": {k: int(v) for k, v in (res.get("gross") or {}).items()} if measured else {}}
+from .worklogsummary import _attr_row, preview_view
 
 
 def local_days(days):

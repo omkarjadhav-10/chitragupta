@@ -450,6 +450,18 @@ class AC04SameAnswers(Speed):
         self.assertEqual(key(source="only", branch=BRANCH_C), key(source="branch", branch=None))  # holds on no branch
         self.assertIsNone(J._selection_key(None, W))
 
+    def test_session_file_order_is_independent_of_directory_listing(self):
+        from chitragupta import worklogcache as W
+        listed = W._listed
+        with mock.patch.object(W, "_listed", side_effect=lambda path: sorted(listed(path))):
+            forward = W.raw(D)
+        with mock.patch.object(W, "_listed", side_effect=lambda path: sorted(listed(path), reverse=True)):
+            reverse = W.raw(D)
+        a = self.agent()
+        self.assertGreater(len(forward["day"]), 1)
+        self.assertEqual(a.day_events(D), a.day_events(D, reverse))
+        self.assertEqual(W.key(D, forward, a.cfg), W.key(D, reverse, a.cfg))
+
     def test_stored_rows_are_the_rows(self):
         from chitragupta import worklogcache as W
         for seed in range(4):

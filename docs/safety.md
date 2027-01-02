@@ -58,13 +58,14 @@ The dashboard reads with GET and HEAD. It writes only through a short allowlist 
 
 - **Settings.** The dashboard may change my configuration only through the same validated write path as `/cg:setup`, only for settings marked editable, only on a request from my own browser carrying the per-start token, and every change is recorded with its old and new value. It can never change the safety rules, MCP tool lists, secrets, the data folder or the GitHub repo.
 - **Live MCP status.** `claude mcp list` may also be run when I press Check now or open Health (at most every 5 minutes).
-- **Home's assigned tickets** are read from a saved file. Opening them starts nothing: only the background run searches Jira, at most every three hours.
+- **Home's assigned tickets** are read from a saved file. Opening the list never searches Jira. Only the background run can search, normally every three hours.
 - **Actions.** Dashboard actions are an allowlist; nothing else is accepted:
 
 | Action | What it does | Paid call |
 |---|---|---|
 | `release-work` | Saves a local release choice, UAT confirmation, checklist item, review or environment record for one in-scope ticket. Checks the displayed revision under the agent lock. A contribution alone grants no access to this action. Records only the ticket key and outcome in action history. Never runs scripts, changes refs or updates Jira. | no |
 | `mcp-check` | `claude mcp list`, the same check `/cg:doctor` runs | no |
+| `assignment-refresh` | Queue a single Active tickets check bound to the current Jira source, confirmed identity, projects, done statuses and list generation. Takes an empty object through the normal protected action route. Does not edit tickets, create worklogs or start a process. | One background search at most, within the normal budget and retry limits. |
 | `planner-add` | Add to planner: writes one small request (`.worklog/cache/planner-add/<KEY>.json`) for a ticket on Home's list, only while that list is fresh and only for the list you saw. The next background run reads the ticket's Jira card and saves the card and a ticket record only when Jira's own answer names that ticket on your site, unfinished and assigned to your confirmed account; otherwise nothing is kept. Pressing it again changes nothing. No plan, worklog time or Jira write | one read-only MCP job in the background run, within the daily budget, never from the part kept for the worklog |
 | `inbox-task` | Add, edit, complete, reopen or delete one task in `data/work-inbox.json`. Edits require the version shown. Task text is redacted before storage and omitted from action history. | no |
 | `worklog-draft` | Open one day's local posting draft and reconcile existing receipts. | no |

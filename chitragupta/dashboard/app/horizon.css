@@ -58,6 +58,8 @@ section.today-also { margin: 8px 0 20px; }
   font: 500 var(--fs-s) var(--sans); white-space: nowrap; text-decoration: none; }
 .also-more, .left-out { margin: 6px 0 0; }
 .daily-tickets li :is(a, .daily-row) { grid-template-columns: auto minmax(0, 1fr) auto auto; color: var(--ink); min-height: 56px; text-decoration: none; }
+.assignment-refresh { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-block: 12px; }
+.assignment-refresh > .muted { margin-inline-start: auto; }
 .daily-tickets li a:hover { text-decoration: none; color: var(--accent-ink); }
 .daily-tickets li a:hover > .ic { transform: translateX(3px); color: var(--accent); }
 .daily-tickets li a > .ic { transition: transform var(--dur-1); }

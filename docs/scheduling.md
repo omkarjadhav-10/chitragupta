@@ -149,3 +149,14 @@ Claude Code starts the quoted `bin/cg-hook` in the plugin directory for capture 
 3. If events are missing, check the Python version and PATH in the shell used by Claude Code, and the executable bit on `bin/cg-hook`. Capture fails open so that a missing interpreter does not interrupt normal work. The session guard cannot enforce a decision if it never starts.
 
 The launcher tests run shell commands directly. They do not exercise Claude Code itself or install a real launchd, systemd or cron job.
+
+## Refresh assigned tickets
+
+Active tickets normally checks Jira every three hours. Change `mcp.jira.assignment_refresh_minutes`
+in Settings to choose 15–1440 minutes. **Refresh Jira** requests an earlier check on the next eligible
+background tick. Repeated requests reuse the pending check. A result less than five minutes old is reused.
+The request expires after 24 hours. Recording must be active, Jira and ticket cards enabled, and a confirmed
+account available. A limited budget, a paused recorder or a disconnected server can delay the next check.
+Retry delays normally grow from 5 to 15 to 60 minutes. Authentication errors wait at least an hour.
+Rate limits wait at least the reported numeric retry delay, capped at a day, or 15 minutes by default.
+Only the existing background job reads Jira. No worklog posting permission is involved.

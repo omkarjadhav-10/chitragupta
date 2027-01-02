@@ -65,7 +65,7 @@ A05: `deliveryhistory.py` decides whether a target still holds a change. `Repo.h
 
 The Knowledge Connections tab builds a one-hop diagram from the local catalog and ticket-scoped endpoint traces. Normal extraction and explicit DB flow blocks record a route registration, handler definition and individually cited table accesses. The first binding on an existing ticket saves the original ticket under `.worklog/backups/endpoint-traces/`. The ticket DB flow and dashboard share the same relevance projection for these traces. Tickets in the map link to the Evidence Graph for requirement-level traces. The Evidence Graph also renders a ticket’s catalog neighborhood when Jira supplies no requirements.
 
-The Horizon dashboard opens on one suggestion from `/api/home`. It uses the same ranking and scope as My progress and skips historical activity bucketing. Companion is checked for a fallback task on workdays with no ranked action. Active tickets, Worklog and More actions load on demand. Only the selected preview subscribes to updates. Active tickets reads a saved list through `/api/home?view=tickets`; only the background run searches Jira, every three hours (the A10 paragraph below). Jira filters by `assignee = currentUser()` and the returned account ID must match a confirmed profile identity for that site. Background cursor changes only reread local data. Newer Jira cards and completions can invalidate results even without a local ticket record. This search leaves worklog eligibility and ticket history unchanged. Other page modules load when their routes open. See [Using the Horizon dashboard](dashboard-navigation.md).
+The Horizon dashboard opens on one suggestion from `/api/home`. It uses the same ranking and scope as My progress and skips historical activity bucketing. Companion is checked for a fallback task on workdays with no ranked action. Active tickets, Worklog and More actions load on demand. Only the selected preview subscribes to updates. Active tickets reads a saved list through `/api/home?view=tickets`; only the background run searches Jira, every three hours by default or on request (the A10 paragraph below). Jira filters by `assignee = currentUser()` and the returned account ID must match a confirmed profile identity for that site. Background cursor changes only reread local data. Newer Jira cards and completions can invalidate results even without a local ticket record. This search leaves worklog eligibility and ticket history unchanged. Other page modules load when their routes open. See [Using the Horizon dashboard](dashboard-navigation.md).
 
 `dashboard.api._home_overview` reads saved day totals and at most two follow-up titles. The workday boundary and `jira_worklog.send_at` determine when to refresh. The dashboard requests `/api/history` only on History. It reuses Ticket Map's visibility and contribution rules without building graph edges. Local SVG scenes live in `dashboard/app/scenes/` and `horizon.svg`. `horizon.css` controls the header artwork and delayed loading feedback. The `horizonStates` browser case checks day transitions, cancellation and appearance preferences.
 
@@ -444,12 +444,13 @@ background run (each file read once, the writer lock only for a file that lacks 
 and access: `tests/test_a09_planner_performance.py`. See [the change note](changes/A09.md).
 
 <!-- A10 --> Unreleased (Home's assigned tickets): `assignment_sync.py` owns the saved list
-(`.worklog/cache/jira-active.json`), the one check every 10,800 seconds and the planner requests; it replaces the check on
+(`.worklog/cache/jira-active.json`), a background check every 180 minutes by default and the planner requests. This replaces the check on
 open of PR #39. `plan(cfg, now, health)` is the one decision `KBJobs.tick` and the page share: setup, fresh, running,
 failed (5, 15, 60 minutes), paused, budget, offline or due. `run` is called right after `worklog_refresh`, above
 `EVENING_RESERVE`, through `_job("jira", ...)`. A failed or unproven search never replaces rows; a partial one keeps the
 earlier rows it did not mention with their older `seen_at`; another binding (accounts, projects, source, done statuses)
-shows nothing. The dashboard only reads (`view`) and writes requests (`planner-add` → `queue`); `imports` reads the card
+shows nothing. [Time and assignment changes](time-and-sync.md) describes the newer explicit
+`assignment-refresh` request, processed by the same job. The dashboard reads (`view`) and writes requests (`assignment-refresh` to `request_refresh` and `planner-add` → `queue`); `imports` reads the card
 with `mcpjobs.jira_card(..., verify=)`, which refuses it before anything is saved, then uses `KBJobs.apply_card`. The list
 and the requests are never worklog or PR evidence. Tests: `tests/test_a10_home_sync.py`; the contract:
 [changes/A10.md](changes/A10.md).

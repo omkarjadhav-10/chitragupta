@@ -910,6 +910,23 @@ def status_category(value):
     return str(got or "").strip().lower()
 
 
+def assignment_error(error):
+    """Classify the provider response in memory. Only a fixed code and a delay can leave this boundary."""
+    text = str(error)[:4096].lower()
+    if re.search(r"\b429\b|rate.limit|too many requests", text):
+        delay = re.search(r"retry[-_ ]?after[^0-9]{0,12}([0-9]{1,9})", text)
+        return "rate", min(86400, int(delay[1])) if delay else 900
+    if re.search(r"\b40[13]\b|unauthori|forbidden|authentication|signed out|missing env", text):
+        return "auth", 3600
+    if isinstance(error, TimeoutError) or re.search(r"timeout|timed out|rc=124", text):
+        return "timeout", 0
+    if "budget" in text:
+        return "budget", 0
+    if isinstance(error, OSError) or re.search(r"offline|unreachable|connect|unavailable|server down", text):
+        return "offline", 0
+    return "invalid", 0
+
+
 def jira_active(cfg, health, binding):
     """One bounded Jira search for Home (assignment_sync). Every row is checked against the raw answer: your confirmed
     account, a configured project, a status that isn't done. What proves the page to be the whole result is decided as
@@ -925,18 +942,28 @@ def jira_active(cfg, health, binding):
     task = ('Call jira_search exactly once with jql=%s, fields="%s", limit=%d '
             'and no other arguments. Do not retry. Return {"done": true}.' % (json.dumps(jql), want["fields"], ACTIVE_LIMIT))
 
-    def fail(msg):
+    def fail(msg, page=None):
+        error = JobError(msg)
+        if isinstance(page, dict):
+            detail = {k: page.get(k) for k in ("error", "errors", "message", "errorMessages", "status",
+                                                "statusCode", "retryAfter", "retry_after", "Retry-After")}
+        else:
+            detail = page
+        error.assignment_failure = assignment_error(detail)
         job_error(health, "jira-active", msg)
-        return JobError(msg)
+        return error
+
     res = run("jira-active", {srv: ["jira_search"]}, [mcp_tool(srv, "jira_search")], _writes(srv, cfg),
               task, DONE_SCHEMA, cfg, health, max_turns=3, keep_stream=False)
     pages, other = _asked_calls(res, srv, "jira_search", want, ("fields",))
     got = jiraevidence.read_search(pages[0], ACTIVE_LIMIT) if pages else None
     if got is None:
-        raise fail("Could not verify Jira search")
+        failed = next((c.get("result") for c in res["calls"]
+                       if c.get("is_error") and c.get("name") == mcp_tool(srv, "jira_search")), None)
+        raise fail("Could not verify Jira search", failed or (pages[0] if pages else None))
     found, why, _ = got
-    if "provider_error" in why:
-        raise fail("Incomplete Jira search")
+    if "provider_error" in why or (not found and ("malformed" in why or "duplicate" in why)):
+        raise fail("Incomplete Jira search", pages[0])
     partial, rows = bool(why) or other or len(pages) > 1, {}
     for row in found[:ACTIVE_LIMIT]:
         key, get = row["key"], release._getter(row["issue"])[0]
@@ -951,7 +978,9 @@ def jira_active(cfg, health, binding):
         if name.lower() in binding["done"] or status_category(get("status")) == "done":
             continue
         rows[key] = {"key": key, "title": redact(str(get("summary") or ""))[:240], "status": redact(name)}
-    seen = {str(i.get("key") or "").strip().upper() for i in pages[0]["issues"] if isinstance(i, dict)}
+    # Only verified rows can remove an earlier assignment. A malformed or
+    # contradictory duplicate is not evidence of reassignment or completion.
+    seen = {r["key"] for r in found[:ACTIVE_LIMIT]}
     return {"rows": list(rows.values()), "partial": partial,
             "gone": sorted(k for k in seen - set(rows) if store.TICKET_RX.fullmatch(k))}
 

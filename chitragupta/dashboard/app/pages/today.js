@@ -5,6 +5,7 @@ import { html } from '../lib/html.js';
 import { api, useApi, runAction, fmtMin, fmtDay, fmtTs, addDays, copyText, toast, plural, go, isoDay, href, notYours } from '../lib/core.js';
 import { Icon, Status, CopyButton, Scene } from '../lib/ui.js';
 import { Desk, loadStyle, pageKeys } from '../lib/shell.js';
+import { AssignmentRefresh } from '../lib/assignment-refresh.js';
 import { CodeText, KIND_WORD, actionTarget } from '../lib/action.js';
 
 export const SAVED_WORD = { sent: 'Sent to Slack', nudged: 'Reminder sent', failed: 'Send failed', composed: 'Composed, not sent yet', none: 'Nothing to send' };
@@ -136,7 +137,7 @@ function WorklogLine() {
     <div class="daily-heading"><h2 id="sec-wl">Worklog</h2><a class="wl-open" href="#/worklog">Open worklog <${Icon} name="arrow" size=${16} /></a></div>
     ${d ? html`<${RecentDays} day=${d.day} />` : null}
     <div aria-live="polite">${d ? html`
-      <div class="duration-label"><strong>${fmtMin(d.total_minutes)}</strong> tracked</div>
+      <div class="duration-label"><a href="#/worklog?time=1"><strong>${fmtMin(d.total_minutes)}</strong> tracked</a></div>
       ${bar(d.total_minutes)}
       <div class="duration-label"><strong>${fmtMin(total)}</strong> ${useSaved ? 'in saved entries' : 'in the Jira draft'}</div>
       ${bar(total)}
@@ -162,7 +163,7 @@ function RecentDays({ day }) {
 
 const TICKETS_PATH = '/api/home?view=tickets';
 
-// When Jira is checked next, in words. Only the background sync checks it (every three hours); this page never does.
+// Only the background sync checks Jira. A page read never queues a job.
 export function nextCheck(t) {
   const at = t.next_due_at ? fmtTs(t.next_due_at) : '';
   switch (t.reason) {
@@ -222,7 +223,8 @@ function MyTickets() {
 
   useEffect(() => {  // the words change when the next check becomes due
     if (!data?.refresh_in) return;
-    const timer = setTimeout(reload, Math.min(data.refresh_in * 1000, 2 ** 31 - 1));
+    const delay = data.sync === 'running' ? Math.min(10, data.refresh_in) : data.refresh_in;
+    const timer = setTimeout(reload, Math.min(delay * 1000, 2 ** 31 - 1));
     return () => clearTimeout(timer);
   }, [data]);
 
@@ -248,6 +250,7 @@ function MyTickets() {
       <button type="button" class="btn" onClick=${reload}>Retry</button></p>` : null}
     ${tickets ? html`<p class="small muted" role="status" data-state=${tickets.state}>${tickets.state === 'stale' ? html`<${Icon} name="warn" size=${15} /> ` : null}${checkedText(tickets)}</p>`
       : loading ? html`<p class="small muted" role="status">Reading tickets…</p>` : null}
+    <${AssignmentRefresh} tickets=${tickets} reload=${reload} />
     ${note || tickets?.adding ? html`<p class="small" role="status">${note} ${tickets.adding?.reason ? 'Adding to the planner waits. ' + held : ''}</p>` : null}
     ${current.length ? html`<ul>${current.slice(0, all ? current.length : 5).map((t) =>
       html`<li key=${t.key}><${TicketRow} t=${t} busy=${busy === t.key} add=${add} /></li>`)}</ul>`
@@ -349,7 +352,7 @@ export function Focus({ p }) {
       && (!primary || (primary.kind === 'pr' && !primary.stale))) {
     lead = html`<section class="cont evening" aria-labelledby="cont-h" onFocusOut=${() => setTimeout(() => setTick(n => n + 1), 0)}><${Scene} name=${scene} />
       <p class="cont-k"><span class="cont-kind">Day review${p.day && " · " + fmtDay(p.day, true).slice(4)}</span></p>
-      <h2 id="cont-h" class="cont-h">${fmtMin(p.overview.minutes)} recorded</h2>
+      <h2 id="cont-h" class="cont-h"><a href="#/worklog?time=1">${fmtMin(p.overview.minutes)} recorded</a></h2>
       <p class="cont-why">${recorded.length ? plural(recorded.length, 'ticket') + ' shown' + (unassigned > 0 ? ' · ' + fmtMin(unassigned) + ' outside these tickets.' : '.') : 'Check the day’s entries before you finish.'}</p>
       <div class="cont-go"><a class="btn primary" href="#/worklog">Review worklog <${Icon} name="arrow" /></a>
         ${primary ? html`<${GoLink} t=${primary.target} cls="btn quiet" label=${primary.target.verb} />`

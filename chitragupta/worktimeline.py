@@ -25,7 +25,9 @@ pick for this folder, then the measured parts that start there. Equal ones follo
 """
 import datetime as _dt
 import hashlib
+import io
 import json
+import re
 from bisect import bisect_left, bisect_right
 
 from . import common
@@ -37,6 +39,102 @@ NO_TURN = ("session-start", "session-end")
 
 
 # --------------------------------------------------------------------------- captured events -> rows
+
+_NAV = re.compile(r"^\s*(?:cd\s+\S+|git\s+(?:-C\s+\S+\s+)?(?:checkout|switch|branch(?!\s+(?:-[dDmMcC]\b|--(?:delete|move|copy)\b))|status|fetch|worktree\s+list|"
+                  r"remote(?:\s+-v)?|rev-parse\s+--abbrev-ref|stash\s+list)\b(?:(?!\s--(?:\s|$))[^;&|])*)\s*$", re.I)
+
+
+def nav_command(cmd):
+    """True for a shell command that only moves between or lists branches (checkout, switch, branch, status,
+    fetch...): every part of a chain must be one."""
+    parts = [p for p in re.split(r"&&|\|\||;", str(cmd or "")) if p.strip()]
+    return bool(parts) and all(_NAV.match(p) for p in parts)
+
+
+def nav_turns(evs):
+    """Mark (`_nav`) the events of turns that only checked out, switched or listed branches: a prompt whose every tool
+    call is a nav_command (at least one). A checkout, a branch listing or an open window alone adds no time.
+    -> the number of turns marked."""
+    per = {}
+    for e in evs:
+        if e.get("event") not in ("session-start", "session-end") and e.get("ts") and not e.get("_time"):
+            per.setdefault(e.get("session_id"), []).append(e)
+    n = 0
+    for lst in per.values():
+        lst.sort(key=lambda e: e.get("_at") or common.parse_ts(e["ts"]) or _dt.datetime.min.replace(tzinfo=_dt.timezone.utc))
+        turns = []
+        for e in lst:
+            if e.get("event") == "user-prompt" or not turns:
+                turns.append([])
+            turns[-1].append(e)
+        for t in turns:
+            tools = [e for e in t if e.get("event") in ("post-tool", "pre-tool")]
+            if tools and all((e.get("payload") or {}).get("tool") in ("Bash", "PowerShell") and
+                             nav_command(((e.get("payload") or {}).get("input") or {}).get("command")) for e in tools):
+                for e in t:
+                    e["_nav"] = True
+                n += 1
+    return n
+
+
+def build_turns(evs, time_files, start, end, tail, idle):
+    """Merge time-only captures and drop navigation-only turns before the worklog projection."""
+    from . import timesheet as T
+    # time-only sessions (the worklog folder, the home folder itself): ticket via the session's last mentioned one
+    for fn, data in time_files.items():
+        rows = []
+        for line in io.BytesIO(data or b""):
+            try:
+                row = json.loads(line)
+                if isinstance(row, dict) and isinstance(row.get("ts"), str):
+                    at = common.parse_ts(row["ts"])
+                    if at:
+                        rows.append((at, row))
+            except ValueError:
+                pass
+        sticky, named, own, intent = None, None, None, (None, ())
+        words_at = None  # your own words' last turn: its answer (stop), else its start
+        from .sessionevents import CONTINUE_S, time_intent
+        rows.sort(key=lambda pair: pair[0])
+        for ts, r in rows:
+            if r.get("event") == "user-prompt":
+                if r.get("ticket") and not common.is_placeholder(r["ticket"]):
+                    sticky = r["ticket"]  # the session's ticket observed (knowledge), never intent by itself
+                kind, t, refs = time_intent(r)
+                timely = bool(ts and words_at and 0 <= (ts - words_at).total_seconds() <= CONTINUE_S)
+                if kind in ("switch", "named"):
+                    named = (t, kind)
+                if kind:
+                    own, intent = t, (kind, tuple(refs))
+                elif named and sticky == named[0] and timely:
+                    # a continuation of the ticket you named, within 30 minutes of that turn (agent.attribute's
+                    # own-words chain): a plain mention, never a new switch
+                    own, intent = named[0], ("named", ())
+                else:
+                    own, intent = None, (None, ())
+                words_at = ts if own else None
+            elif r.get("event") == "stop" and words_at and ts:
+                words_at = ts
+            if sticky or r.get("where") == "home":  # worklog-system sessions without a ticket are not work
+                evs.append({"ts": r.get("ts"), "event": r.get("event"), "session_id": "time:" + fn, "_t": sticky,
+                            "_own": own, "_intent": intent[0], "_refs": intent[1], "_ctx": "time:" + fn})
+    evs = number(evs)
+    nav = nav_turns(evs)
+    ctls = controls(evs, start, end)
+    last_work = worked(evs, nav_command)
+    # (the times number() read are not read again)
+    evs = [dict(e, ts=e["_at"]) for e in evs if not (nav and e.get("_nav"))]
+
+    def key(e):
+        sid = e.get("session_id")
+        return (e.get("_t"), e.get("_own"), e.get("_ctx") or "session:%s" % sid, sid, e.get("branch") or "",
+                e.get("repo_root") or "", e.get("_intent"), tuple(e.get("_refs") or ()),
+                e["_at"] if e.get("event") == "user-prompt" else None, e["_seq"])
+    return [{"kind": "turn", "start": a, "end": b, "observed": k[0], "explicit": k[1], "ctx": k[2], "session": k[3],
+             "branch": k[4], "repo": k[5], "intent": k[6], "refs": list(k[7]), "asked": k[8],
+             "turn": "%s|%d" % (k[3], k[9]), "worked": last_work.get((k[3], k[9]))}
+            for a, b, k in T.active_intervals(evs, tail, idle, key=key)], ctls
+
 
 def number(evs):
     """The day's events without exact copies (a transcript read twice), each with its place in its session (`_seq`)

@@ -130,91 +130,17 @@ def table(rows):
 
 # --------------------------------------------------------------------------- the time model: turns, union, blocks
 
-TURN_TAIL_MINUTES = 5
-IDLE_MINUTES = 15
+from .timeengine import (IDLE_MINUTES, TURN_TAIL_MINUTES, _dt_of, active_intervals, captured, coverage,
+                         overlapping_entries, rounded_minutes, time_params, union_minutes)
 
 
-def time_params(cfg):
-    """(turn_tail_minutes, idle_minutes) from jira_worklog; idle falls back to block_gap_minutes when only that is set."""
-    jw = (cfg or {}).get("jira_worklog") or {}
-    tail = jw.get("turn_tail_minutes")
-    idle = jw.get("idle_minutes") or jw.get("block_gap_minutes") or IDLE_MINUTES
-    return (TURN_TAIL_MINUTES if tail is None else int(tail)), int(idle)
-
-
-def _dt_of(ts):
-    if isinstance(ts, _dt.datetime):
-        return ts
-    from . import common
-    return common.parse_ts(ts)
-
-
-def active_intervals(events, tail=TURN_TAIL_MINUTES, idle=IDLE_MINUTES, key=None):
-    """Active time of a day's events as [(start, end, ticket)]. A turn runs from a user prompt to the last event before
-    that session's next prompt (events before a session's first prompt form a turn of their own); it is split at gaps
-    longer than `idle` minutes, and each piece ends `tail` minutes after its last event (reading the answer).
-    session-start and session-end are not activity. The ticket is the turn's (the prompt event's `_t`, see
-    agent.attribute), or key(prompt event) when `key` is given."""
-    key = key or (lambda e: e.get("_t"))
-    per = {}
-    for e in events:
-        if e.get("event") in ("session-start", "session-end"):
-            continue
-        ts = _dt_of(e.get("ts"))
-        if ts:
-            per.setdefault(e.get("session_id"), []).append((ts, e))
-    out = []
-    gap, tl = _dt.timedelta(minutes=idle), _dt.timedelta(minutes=tail)
-    for lst in per.values():
-        lst.sort(key=lambda x: x[0])
-        turns = []
-        for ts, e in lst:
-            if e.get("event") == "user-prompt" or not turns:
-                turns.append((key(e), [ts]))
-            else:
-                turns[-1][1].append(ts)
-        for t, st in turns:
-            a = prev = st[0]
-            for x in st[1:]:
-                if x - prev > gap:
-                    out.append((a, prev + tl, t))
-                    a = x
-                prev = x
-            out.append((a, prev + tl, t))
-    return out
-
-
-def union_minutes(intervals, segments=False):
-    """Minutes per ticket of [(start, end, ticket)]: overlapping time counts once and is split evenly between the
-    tickets active then (two intervals of one ticket overlap without splitting). With segments=True also returns the
-    pieces [(start, end, [tickets])]."""
-    pts = []
-    for a, b, t in intervals:
-        if b > a:
-            pts += [(a, 1, t), (b, -1, t)]
-    pts.sort(key=lambda p: (p[0], p[1]))
-    active, out, segs, prev = {}, {}, [], None
-    for x, d, t in pts:
-        if prev is not None and active and x > prev:
-            keys = sorted(active, key=str)
-            span = (x - prev).total_seconds() / 60
-            for k in keys:
-                out[k] = out.get(k, 0.0) + span / len(keys)
-            segs.append((prev, x, keys))
-        active[t] = active.get(t, 0) + d
-        if active[t] <= 0:
-            del active[t]
-        prev = x
-    return (out, segs) if segments else out
-
-
-def interval_blocks(intervals, join_minutes=IDLE_MINUTES):
+def interval_blocks(intervals, join_minutes=IDLE_MINUTES, *, segments=None):
     """Blocks for the timesheet from [(start, end, ticket)]: per ticket, its intervals less than join_minutes apart
     form one block; a block's minutes are that ticket's share of the union (union_minutes), so the day's blocks add up
     to wall-clock time: [{ticket, start, end, minutes, spans, lines, shares}] ordered by start. `shares` lists the
     pieces of the union the block has a share of, [(start, end, 1/n)] with n keys active then, so a manual window can
     take exactly the block's share of its minutes (_window_cuts)."""
-    _, segs = union_minutes(intervals, segments=True)
+    segs = segments if segments is not None else union_minutes(intervals, segments=True)[1]
     per = {}
     for a, b, t in sorted(intervals, key=lambda i: i[0]):
         bl = per.setdefault(t, [])
@@ -222,14 +148,17 @@ def interval_blocks(intervals, join_minutes=IDLE_MINUTES):
             bl[-1]["end"] = max(bl[-1]["end"], b)
         else:
             bl.append({"ticket": t, "start": a, "end": b, "minutes": 0.0, "shares": []})
+    cursor = {}
     for a, b, keys in segs:
         share = (b - a).total_seconds() / 60 / len(keys)
         for k in keys:
-            for blk in per.get(k) or []:
-                if blk["start"] <= a and b <= blk["end"]:
-                    blk["minutes"] += share
-                    blk["shares"].append((a, b, 1.0 / len(keys)))
-                    break
+            blocks = per[k]
+            i = cursor.get(k, 0)
+            while blocks[i]["end"] < b:
+                i += 1
+            cursor[k] = i
+            blocks[i]["minutes"] += share
+            blocks[i]["shares"].append((a, b, 1.0 / len(keys)))
     out = []
     for bl in per.values():
         for b in bl:
@@ -386,14 +315,15 @@ def _window_cuts(blocks, mwins):
             for k in keys:
                 shares.setdefault(k, []).append((a, z, 1.0 / len(keys)))
     out = {}
+    covered = coverage(mwins)
     for i, sh in shares.items():
-        v = sum(_overlap_minutes([(a, z)], mwins) * f for a, z, f in sh)
+        v = sum(covered(a, z) / 60 * f for a, z, f in sh)
         if v > 0:
             out[i] = min(float(blocks[i]["minutes"]), v)
     return out
 
 
-def measured_entries(blocks, manual, already=None, gross=None, unassigned=None):
+def measured_entries(blocks, manual, already=None, gross=None, unassigned=None, *, review=None, fractions=None, accounted=None):
     """One entry per ticket, its allocated minutes as measured (whole minutes, rounded
     down per ticket), at its first real start. Nothing is stretched to a target, spread from other time, rounded up to
     a step or moved to a placeholder ticket. Manual time entries stay as you wrote them, and a manual entry with a
@@ -401,7 +331,8 @@ def measured_entries(blocks, manual, already=None, gross=None, unassigned=None):
     share of the window). Minutes already logged in Jira that day by you (`already`) are taken off the ticket's
     time: its automatic minutes first, then its manual entries. `gross` (a dict, optional) receives each ticket's
     minutes before that: automatic plus manual. `unassigned` receives the remaining unticketed shares after timed
-    manual entries. -> entries in work order."""
+    manual entries. `accounted` receives the measured ticket shares after manual replacement and review,
+    before Jira flooring and prior-worklog deductions. -> entries in work order."""
     import math
     per, order = {}, []
     mwins = _merged([(m["start_dt"], m["start_dt"] + _dt.timedelta(minutes=int(m["minutes"]))) for m in manual or []
@@ -431,15 +362,28 @@ def measured_entries(blocks, manual, already=None, gross=None, unassigned=None):
     items = []
     for t in order:
         e = per[t]
-        m = int(math.floor(e["minutes"] + 1e-6))
+        if accounted is not None:
+            accounted[t] = e["minutes"]
+        m = math.floor(round(e["minutes"], 10))  # remove float noise below timestamp precision only
+        if fractions is not None:
+            fractions.append(max(0, e["minutes"] - m))
         gross[t] = gross.get(t, 0) + m
         take = min(m, max(0, left.get(t, 0)))
         left[t] = left.get(t, 0) - take
         e["minutes"] = m - take
         if e["minutes"] > 0:
             items.append(e)
-    for m in manual or []:
+    # The low-level accounting API preserves entered rows for audit. Production composition
+    # always supplies a review list and holds overlapping lines out of the draft.
+    conflicts = overlapping_entries(manual or []) if review is not None else set()
+    if review is not None:
+        review.extend(sorted(conflicts))
+    for index, m in enumerate(manual or []):
+        if index in conflicts:
+            continue  # keep the window cut, but never choose a description, owner or start for overlapping entries
         mins = int(m["minutes"])
+        if accounted is not None:
+            accounted[m["ticket"]] = accounted.get(m["ticket"], 0) + mins
         gross[m["ticket"]] = gross.get(m["ticket"], 0) + mins
         take = min(max(0, mins), max(0, left.get(m["ticket"], 0)))
         left[m["ticket"]] = left.get(m["ticket"], 0) - take
@@ -856,13 +800,7 @@ def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, corre
     out and why. A leave day with leave_ticket set still gets its leave entry."""
     kind = day_kind(day, cal, ts)
     tag = TAGS[kind]
-    tracked = {}
-    for b in blocks:
-        if b.get("ticket"):
-            tracked[b["ticket"]] = tracked.get(b["ticket"], 0) + b["minutes"]
-    for m in manual:
-        tracked[m["ticket"]] = tracked.get(m["ticket"], 0) + m["minutes"]
-    have = any(v > 0 for v in tracked.values())
+    have = any(b.get("ticket") and b["minutes"] > 0 for b in blocks) or any(m["minutes"] > 0 for m in manual)
     if kind == "leave" and not have and ts.get("leave_ticket"):
         manual = [{"ticket": ts["leave_ticket"], "minutes": day_minutes(ts), "text": "Leave"}]
     elif not have and not held and not unassigned_minutes and not any(
@@ -875,8 +813,12 @@ def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, corre
             m["start_dt"] = at_clock(day, m["start"], ts)
     already = [(t, m) for t, m in (already or []) if m > 0]
     gross, remaining = {}, []
-    entries = measured_entries(blocks, manual, already, gross=gross, unassigned=remaining)
-    unassigned = round(sum(remaining) + unassigned_minutes)
+    review, fractions, recorded = [], [], {}
+    entries = measured_entries(blocks, manual, already, gross=gross, unassigned=remaining,
+                               review=review, fractions=fractions, accounted=recorded)
+    recorded[None] = sum(remaining) + unassigned_minutes
+    tracked = rounded_minutes(recorded)
+    unassigned = tracked.pop(None)
     for e in entries:
         e["start_hhmm"] = clock(e["start"].hour * 60 + e["start"].minute) if e.get("start") else ts["day_start"]
     if describe and entries:
@@ -886,6 +828,8 @@ def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, corre
             e["desc"] = e.get("text") or e.get("desc") or ""
     total = sum(e["minutes"] for e in entries)
     parts = []
+    if review:
+        parts.append("Overlapping manual entries are held for review. Correct them with untime: and time: in Worklog.")
     if already:
         parts.append("Already in Jira: %s." % and_list("%s %s" % (t, jira_dur(m)) for t, m in already))
     if entries and not attributed:
@@ -903,7 +847,9 @@ def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, corre
     note = " ".join(parts)
     text = render_message(header(day, send_day, tag, correction), entries, note)
     return {"kind": "message", "text": text, "entries": entries, "note": note, "target": daily_target(kind, ts), "measured": True,
-            "held": list(held or []), "tracked": {k: round(v) for k, v in tracked.items()}, "unassigned": unassigned,
+            "held": list(held or []), "tracked": tracked,
+            "rounding_seconds": round(sum(fractions) * 60, 6), "manual_review": review,
+            "logged_minutes": sum(m for _, m in already), "unassigned": unassigned,
             "day_kind": kind, "gross": gross,
             # Keep the original window even when Jira already covers part or all of the manual entry.
             "manual_windows": [(m["ticket"], m["start_dt"].isoformat(), int(m["minutes"]))

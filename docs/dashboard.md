@@ -433,3 +433,13 @@ The stage filter limits the count and list to matching tickets and hides a group
 **Find a ticket, API or table** searches ticket keys, titles, statuses, summaries and notes, including standalone tickets, as well as group names. Press Enter to open the first match or choose from the list.
 
 **Copy brief** copies the selected tickets' keys, tracked time, status and stage, day and how it was dated, basis, summaries, current findings and connection evidence. You can paste it into a debugging session. Each selection has a bookmarkable address. Opening the map makes no Jira or model call.
+
+## Time details and assignment checks
+
+Select the recorded time on Today or expand **How was my time calculated?** on Worklog → Day.
+The dashboard loads 40 blocks per page from the local `/api/time-breakdown` read, with a day and offset.
+Each block opens by mouse or keyboard. The calendar uses the adjusted total. See [worklog planning](worklog-planning.md#understand-the-days-total).
+
+Open Today → Active tickets → **Refresh Jira** to request a background check. The list shows the last attempt,
+the last usable response and the next check when known. A partial check can retain older, unconfirmed rows.
+For a failed attempt, follow the status message and wait for the retry. See [scheduling](scheduling.md#refresh-assigned-tickets).

@@ -39,7 +39,7 @@ from . import store as storemod  # noqa: E402
 from . import timesheet  # noqa: E402
 from .redact import redact  # noqa: E402
 # Keep the existing imports used by replay, migration and worklog readers.
-from .sessionevents import (BLOCK_GAP_MIN, CONTINUE_S, _before_resume, _more_todos, attribute, blocks_minutes,
+from .sessionevents import (BLOCK_GAP_MIN, CONTINUE_S, _before_resume, _more_todos, attribute, blocks_minutes, captured,
                             dedupe_recovered, fallback_keys, migrate_raw_keys, parse_lines, prompt_facts, raw_day,
                             raw_files, raw_key, raw_path, read_lines, time_intent, time_only_sids)
 from .store import Store  # noqa: E402
@@ -309,6 +309,32 @@ def _seed_of(path):
     name = os.path.basename(path)
     return prev_day_seed(day, name[:-6]) if name.endswith(".jsonl") else []
 
+
+def read_day(day, cfg, rule, files=None, note=None):
+    """The work day's captured raw events with their turn's ticket. Each session's previous work-day tail
+    (prev_day_seed) is attribution context only: a turn that crossed day_starts_at keeps its ticket.
+    `files`: their content read already (worklogcache.raw). `note`: called with the raw events, before any rule."""
+    evs, seed = [], []
+    if files is not None:
+        for fn, data in files["day"].items():
+            evs += parse_lines(data or b"")[0]
+            old = files["before"].get(fn) or b""
+            seed += _seed(len(old), lambda start, old=old: _tail_lines(old[max(0, start - 1):], start))
+    else:
+        dp = common.wl("raw", day)
+        try:
+            names = os.listdir(dp)
+        except OSError:
+            return evs
+        for fn in sorted(names):
+            if fn.endswith(".jsonl"):
+                e, _ = read_lines(os.path.join(dp, fn), 0)
+                evs += e
+                seed += prev_day_seed(day, fn[:-6])
+    if note:
+        note(evs + seed if seed else evs)
+    return attribute(captured(dedupe_recovered(evs), cfg, rule), cfg.get("ticket_prefixes") or [], cfg,
+                     seed=captured(dedupe_recovered(seed), cfg, rule))
 
 class SessionReferences:
     """Agent.ingest's writer of sessionproof.Index. The rows and the index's own read offsets go to disk together, before
@@ -638,36 +664,7 @@ class Agent:
         return attribute(both, self.prefixes, self.cfg, seed=seed)[len(before):], off
 
     def _captured(self, evs, keep_time=True):
-        """Raw events under today's capture rules (common.capture_mode, memoized per folder for this run): events
-        whose folder is now ignored or out of scope are dropped; events from a now time-only folder keep only the
-        timestamp and the ticket their prompt named (keep_time=False drops them too, for extraction and fallbacks).
-        Rules only ever narrow what was written, so a removed marker simply lets the events back in."""
-        out, modes = [], {}  # modes: by folder as written, so a file's thousand events look one folder up once
-        for ev in evs:
-            where = ev.get("cwd") or ev.get("repo_root")
-            if ev.get("_time") or not where:
-                if keep_time or not ev.get("_time"):
-                    out.append(ev)
-                continue
-            if where not in modes:
-                modes[where] = self.capture_rule(where)
-            mode = modes[where]
-            if mode == "full":
-                out.append(ev)
-            elif mode == "time" and keep_time:
-                row = {"ts": ev.get("ts"), "event": ev.get("event"), "session_id": ev.get("session_id"),
-                       "source": ev.get("source"), "ticket": None, "_time": True}
-                if ev.get("event") == "user-prompt":  # what common.time_row_ticket keeps, from the full row
-                    t, src, wi = prompt_facts(ev, self.prefixes, self.cfg)
-                    row["ticket"] = t
-                    if t:
-                        row["ticket_src"] = src
-                    if wi[0]:
-                        row["intent"] = [wi[0], wi[1], list(wi[2])]
-                    if common.is_cg_command((ev.get("payload") or {}).get("prompt")):
-                        row["_cg"] = True
-                out.append(row)
-        return out
+        return captured(evs, self.cfg, self.capture_rule, keep_time)
 
     def capture_rule(self, where):
         """common.capture_mode of a folder, memoized for this run."""
@@ -695,85 +692,34 @@ class Agent:
             self.state.pop("carry_todos", None)
 
     def day_events(self, day, files=None, note=None):
-        """The work day's captured raw events with their turn's ticket. Each session's previous work-day tail
-        (prev_day_seed) is attribution context only: a turn that crossed day_starts_at keeps its ticket.
-        `files`: their content read already (worklogcache.raw). `note`: called with the raw events, before any rule."""
-        evs, seed = [], []
-        if files is not None:
-            for fn, data in files["day"].items():
-                evs += parse_lines(data or b"")[0]
-                old = files["before"].get(fn) or b""
-                seed += _seed(len(old), lambda start, old=old: _tail_lines(old[max(0, start - 1):], start))
-        else:
-            dp = common.wl("raw", day)
-            try:
-                names = os.listdir(dp)
-            except OSError:
-                return evs
-            for fn in names:
-                if fn.endswith(".jsonl"):
-                    e, _ = read_lines(os.path.join(dp, fn), 0)
-                    evs += e
-                    seed += prev_day_seed(day, fn[:-6])
-        if note:
-            note(evs + seed)
-        return attribute(self._captured(dedupe_recovered(evs)), self.prefixes, self.cfg,
-                         seed=self._captured(dedupe_recovered(seed)))
+        return read_day(day, self.cfg, self.capture_rule, files, note)
+
+    def captured_spans(self, day, evs, detail=False):
+        from .capturetime import spans
+        return spans(day, evs, self.cfg, detail)
 
     def recompute_minutes(self, day):
         """Minutes per ticket (and per no-ticket repo/branch group) of a work day, from its raw events: turn intervals
         with a short tail (timesheet.active_intervals; session-start/end are not activity), unioned across sessions,
         overlapping time split evenly between the tickets active then (timesheet.union_minutes). Ticket and group
         minutes that are no longer there (a group whose time moved to a ticket, events now ignored) go to 0."""
-        evs = self.day_events(day)
+        observed = False
+
+        def saw_records(rows):
+            nonlocal observed
+            observed = any(common.workday(ts, self.cfg) == day for r in rows
+                           if isinstance(r.get("ts"), str) and (ts := common.parse_ts(r["ts"])))
+
+        evs = self.day_events(day, note=saw_records)
         if not evs:
+            # Retention, an incomplete first line or a read failure is not a
+            # deliberate exclusion. Never erase a saved day without evidence.
+            if not observed:
+                return
             self._zero_minutes(day)
             return
-        dd = self.store.day(day)
-        per_t, where = {}, {}
-        for ev in evs:
-            ts = common.parse_ts(ev.get("ts"))
-            t = ev.get("_t")
-            if ts and t and ev.get("event") not in ("session-start", "session-end"):
-                per_t.setdefault(t, []).append(ts)
-                where.setdefault(t, set()).add(storemod.group_key(ev.get("repo_root"), ev.get("branch")))
-
-        def key(e):  # a turn without a ticket counts for its repo/branch group (never for time-only rows)
-            if e.get("_t") or e.get("_time"):
-                return e.get("_t")
-            return ("other", storemod.group_key(e.get("repo_root"), e.get("branch")))
-        tail, idle = time_params(self.cfg)
-        mins = timesheet.union_minutes(timesheet.active_intervals(evs, tail, idle, key=key))
-        for t, slot in dd["tickets"].items():  # recomputed from raw: a ticket that lost its turns loses its time
-            if t not in per_t and slot.get("minutes"):
-                slot["minutes"] = 0
-                tl = self.store.ticket(t)["timeline"].get(day)
-                if tl:
-                    tl["minutes"] = 0
-                self.store.touch_ticket(t)
-        for t, stamps in per_t.items():
-            first = min(stamps)
-            repo = next((e.get("repo_root") for e in evs if e.get("_t") == t and e.get("repo_root")), None)
-            branch = next((e.get("branch") for e in evs if e.get("_t") == t and e.get("branch")), None)
-            slot = self.ensure_tslot(day, t, repo, branch)
-            slot["minutes"] = int(round(mins.get(t, 0)))
-            slot["where"] = sorted(where.get(t, []))
-            slot.setdefault("first_time", first.strftime("%H:%M"))
-            tk = self.store.ticket(t)
-            tl = tk["timeline"].setdefault(day, {"minutes": 0, "line": ""})
-            tl["minutes"] = slot["minutes"]
-            if not tl.get("line"):
-                tl["line"] = "worked in " + ", ".join(slot["where"])
-            self.store.touch_ticket(t)
-        for k, m in mins.items():
-            if isinstance(k, tuple) and m >= 1:
-                slot = dd["other"].setdefault(k[1], {"minutes": 0, "items": {}, "queries": {}, "apis": {}, "tables": {},
-                                                     "integrations": {}, "files_changed": [], "what_i_did": []})
-                slot["minutes"] = int(round(m))
-        for g, slot in (dd.get("other") or {}).items():  # a group that lost its time (it moved to a ticket) has none
-            if isinstance(slot, dict) and slot.get("minutes") and mins.get(("other", g), 0) < 1:
-                slot["minutes"] = 0
-        self.store.touch_day(day)
+        from .capturetime import apply_rollup
+        apply_rollup(day, evs, self.cfg, self.store, self.ensure_tslot)
 
     def _zero_minutes(self, day):
         """recompute_minutes for a day with no captured events left: every ticket and group row keeps 0 minutes."""

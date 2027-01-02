@@ -234,7 +234,8 @@ The default data home is `%USERPROFILE%\Chitragupta`. The file formats are stabl
     cache\worklog-days\YYYY-MM-DD.jsonl      a day's measured turns (derived, at most 45 days, safe to delete)
     cache\setup-state.json                  how far the last setup came, and whether you wanted the scheduled task
     cache\session-work.jsonl                which turn worked on which ticket and where (references only, derived, safe to delete)
-    cache\jira-active.json                   Home's assigned tickets as last checked (every three hours)
+    cache\jira-active.json                   Home's assigned tickets as last checked (default every three hours)
+    cache\jira-active-request.json           latest scope-bound manual request (no ticket contents)
     cache\planner-add\<KEY>.json             tickets you asked to add to the planner, until the next run
     resend_requests.json                     ids of recent Resend requests (2-minute double-click window)
     mcp\allow.json  mcp\readonly-settings.json (for inspection)  mcp\slack.json  tmp\ (replay request bodies, 2 days)
@@ -443,3 +444,25 @@ Default query selection uses up to five key queries (cause, fix-design, verify) 
 Dashboard query citations open All recorded when their target is outside the default list, then focus the evidence after lazy loading (up to five seconds).
 
 Epic guards also apply to focused query companions, SessionStart and API core projections. Canonical child records stay retained and available in the recorded companion; the Epic default shows the children roll-up.
+
+## Time projections and assignment refresh
+
+```mermaid
+flowchart TD
+    Events[Session events] --> Engine[Turn intervals and shared sweep]
+    Engine --> Day[Saved day and ticket slots]
+    Day --> History[Today, history, progress and daily notes]
+    Day --> Combined[Adjusted day totals]
+    Engine --> Combined
+    Manual[Calendar adjustments] --> Combined
+    Combined --> Reports[Week, month, CSV, CLI and MCP]
+    Engine --> Evidence[Local and Jira attribution]
+    Points[Commits, requests and Jira comments] --> Evidence
+    Evidence --> Draft[Measured entries and Jira deductions]
+    Manual --> Draft
+    Draft --> Review[Receipt checks and explicit review]
+    Combined --> Details[On-demand time breakdown]
+    Draft --> Details
+```
+
+See [time and assignment changes](time-and-sync.md) for interval rules and the independent assignment queue.

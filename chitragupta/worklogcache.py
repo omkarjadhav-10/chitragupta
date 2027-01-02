@@ -76,7 +76,9 @@ def raw(day):
     """The raw files a day's timeline is read from, each read once: {"day": {file: bytes}, "before": {file: the same
     session's bytes of the previous day}, "time": {file: bytes}}. None instead of bytes: the file could not be read."""
     prev = (_dt.date.fromisoformat(day) - _dt.timedelta(days=1)).isoformat()
-    names, earlier = [fn for fn in _listed(common.wl("raw", day)) if fn.endswith(".jsonl")], set(_listed(common.wl("raw", prev)))
+    # Match agent.read_day's file order for both event replay and the cache key.
+    names = sorted(fn for fn in _listed(common.wl("raw", day)) if fn.endswith(".jsonl"))
+    earlier = set(_listed(common.wl("raw", prev)))
     tdir = common.wl("raw", day, "time")
     return {"day": {fn: _bytes(common.wl("raw", day, fn)) for fn in names},
             "before": {fn: _bytes(common.wl("raw", prev, fn)) for fn in names if fn in earlier},
@@ -87,9 +89,9 @@ def _code():
     """A digest of the source that turns raw events into a timeline: another build never uses this one's entries, also
     without a new version number."""
     if not _CODE:
-        from . import __version__, agent, gitcmd, jiraworklog, timesheet, worklogattr, worktimeline
+        from . import __version__, agent, gitcmd, jiraworklog, sessionevents, timeengine, timesheet, worklogattr, worktimeline
         h = hashlib.sha256(("%s|%d" % (__version__, V)).encode())
-        for m in (common, agent, gitcmd, jiraworklog, timesheet, worklogattr, worktimeline):
+        for m in (common, agent, gitcmd, jiraworklog, sessionevents, timeengine, timesheet, worklogattr, worktimeline):
             h.update(_bytes(m.__file__) or os.urandom(16))  # no source to read: no entry of another process counts
         _CODE.append(h.hexdigest())
     return _CODE[0]

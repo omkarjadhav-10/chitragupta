@@ -134,6 +134,9 @@ STATIC = [
        affects="Which ticket a prompt's time and findings go to"),
     _i("mcp.jira.cards", "Ticket cards", "Read each day's tickets from Jira (title, status, summary) for the ticket "
        "pages.", "bool", "jira", default_value=True),
+    _i("mcp.jira.assignment_refresh_minutes", "Active ticket refresh (minutes)",
+       "Minimum time between scheduled Jira assignment checks. Background reads respect the worklog reserve.",
+       "int", "jira", min=15, max=1440, default_value=180),
     _i("mcp.jira.evening", "Evening facts", "Before the 8 PM message, read what's already logged in Jira that day so it "
        "isn't logged twice.", "bool", "jira", default_value=True),
     _i(worklogpolicy.KEY, "Pull request rule for Jira time", "What automatic worklog time needs before it can go to Jira. "

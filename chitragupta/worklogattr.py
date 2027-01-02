@@ -164,8 +164,8 @@ def _at(x):
     return common.parse_ts(x) if isinstance(x, str) else None
 
 
-def _hhmm(t):
-    return t.astimezone().strftime("%H:%M") if t else "?"
+from .worklogsummary import (GROUPS, NEEDS_YOU, SETTLES, _confirm_hint, _group_of, _group_reason,
+                             _hhmm, note_text, pick_line, summarize)
 
 
 class Reason(str):
@@ -176,14 +176,6 @@ class Reason(str):
         r = str.__new__(cls, text)
         r.code, r.params = code, params
         return r
-
-
-# What settles the time a row keeps out of Jira (its reason code): a later read (SETTLES), or a line or setting of
-# yours (NEEDS_YOU). Any other code (and a held row) is kept out as decided.
-SETTLES = ("jira_read", "jira_partial", "jira_missing", "history", "assignee",
-           "pr_wait", "pr_stale", "pr_other_day", "pr_author", "pr_repo")
-NEEDS_YOU = ("choose", "commit_conflict", "named", "not_yours_named", "not_moved", "pr_partial", "pr_link", "pr_day", "branch_unverified",
-             "created", "blocked")
 
 
 def _dated_v1(rec):
@@ -711,9 +703,10 @@ def picks(cal, day, cfg=None):
 
 def split_at(intervals, cuts):
     """Intervals cut at each instant of `cuts` strictly inside them (the parts keep every field; ids get #n)."""
+    from bisect import bisect_left, bisect_right
     out = []
     for iv in intervals:
-        pts = [c for c in cuts if iv["start"] < c < iv["end"]]
+        pts = cuts[bisect_right(cuts, iv["start"]):bisect_left(cuts, iv["end"])]
         if not pts:
             out.append(iv)
             continue
@@ -755,16 +748,6 @@ def _ctx_branch(iv):
     transcript's word for no branch it knows (a detached head, a rebase)."""
     b = _norm_branch(iv.get("branch")) if _in_ctx(iv) else ""
     return b if b and b != "HEAD" else None
-
-
-def pick_line(day, at, ticket, folder=None):
-    """An `active:` line ready to paste into /cg:log: the work day, the time, the ticket and the worktree."""
-    return "`active: %s %s %s%s`" % (day, _hhmm(at), ticket, " in %s" % folder if folder else "")
-
-
-def _confirm_hint(t, at, day, folder=None, prev=None):
-    back = " (and another for %s from when you went back to it)" % prev if prev else ""
-    return "if you switched to %s, add %s with /cg:log%s" % (t, pick_line(day, at, t, folder), back)
 
 
 def _sel(ticket, at, source, iv=None):
@@ -1269,120 +1252,3 @@ class Resolver:
                 final[ctx] = ctx_sel
         rows.sort(key=lambda r: (r["start"], r.get("id") or ""))
         return {"intervals": rows, "final": final, "seen": seen}
-
-
-# --------------------------------------------------------------------------- minutes
-
-GROUPS = (("you", "Needs you"), ("settles", "Settles by itself"), ("kept", "Kept out"))
-
-
-def _group_of(state, code):
-    if state != "pending":
-        return "kept"
-    return "you" if code in NEEDS_YOU else "settles"
-
-
-def _group_reason(code, rows, minutes):
-    """(reason, hint) of rows kept out for one cause: one text without each interval's own time, and the line that
-    settles it, ready to paste, at the earliest time."""
-    from . import timesheet as T
-    first = rows[0]
-    p = first.get("params") or {}
-    day, folder, at = p.get("day"), p.get("folder"), first["start"]
-    if code == "jira_read":
-        return "waiting for a Jira read after the last one at %s" % p.get("last", "?"), None
-    if code == "choose" and day:
-        cands = list(dict.fromkeys(k for r in rows for k in (r.get("params") or {}).get("candidates") or []))
-        hint = "add %s with /cg:log" % " or ".join(pick_line(day, p.get("pick_at") or at, k, folder) for k in cands[:3])
-        what = "two picks at %s name different tickets" % p["twice"] if p.get("twice") else "choose the active ticket"
-        return "%s: %s: %s" % (what, common.truncate(", ".join(cands), 120), hint), hint
-    if code == "named" and day:
-        hint = _confirm_hint(p.get("ticket"), at, day, folder, p.get("prev"))
-        return "you named %s %s: %s" % (p.get("ticket"), "while %s was active" % p["prev"] if p.get("prev") else
-                                        "with no active ticket selected", hint), hint
-    if code in ("not_yours_named", "status_other") and day:
-        end = max(r["end"] for r in rows)
-        whole = abs((end - at).total_seconds() / 60 - minutes) < 1.5  # one stretch: the line can carry its start
-        line = "`time: %s %s%s %s <what you did>`" % (day, (_hhmm(at) + " ") if whole else "", T.jira_dur(minutes),
-                                                      p.get("cur") or (code == "status_other" and p.get("ticket")) or "<KEY>")
-        if code == "status_other":
-            hint = "to log it anyway, or for another ticket, add %s with /cg:log" % line
-            return "%s: %s" % (first["reason"], hint), hint
-        hint = "if it was for %s, add %s with /cg:log" % (p.get("cur") or "a ticket of yours", line)
-        return "%s, and this work doesn't say it was for %s: %s" % (
-            p.get("about") or "not your ticket", p.get("cur") or "your active ticket", hint), hint
-    return first["reason"], p.get("hint")
-
-
-def summarize(rows, idle_minutes):
-    """Minutes per row (overlaps split evenly, each minute once: timesheet.union_minutes over every row, allocated or
-    not) and the allocated blocks. Each block carries `alloc` (its allocated windows, so only evidence from them can
-    describe it) and `inspected` ([(start, end, [tickets observed])] where it covered inspecting other work). Time
-    kept out is grouped by cause (the rows' reason code and ticket, and the folder a pick would name), with its
-    minutes summed and its earliest time. -> (blocks, not_in_jira [{"state", "ticket", "minutes", "reason", "code",
-    "group" (you | settles | kept), "since" (HH:MM), "hint" (the line that settles it, ready to paste, or None)}])."""
-    from . import timesheet as T
-    # Keep one share per pending identity, even for repeated timestamps and
-    # overlapping point windows. A second copy must neither dilute allocated
-    # time nor charge the same union twice to the held group.
-    keyed, pending = [], {}
-    for r in rows:
-        if r["state"] == "allocated":
-            k = r["ticket"]
-        else:
-            ident = (r.get("id"), r["state"], r.get("ticket"), r.get("code"), r.get("reason"))
-            k = pending.setdefault(ident, "~%d" % len(pending))
-        keyed.append((r["start"], r["end"], k))
-    mins = T.union_minutes(keyed)
-    blocks = [b for b in T.interval_blocks(keyed, idle_minutes) if not str(b["ticket"]).startswith("~")]
-    for r in rows:
-        if r["state"] != "allocated":
-            continue
-        for b in blocks:
-            if b["ticket"] == r["ticket"] and b["start"] <= r["start"] <= b["end"]:
-                b.setdefault("alloc", []).append((r["start"], r["end"]))
-                if r.get("inspected"):
-                    b.setdefault("inspected", []).append((r["start"], r["end"], list(r.get("inspect_of") or [])))
-                break
-    groups = {}
-    for r, (_, _, share) in zip(rows, keyed):
-        if r["state"] == "allocated":
-            continue
-        code = r.get("code")
-        folder = (r.get("params") or {}).get("folder") if code in NEEDS_YOU else None
-        k = (r["state"], code or "", r.get("ticket") or "", folder or "", "" if code else r["reason"])
-        g = groups.setdefault(k, {"rows": [], "minutes": 0.0})
-        g["rows"].append(r)
-        g["minutes"] += mins.pop(share, 0.0)
-    out = []
-    for (state, code, ticket, _f, _r), g in groups.items():
-        if g["minutes"] < 1:
-            continue
-        g["rows"].sort(key=lambda r: (r["start"], r.get("id") or ""))
-        m = int(g["minutes"] + 1e-6)
-        reason, hint = _group_reason(code, g["rows"], m) if code else (g["rows"][0]["reason"], None)
-        out.append({"state": state, "ticket": ticket or None, "minutes": m, "reason": reason, "code": code or None,
-                    "group": _group_of(state, code), "since": _hhmm(g["rows"][0]["start"]), "hint": hint,
-                    "_at": g["rows"][0]["start"]})
-    rank = {g: n for n, (g, _) in enumerate(GROUPS)}
-    out.sort(key=lambda h: (rank[h["group"]], h["_at"], h["ticket"] or "", h["code"] or ""))
-    for h in out:
-        del h["_at"]
-    return blocks, out
-
-
-def note_text(held):
-    """The closing-note sentence for time kept out of Jira (local: the DM to yourself, the preview, the draft table):
-    what needs you first, each with the line that settles it, then what settles by itself, then what is kept out."""
-    from . import timesheet as T
-    parts, total = {}, 0
-    for h in held or []:
-        g = h.get("group") or _group_of(h.get("state"), h.get("code"))
-        who = " on %s" % h["ticket"] if h.get("ticket") else ""
-        since = " from %s" % h["since"] if h.get("since") else ""
-        parts.setdefault(g, []).append("%s%s%s (%s)" % (T.jira_dur(h["minutes"]), who, since, h["reason"]))
-        total += int(h.get("minutes") or 0)
-    if not parts:
-        return ""
-    body = " ".join("%s: %s." % (label, "; ".join(parts[g])) for g, label in GROUPS if parts.get(g))
-    return "Not in the Jira entries (%s): %s" % (T.jira_dur(total), body)
