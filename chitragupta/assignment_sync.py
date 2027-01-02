@@ -223,18 +223,58 @@ def next_day(cfg, now):
     return common.workday_instant(day.isoformat(), (cfg.get("day_starts_at") or "04:00"), cfg)
 
 
+def _schedule(lst, now, every, queued=False):
+    """Search cadence and retry deadlines, independent of today's available jobs. A search you asked for (`queued`) doesn't
+    wait for the cadence, nor for a retry that only you could clear (_signed_out)."""
+    asked = queued and _signed_out(lst)
+    if not asked and lst["state"] and lst["next_at"] and now < lst["next_at"] and not (
+            lst["tried_at"] and now < lst["tried_at"]):
+        ends = lst["tried_at"] + _dt.timedelta(seconds=RUN_S) if lst["tried_at"] else now
+        if lst["state"] == "running" and now < ends:
+            return "running", min(ends, lst["next_at"])
+        return "failed", lst["next_at"]
+    if not lst["state"] and not queued and lst["at"] and not elapsed(lst["at"], now, every):
+        return "fresh", lst["at"] + _dt.timedelta(seconds=every)
+    return "due", None
+
+
+def reads_kept(cfg, day):
+    """Ordinary jobs to protect from enrichment, never from the worklog or a requested planner import.
+
+    Early release and PR jobs can run before Home. Leave room for today's first search and one follow-up,
+    then just the next search. Release the slot when the next check falls in a new budget period.
+    """
+    now = common.now()
+    if day != common.workday(now, cfg) or os.path.exists(common.wl("PAUSED")):
+        return 0
+    binding, _ = scope(cfg)
+    if not binding:
+        return 0
+    lst = saved(binding)
+    every = interval(cfg)
+    _, due = _schedule(lst, now, every, _queued(binding, lst, now))
+    due = due or now
+    end = next_day(cfg, now)
+    if due >= end:
+        return 0
+    first = not lst["at"] or common.workday(lst["at"], cfg) != day
+    return 2 if first and due + _dt.timedelta(seconds=every) < end else 1
+
+
 def held_back(cfg, now, health):
-    """Why no Jira job of Home may start now: ("paused" | "budget" | "offline" | "", when it may, or None)."""
+    """Why Home must wait, when it can try again, and the budget figures if they caused the wait."""
     from . import kbjobs
     if os.path.exists(common.wl("PAUSED")):
-        return "paused", None
+        return "paused", None, None
     mcp = _dict(_dict(health).get("mcp"))
     copy = {"mcp": dict(mcp, calls=dict(_dict(mcp.get("calls"))), empty=dict(_dict(mcp.get("empty"))))}  # budget_left prunes
     day = common.workday(now, cfg)
-    if mcpjobs.budget_left(copy, cfg, day) <= kbjobs.reserve(cfg, day):
-        return "budget", next_day(cfg, now)
+    left, kept = mcpjobs.budget_left(copy, cfg, day), kbjobs.reserve(cfg, day)
+    if left <= kept:
+        return "budget", next_day(cfg, now), {"limit": mcpjobs.daily_budget(cfg), "remaining": max(0, left),
+                                              "reserved": kept}
     until = kbjobs.KBJobs(types.SimpleNamespace(cfg=cfg, health=copy)).held_until("jira")
-    return ("offline", until) if until else ("", None)
+    return ("offline", until, None) if until else ("", None, None)
 
 
 def plan(cfg, now, health):
@@ -245,19 +285,13 @@ def plan(cfg, now, health):
     if not binding:
         return {"binding": None, "message": message, "list": None, "code": "setup", "next_at": None}
     lst = saved(binding)
-    out = {"binding": binding, "message": "", "list": lst, "code": "due", "next_at": None}
-    out["queued"] = _queued(binding, lst, now)
-    asked = out["queued"] and _signed_out(lst)
-    if not asked and lst["state"] and lst["next_at"] and now < lst["next_at"] and not (
-            lst["tried_at"] and now < lst["tried_at"]):
-        ends = lst["tried_at"] + _dt.timedelta(seconds=RUN_S) if lst["tried_at"] else now
-        if lst["state"] == "running" and now < ends:
-            return dict(out, code="running", next_at=min(ends, lst["next_at"]))
-        return dict(out, code="failed", next_at=lst["next_at"])
-    if not lst["state"] and not out["queued"] and lst["at"] and not elapsed(lst["at"], now, interval(cfg)):
-        return dict(out, code="fresh", next_at=lst["at"] + _dt.timedelta(seconds=interval(cfg)))
-    code, until = held_back(cfg, now, health)
-    return dict(out, code=code or "due", next_at=until)
+    queued = _queued(binding, lst, now)
+    code, until = _schedule(lst, now, interval(cfg), queued)
+    budget = None
+    if code == "due":
+        code, until, budget = held_back(cfg, now, health)
+    return {"binding": binding, "message": "", "list": lst, "code": code or "due", "next_at": until, "queued": queued,
+            "budget": budget}
 
 
 # --------------------------------------------------------------------------- the check (agent only, under its lock)
@@ -389,6 +423,7 @@ def view(cfg, now, health=None, read=common.read_json):
     failed = lst["failures"] > (1 if code == "running" else 0)
     if code == "budget":
         state = "budget"
+        out["budget"] = p["budget"]
     elif not lst["at"]:
         state = "first_use"
     elif code == "fresh":
@@ -411,7 +446,7 @@ def view(cfg, now, health=None, read=common.read_json):
             r["add"] = "refused" if req and req["state"] == "refused" else "offer"
             r["add_reason"] = str(req.get("reason") or "") if r["add"] == "refused" else ""
     if waiting:
-        why, until = held_back(cfg, now, health)
+        why, until, _ = held_back(cfg, now, health)
         out["adding"] = {"reason": why, "next_at": until and _iso(until)}
     out.update(current=rows, count=len(rows), hidden=hidden, partial=lst["partial"], checked_at=_iso(lst["at"]),
                complete_at=lst["complete"] and lst["complete"]["at"], generation=lst["generation"])

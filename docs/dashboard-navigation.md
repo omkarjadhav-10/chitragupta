@@ -26,7 +26,9 @@ Press **c** on Today to copy the current Jira message even with the preview clos
 
 Choose **Refresh Jira** for an earlier check on the next eligible background run. A recent result is reused for five minutes. Further clicks share one queued request. The list stays visible under the same account and project settings. [Scheduling](scheduling.md#refresh-assigned-tickets) explains the retry delays and the 15 to 1440 minute setting.
 
-The scheduled check runs every three hours by default, right after the reads your worklog needs. It uses one read of the daily MCP budget and never those kept for your worklog: three for the evening and, with Jira-aware attribution on, up to three more for your tickets' status during the day. The first line of the panel says when Jira was checked and when it can be checked next.
+The scheduled check runs every three hours by default, when the daily budget allows. Each search uses one MCP job. Your worklog goes first. It keeps three jobs for the evening and, with Jira-aware attribution on, a share for ticket status checks during the day. With the default budget of ten, that share starts at three. The first line of the panel says when Jira was checked and when it can be checked next.
+
+Automatic ticket cards, release checks, pull request lookups and database jobs leave room for the first Active tickets search of the workday and one follow-up. After the first search they leave room for the next one if it falls before the budget resets. Worklog reads and tickets you ask to add to your planner still take priority over that follow-up.
 
 | The panel says | Meaning |
 |---|---|
@@ -34,7 +36,8 @@ The scheduled check runs every three hours by default, right after the reads you
 | *Partial results* | Jira did not return or confirm every ticket. A ticket the last check left out stays, marked with when it was last seen |
 | *The next check is due* | It runs with the next background sync. The list stays until then |
 | *The last check failed* | The list is the one from the time shown. Retries normally wait 5, 15 and then 60 minutes. Authentication failures and rate limits can require a longer wait. After you reconnect Jira, **Refresh Jira** checks again without that wait |
-| *The rest of today's Jira reads are kept for your worklog* | The ordinary part of the daily budget is used. The next check comes with the next work day, or when you raise `mcp.daily_call_budget` |
+| *All reserved for your worklog* or *daily limit … reached* | The list shows the last successful search. The budget resets at the start of your next workday. For an earlier check, choose **Review daily MCP job budget** and increase **Daily MCP job budget** in **Models & budget**. This also allows more background jobs on future days |
+| *Cannot cover a ticket check* | The daily limit is too small even at the start of a new workday. Set it above the three evening jobs to allow a check |
 | *The Jira connection failed* | The background sync leaves the server alone for up to two hours |
 | *Jira has not been checked yet* | First use, or your Jira account, connection or projects changed. A list made under other settings is never shown |
 
