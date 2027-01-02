@@ -157,6 +157,6 @@ in Settings to choose 15–1440 minutes. **Refresh Jira** requests an earlier ch
 background tick. Repeated requests reuse the pending check. A result less than five minutes old is reused.
 The request expires after 24 hours. Recording must be active, Jira and ticket cards enabled, and a confirmed
 account available. A limited budget, a paused recorder or a disconnected server can delay the next check.
-Retry delays normally grow from 5 to 15 to 60 minutes. Authentication errors wait at least an hour.
+Retry delays normally grow from 5 to 15 to 60 minutes. Authentication errors wait at least an hour, unless you choose **Refresh Jira** after reconnecting.
 Rate limits wait at least the reported numeric retry delay, capped at a day, or 15 minutes by default.
 Only the existing background job reads Jira. No worklog posting permission is involved.

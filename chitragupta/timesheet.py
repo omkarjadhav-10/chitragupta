@@ -131,7 +131,7 @@ def table(rows):
 # --------------------------------------------------------------------------- the time model: turns, union, blocks
 
 from .timeengine import (IDLE_MINUTES, TURN_TAIL_MINUTES, _dt_of, active_intervals, captured, coverage,
-                         overlapping_entries, rounded_minutes, time_params, union_minutes)
+                         joined_entries, overlapping_entries, rounded_minutes, time_params, union_minutes)
 
 
 def interval_blocks(intervals, join_minutes=IDLE_MINUTES, *, segments=None):
@@ -374,13 +374,14 @@ def measured_entries(blocks, manual, already=None, gross=None, unassigned=None, 
         if e["minutes"] > 0:
             items.append(e)
     # The low-level accounting API preserves entered rows for audit. Production composition
-    # always supplies a review list and holds overlapping lines out of the draft.
-    conflicts = overlapping_entries(manual or []) if review is not None else set()
+    # always supplies a review list. It holds entries of different tickets that share time out of the draft:
+    # the window cut stays, but nothing here chooses their owner. Entries of one ticket have one owner, so they join.
+    rows = list(manual or [])
     if review is not None:
+        conflicts = overlapping_entries(rows)
         review.extend(sorted(conflicts))
-    for index, m in enumerate(manual or []):
-        if index in conflicts:
-            continue  # keep the window cut, but never choose a description, owner or start for overlapping entries
+        rows = joined_entries([m for i, m in enumerate(rows) if i not in conflicts])
+    for m in rows:
         mins = int(m["minutes"])
         if accounted is not None:
             accounted[m["ticket"]] = accounted.get(m["ticket"], 0) + mins
@@ -829,7 +830,7 @@ def compose_measured(day, send_day, blocks, manual, cal, ts, already=None, corre
     total = sum(e["minutes"] for e in entries)
     parts = []
     if review:
-        parts.append("Overlapping manual entries are held for review. Correct them with untime: and time: in Worklog.")
+        parts.append("Overlapping manual entries on different tickets are held for review. Correct them with untime: and time: in Worklog.")
     if already:
         parts.append("Already in Jira: %s." % and_list("%s %s" % (t, jira_dur(m)) for t, m in already))
     if entries and not attributed:

@@ -142,17 +142,39 @@ def coverage(windows):
 
 
 def overlapping_entries(rows):
-    """All manual row indexes intersecting another timed entry, including nested entries."""
+    """Indexes of manual rows that share time with a timed entry of another ticket, including nested entries."""
     windows = sorted((m["start_dt"], m["start_dt"] + dt.timedelta(minutes=m["minutes"]), i)
                      for i, m in enumerate(rows) if m.get("start_dt") and m["minutes"] > 0)
-    blocked = set()
-    end = None
+    blocked, active = set(), []
     for a, b, i in windows:
-        if end and a < end:
-            blocked.update((owner, i))
-        if not end or b > end:
-            end, owner = b, i
+        active = [(end, j) for end, j in active if end > a]
+        for _, j in active:
+            if rows[j]["ticket"] != rows[i]["ticket"]:
+                blocked.update((i, j))
+        active.append((b, i))
     return blocked
+
+
+def joined_entries(rows):
+    """Manual rows with the overlapping timed entries of one ticket joined, so a shared minute counts once. The joined
+    row takes the place of its earliest entry and keeps every text. Untimed and touching entries stay as they are."""
+    out = dict(enumerate(rows))
+    last = {}  # ticket -> (row index, end, its texts)
+    for a, i in sorted((m["start_dt"], i) for i, m in enumerate(rows) if m.get("start_dt") and m["minutes"] > 0):
+        m = rows[i]
+        b = a + dt.timedelta(minutes=m["minutes"])
+        at, end, texts = last.get(m["ticket"], (None, None, None))
+        if at is None or a >= end:
+            last[m["ticket"]] = (i, b, [m.get("text") or ""])
+            continue
+        end = max(end, b)
+        if m.get("text") and m["text"] not in texts:
+            texts.append(m["text"])
+        out[at] = dict(out[at], minutes=(end - out[at]["start_dt"]) // dt.timedelta(minutes=1),
+                       text="; ".join(t for t in texts if t))
+        last[m["ticket"]] = (at, end, texts)
+        del out[i]
+    return list(out.values())
 
 
 def by_ticket(amounts):
@@ -163,15 +185,33 @@ def by_ticket(amounts):
     return totals
 
 
-def combined(saved, spans, windows, additions):
+def recorded(values):
+    """Whole minutes per ticket as the daily rollup saves them: time-only activity without a ticket is not in it."""
+    return by_ticket({k: m for k, m in rounded_minutes(values).items() if k is not None})
+
+
+def explains(saved, spans, live=False):
+    """Whether the retained activity accounts for the saved day, so timed corrections can be replayed on it.
+    Rounding may differ by a minute per saved bucket: earlier versions rounded each ticket, and each group without a
+    ticket, on its own. `live`: the day has events the background run hasn't read. They can move time between
+    tickets, so only the total is compared, and it may be larger than the saved one."""
+    values = union_minutes(spans)
+    raw = recorded(values)
+    buckets = {k: 1 for k in raw.keys() | saved.keys()}
+    buckets[""] = max(1, sum(isinstance(k, tuple) for k in values))
+    if live and sum(raw.values()) >= sum(saved.values()) - sum(buckets.values()):
+        return True
+    return all(abs(raw.get(k, 0) - saved.get(k, 0)) <= slack for k, slack in buckets.items())
+
+
+def combined(saved, spans, windows, additions, live=False):
     """Reconcile only when retained activity still explains the stored day."""
     unknown = False
     if windows:
-        raw = by_ticket(rounded_minutes(union_minutes(spans)))
-        unknown = any(raw.get(k, 0) != saved.get(k, 0) for k in raw.keys() | saved.keys())
+        unknown = not explains(saved, spans, live)
         values = union_minutes([] if unknown else spans, manual=windows)
         conflict = values.get(CONFLICT, 0)
-        totals = by_ticket(rounded_minutes(values))
+        totals = recorded(values)
         if unknown:
             for k, m in saved.items():
                 totals[k] = totals.get(k, 0) + m

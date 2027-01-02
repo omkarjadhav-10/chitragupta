@@ -135,6 +135,87 @@ class TimeEngine(Base):
         self.assertEqual(a.store.day(D)["tickets"][A]["minutes"], 60)
         self.assertIsNone(api.time_breakdown(D)["first"])
 
+    def tick(self):
+        """What a background run does with new events: read them, save the day, then move the read offsets on."""
+        a = self.agent()
+        a.ingest()
+        a.store.save()
+        common.write_json(common.wl("state.json"), a.state)
+
+    def test_new_events_between_runs_keep_the_overlap_removed(self):
+        self.turn("s", 10, 0, 60, A)
+        self.tick()
+        self.pick("time: 10:15 30m ABC-1002 Call.")
+        self.assertEqual(api.calendar(D, D)["days"][0]["minutes"], 60)
+        self.turn("t", 10, 58, 10, B)  # overlaps the end of the saved turn: it also takes time from the saved ticket
+        for _ in range(2):  # before the run that reads the new events, and after it
+            day = api.calendar(D, D)["days"][0]
+            self.assertEqual((day["minutes"], day["overlap_unknown"]), (68, False))
+            week = api._period(D, "week")
+            self.assertEqual(api.timesheet("week", only=week)["totals"][week], 68)
+            self.assertEqual(sum(r[-1] for r in cli.hours_table("week", D)[1]), 68)
+            detail = api.time_breakdown(D)
+            self.assertEqual((detail["combined"], detail["retained"]), (68, False))
+            self.tick()
+
+    def test_new_events_do_not_hide_lost_evidence(self):
+        from pathlib import Path
+        self.turn("s", 10, 0, 60, A)
+        self.tick()
+        self.pick("time: 10:15 30m ABC-1002 Call.")
+        Path(common.wl("raw", D, "s.jsonl")).unlink()
+        self.turn("t", 12, 0, 5, B)
+        day = api.calendar(D, D)["days"][0]
+        self.assertEqual((day["minutes"], day["overlap_unknown"]), (90, True))
+
+    def test_days_rounded_by_an_earlier_version(self):
+        from chitragupta import store
+        self.turn("a", 10, 0, 5, A)
+        self.turn("b", 10, 0, 5, B)
+        self.turn("c", 12, 0, 60, A)
+        self.tick()
+        saved = common.read_json(store.day_path(D), {})
+        self.assertEqual({k: v["minutes"] for k, v in saved["tickets"].items()}, {A: 63, B: 2})
+        self.pick("time: 12:10 30m ABC-1002 Call.")
+        for minutes, unknown in ((62, False), (63, False), (64, False), (61, True)):
+            saved["tickets"][A]["minutes"] = minutes
+            common.write_json(store.day_path(D), saved)
+            day = api.calendar(D, D)["days"][0]
+            self.assertEqual(day["overlap_unknown"], unknown, minutes)
+            self.assertEqual(day["minutes"], minutes + 32 if unknown else 65)
+
+    def test_time_only_activity_without_a_ticket_is_not_a_mismatch(self):
+        from chitragupta import timeengine as E
+        a, m = at(D, 10, 0), dt.timedelta(minutes=1)
+        spans = [(a, a + 60 * m, A), (a + 90 * m, a + 100 * m, None)]
+        totals, info = E.combined({A: 60}, spans, [(a + 15 * m, a + 45 * m, B)], [])
+        self.assertEqual((totals, info["overlap_unknown"]), ({A: 30, B: 30}, False))
+
+    def test_overlapping_entries_of_one_ticket_join_in_the_draft(self):
+        self.turn("s", 10, 0, 60, A)
+        self.save()
+        self.jira({k: ("In Development", True, []) for k in (A, B)})
+        self.pick("time: 10:10 35m ABC-1001 Call.")
+        self.pick("time: 10:20 15m ABC-1001 Details.")
+        draft = self.build()
+        self.assertEqual(draft["manual_review"], [])
+        self.assertEqual([(e["ticket"], e["minutes"], e["desc"]) for e in draft["entries"] if e["manual"]],
+                         [(A, 35, "Call.; Details.")])
+        self.assertEqual(sum(self.jira_minutes(draft).values()), api.calendar(D, D)["days"][0]["minutes"])
+        self.pick("time: 10:40 30m ABC-1002 Review.")  # another ticket: only the pair that shares time is held
+        draft = self.build()
+        self.assertEqual(draft["manual_review"], [0, 2])
+        self.assertEqual([e["minutes"] for e in draft["entries"] if e["manual"]], [15])
+
+    def test_joined_and_conflicting_rows(self):
+        def row(ticket, minute, minutes, text=""):
+            return {"ticket": ticket, "start_dt": at(D, 10, 0) + dt.timedelta(minutes=minute), "minutes": minutes, "text": text}
+        rows = [row(A, 30, 30, "b"), row(A, 0, 40, "a"), row(A, 60, 10), {"ticket": A, "minutes": 5, "text": "c"},
+                row(A, 50, 5, "a")]
+        self.assertEqual([(r["minutes"], r["text"]) for r in T.joined_entries(rows)], [(60, "a; b"), (10, ""), (5, "c")])
+        # the long entry of the same ticket must not hide the earlier conflict with another ticket
+        self.assertEqual(T.overlapping_entries([row(B, 0, 20), row(A, 20, 90), row(B, 25, 5), row(A, 40, 5)]), {1, 2})
+
     def test_nested_and_unticketed(self):
         self.turn("s", 10, 0, 60, "main")
         self.save()

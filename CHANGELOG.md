@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+- [Time calculations](docs/time-and-sync.md#how-the-minutes-are-calculated) no longer count a timed manual entry twice while
+  you work or on days saved before the new rounding. The total stays the same before and after a background run.
+- Overlapping manual entries on the same ticket become one entry in the Jira draft. Only entries on different tickets are
+  held for review.
+- **Refresh Jira** works right after you reconnect Jira, without waiting an hour for the next retry.
+
 - [Session recovery](docs/session-reliability.md) checks for missing prompts, replies and completed tools
   even when earlier hooks succeeded. Failed or unconfirmed transcript tools cannot verify an edit or SQL.
   A successful result without an error flag is recognized by its structured result, and an unconfirmed call is kept
