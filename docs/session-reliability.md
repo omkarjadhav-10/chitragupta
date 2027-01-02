@@ -94,6 +94,8 @@ sequenceDiagram
   ignored messages are skipped. A time-only event stores timing and permitted ticket metadata
   in the separate time directory. A session with existing hook-only time rows is treated
   conservatively because they lack a folder. Transcript tool paths are checked separately.
+  A link or a short Windows name counts as the folder it leads to, for the session's folder and for
+  the folders in your settings.
   Removing a marker cannot reconstruct a skipped interval from the raw file.
 * Pause and resume through the existing commands or dashboard. `capture-resumed` stores up to
   64 exclusion windows. Older windows collapse to a conservative cutoff. An unreadable marker

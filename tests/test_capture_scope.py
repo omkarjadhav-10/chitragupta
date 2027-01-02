@@ -234,6 +234,65 @@ class SafetyNetTests(ScopeCase):
         self.assertNotIn("SECRET_CONTENT", "".join(self.raw_lines()))
         self.assertIn("DEMO-7", [r.get("ticket") for r in rows])
 
+    def other_name(self, folder):
+        """Another name of `folder`: a link, or its short Windows name where links aren't allowed."""
+        link = os.path.join(self.work, "link-%d" % len(os.listdir(self.work)))
+        try:
+            os.symlink(folder, link, target_is_directory=True)
+            return link
+        except (OSError, NotImplementedError):
+            pass
+        if os.name == "nt":
+            import ctypes
+            buf = ctypes.create_unicode_buffer(1024)
+            ctypes.windll.kernel32.GetShortPathNameW(folder, buf, 1024)
+            if buf.value and os.path.normcase(buf.value) != os.path.normcase(folder):
+                return buf.value
+        self.skipTest("no links or short names here")
+
+    def scope(self, **paths):
+        cfg_path = os.path.join(self.home, ".worklog", "config.json")
+        cfg = json.loads(rd(cfg_path))
+        cfg["capture_scope"].update(paths)
+        write_config(self.home, cfg)
+
+    def test_data_home_under_another_name_is_time_only(self):
+        # Windows runners give the temp folder as a short name, so the data home and its real path differ
+        real = os.path.realpath(self.home)
+        other = self.other_name(real)
+        _repo(real, "notes")
+        for home, cwd in ((other, other), (other, real), (real, other)):
+            with self.subTest(home=home, cwd=cwd):
+                os.environ["CHITRAGUPTA_HOME"] = home
+                before = len(self.rows())
+                self.transcript(cwd)
+                self.transcript(os.path.join(cwd, "notes"))
+                self.transcript(os.path.join(cwd, ".worklog", "sandbox"))  # the engine's own calls: never
+                self.run_net()
+                rows = self.rows()
+                self.assertTrue(all(r.get("source") == "time-only" and "payload" not in r for r in rows), rows)
+                self.assertNotIn("SECRET_CONTENT", "".join(self.raw_lines()))
+                self.assertFalse([r for r in rows if r["session_id"] == "sess-%d" % self.n])
+                self.assertGreater(len(rows), before)
+
+    def test_included_folder_under_another_name_is_recovered(self):
+        real = os.path.realpath(_repo(self.work, "shop-api-with-a-long-name"))
+        other = self.other_name(real)
+        self.scope(include_paths=[other])
+        self.transcript(other, prompt="look at the login please")
+        self.run_net()
+        self.assertEqual({r["source"] for r in self.rows()}, {"transcript"})
+
+    def test_excluded_folder_is_skipped_under_every_name(self):
+        real = os.path.realpath(_repo(self.work, "excluded-with-a-long-name"))
+        other = self.other_name(real)
+        for listed, cwd in ((real, other), (other, real), (other, other), (real, real)):
+            with self.subTest(listed=listed, cwd=cwd):
+                self.scope(exclude_paths=[listed])
+                self.transcript(cwd)
+                self.run_net()
+                self.assertEqual(self.rows(), [])
+
     def test_hook_recorded_time_only_session_is_not_recorded_twice(self):
         sid = self.transcript(self.home)
         from chitragupta import common

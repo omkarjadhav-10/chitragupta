@@ -250,6 +250,24 @@ def _seen(path, used, keys, signatures):
     return matcher
 
 
+def _folder(a, cwd):
+    """(mode, repo root) for a transcript folder. The folder a link leads to must allow the same capture. A link or a
+    short Windows name is another name for one folder, so real paths are compared with real paths."""
+    mode, repo = a._net_mode(cwd, common.wl("sandbox"))
+    real, sandbox = os.path.realpath(cwd), os.path.realpath(common.wl("sandbox"))
+    if not mode or common.path_within(real, sandbox):
+        return None, None
+    user_home = os.path.realpath(os.path.expanduser("~"))
+    if (common.path_within(real, os.path.realpath(common.home()))
+            or mode == "time" and common.norm_path(real) == common.norm_path(user_home)):
+        return "time", None
+    scope = a.cfg.get("capture_scope") or {}
+    named = {k: [n for p in scope.get(k) or [] for n in (p, os.path.realpath(p))] for k in ("include_paths", "exclude_paths")}
+    if a._net_mode(real, sandbox, dict(a.cfg, capture_scope=dict(scope, **named)))[0] != mode:
+        return None, None
+    return mode, repo
+
+
 def _recover(a, path, size, st, cutoff, timed, stats, pauses):
     modes = {}
     sid = st["sid"]
@@ -263,11 +281,7 @@ def _recover(a, path, size, st, cutoff, timed, stats, pauses):
                 or st.get("floor") and at <= common.parse_ts(st["floor"])):
             return False
         if cwd not in modes:
-            mode, repo = a._net_mode(cwd, common.wl("sandbox"))
-            real = os.path.realpath(cwd)
-            if mode and real != cwd and a._net_mode(real, common.wl("sandbox"))[0] != mode:
-                mode = None
-            modes[cwd] = mode, repo
+            modes[cwd] = _folder(a, cwd)
         if modes[cwd][0] == "time":
             st["restricted"] = max(st.get("restricted", ""), at.isoformat())
         return bool(modes[cwd][0])

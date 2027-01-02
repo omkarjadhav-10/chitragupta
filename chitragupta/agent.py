@@ -477,16 +477,17 @@ class Agent:
         from . import reconcile
         reconcile.scan(self, paused)
 
-    def _net_mode(self, cwd, sandbox):
+    def _net_mode(self, cwd, sandbox, cfg=None):
         """(mode, repo root) for a transcript folder: the hook's rules (common.capture_mode), and as a fallback that
         cannot see who started a session, "full" only for work in a git repo or a configured include path."""
+        cfg = cfg or self.cfg
         if not cwd or common.path_within(cwd, sandbox):
             return None, None
-        mode = common.capture_mode(cwd, self.cfg)
+        mode = common.capture_mode(cwd, cfg)
         if mode != "full":
             return mode, None
         repo_root = common.find_repo_root(cwd)
-        inc = (self.cfg.get("capture_scope") or {}).get("include_paths") or []
+        inc = (cfg.get("capture_scope") or {}).get("include_paths") or []
         if not repo_root and not any(common.path_within(cwd, p) for p in inc):
             return None, None  # a plain folder, not a repo: who started the session is unknown
         return "full", repo_root
