@@ -1,32 +1,38 @@
 # Chitragupta
 
-**Chitragupta** (`cg`) is a Claude Code plugin that turns your coding sessions into a searchable worklog on your computer. It writes daily notes, drafts standup updates and groups findings, queries and test results by ticket.
+**Chitragupta** (`cg`) turns coding sessions in Claude Code, local Codex and Gemini CLI into one searchable worklog on your computer. It writes daily notes, drafts standup updates and groups findings, queries and test results by ticket.
 
-Suppose you spent yesterday investigating a checkout timeout. Today, ask Claude *“What caused the timeout on ABC-1001, and which tests did we run?”* Claude can look up the recorded findings, or you can open the ticket in the local dashboard.
+Suppose you investigated a checkout timeout in Codex yesterday. Today, ask Claude *“What caused the timeout on ABC-1001, and which tests did we run?”* Claude can look up the recorded findings, or you can open the ticket in the local dashboard.
 
-[Install](#install) · [Verify setup](#verify-setup) · [Dashboard](#dashboard) · [Commands](#commands) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting) · [Uninstall](#uninstall)
+[Supported platforms](#supported-platforms) · [Install](#install) · [Verify setup](#verify-setup) · [Dashboard](#dashboard) · [Commands](#commands) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting) · [Uninstall](#uninstall)
 
-### Use another coding assistant
+## Supported platforms
 
-[Connect Codex, Gemini CLI or a custom editor](docs/assistants.md) to the same worklog.
-Opt-in hooks capture work and recall the current ticket across assistants. Other clients can
-send versioned JSON Lines or use the read-only MCP server for lookups. Claude Code needs no changes.
+Chitragupta runs on **Windows, macOS and Linux**. For all assistants, [install the Claude Code plugin](#install) and run `/cg:setup` once on the computer where your assistant runs. This installs the shared runtime. Choose **yes** for the background job to process sessions automatically. Only Claude Code provides the `/cg:` commands.
+
+| Assistant | Record new work | Look up saved work | Setup |
+| --- | --- | --- | --- |
+| Claude Code | Plugin hooks | Automatic recall and built-in MCP tools | [Install the plugin](#install) |
+| OpenAI Codex (local) | Optional command hooks | Automatic ticket recall with hooks, optional MCP tools | [Connect Codex](#codex) |
+| Gemini CLI | Optional command hooks | Automatic ticket recall with hooks, optional MCP tools | [Connect Gemini CLI](#gemini-cli) |
+| GitHub Copilot in VS Code, Cursor and other local stdio MCP clients | No capture through MCP | Read-only tools | [Configure MCP](#other-mcp-clients) |
+| Custom editors and scripts | Send v1 JSON Lines | Read the returned ticket context | [Connect an editor](#custom-editors-and-scripts) |
 
 ## Install
 
-You can start without Jira, Slack, a database or a ticket number. Claude Code installs the plugin directly from GitHub. The Python runtime uses only the standard library.
+Already ran `/cg:setup`? Skip to [Codex](#codex), [Gemini CLI](#gemini-cli), [other MCP clients](#other-mcp-clients) or [custom editors](#custom-editors-and-scripts). You can start without Jira, Slack, a database or a ticket number.
 
 ### 1. Check your tools
 
-Open PowerShell on Windows or a terminal on macOS or Linux. Run the checks below. If a command is missing, install the linked tool and open a new terminal.
+Run `claude --version` and `git --version` in a terminal. You need [Claude Code](https://code.claude.com/docs/en/quickstart) 2.1.295 or newer for the safety checks, [Git](https://git-scm.com/install/) and [Python](https://www.python.org/downloads/) 3.10 or newer. The runtime uses only the Python standard library.
 
-| Tool | Check in your terminal |
-| --- | --- |
-| [Claude Code](https://code.claude.com/docs/en/quickstart) 2.1.295 or newer for the built-in safety checks | `claude --version` |
-| [Git](https://git-scm.com/install/) (on Windows, install [Git for Windows](https://gitforwindows.org/) with Git Bash) | `git --version` |
-| [Python](https://www.python.org/downloads/) 3.10 or newer | Windows · `py -3 --version`<br>macOS or Linux · `python3 --version` |
+| Operating system | Check Python | [Background processing](docs/scheduling.md) |
+| --- | --- | --- |
+| Windows (PowerShell, with [Git Bash](https://gitforwindows.org/) installed) | `py -3 --version` | Task Scheduler with a Startup fallback |
+| macOS | `python3 --version` | launchd |
+| Linux | `python3 --version` | systemd user timer or a running cron service with `crontab` |
 
-On macOS and Linux, `python` also works if `python3` is absent. For automatic notes, Windows uses Task Scheduler and macOS uses launchd. Linux needs a systemd user session or a running cron service with `crontab`.
+If a command is missing, install the tool and open a new terminal. On macOS and Linux, if your Python 3.10+ executable is `python`, substitute it for `python3` in all examples, including hook commands.
 
 ### 2. Install the plugin in your terminal
 
@@ -81,6 +87,226 @@ Type `/exit` in Claude Code, then run `claude` again in your project so the reca
 4. After the next background run, usually within five minutes, run `/cg:today`. You should see an estimate of your time. Your daily note is in `daily/YYYY/MM/YYYY-MM-DD.md` inside the data home. If it’s still empty, [check the background job](#troubleshooting).
 
 **Working without a ticket?** Try `/cg:log task: call Review the refund flow`. The request appears immediately in [More → Task inbox](docs/images/dashboard-work-inbox.png). Saving a request adds no time and sends nothing to Jira. [Learn about unassigned work](docs/worklog-planning.md#unassigned-work).
+
+## Connect another assistant
+
+Complete [setup in Claude Code](#install) first. Choose either connection or both.
+
+- **Hooks** record new activity and bring back a saved ticket summary when you start on its branch or switch tickets in a prompt.
+- **Model Context Protocol (MCP)** lets you ask for saved work on demand. Adding the [read-only server](docs/mcp.md) alone leaves session recording off in that client.
+
+Use the same local account as the installation. If you changed the runtime folder, adjust the path to `run.py` in every command. When editing JSON, **keep your existing settings**. If an event already exists, append the Chitragupta handler to its array only once. Review [what gets recorded and shared](#privacy) before connecting an assistant.
+
+### Codex
+
+After [Claude Code setup](#install), run `codex --version` in a terminal to check the CLI. The [command hooks](https://developers.openai.com/codex/hooks/) below run in local Codex sessions only.
+
+**To record sessions**, create or edit `$CODEX_HOME/hooks.json` (by default `~/.codex/hooks.json` or `%USERPROFILE%\.codex\hooks.json`). Merge the hooks for your OS with any existing entries.
+
+<details>
+<summary>Codex hooks for Windows</summary>
+
+Replace `C:/Users/you` in all five commands with your Windows profile path. Keep the forward slashes.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{
+      "hooks": [{"type": "command", "command": "py -3 -I \"C:/Users/you/.chitragupta/runtime/run.py\" hook codex", "timeout": 3}]
+    }],
+    "UserPromptSubmit": [{
+      "hooks": [{"type": "command", "command": "py -3 -I \"C:/Users/you/.chitragupta/runtime/run.py\" hook codex", "timeout": 3}]
+    }],
+    "PostToolUse": [{
+      "matcher": "^(Bash|PowerShell|apply_patch|exec_command|Read|Edit|Write|mcp__.*)$",
+      "hooks": [{"type": "command", "command": "py -3 -I \"C:/Users/you/.chitragupta/runtime/run.py\" hook codex", "timeout": 3}]
+    }],
+    "Stop": [{
+      "hooks": [{"type": "command", "command": "py -3 -I \"C:/Users/you/.chitragupta/runtime/run.py\" hook codex", "timeout": 3}]
+    }],
+    "SessionEnd": [{
+      "hooks": [{"type": "command", "command": "py -3 -I \"C:/Users/you/.chitragupta/runtime/run.py\" hook codex", "timeout": 3}]
+    }]
+  }
+}
+```
+
+</details>
+
+<details>
+<summary>Codex hooks for macOS or Linux</summary>
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{
+      "hooks": [{"type": "command", "command": "python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook codex", "timeout": 3}]
+    }],
+    "UserPromptSubmit": [{
+      "hooks": [{"type": "command", "command": "python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook codex", "timeout": 3}]
+    }],
+    "PostToolUse": [{
+      "matcher": "^(Bash|PowerShell|apply_patch|exec_command|Read|Edit|Write|mcp__.*)$",
+      "hooks": [{"type": "command", "command": "python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook codex", "timeout": 3}]
+    }],
+    "Stop": [{
+      "hooks": [{"type": "command", "command": "python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook codex", "timeout": 3}]
+    }],
+    "SessionEnd": [{
+      "hooks": [{"type": "command", "command": "python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook codex", "timeout": 3}]
+    }]
+  }
+}
+```
+
+</details>
+
+Restart Codex. Open `/hooks` in the CLI or **Settings → Hooks** in the desktop app, review the Chitragupta commands and trust them. Start a new session to [check capture](#check-the-connection).
+
+**To look up saved work**, add [MCP tools](https://developers.openai.com/codex/mcp/) by running the block for your OS in a terminal.
+
+Windows PowerShell
+
+```powershell
+codex mcp add chitragupta -- py -3 -I "$env:USERPROFILE\.chitragupta\runtime\run.py" mcp
+codex mcp list
+```
+
+macOS or Linux
+
+```sh
+codex mcp add chitragupta -- python3 -I "$HOME/.chitragupta/runtime/run.py" mcp
+codex mcp list
+```
+
+### Gemini CLI
+
+After [Claude Code setup](#install), run `gemini --version` in a terminal to check the CLI.
+
+**To record sessions**, merge the [Gemini hooks](https://geminicli.com/docs/hooks/) for your OS into `~/.gemini/settings.json` (Windows `%USERPROFILE%\.gemini\settings.json`). Keep any existing entries.
+
+<details>
+<summary>Gemini CLI hooks for Windows</summary>
+
+Replace `C:/Users/you` in all five commands with your Windows profile path. Keep the forward slashes.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{
+      "hooks": [{"type": "command", "command": "py -3 -I \"C:/Users/you/.chitragupta/runtime/run.py\" hook gemini", "timeout": 3000, "name": "cg-SessionStart"}]
+    }],
+    "BeforeAgent": [{
+      "hooks": [{"type": "command", "command": "py -3 -I \"C:/Users/you/.chitragupta/runtime/run.py\" hook gemini", "timeout": 3000, "name": "cg-BeforeAgent"}]
+    }],
+    "AfterTool": [{
+      "matcher": "^(read_file|write_file|replace|run_shell_command|mcp_.*)$",
+      "hooks": [{"type": "command", "command": "py -3 -I \"C:/Users/you/.chitragupta/runtime/run.py\" hook gemini", "timeout": 3000, "name": "cg-AfterTool"}]
+    }],
+    "AfterAgent": [{
+      "hooks": [{"type": "command", "command": "py -3 -I \"C:/Users/you/.chitragupta/runtime/run.py\" hook gemini", "timeout": 3000, "name": "cg-AfterAgent"}]
+    }],
+    "SessionEnd": [{
+      "hooks": [{"type": "command", "command": "py -3 -I \"C:/Users/you/.chitragupta/runtime/run.py\" hook gemini", "timeout": 3000, "name": "cg-SessionEnd"}]
+    }]
+  }
+}
+```
+
+</details>
+
+<details>
+<summary>Gemini CLI hooks for macOS or Linux</summary>
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{
+      "hooks": [{"type": "command", "command": "python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook gemini", "timeout": 3000, "name": "cg-SessionStart"}]
+    }],
+    "BeforeAgent": [{
+      "hooks": [{"type": "command", "command": "python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook gemini", "timeout": 3000, "name": "cg-BeforeAgent"}]
+    }],
+    "AfterTool": [{
+      "matcher": "^(read_file|write_file|replace|run_shell_command|mcp_.*)$",
+      "hooks": [{"type": "command", "command": "python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook gemini", "timeout": 3000, "name": "cg-AfterTool"}]
+    }],
+    "AfterAgent": [{
+      "hooks": [{"type": "command", "command": "python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook gemini", "timeout": 3000, "name": "cg-AfterAgent"}]
+    }],
+    "SessionEnd": [{
+      "hooks": [{"type": "command", "command": "python3 -I \"$HOME/.chitragupta/runtime/run.py\" hook gemini", "timeout": 3000, "name": "cg-SessionEnd"}]
+    }]
+  }
+}
+```
+
+</details>
+
+Restart Gemini CLI and open `/hooks panel`. Check that all five `cg-` hooks are enabled, then [check capture](#check-the-connection).
+
+**To look up saved work**, add [MCP tools](https://geminicli.com/docs/tools/mcp-server/) for your user account by running the block for your OS in a terminal.
+
+Windows PowerShell
+
+```powershell
+gemini mcp add --scope user chitragupta py -- -3 -I "$env:USERPROFILE\.chitragupta\runtime\run.py" mcp
+gemini mcp list
+```
+
+macOS or Linux
+
+```sh
+gemini mcp add --scope user chitragupta python3 -- -I "$HOME/.chitragupta/runtime/run.py" mcp
+gemini mcp list
+```
+
+### Other MCP clients
+
+After [setup](#install), merge the `chitragupta` entry below into the `mcpServers` object in your local client’s user settings. This gives the client read-only access to your worklog.
+
+| Client | User configuration |
+| --- | --- |
+| [GitHub Copilot in VS Code](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) | `~/.copilot/mcp-config.json` or `$COPILOT_HOME/mcp-config.json` if set. To limit access to three lookup tools, add `"tools": ["get_day", "get_ticket", "search"]` inside `chitragupta`. |
+| [Cursor](https://cursor.com/docs/context/mcp) | `~/.cursor/mcp.json` |
+
+Replace `/home/you` with your **absolute home directory** (for example, `/Users/you` on macOS). On Windows, substitute your profile path and use `"command": "py"` and `"args": ["-3", "-I", "C:/Users/you/.chitragupta/runtime/run.py", "mcp"]`.
+
+```json
+{
+  "mcpServers": {
+    "chitragupta": {
+      "type": "stdio",
+      "command": "python3",
+      "args": ["-I", "/home/you/.chitragupta/runtime/run.py", "mcp"]
+    }
+  }
+}
+```
+
+If your client uses a different settings format, enter the same command and arguments as a local **stdio** server. The dashboard URL is for your browser only. Restart the client and [check the connection](#check-the-connection).
+
+### Custom editors and scripts
+
+To record activity from an editor with no built-in adapter, have your integration launch the following command and send [v1 JSON Lines](docs/assistants.md#other-assistants-and-the-v1-event-format) on standard input.
+
+| System | Command |
+| --- | --- |
+| Windows PowerShell | `py -3 -I "$env:USERPROFILE\.chitragupta\runtime\run.py" hook event` |
+| macOS or Linux | `python3 -I "$HOME/.chitragupta/runtime/run.py" hook event` |
+
+Replace `/work/shop` with an existing absolute project path and keep the same `session_id` throughout the session.
+
+```jsonl
+{"version":1,"assistant":"editor","session_id":"s1","cwd":"/work/shop","event":"session-start"}
+```
+
+Read one reply per line. A `context` field contains saved ticket text and `{}` means there’s no context to display.
+
+### Check the connection
+
+- **Hooks** · Ask a question in a tracked project, such as *“Where do we handle checkout timeouts?”* Include a real ticket key if you use one. After the next background run (usually within five minutes), check **Worklog → Day** in the [dashboard](#dashboard). A new ticket may have no summary yet.
+- **MCP** · In a new session, check for `chitragupta` in the tool list (`/mcp` in Codex or Gemini CLI). Ask *“Use Chitragupta’s `get_day` tool to show today’s work.”* An empty day is valid on a fresh install.
 
 ## Dashboard
 
@@ -138,8 +364,8 @@ Run `/cg:setup` again when you’re ready to connect a service.
 
 ## Privacy
 
-- **Control what gets recorded.** Chitragupta saves redacted prompts, tool inputs and Claude replies locally. It can also read recent Claude Code transcripts to recover missed events. Capture can include projects outside the watched Git repositories. Add an empty `.worklog-ignore` file to exclude a folder and its subfolders, or [limit capture to specific paths](docs/configuration.md#core).
-- **Check what reaches a model.** Background jobs can send redacted excerpts to Claude through `claude -p`. Notes recalled into a chat become part of that conversation. Optional [Gemini reviews](docs/companion.md#gemini-decision-1) send selected task information to Google.
+- **Control what gets recorded.** Chitragupta saves redacted prompts, tool inputs and assistant replies locally. It can also read recent Claude Code transcripts to recover missed events. [Other assistants](docs/assistants.md) supply live events only. Capture can include projects outside the watched Git repositories. Add an empty `.worklog-ignore` file to exclude a folder and its subfolders, or [limit capture to specific paths](docs/configuration.md#core).
+- **Check what reaches a model.** Background jobs can send redacted excerpts from any connected assistant to Claude through `claude -p`. An assistant can send recalled notes and MCP results to its own model. Optional [Gemini reviews](docs/companion.md#gemini-decision-1) send selected task information to Google.
 - **Check repository access.** Chitragupta can fetch remote branch updates. It leaves your source files, working branch and pull requests unchanged.
 - **Review notes before sharing.** Masking can miss names in free text. Keep your data home private.
 
@@ -150,6 +376,7 @@ Read the [privacy guide](docs/privacy.md) and [safety rules](docs/safety.md) for
 | Symptom | What to try |
 | --- | --- |
 | `/cg:setup` is missing | Run `/plugin` in Claude Code, enable `cg` and start a fresh session. |
+| Codex or Gemini can read notes but new work is missing | Check the [Codex](#codex) or [Gemini CLI](#gemini-cli) hooks separately. Verify the path to `run.py` in each command, especially on Windows. Restart the client and check `/hooks` in Codex or `/hooks panel` in Gemini CLI. |
 | `claude` or Python is missing | Repeat the [version checks](#1-check-your-tools) in a new terminal. On Windows, check that Git Bash and the `py` launcher are installed. |
 | Setup can’t find Claude Code | On macOS or Linux run `command -v claude`. On Windows use `where.exe claude`. Check the [executable path](docs/install.md#the-claude-path-the-scheduled-task-needs) and rerun `/cg:setup`. |
 | Linux reports no scheduler | Sign in to a session with a systemd user manager, or install and start your distribution’s cron service. Confirm that `command -v crontab` prints a path if you use cron. |
@@ -164,7 +391,9 @@ Run `claude plugin update cg@chitragupta` in your terminal. Start a new Claude C
 
 ## Uninstall
 
-Close your Claude Code sessions. Run the block for your system in a terminal. **Your notes, tickets, settings and backups are kept.**
+To **disconnect one assistant**, remove its Chitragupta hook entries. If you added MCP, run `codex mcp remove chitragupta` or `gemini mcp remove --scope user chitragupta` in a terminal, or remove the `chitragupta` server entry from your editor’s settings. Restart the client.
+
+To **uninstall the shared runtime and plugin**, disconnect any other assistants first and close your Claude Code sessions. Run the block for your system in a terminal. **Your notes, tickets, settings and backups are kept.**
 
 **Windows PowerShell**
 
@@ -186,7 +415,7 @@ If you used `python` in step 1, use it in place of `python3` here. If you never 
 
 ## Docs
 
-- **Get started** · [Installation](docs/install.md) · [Your first task](docs/first-task.md) · [Configuration](docs/configuration.md) · [Dashboard](docs/dashboard.md)
+- **Get started** · [Installation](docs/install.md) · [Coding assistants](docs/assistants.md) · [Your first task](docs/first-task.md) · [Configuration](docs/configuration.md) · [Dashboard](docs/dashboard.md)
 - **Explore your work** · [Search](docs/search.md) · [Smart debugging](docs/debugging.md) · [Session plans](docs/session-plans.md) · [Verification](docs/verification-scope.md)
 - **Contribute** · [Learning guide](docs/learning-guide.md) · [Architecture](docs/architecture.md) · [Design](docs/design.md) · [Development](docs/development.md) · [Roadmap](docs/roadmap.md) · [Changelog](CHANGELOG.md)
 
