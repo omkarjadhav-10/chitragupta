@@ -1,15 +1,17 @@
-// Evidence graph: one ticket's requirements read from Jira, each with its three separate statuses (plan coverage,
+// Evidence graph: what supports a ticket. Without acceptance criteria on its Jira card, that is the recorded evidence
+// itself (Recorded, evidence.js). With them, its requirements lead, each with its three separate statuses (plan coverage,
 // implementation, verification), the source line and the one next action (graphviews.summary via /api/graph).
 // Selecting a requirement opens its trace: one group per layer (plan steps, code, commits, tests, pull requests,
 // release), each card saying how it is linked (observed / declared / inferred), its details opening in place; the same
 // trace as a nested list under "Show as text"; the ticket's other evidence; and what changed.
 // Read-only: api() only, never fetch. A 403 clears the page (the profile no longer includes the ticket).
-// #/graph?ticket=<KEY>&req=<gr_…>&basis=observed|declared|inferred&hist=1&gaps=1
+// #/graph?ticket=<KEY>&req=<gr_…>&basis=observed|declared|inferred&hist=1&gaps=1&ev=<evidence kind>
 import { useEffect, useLayoutEffect, useRef, useState } from '/vendor/hooks.module.js';
 import { html } from '../lib/html.js';
-import { useApi, setParams, plural, fmtDay, fmtTs, href, go } from '../lib/core.js';
+import { useApi, setParams, plural, fmtDay, fmtMin, fmtTs, href, go } from '../lib/core.js';
 import { Scene, Reveal, Status, Empty, Load, Icon, DataTable } from '../lib/ui.js';
-import { useGraphApi, graphRead as api, Gaps, Projection, graphPath, Citations, Paths, Attention, Timeline, Review, Investigate, Suggestions, Impact } from './graph-tools.js';
+import { useGraphApi, graphRead as api, Gaps, Projection, graphPath, Citations, Paths, Attention, Timeline, Review, Databases, Suggestions, Impact } from './graph-tools.js';
+import { Explorer, KeyFindings, Records, Advice } from './evidence.js';
 import { TicketConnections } from './connections.js';
 import { Desk, pageKeys } from '../lib/shell.js';
 
@@ -61,38 +63,50 @@ function SourceLine({ env }) {
   const quietBehind = !(env.requirements || {}).total && !d.as_of_build;
   return html`<p class="egx-source">
     <${Status} kind=${badge.kind} quiet=${true}>${badge.text}</${Status}>
-    <span>Snapshot ${g.snapshot == null ? '—' : g.snapshot}${g.built_at ? ' · ' + fmtTs(g.built_at) : ''}</span>
+    <span title=${'Snapshot ' + (g.snapshot == null ? '—' : g.snapshot)}>Evidence updated ${g.built_at ? fmtTs(g.built_at) : '—'}</span>
     ${g.stale ? (quietBehind
-      ? html`<span class="muted egx-behind">Behind its inputs; the next background run updates it (no effect on requirements while the card is unchanged)</span>`
+      ? html`<span class="muted egx-behind">Newer activity is added on the next background run</span>`
       : html`<${Status} kind="warn">Behind: the inputs changed since this was built; the next background run updates it</${Status}>`) : null}
-    ${(s.gaps || []).length ? html`<span class="muted">${plural(s.gaps.length, 'source gap')}: ${s.gaps[0]}</span>` : null}
+    ${(s.gaps || []).length && s.reason !== 'not_cached' ? html`<span class="muted">${plural(s.gaps.length, 'source gap')}: ${s.gaps[0]}</span>` : null}
   </p>`;
 }
 
-// ------------------------------------------------------------------ ticket-level evidence (no requirement to trace)
-const EVIDENCE = [['commits', 'Commits', 'commit'], ['code_changes', 'Code changes', 'code change'], ['test_runs', 'Test runs', 'test run']];
-
-function evidenceDetail(i) {
-  const a = i.attrs || {}, st = a.status || a.state || '';
-  return [a.short && a.short !== i.label ? a.short : '', st && !String(i.label || '').startsWith(st + ':') ? st : '', i.counts || '',
-    i.at ? String(i.at).replace('T', ' ').slice(0, 16) : ''].filter(Boolean).join(' · ');
+// ------------------------------------------------------------------ a ticket without requirements
+// An empty card is the common case and nothing is broken: one line, with the way to add criteria folded. Any other
+// reason (no card cached, a failed read, a wrong key) has an action worth doing, so it shows.
+function NoRequirements({ env }) {
+  const reason = (env.snapshot || {}).reason;
+  if (reason === 'empty') return html`<div class="egx-notice"><p>Without acceptance criteria, the evidence below can't be traced requirement by requirement.</p>
+    <details><summary>How to add them</summary><p><${Advice} text=${env.next_action} /></p></details></div>`;
+  return html`<div class="egx-notice"><p><strong>No requirements yet</strong> · ${env.source_diagnostic?.reason_text || env.snapshot?.reason || 'No criteria were read from the Jira card.'}</p>
+    <p class="egx-next"><strong>Next action</strong><span><${Advice} text=${env.next_action} /></span></p></div>`;
 }
 
-export function TicketEvidence({ ev }) {
-  if (!ev) return html`<p class="muted">No requirement to trace, and no commits, code changes or test runs are recorded on this ticket.</p>`;
-  const t = ev.totals || {};
-  const notTests = (t.test_runs || {}).not_tests || 0;
-  return html`<p class="muted">No requirement to trace. What is recorded on this ticket is ticket-level evidence: it is not linked
-      to any requirement, so it is not implementation or verification coverage.</p>
-    <div class="egx-columns egx-evidence">${EVIDENCE.map(([k, title]) => {
-      const items = (ev.recent || {})[k] || [], total = (t[k] || {}).total || 0;
-      return html`<section key=${k} class="egx-col" aria-label=${title}><h3>${title} <span class="muted small">${total}</span></h3>
-        ${items.length ? html`<ul class="egx-cards">${items.map((i) => html`<li key=${i.id} class="egx-card egx-ev-card">
-            <span class="egx-card-label">${i.label}</span><span class="egx-basis">${evidenceDetail(i)}</span></li>`)}</ul>
-          ${total > items.length ? html`<p class="muted small">The ${items.length} most recent of ${total}</p>` : null}`
-        : html`<p class="muted small">Nothing recorded</p>`}</section>`;
-    })}</div>
-    ${notTests ? html`<p class="muted small">${plural(notTests, 'recorded command')} not counted as test runs: no test runner in it.</p>` : null}`;
+function Recorded({ env, ticket, item, source, ev }) {
+  return html`<div class="egx-stack">
+    <section class="egx-panel egx-stands" aria-label="Where it stands">
+      ${item?.tldr ? html`<h2>Where it stands</h2><p class="egx-tldr">${item.tldr}</p>` : null}
+      <${SourceLine} env=${env} />
+      <${NoRequirements} env=${env} />
+    </section>
+    ${source ? html`<${Impact} ticket=${ticket} id=${source} publication=${env.graph} initial />` : null}
+    <${KeyFindings} ticket=${ticket} expected=${item?.counts?.findings} />
+    <section class="egx-panel egx-trace" aria-labelledby="egx-trace-h">
+      <div class="egx-panel-head"><h2 id="egx-trace-h" tabindex="-1">Recorded evidence</h2></div>
+      <${Explorer} ticket=${ticket} publication=${env.graph} kind=${ev} />
+      <${Records} ticket=${ticket} counts=${item?.counts} />
+    </section>
+    <${TicketConnections} ticket=${ticket} />
+    <div><${Databases} ticket=${ticket} publication=${env.graph} />
+      <${Extras} ticket=${ticket} env=${env} /></div>
+  </div>`;
+}
+
+function Extras({ ticket, env, active }) {
+  return html`<${Reveal} className="egx-pr" label="Review before PR" hint="PRs, checks and gaps as text to copy"><${Review} ticket=${ticket} publication=${env.graph} /></${Reveal}>
+    <${Reveal} key=${ticket} className="egx-history" keep label="What changed" hint="Since the last update, yesterday or a date">
+      <${Timeline} key=${active?.id} ticket=${ticket} active=${active} publication=${env.graph}><${Changes} ticket=${ticket} /></${Timeline}>
+    </${Reveal}>`;
 }
 
 function columns(pick) {
@@ -389,7 +403,7 @@ function Changes({ ticket }) {
   </div>`;
 }
 
-function Summary({ env, ticket, sel, pick, f, setF, source, counts }) {
+function Summary({ env, ticket, sel, pick, f, setF, source, counts, ev }) {
   const r = env.requirements || {};
   const list = useRequirements(env, ticket);
   const initial = list.rows.find(row => row.status === 'current') || list.rows[0];
@@ -423,34 +437,39 @@ function Summary({ env, ticket, sel, pick, f, setF, source, counts }) {
       ${env.source_coverage?.gaps?.length ? html`<p class="small"><${Status} kind="warn">Newer head observed</${Status}>
         Recheck the recorded revision before relying on earlier results.</p>` : null}
     </div>
-    ${!r.total ? html`<${Empty} title="No requirements yet">${env.source_diagnostic?.reason_text || env.snapshot?.reason || 'No criteria were read from the Jira card.'}</${Empty}>
-      <${TicketConnections} ticket=${ticket} />`
-      : html`<div class="egx-summary">
-        <span>${plural(r.total, 'requirement')} · ${r.current} confirmed in a task · ${r.unconfirmed} unconfirmed${r.removed ? ' · ' + r.removed + ' removed' : ''}${r.excluded ? ' · ' + r.excluded + ' excluded' : ''}</span>
-        ${counted > 0 && verified === counted ? html`<${Status} kind="ok">Every requirement is verified within its recorded scope</${Status}>`
-          : counted > 0 ? html`<span>${verified} of ${counted} verified in scope</span>` : null}
-      </div>`}
+    <div class="egx-summary">
+      <span>${plural(r.total, 'requirement')} · ${r.current} confirmed in a task · ${r.unconfirmed} unconfirmed${r.removed ? ' · ' + r.removed + ' removed' : ''}${r.excluded ? ' · ' + r.excluded + ' excluded' : ''}</span>
+      ${counted > 0 && verified === counted ? html`<${Status} kind="ok">Every requirement is verified within its recorded scope</${Status}>`
+        : counted > 0 ? html`<span>${verified} of ${counted} verified in scope</span>` : null}
+    </div>
     ${source ? html`<${Impact} ticket=${ticket} id=${source} publication=${env.graph} initial />` : null}
-    <div class=${r.total && selected ? 'egx-workspace' : ''}>
-      ${r.total ? html`<${Requirements} ticket=${ticket} publication=${env.graph} ...${list} total=${env.total} sel=${active?.id || selected} pick=${pick} />` : null}
-      ${!r.total || selected ? html`<section class="sec egx-trace" aria-labelledby="egx-trace-h">
-        <div class="sec-head"><h2 id="egx-trace-h" tabindex="-1">${r.total ? 'Requirement trace' : 'Evidence on this ticket'}</h2>
-          ${r.total ? html`<button type="button" class="btn quiet" onClick=${back}><${Icon} name="left" size=${15} />Back to requirements</button>` : null}</div>
-        ${!r.total ? html`<${TicketEvidence} ev=${env.evidence} />`
-          : html`<${Trace} publication=${env.graph} key=${ticket + selected + env.snapshot_id + f.basis + f.hist} onResolved=${setResolved} ticket=${ticket} req=${selected} rows=${list.rows} f=${f} setF=${setF} />`}
+    <div class=${selected ? 'egx-workspace' : ''}>
+      <${Requirements} ticket=${ticket} publication=${env.graph} ...${list} total=${env.total} sel=${active?.id || selected} pick=${pick} />
+      ${selected ? html`<section class="sec egx-trace" aria-labelledby="egx-trace-h">
+        <div class="sec-head"><h2 id="egx-trace-h" tabindex="-1">Requirement trace</h2>
+          <button type="button" class="btn quiet" onClick=${back}><${Icon} name="left" size=${15} />Back to requirements</button></div>
+        <${Trace} publication=${env.graph} key=${ticket + selected + env.snapshot_id + f.basis + f.hist} onResolved=${setResolved} ticket=${ticket} req=${selected} rows=${list.rows} f=${f} setF=${setF} />
       </section>` : html`<p class="small muted">Select a requirement to trace its evidence.</p>`}
     </div>
-    <${Reveal} className="egx-investigate" label="Investigate impact">
-      <${Investigate} ticket=${ticket} publication=${env.graph} counts=${counts} />
-      ${r.total ? html`<${TicketConnections} ticket=${ticket} />` : null}
+    <${Reveal} className="egx-investigate" initial=${!!ev} label="Investigate impact" hint="All recorded evidence, and what each item could affect">
+      <${Explorer} ticket=${ticket} publication=${env.graph} kind=${ev} traced />
+      <${Records} ticket=${ticket} counts=${counts} />
+      <${Databases} ticket=${ticket} publication=${env.graph} />
+      <${TicketConnections} ticket=${ticket} />
     </${Reveal}>
-    ${r.current ? html`<${Reveal} className="egx-suggest" label="Review suggested links">
+    ${r.current ? html`<${Reveal} className="egx-suggest" label="Review suggested links" hint="Possible matches to confirm">
       <${Suggestions} ticket=${ticket} publication=${env.graph} />
     </${Reveal}>` : null}
-    <${Reveal} className="egx-pr" label="Review before PR"><${Review} ticket=${ticket} publication=${env.graph} /></${Reveal}>
-    <${Reveal} key=${ticket} className="egx-history" keep label="What changed">
-      <${Timeline} key=${active?.id} ticket=${ticket} active=${active} publication=${env.graph}><${Changes} ticket=${ticket} /></${Timeline}>
-    </${Reveal}>`;
+    <${Extras} ticket=${ticket} env=${env} active=${active} />`;
+}
+
+// What a ticket has on record, and up to two of its repositories: a row says whether it is worth opening.
+const HELD = [['findings', 'finding'], ['requests', 'request'], ['queries', 'query', 'queries'], ['dbflow', 'database flow'], ['artifacts', 'artifact']];
+function Held({ item }) {
+  const counts = HELD.filter(([id]) => item.counts?.[id]).map(([id, one, many]) => plural(item.counts[id], one, many));
+  const repos = item.repos || [];
+  return html`${counts.length ? html`<small class="egx-held">${counts.join(' · ')}</small>` : null}
+    ${repos.length ? html`<small title=${repos.join(', ')}>${repos.slice(0, 2).join(' · ')}${repos.length > 2 ? ' +' + (repos.length - 2) : ''}</small>` : null}`;
 }
 
 function RecentTickets({ list }) {
@@ -475,7 +494,7 @@ function RecentTickets({ list }) {
       ${matches.slice(0, limit).map(t => html`<a key=${t.key} class="egx-recent" data-phase=${t.status_stage || 'unknown'} href=${href('graph', '', { ticket: t.key })}>
         <span class="egx-key"><i class="tk-orb"></i>${t.key}</span>
         <span class="egx-ticket-title">${t.title || (t.title_hint ? 'Hint · ' + t.title_hint : 'View ticket evidence')}
-          ${t.repos?.length ? html`<small>${t.repos.join(' · ')}</small>` : null}</span>
+          <${Held} item=${t} /></span>
         <span class="egx-stage">${t.status_inferred && !t.jira_status ? 'Inferred · ' : ''}${t.status || 'Status unknown'}</span>
         <span class="egx-date">${fmtDay(t.last, true)}</span><${Icon} name="arrow" size=${17} />
       </a>`)}
@@ -486,8 +505,8 @@ function RecentTickets({ list }) {
 }
 
 function Picker({ ticket, list }) {
-  return html`<label class="egx-picker">${ticket ? 'Ticket' : 'Choose a ticket'}
-    <select value=${ticket} onChange=${e => go(href('graph', '', { ticket: e.currentTarget.value }))}>
+  return html`<label class="egx-picker">Ticket
+    <select aria-label="Choose a ticket" value=${ticket} onChange=${e => go(href('graph', '', { ticket: e.currentTarget.value }))}>
       <option value="">Recent tickets</option>
       ${list.map(t => html`<option key=${t.key} value=${t.key}>${t.key}${t.title ? ' · ' + t.title : ''}</option>`)}
     </select></label>`;
@@ -500,7 +519,7 @@ export function GraphPage({ route }) {
   const path = ticket ? '/api/graph?view=summary&ticket=' + encodeURIComponent(ticket) : null;
   const response = useApi(path);
   const res = response.path === path ? response : { loading: true };
-  useEffect(() => { document.title = 'Evidence graph · Chitragupta'; }, []);
+  useEffect(() => { document.title = (ticket ? ticket + ' · ' : '') + 'Evidence graph · Chitragupta'; }, [ticket]);
   useEffect(() => () => pageKeys.set({}), []);
   const pick = (id) => {
     setParams({ req: id, node: '' });
@@ -526,30 +545,39 @@ export function GraphPage({ route }) {
   const revoked = ticket === denied || res.error && res.error.status === 403;
   const state = revoked ? 'revoked' : res.data && res.data.graph ? res.data.graph.state : '';
   const list = tickets.error ? [] : tickets.data?.tickets || [];
+  const item = ticket && !revoked ? list.find(t => t.key === ticket) : null;
+  const ev = route.params.ev || '';
+  const source = /^g[a-z]_[0-9a-f]{24}$/.test(route.params.node || '') ? route.params.node : '';
   const known = ticket && ['ok', 'behind', 'not_built', 'rebuilding'].includes(state);
   const body = !ticket && !revoked ? html`<${Load} res=${tickets.error ? { ...tickets, data: null } : tickets}>${() => html`<${RecentTickets} list=${list} />`}</${Load}>`
     : STATE_TEXT[state] ? html`<div class=${'egx-state egx-' + state}><${Empty} title=${STATE_TEXT[state][0]} icon=${state === 'revoked' ? 'off' : 'wait'}>${STATE_TEXT[state][1]}</${Empty}>
         ${state === 'not_built' ? html`<${TicketConnections} key=${ticket} ticket=${ticket} />` : null}</div>`
-      : html`<${Load} res=${res} lines=${8}>${(env) => html`<${Summary} source=${/^g[a-z]_[0-9a-f]{24}$/.test(route.params.node || '') ? route.params.node : ''}
-        counts=${list.find(t => t.key === ticket)?.counts} key=${ticket + env.snapshot_id} env=${env} ticket=${ticket} sel=${sel} pick=${pick} f=${f} setF=${setF} />`}</${Load}>`;
+      : html`<${Load} res=${res} lines=${8}>${(env) => (env.requirements || {}).total
+        ? html`<${Summary} key=${ticket + env.snapshot_id} source=${source} counts=${item?.counts} ev=${ev} env=${env} ticket=${ticket} sel=${sel} pick=${pick} f=${f} setF=${setF} />`
+        : html`<${Recorded} key=${ticket + env.snapshot_id} source=${source} item=${item} ev=${ev} env=${env} ticket=${ticket} />`}</${Load}>`;
+  const open = ticket && !revoked;
+  const title = item && (item.title || (item.title_hint ? 'Hint · ' + item.title_hint : ''));
+  const stage = item && (item.jira_status || item.status);
   return html`<${Desk} className="egx-desk">
     ${known && html`<a class="h-link" href=${href('tickets', ticket)}><${Icon} name="left" size=${16} />${ticket}</a>`}
-    <header class=${'tk-banner landscape egx-banner' + (ticket ? ' egx-focused' : '')}><${Scene} name="evidence" />
-      <h1 id="page-title" tabindex="-1">Evidence graph</h1>
-      ${ticket ? null : html`<p>Trace a requirement from its plan to code, tests and release.</p>`}
+    <header class=${'tk-banner landscape egx-banner' + (open ? ' egx-focused' : '')}><${Scene} name="evidence" />
+      ${open ? html`<p class="egx-eyebrow">Evidence graph · ${ticket}</p>` : null}
+      <h1 id="page-title" tabindex="-1">${open ? title || ticket : 'Evidence graph'}</h1>
+      ${ticket ? null : html`<p>What each ticket has on record, from findings to release.</p>`}
       ${known && html`<a class="btn primary" href=${href('companion', '', { ticket, view: 'handoff' })}>Prepare handoff<${Icon} name="arrow" size=${16} /></a>`}
     </header>
+    ${item ? html`<p class="egx-states">
+      ${stage ? html`<span class="egx-stage" data-phase=${item.status_stage || 'unknown'}><i class="tk-dot"></i>${item.jira_status ? 'Jira · ' : item.status_inferred ? 'Inferred · ' : ''}${stage}</span>` : null}
+      ${item.last ? html`<span><${Icon} name="day" size=${16} />Last active ${fmtDay(item.last, true)}</span>` : null}
+      ${item.minutes ? html`<span><${Icon} name="today" size=${16} />${fmtMin(item.minutes)} recorded</span>` : null}</p>` : null}
     <div class="h-tabs"><nav class="egx-links" aria-label="Evidence">
-        <a href=${href('graph', '', { ticket: known ? ticket : '' })} aria-current="page">Requirements</a>
-        <a href=${href('ticket-map', '', { ticket: known ? ticket : '' })}><${Icon} name="branch" />Ticket map</a>
-        ${known ? html`<a href=${href('knowledge', '', { tab: 'connections', node: STATE_TEXT[state] ? '' : JSON.stringify(['Ticket', ticket]) })}>
-          <${Icon} name="knowledge" />Knowledge connections</a>` : null}
+        <a href=${href('graph', '', { ticket: known ? ticket : '' })} aria-current="page">Evidence</a>
+        ${known ? html`<a href=${href('tickets', ticket, { tab: 'plan' })}>Plan &amp; verify</a>` : null}
+        <a href=${href('ticket-map', '', { ticket: known ? ticket : '' })}>Ticket map</a>
+        ${known ? html`<a href=${href('knowledge', '', { tab: 'connections', node: STATE_TEXT[state] ? '' : JSON.stringify(['Ticket', ticket]) })}>Knowledge connections</a>` : null}
         <a href="#/history">Source history</a>
-      </nav></div>
-    <div class="egx-tools">
-      <${Picker} ticket=${revoked ? '' : ticket} list=${revoked ? [] : list} />
-      ${known ? html`<a class="btn quiet" href=${href('tickets', ticket, { tab: 'plan' })}>Plan &amp; verify <${Icon} name="arrow" size=${16} /></a>` : null}
-    </div>
+      </nav>
+      ${ticket ? html`<${Picker} ticket=${revoked ? '' : ticket} list=${revoked ? [] : list} />` : null}</div>
     ${body}
   </${Desk}>`;
 }

@@ -6,6 +6,8 @@ import { Empty, Icon } from '../lib/ui.js';
 
 const ICON = { Ticket: 'tickets', Table: 'db', API: 'api', Handler: 'file', Integration: 'plug', Component: 'file', 'DB reference': 'db' };
 const ORDER = Object.keys(ICON);
+const PLURAL = { '': 'All', Ticket: 'Tickets', Table: 'Tables', API: 'APIs', Handler: 'Handlers', Integration: 'Integrations',
+  Component: 'Components', 'DB reference': 'DB references' };
 const PAGE = 6;
 const ACCESS = {
   select: ['Reads', 'Read by'], insert: ['Inserts into', 'Inserted by'], update: ['Updates', 'Updated by'],
@@ -143,13 +145,20 @@ function TypeLabel({ item }) {
 
 function Neighborhood({ item, showTraceLink = true }) {
   const [page, setPage] = useState(0);
-  const edges = [...item.links.values()].sort((a, b) => ORDER.indexOf(a.to.kind) - ORDER.indexOf(b.to.kind)
+  const [kind, setKind] = useState('');
+  const links = [...item.links.values()];
+  const kinds = ORDER.map((name) => [name, links.filter((e) => e.to.kind === name).length]).filter(([, n]) => n);
+  const choose = (name) => { setKind(name); setPage(0); };
+  const edges = links.filter((e) => !kind || e.to.kind === kind).sort((a, b) => ORDER.indexOf(a.to.kind) - ORDER.indexOf(b.to.kind)
     || byName(a.to, b.to) || a.verb.localeCompare(b.verb));
   const last = Math.max(0, Math.ceil(edges.length / PAGE) - 1);
   const current = Math.min(page, last);
   const start = current * PAGE;
   return html`<section class="kn-map" aria-label="Direct connections">
-    <div class="kn-map-head"><h2>Connection map</h2><span class="small muted">${plural(edges.length, 'connection')}</span></div>
+    <div class="kn-map-head"><h2>Connection map</h2><span class="small muted">${plural(links.length, 'connection')}</span></div>
+    ${kinds.length > 1 ? html`<div class="kn-kinds" role="group" aria-label="Show connections to">
+      ${[['', links.length], ...kinds].map(([name, n]) => html`<button key=${name || 'all'} type="button" class="btn quiet" aria-pressed=${String(kind === name)}
+        onClick=${() => choose(name)}>${name ? html`<${Icon} name=${ICON[name]} size=${15} />` : null}${PLURAL[name]}<span class="tabcount">${n}</span></button>`)}</div>` : null}
     <div class=${'kn-diagram' + (edges.length ? '' : ' kn-isolated')}>
       <div class="kn-origin">
         <${TypeLabel} item=${item} /><h3>${item.label}</h3>

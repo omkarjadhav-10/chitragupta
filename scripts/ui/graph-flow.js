@@ -53,8 +53,9 @@ async function launch() {
     await page.emulateMedia({forcedColors:'none'});
     await page.setViewportSize({width:1440,height:950});
     await page.getByText('Investigate impact',{exact:true}).click();
-    await page.getByLabel('Investigate by source').selectOption('commit');
-    await page.locator('.egx-cite').filter({hasText:'Add the order filter'}).getByRole('button').click();
+    await page.getByRole('tab', {name:/^Commits/}).click();
+    await page.locator('.egx-row').filter({hasText:'Add the order filter'}).getByRole('button').click();
+    await page.getByRole('button', {name:'What could this affect?'}).click();
     await page.getByText('Recorded checks to review',{exact:true}).waitFor();
     await page.getByText('Review suggested links',{exact:true}).click();
     await page.getByRole('button',{name:'Dismiss',exact:true}).first().click();

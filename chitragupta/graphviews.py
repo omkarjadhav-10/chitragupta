@@ -711,6 +711,8 @@ def _test_run_label(node, seen=None):
     from . import testruns
     status = str(node["attrs"].get("status") or "unknown")
     label = str(node.get("label") or "")
+    if node["attrs"].get("source") == "ci":   # a check's name, not a command: nothing in it to look for
+        return _text(label, False, seen=seen), True
     command = label[len(status) + 2:] if label.startswith(status + ": ") else label
     cut = command.rstrip().endswith(_CUT)
     runner = testruns.runner_part(command.rstrip()[:-len(_CUT)].rstrip(" …") if cut else command)

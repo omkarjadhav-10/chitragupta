@@ -70,6 +70,9 @@
 .kn-map-head, .kn-pager { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--s2);
   padding: var(--s3) var(--s4); }
 .kn-map-head { border-bottom: 1px solid var(--rule); }
+.kn-kinds { display: flex; flex-wrap: wrap; gap: var(--s2); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--rule); }
+.kn-kinds .btn { border: 1px solid var(--rule); }
+.kn-kinds [aria-pressed=true] { color: var(--accent-ink); border-color: currentColor; font-weight: 600; }
 .kn-diagram { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: center;
   padding: var(--s4); background-image: radial-gradient(var(--rule) 1px, transparent 1px); background-size: 14px 14px; }
 .kn-origin, .kn-neighbor { min-width: 0; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--rule-strong);
